@@ -203,8 +203,12 @@ std::vector<PeekOption> PeekOptions(const std::vector<Obstacle>& obstacles,
         float a;  // Distance from the point to this end along the wall.
       } ends[2] = {{v0, -along, t}, {v1, along, len - t}};
       for (const auto& end : ends) {
-        // Same tactical-wedge and corner-openness gates as CollectWalls.
-        if (end.a > kCoverEdgeReach || o > end.a) continue;
+        // Corner-openness gates as in CollectWalls, but no 45-degree taper:
+        // the peek is offered on the whole stretch the overlay draws as
+        // tactical, including right at the corner. (The taper only shapes
+        // cover *protection*; a figure hugging the corner can still step
+        // out and peek.)
+        if (end.a > kCoverEdgeReach) continue;
         const glm::vec2 base = end.corner + end.out * kCoverEdgeProbeOut;
         if (Blocked(obstacles, base - n * kCoverEdgeProbeIn, feet.y)) continue;
         if (Blocked(obstacles, base + n * kCoverEdgeProbeOut, feet.y)) continue;

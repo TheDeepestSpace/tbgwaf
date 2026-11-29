@@ -306,8 +306,9 @@ HudActions DrawHud(const GameLogic& game, Team team, bool planning, const PaneRe
           ImGui::SameLine();
           if (Button("Shoot")) actions.shoot = true;
           ImGui::SameLine();
-          // Tactical peek (issue #291): offered only while the figure
-          // stands on a tactical cover tile; one button per open corner.
+          // Tactical peek (issue #291): offered while the figure stands
+          // within the tactical stretch beside an open corner (anywhere in
+          // the zone drawn tactical, corner included); one button per side.
           for (const tactics::PeekOption& option : game.PeekOptionsForSelected()) {
             if (Button(option.side == 0 ? "Peek L" : "Peek R")) actions.peek = option.side;
             ImGui::SameLine();

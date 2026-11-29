@@ -76,8 +76,11 @@ struct CoverZoneRect {
 std::vector<CoverZoneRect> CoverZoneRects(const std::vector<Obstacle>& obstacles, float feetY,
                                           float band);
 
-// Tactical peek (issue #291): where a figure standing at a tactical cover
-// tile can step out past the open corner. One candidate per open corner
+// Tactical peek (issue #291): where a figure standing by an open corner can
+// step out past it. Offered on the whole tactical stretch of the face --
+// within kCoverEdgeReach of the open end, right up to the corner itself --
+// matching the zone the overlay draws (no 45-degree taper; that taper only
+// shapes cover protection in ClassifyCover). One candidate per open corner
 // side, at most one per side; `side` is relative to the figure facing its
 // wall (0 = step to its left, 1 = to its right). The spot keeps the
 // figure's offset from the wall and slides it along the face until the body

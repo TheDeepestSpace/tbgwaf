@@ -4156,6 +4156,42 @@ void TestPeekStepsOutActsAndReturns() {
   CHECK(game.FindUnit(0)->coverTileKind != 0);
 }
 
+// Follow-up to #291 (PR #371): a figure hugging the corner itself -- closer
+// to the open end along the wall than it stands from the face -- still gets
+// the peek. The 45-degree tactical taper shapes cover *protection*, not the
+// action: every position on the stretch the overlay draws tactical offers
+// its corner(s).
+void TestPeekOfferedRightAtTheCorner() {
+  // Tucked right at the wall's open end: along-wall distance to the corner
+  // (0.1) is smaller than the offset from the face (0.4), which the old
+  // wedge gate refused.
+  tactics::Scene scene = PeekCornerScene();
+  scene.units[0].position = glm::vec3(-0.1f, 0.0f, 3.2f);
+  {
+    GameLogic game(scene);
+    MakePassive(game);
+    game.ClickUnit(0, Team::Blue);
+    CHECK(game.PeekOptionsForSelected().size() == 1);
+    CHECK(game.PeekOptionsForSelected()[0].side == 0);
+    game.ChoosePeek(0);
+    CHECK(game.FindUnit(0)->plan.type == PlannedActionType::Peek);
+  }
+  // Around the corner, hugging the wall's short east face: both of that
+  // face's ends are open corners within reach, so both sides peek.
+  scene.units[0].position = glm::vec3(0.4f, 0.0f, 3.7f);
+  {
+    GameLogic game(scene);
+    MakePassive(game);
+    game.ClickUnit(0, Team::Blue);
+    CHECK(game.PeekOptionsForSelected().size() == 2);
+    CHECK(game.PeekOptionsForSelected()[0].side == 0);
+    CHECK(game.PeekOptionsForSelected()[1].side == 1);
+    game.ChoosePeek(1);
+    CHECK(game.FindUnit(0)->plan.type == PlannedActionType::Peek);
+    CHECK(game.FindUnit(0)->plan.peekSide == 1);
+  }
+}
+
 // Issue #291: whether the peek *attacks* is the squad playbook's stationary
 // row. With "shoot when seen" (the default), the peeking figure opens fire
 // on the enemy it sights around the corner.
@@ -5649,6 +5685,7 @@ int main() {
   TestCrouchedFigureBlocksLockedShot();
   TestSnapshotCarriesCoverPose();
   TestPeekStepsOutActsAndReturns();
+  TestPeekOfferedRightAtTheCorner();
   TestPeekAttacksThroughPlaybook();
   TestTakeCoverOnReturnFire();
   TestTakeCoverStopsMoverAlreadyOnCover();

@@ -277,6 +277,15 @@ Json GameSession::DumpState() const {
     f.Set("pos", net::EncodeVec3(game_.FlagPosition()));
     dump.Set("flag", std::move(f));
   }
+  Json arts{Json::Array{}};
+  for (const ArtifactState& art : game_.Artifacts()) {
+    Json j;
+    j.Set("carrier", Num(art.carrierId));
+    j.Set("pos", net::EncodeVec3(art.position));
+    j.Set("building", Num(art.building));
+    arts.Push(std::move(j));
+  }
+  dump.Set("artifacts", std::move(arts));
   for (Team team : {Team::Blue, Team::Red}) {
     const TeamVisibility vis = game_.ComputeVisibility(team);
     Json seen{Json::Array{}};

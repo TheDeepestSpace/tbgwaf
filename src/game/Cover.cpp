@@ -215,6 +215,10 @@ float ClampAttackFacing(float yaw, float normalYaw) {
   return normalYaw + d;
 }
 
+float ClampAttackPitch(float pitch) {
+  return std::clamp(pitch, -constants::kAttackPitchArc, constants::kAttackPitchArc);
+}
+
 std::vector<CoverZoneRect> CoverZoneRects(const std::vector<Obstacle>& obstacles, float feetY,
                                           float band) {
   std::vector<CoverZoneRect> rects;

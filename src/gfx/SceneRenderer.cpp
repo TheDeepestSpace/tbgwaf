@@ -2111,6 +2111,7 @@ Unit BuildMoveGhost(const GameLogic& game, const Unit& unit) {
   ghost.idleElapsed = 0.0f;
   ghost.walkPhase = 0.0f;
   ghost.walkBlend = 0.0f;
+  ghost.facingPitch = 0.0f;
   // The cover pose belongs to the destination, not the current tile:
   // classify it so a ghost ending behind cover crouches (or leans) as
   // the figure will on arrival.
@@ -2121,12 +2122,15 @@ Unit BuildMoveGhost(const GameLogic& game, const Unit& unit) {
     ghost.coverKind = tile.kind == tactics::CoverKind::None ? 0 : (tile.crouch ? 2 : 1);
     ghost.coverYaw = coverYaw;
     // Attack position (issue #369): the ghost leans on the sill/railing
-    // at the chosen facing, which stays inside the position's arc.
+    // at the chosen facing, which stays inside the position's arc. The
+    // planned up/down look (issue #370) deepens the lean or crouches it,
+    // so the preview (and its FOV eye) matches the arrival pose.
     float normalYaw = 0.0f;
     if (tactics::ClassifyAttackPosition(game.SightObstacles(), ghost.position,
                                         &normalYaw)) {
       ghost.coverKind = 3;
       ghost.coverYaw = tactics::ClampAttackFacing(ghost.facingYaw, normalYaw);
+      ghost.facingPitch = tactics::ClampAttackPitch(unit.plan.endFacingPitch);
     }
     ghost.coverBlend = ghost.coverKind != 0 ? 1.0f : 0.0f;
   }

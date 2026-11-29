@@ -37,6 +37,10 @@ struct PlannedAction {
   // the previous leg (movePath for the first) ends; FinishRound arms the next.
   std::vector<std::vector<glm::vec3>> queuedLegs;
   float endFacingYaw = 0.0f;        // Final facing once the path ends, for type == Move.
+  // Final up/down look (issue #370): meaningful only when the path ends at
+  // an attack position, where it stays within +-constants::kAttackPitchArc
+  // (SetPlannedMovePitch clamps); 0 (level) everywhere else.
+  float endFacingPitch = 0.0f;
   int shootTargetId = -1;           // For type == Shoot at a locked-on figure.
   // Free-aim shot (issue #129): type == Shoot with hasAimPoint fires a real
   // ballistic trace from the muzzle toward aimPoint instead of resolving
@@ -108,6 +112,12 @@ struct Unit {
   Team team = Team::Blue;
   glm::vec3 position{0.0f};  // Feet position; unit box spans [position, position + (0,height,0)].
   float facingYaw = 0.0f;    // Radians, measured from +X axis in the XZ plane.
+  // Up/down look held at an attack position (issue #370), radians within
+  // +-constants::kAttackPitchArc. Negative peers down over the edge
+  // (deepening the lean, see LeanOffset); positive looks up (crouching
+  // behind the sill). Always 0 away from an attack position; set from the
+  // plan's endFacingPitch when a move ends.
+  float facingPitch = 0.0f;
   // Visual-only turn animation (issue #237): how far (signed radians,
   // wrapped to [-pi, pi]) the figure's drawn heading still trails the sim's
   // discrete facingYaw. Set by SetFacingYaw, eased to 0 by GameLogic::Update.
@@ -194,10 +204,19 @@ struct Unit {
 
   // Forward reach of the attack-position lean (coverKind 3, issue #369): the
   // head and weapon lean out over the sill/railing along the facing, so vision
-  // and fire come from the leaned pose. Blends in with the pose.
+  // and fire come from the leaned pose. The up/down look (issue #370) steers
+  // it: peering down leans further out and dips the eye over the edge (to see
+  // close under the obstacle face), looking up pulls back behind the sill and
+  // crouches the eye down (clearing an upward sightline through the opening).
+  // Blends in with the pose.
   glm::vec3 LeanOffset() const {
     if (!alive || coverKind != 3) return glm::vec3(0.0f);
-    return FacingDirection() * (constants::kAttackLeanReach * coverBlend);
+    const float t = glm::clamp(facingPitch / constants::kAttackPitchArc, -1.0f, 1.0f);
+    const float down = glm::max(0.0f, -t), up = glm::max(0.0f, t);
+    const float reach = constants::kAttackLeanReach + constants::kAttackLeanDownReach * down -
+                        constants::kAttackCrouchPull * up;
+    const float rise = -(constants::kAttackLeanDownDip * down + constants::kAttackCrouchDrop * up);
+    return (FacingDirection() * reach + glm::vec3(0.0f, rise, 0.0f)) * coverBlend;
   }
 
   // 0..1 how deep into the crouch pose the body is right now. The lean

@@ -122,6 +122,7 @@ ended, the game ended) or after 600 frames.
 | `finish_move` | | `FinishMovePlan` |
 | `choose_move` / `choose_shoot` / `choose_pass` / `cancel` | | `ChooseMove` / `ChooseShoot` / `ChoosePass` / `CancelAction` |
 | `set_move_facing` | `unit`, `yaw`, `team` | `SetPlannedMoveFacing` |
+| `set_move_pitch` | `unit`, `pitch`, `team` | `SetPlannedMovePitch` |
 | `click_aim_ray` | `origin`, `dir`, `team` | `ClickAimRay` |
 | `place_aim` | `point`, `team` | `PlaceAimPoint` |
 | `confirm_aim` | `team` | `ConfirmAim` |

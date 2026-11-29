@@ -112,6 +112,27 @@ int main() {
     s.coverBlend = 0.0f;
     const glm::vec3 carry = glm::normalize(glm::vec3(WeaponBox(s)[0]));
     CHECK(std::fabs(carry.y) > 0.4f);  // Standing low carry stays pitched.
+
+    // The up/down look (issue #370). Pitched down, the figure leans further
+    // out over the edge -- eye forward of and below the level hold's -- and
+    // the barrel follows the look downward. Pitched up it crouches behind
+    // the sill: eye pulled back and dropped, head lower, barrel tilted up.
+    Unit down = a;
+    down.facingPitch = -constants::kAttackPitchArc;
+    Unit up = a;
+    up.facingPitch = constants::kAttackPitchArc;
+    CHECK(down.EyePosition().x > a.EyePosition().x + 0.1f);
+    CHECK(down.EyePosition().y < a.EyePosition().y - 0.05f);
+    CHECK(down.MuzzlePosition().x > a.MuzzlePosition().x + 0.1f);
+    CHECK(up.EyePosition().x < a.EyePosition().x - 0.05f);
+    CHECK(up.EyePosition().y < a.EyePosition().y - 0.2f);
+    CHECK(up.SightPosition().y < a.SightPosition().y - 0.2f);
+    const glm::vec3 barrelDown = glm::normalize(glm::vec3(WeaponBox(down)[0]));
+    const glm::vec3 barrelUp = glm::normalize(glm::vec3(WeaponBox(up)[0]));
+    CHECK(barrelDown.y < -0.3f);
+    CHECK(barrelUp.y > 0.3f);
+    CHECK(Head(down).x > Head(a).x + 0.05f);  // Hanging further out...
+    CHECK(Head(up).y < Head(a).y - 0.1f);     // ...vs ducked down behind the sill.
   }
 
   u.coverKind = 2;

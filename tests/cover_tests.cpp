@@ -234,6 +234,13 @@ int main() {
     const float wrapped = ClampAttackFacing(-pi + 0.1f, pi);  // 0.1 past the normal.
     CHECK(std::fabs(std::remainder(wrapped - pi, 2.0f * pi) - 0.1f) < 1e-4f);
   }
+  // Up/down look (issue #370): clamped to +-kAttackPitchArc.
+  {
+    CHECK(std::fabs(ClampAttackPitch(0.1f) - 0.1f) < 1e-6f);
+    CHECK(std::fabs(ClampAttackPitch(-0.2f) + 0.2f) < 1e-6f);
+    CHECK(std::fabs(ClampAttackPitch(2.0f) - constants::kAttackPitchArc) < 1e-6f);
+    CHECK(std::fabs(ClampAttackPitch(-2.0f) + constants::kAttackPitchArc) < 1e-6f);
+  }
 
   if (gFailures) return 1;
   std::puts("cover_tests passed");

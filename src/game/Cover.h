@@ -101,6 +101,10 @@ bool ClassifyAttackPosition(const std::vector<Obstacle>& obstacles, const glm::v
 // 2*pi window around normalYaw).
 float ClampAttackFacing(float yaw, float normalYaw);
 
+// `pitch` limited to the attack position's up/down look arc (issue #370):
+// +-constants::kAttackPitchArc, negative = peering down over the edge.
+float ClampAttackPitch(float pitch);
+
 // Per-node cover for every node of `field` (same grid and indexing). Nodes
 // the field does not reach stay None.
 struct CoverMap {

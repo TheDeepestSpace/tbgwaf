@@ -41,6 +41,7 @@ struct InputEvent {
     ChoosePass,
     CancelAction,
     SetMoveFacing,    // unit, value = yaw, team
+    SetMovePitch,     // unit, value = pitch, team (issue #370)
     ClickAimRay,      // point = origin, direction, team
     PlaceAimPoint,    // point, team
     ConfirmAim,       // team
@@ -141,6 +142,8 @@ struct GameSnapshot {
     std::vector<PathRide> planRides;
     std::vector<std::vector<PathRide>> planQueuedLegRides;
     float planEndFacingYaw = 0.0f;
+    float planEndFacingPitch = 0.0f;  // Up/down look at an attack destination (issue #370).
+    float facingPitch = 0.0f;  // Up/down look held at an attack position (see Unit::facingPitch).
     float turnLag = 0.0f;  // Visual-only turn animation (see Unit::turnLag).
     glm::vec3 knockdownAxis{1.0f, 0.0f, 0.0f};
     float knockdownElapsed = -1.0f;
@@ -551,6 +554,13 @@ class GameLogic {
   // round is committed, by the unit's own team; no-op for units without a planned move.
   void SetPlannedMoveFacing(int unitId, float yaw, Team byTeam);
 
+  // Tilts a planned move's final up/down look (issue #370). Only meaningful
+  // when the move ends at an attack position -- the leaned figure peers
+  // further down over the edge (negative) or crouches to look up (positive),
+  // within +-constants::kAttackPitchArc; forced level (0) everywhere else.
+  // Same timing/ownership rules as SetPlannedMoveFacing.
+  void SetPlannedMovePitch(int unitId, float pitch, Team byTeam);
+
   // Steps back one level: AwaitingMove/ShootTarget -> ActionMenu -> AwaitingSelection.
   void CancelAction();
 
@@ -668,7 +678,8 @@ class GameLogic {
     int unitId = -1;
     std::vector<glm::vec3> path;
     size_t segment = 0;
-    float endFacingYaw = 0.0f;  // Snapped to once the path is consumed.
+    float endFacingYaw = 0.0f;    // Snapped to once the path is consumed.
+    float endFacingPitch = 0.0f;  // Up/down look taken with it (issue #370).
     std::vector<PathRide> rides;
     int ridingZipline = -1;  // Zipline currently occupied by this rider, else -1.
   };

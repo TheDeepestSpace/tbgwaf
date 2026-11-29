@@ -1430,6 +1430,49 @@ void TestGameLogicAttackPositionFacing() {
   CHECK(std::fabs(game.FindUnit(id)->plan.endFacingYaw - (toward + tactics::kAttackArc)) < 1e-4f);
 }
 
+// Up/down look at an attack position (issue #370): adjustable within
+// +-kAttackPitchArc at an attack destination (and held on arrival), forced
+// level everywhere else.
+void TestGameLogicAttackPositionPitch() {
+  tactics::Scene scene = LegacyScene();
+  tactics::Obstacle rail;
+  rail.bounds = tactics::AABB{glm::vec3(-9.0f, 0.0f, 1.5f), glm::vec3(-7.0f, 1.0f, 1.9f)};
+  rail.leanable = true;
+  scene.obstacles.push_back(rail);
+  GameLogic game(std::move(scene));
+  const float arc = tactics::constants::kAttackPitchArc;
+  const int id = 1;  // Starts at (-8, 0, 0).
+  game.ClickUnit(id, Team::Blue);
+  game.ChooseMove();
+  game.ClickGround(glm::vec3(-8.0f, 0.0f, 0.9f), Team::Blue);
+  game.FinishMovePlan();
+  CHECK(game.FindUnit(id)->plan.type == PlannedActionType::Move);
+  CHECK(std::fabs(game.FindUnit(id)->plan.endFacingPitch) < 1e-6f);  // Level by default.
+  game.SetPlannedMovePitch(id, -0.3f, Team::Blue);  // Inside the arc: peer down.
+  CHECK(std::fabs(game.FindUnit(id)->plan.endFacingPitch + 0.3f) < 1e-5f);
+  game.SetPlannedMovePitch(id, -2.0f, Team::Blue);  // Far outside: clamped.
+  CHECK(std::fabs(game.FindUnit(id)->plan.endFacingPitch + arc) < 1e-5f);
+  game.SetPlannedMovePitch(id, 2.0f, Team::Blue);
+  CHECK(std::fabs(game.FindUnit(id)->plan.endFacingPitch - arc) < 1e-5f);
+
+  // A plain destination takes no pitch: the look stays level.
+  game.ClickUnit(0, Team::Blue);
+  game.ChooseMove();
+  game.ClickGround(game.FindUnit(0)->position + glm::vec3(3.0f, 0.0f, 0.0f), Team::Blue);
+  game.FinishMovePlan();
+  game.SetPlannedMovePitch(0, -0.3f, Team::Blue);
+  CHECK(std::fabs(game.FindUnit(0)->plan.endFacingPitch) < 1e-6f);
+
+  // Committed and executed: the figure arrives holding the pitched look.
+  PassEveryoneElse(game, {0, id});
+  game.CommitRound();
+  game.SetPlannedMovePitch(id, -0.3f, Team::Blue);  // Ignored once committed.
+  game.Update(100.0f);
+  CHECK(game.Mode() == InputMode::AwaitingSelection);
+  CHECK(std::fabs(game.FindUnit(id)->facingPitch - arc) < 1e-4f);
+  CHECK(std::fabs(game.FindUnit(0)->facingPitch) < 1e-6f);
+}
+
 void TestGameLogicIgnoresInputWhileExecuting() {
   GameLogic game(LegacyScene());
   game.ClickUnit(0, Team::Blue);
@@ -5393,6 +5436,7 @@ int main() {
   TestGameLogicMoveAnimatesProgressively();
   TestGameLogicMoveFacingAdjustableBeforeCommit();
   TestGameLogicAttackPositionFacing();
+  TestGameLogicAttackPositionPitch();
   TestGameLogicIgnoresInputWhileExecuting();
   TestGameLogicMoveCanClimbOntoObstacle();
   TestGameLogicPlaybookShootsOnFovEntryAndPersistsAcrossRounds();

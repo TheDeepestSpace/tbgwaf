@@ -114,6 +114,7 @@ class RemoteClient {
     uint8_t coverKind = 0;
     float coverBlend = 0.0f;
     float coverYaw = 0.0f;
+    float facingPitch = 0.0f;  // Attack-position up/down look (issue #370).
   };
   struct Frame {
     float t = 0.0f;

@@ -457,6 +457,8 @@ GameSnapshot GameLogic::ExportState() const {
     u.planRides = unit.plan.moveRides;
     u.planQueuedLegRides = unit.plan.queuedLegRides;
     u.planEndFacingYaw = unit.plan.endFacingYaw;
+    u.planEndFacingPitch = unit.plan.endFacingPitch;
+    u.facingPitch = unit.facingPitch;
     u.knockdownAxis = unit.knockdownAxis;
     u.knockdownElapsed = unit.knockdownElapsed;
     u.knockdownImpacts = unit.knockdownImpacts;
@@ -732,6 +734,9 @@ void ApplyPlan(const GameSnapshot::UnitState& u, Unit* unit) {
   unit->plan.moveRides = u.planRides;
   unit->plan.queuedLegRides = u.planQueuedLegRides;
   unit->plan.endFacingYaw = u.planEndFacingYaw;
+  // Re-clamped like the burst size: a peer can never ship a look outside
+  // the attack arc (issue #370).
+  unit->plan.endFacingPitch = ClampAttackPitch(u.planEndFacingPitch);
 }
 
 }  // namespace
@@ -787,6 +792,7 @@ bool GameLogic::ImportState(const GameSnapshot& snap) {
     unit->coverTileKind = u.coverTileKind;
     unit->coverYaw = u.coverYaw;
     unit->coverBlend = u.coverBlend;
+    unit->facingPitch = ClampAttackPitch(u.facingPitch);
     // Mark the imported pose as classified here so a planning-time
     // UpdateCoverPoses continues the blend instead of re-deriving from a
     // stale position (it still re-judges the exposure rule every tick).
@@ -865,7 +871,8 @@ bool GameLogic::ImportTeamPlans(const GameSnapshot& snap, Team team) {
               before.shots != after.shots || before.movePath != after.movePath ||
               before.queuedLegs != after.queuedLegs || before.moveRides != after.moveRides ||
               before.queuedLegRides != after.queuedLegRides ||
-              before.endFacingYaw != after.endFacingYaw;
+              before.endFacingYaw != after.endFacingYaw ||
+              before.endFacingPitch != after.endFacingPitch;
   }
   // Imported plans move the blockers the frontier was computed against; a
   // player mid-move-planning sees the allowed range update (issue #267).
@@ -913,6 +920,7 @@ std::string SerializeSnapshot(const GameSnapshot& snap) {
     out << ' ' << u.knockdownDrop;
     out << ' ' << static_cast<int>(u.coverKind) << ' ' << static_cast<int>(u.coverTileKind)
         << ' ' << u.coverYaw << ' ' << u.coverBlend;
+    out << ' ' << u.facingPitch << ' ' << u.planEndFacingPitch;
   }
   out << ' ' << snap.tracers.size();
   for (const Tracer& t : snap.tracers) {
@@ -1008,6 +1016,7 @@ bool DeserializeSnapshot(const std::string& text, GameSnapshot* outSnap) {
     if (coverKind < 0 || coverKind > 3 || coverTileKind < 0 || coverTileKind > 3) return false;
     u.coverKind = static_cast<uint8_t>(coverKind);
     u.coverTileKind = static_cast<uint8_t>(coverTileKind);
+    if (!(in >> u.facingPitch >> u.planEndFacingPitch)) return false;
   }
   size_t tracerCount = 0;
   if (!(in >> tracerCount) || tracerCount > kMaxEntries) return false;
@@ -1256,6 +1265,7 @@ void GameLogic::ClickGround(const glm::vec3& point, Team byTeam) {
     // direction (what the walk animation would leave the figure facing), so
     // an untouched ghost costs nothing extra.
     mover->plan.endFacingYaw = EndFacing(sightObstacles_, path, mover->facingYaw);
+    mover->plan.endFacingPitch = 0.0f;  // Level until the player tilts it (issue #370).
     // Plan only: nothing moves until this plan is executed by CommitRound();
     // the facing stays adjustable via SetPlannedMoveFacing() until then.
     mover->plan.type = PlannedActionType::Move;
@@ -1304,6 +1314,24 @@ void GameLogic::SetPlannedMoveFacing(int unitId, float yaw, Team byTeam) {
     yaw = ClampAttackFacing(yaw, normal);
   }
   unit->plan.endFacingYaw = std::remainder(yaw, 2.0f * 3.14159265358979f);
+}
+
+void GameLogic::SetPlannedMovePitch(int unitId, float pitch, Team byTeam) {
+  InputEvent e{InputEvent::Op::SetMovePitch};
+  e.unit = unitId;
+  e.value = pitch;
+  e.team = byTeam;
+  RecordScope record(this, std::move(e));
+  if (mode_ == InputMode::Executing || mode_ == InputMode::GameOver) return;
+  Unit* unit = FindUnit(unitId);
+  if (!unit || !unit->alive || unit->team != byTeam) return;
+  if (unit->plan.type != PlannedActionType::Move || unit->plan.movePath.empty()) return;
+  // Only an attack position leans up/down (issue #370); anywhere else the
+  // look is level.
+  unit->plan.endFacingPitch =
+      ClassifyAttackPosition(sightObstacles_, unit->plan.movePath.back())
+          ? ClampAttackPitch(pitch)
+          : 0.0f;
 }
 
 bool GameLogic::HasActiveKnockdown() const {
@@ -1355,6 +1383,8 @@ void GameLogic::UpdateCoverPoses(float dtSeconds) {
       unit.coverTileKind = tile.kind == CoverKind::None ? 0 : (tile.crouch ? 2 : 1);
       unit.coverYaw = yaw;
       if (ClassifyAttackPosition(sightObstacles_, unit.position)) unit.coverTileKind = 3;
+      // The up/down look belongs to the attack position; off one it is level.
+      if (unit.coverTileKind != 3) unit.facingPitch = 0.0f;
     }
     if (unit.coverTileKind == 3) {
       // The lean follows the facing within the arc around the obstacle
@@ -1363,6 +1393,7 @@ void GameLogic::UpdateCoverPoses(float dtSeconds) {
       if (ClassifyAttackPosition(sightObstacles_, unit.position, &normal)) {
         unit.coverYaw = ClampAttackFacing(unit.facingYaw, normal);
       }
+      unit.facingPitch = ClampAttackPitch(unit.facingPitch);
       unit.coverKind = 3;
     } else {
       unit.coverKind = unit.coverTileKind != 0 &&
@@ -1563,6 +1594,7 @@ void GameLogic::AdvanceExecutingRound(float dtSeconds) {
 
     if (mover->alive && move.segment + 1 >= move.path.size()) {
       mover->SetFacingYaw(move.endFacingYaw);
+      mover->facingPitch = move.endFacingPitch;
     }
   }
 
@@ -2895,8 +2927,8 @@ void GameLogic::CommitRound() {
     }
 
     if (plan.type == PlannedActionType::Move) {
-      activeMoves_.push_back(
-          ActiveMove{unit.id, plan.movePath, 0, plan.endFacingYaw, plan.moveRides, -1});
+      activeMoves_.push_back(ActiveMove{unit.id, plan.movePath, 0, plan.endFacingYaw,
+                                        plan.endFacingPitch, plan.moveRides, -1});
     } else if (plan.type == PlannedActionType::Shoot) {
       pendingShots_.push_back(
           PendingShot{unit.id, plan.shootTargetId, plan.hasAimPoint, plan.aimPoint, plan.shots});
@@ -3072,6 +3104,9 @@ void GameLogic::FinishRound() {
     unit.plan.queuedLegs.erase(unit.plan.queuedLegs.begin());
     unit.plan.queuedLegRides.erase(unit.plan.queuedLegRides.begin());
     unit.plan.endFacingYaw = EndFacing(sightObstacles_, unit.plan.movePath, unit.facingYaw);
+    // Like the facing, the armed leg's look resets to the default (level);
+    // the owner re-tilts it before committing if wanted (issue #370).
+    unit.plan.endFacingPitch = 0.0f;
     armedLegs.push_back(unit.id);
   }
   // Queued legs were planned rounds ago against other positions, so an armed

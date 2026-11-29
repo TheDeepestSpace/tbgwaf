@@ -119,6 +119,12 @@ constexpr float kCrouchLean = 16.0f;     // Spine toward the edge, degrees.
 // sill" read comes from the arms coming up to a level weapon hold (below),
 // not from folding at the waist.
 constexpr float kAttackLean = 14.0f;
+// Up/down look at the attack position (issue #370): peering fully down adds
+// kAttackLeanDownDeg of spine tip (hanging out over the edge); looking fully
+// up straightens the spine by kAttackLeanUpDeg while the legs ease toward
+// the crouch clip (ducking behind the sill).
+constexpr float kAttackLeanDownDeg = 18.0f;
+constexpr float kAttackLeanUpDeg = 8.0f;
 constexpr float kFlatCoverLean = 11.0f;  // Spine resting back on the wall, degrees.
 
 constexpr float kTwoPi = 6.28318530717958647692f;
@@ -758,6 +764,13 @@ FigureParts BuildFigureBase(const Unit& unit, bool compactWeapon, RagdollPose* j
     const float b = raw * raw * (3.0f - 2.0f * raw);
     const bool attack = unit.coverKind == 3;  // Leaning on a sill/railing (issue #369).
     const bool flat = unit.coverKind == 1 || attack;
+    // The attack position's up/down look (issue #370), -1 (peering down over
+    // the edge) .. +1 (crouched, looking up).
+    const float pitchT =
+        attack ? glm::clamp(unit.facingPitch / tactics::constants::kAttackPitchArc, -1.0f, 1.0f)
+               : 0.0f;
+    const float lookDown = std::max(0.0f, -pitchT);
+    const float lookUp = std::max(0.0f, pitchT);
     const float coverPhase =
         unit.idleElapsed *
             (kTwoPi / (flat ? kCoverLeanLoopSeconds : kCoverCrouchLoopSeconds)) +
@@ -768,10 +781,17 @@ FigureParts BuildFigureBase(const Unit& unit, bool compactWeapon, RagdollPose* j
     const auto curve = [&](const BipedCurve& flatCurve, const BipedCurve& crouchCurve) {
       return glm::radians(SampleLoop(flat ? flatCurve : crouchCurve, coverPhase));
     };
-    leftHip = glm::mix(leftHip, curve(kLeanLeftHip, kCrouchLeftHip), b);
-    rightHip = glm::mix(rightHip, curve(kLeanRightHip, kCrouchRightHip), b);
-    leftKnee = glm::mix(leftKnee, curve(kLeanLeftKnee, kCrouchLeftKnee), b);
-    rightKnee = glm::mix(rightKnee, curve(kLeanRightKnee, kCrouchRightKnee), b);
+    // Legs: the flat/crouch clip of the pose kind, except that looking up at
+    // an attack position (issue #370) eases them toward the crouch clip --
+    // the figure drops behind the sill to angle the look upward.
+    const auto legCurve = [&](const BipedCurve& flatCurve, const BipedCurve& crouchCurve) {
+      return glm::radians(glm::mix(SampleLoop(flat ? flatCurve : crouchCurve, coverPhase),
+                                   SampleLoop(crouchCurve, coverPhase), lookUp));
+    };
+    leftHip = glm::mix(leftHip, legCurve(kLeanLeftHip, kCrouchLeftHip), b);
+    rightHip = glm::mix(rightHip, legCurve(kLeanRightHip, kCrouchRightHip), b);
+    leftKnee = glm::mix(leftKnee, legCurve(kLeanLeftKnee, kCrouchLeftKnee), b);
+    rightKnee = glm::mix(rightKnee, legCurve(kLeanRightKnee, kCrouchRightKnee), b);
     // Keep the lower foot on the ground: drop by the leg length lost.
     const float standing = kUpperLegLength + kLowerLegLength * std::cos(glm::radians(12.0f));
     coverDrop = std::max(0.0f, standing - std::min(reach(leftHip, leftKnee),
@@ -779,14 +799,19 @@ FigureParts BuildFigureBase(const Unit& unit, bool compactWeapon, RagdollPose* j
     const float cy = std::cos(unit.coverYaw - unit.VisualYaw());
     const float sy = std::sin(unit.coverYaw - unit.VisualYaw());
     spineAxis = glm::vec3(sy, 0.0f, -cy);  // Tips +Y toward the wall.
-    spineLean = glm::radians(attack ? kAttackLean : (flat ? kFlatCoverLean : kCrouchLean)) * b;
+    const float attackLeanDeg =
+        kAttackLean + kAttackLeanDownDeg * lookDown - kAttackLeanUpDeg * lookUp;
+    spineLean = glm::radians(attack ? attackLeanDeg : (flat ? kFlatCoverLean : kCrouchLean)) * b;
     coverPitch = curve(kLeanSpinePitch, kCrouchSpinePitch) * kCoverSpinePitchScale * b;
-    coverShift = glm::vec3(cy, 0.0f, sy) * ((attack ? 0.16f : (flat ? 0.10f : 0.04f)) * b);
+    coverShift =
+        glm::vec3(cy, 0.0f, sy) *
+        ((attack ? 0.16f + 0.10f * lookDown - 0.08f * lookUp : (flat ? 0.10f : 0.04f)) * b);
     if (attack) {
       attackHold = b;
       // The facing may sit up to kAttackArc off the sill normal; only the
-      // sagittal component of the lean pitches the barrel.
-      attackPitch = spineLean * cy;
+      // sagittal component of the lean pitches the barrel. The up/down look
+      // (issue #370) then tilts the barrel with the eye line.
+      attackPitch = spineLean * cy + unit.facingPitch * b;
     }
   }
 

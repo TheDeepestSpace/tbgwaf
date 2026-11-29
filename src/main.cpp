@@ -2216,9 +2216,24 @@ int main() {
           const float t = (dest.y - aimRay.origin.y) / aimRay.direction.y;
           if (t > 0.0f) {
             const glm::vec3 hit = aimRay.origin + aimRay.direction * t;
-            if (glm::length(glm::vec2(hit.x - dest.x, hit.z - dest.z)) > 0.1f) {
+            const float dragRadius = glm::length(glm::vec2(hit.x - dest.x, hit.z - dest.z));
+            if (dragRadius > 0.1f) {
+              const Team aimTeam = builderHotseat ? aimed->team : paneTeam(aimedPane);
               game.SetPlannedMoveFacing(aimedUnitId, std::atan2(hit.z - dest.z, hit.x - dest.x),
-                                        builderHotseat ? aimed->team : paneTeam(aimedPane));
+                                        aimTeam);
+              // Attack positions take an up/down look too (issue #370): the
+              // drag radius maps to pitch -- pulling the point in close
+              // leans the figure out to peer down over the edge, pushing it
+              // out crouches it to look up/far. No-op at other destinations
+              // (SetPlannedMovePitch forces those level).
+              constexpr float kPitchNeutralRadius = 2.5f;  // Drag distance that looks level.
+              constexpr float kPitchRadiusRange = 1.5f;    // Metres from level to the full arc.
+              game.SetPlannedMovePitch(
+                  aimedUnitId,
+                  tactics::constants::kAttackPitchArc *
+                      glm::clamp((dragRadius - kPitchNeutralRadius) / kPitchRadiusRange, -1.0f,
+                                 1.0f),
+                  aimTeam);
             }
           }
         }

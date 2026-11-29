@@ -320,6 +320,7 @@ RemoteClient::Playback RemoteClient::ParseRound(const Json& m) {
         s.coverBlend = glm::clamp(static_cast<float>(a[8].AsNumber()), 0.0f, 1.0f);
         s.coverYaw = static_cast<float>(a[9].AsNumber());
       }
+      if (a.size() >= 11) s.facingPitch = static_cast<float>(a[10].AsNumber());
       frame.units.push_back(s);
     }
     pb.frames.push_back(std::move(frame));
@@ -410,6 +411,7 @@ void RemoteClient::PosePlayback(GameSnapshot* snapOut, const Playback& pb, float
       u.coverKind = 0;
       u.coverTileKind = 0;
       u.coverBlend = 0.0f;
+      u.facingPitch = 0.0f;
       continue;
     }
     glm::vec3 pos = sa->pos;
@@ -428,6 +430,7 @@ void RemoteClient::PosePlayback(GameSnapshot* snapOut, const Playback& pb, float
     u.coverTileKind = sa->coverKind;
     u.coverYaw = sa->coverYaw;
     u.coverBlend = sb ? glm::mix(sa->coverBlend, sb->coverBlend, s) : sa->coverBlend;
+    u.facingPitch = sb ? glm::mix(sa->facingPitch, sb->facingPitch, s) : sa->facingPitch;
     if (u.alive && !sa->alive) {  // Fell this segment: start the knockdown beat.
       u.alive = false;
       u.knockdownElapsed = 0.0f;

@@ -212,11 +212,11 @@ void TestSessionReadyAndRound() {
       CHECK(text.find(banned) == std::string::npos);
     }
     // Every unit sample is [id,x,y,z,yaw,alive,moving,coverKind,coverBlend,
-    // coverYaw] and own units always appear.
+    // coverYaw,pitch] and own units always appear.
     for (const Json& f : round[ti]["frames"].AsArray()) {
       int own = 0;
       for (const Json& row : f["u"].AsArray()) {
-        CHECK(row.AsArray().size() == 10);
+        CHECK(row.AsArray().size() == 11);
         const int id = static_cast<int>(row.AsArray()[0].AsNumber());
         if ((id < 3) == (ti == 0)) ++own;
       }

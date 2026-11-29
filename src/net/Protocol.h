@@ -35,7 +35,8 @@
 //                                                  run=false/true pauses/starts Jev vs Jev; retry
 //                                                  re-asks after an error; fallback=true switches to
 //                                                  the explicit deterministic (non-Jev) planner
-//   {"t":"move","unit":3,"waypoints":[[x,y,z],...],"facing":yaw}
+//   {"t":"move","unit":3,"waypoints":[[x,y,z],...],"facing":yaw,"pitch":p}   pitch: up/down look at an
+//                                                  attack destination (issue #370), optional
 //   {"t":"shoot","unit":3,"target":4}
 //   {"t":"pass","unit":3}
 //   {"t":"cancel","unit":3}                           drop that unit's plan
@@ -110,6 +111,8 @@ struct Action {
   int shots = 1;
   std::vector<glm::vec3> waypoints;
   std::optional<float> facing;
+  // Move only: up/down look at an attack-position destination (issue #370).
+  std::optional<float> pitch;
   tactics::SquadPlaybook playbook;  // Reaction only.
   int seq = 0;
 };

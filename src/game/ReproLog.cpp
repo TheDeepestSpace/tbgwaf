@@ -73,6 +73,7 @@ constexpr OpName kOpNames[] = {
     {InputEvent::Op::ChoosePass, "choose_pass"},
     {InputEvent::Op::CancelAction, "cancel"},
     {InputEvent::Op::SetMoveFacing, "set_move_facing"},
+    {InputEvent::Op::SetMovePitch, "set_move_pitch"},
     {InputEvent::Op::ClickAimRay, "click_aim_ray"},
     {InputEvent::Op::PlaceAimPoint, "place_aim"},
     {InputEvent::Op::ConfirmAim, "confirm_aim"},
@@ -102,6 +103,10 @@ void AppendInputFields(std::string* out, const InputEvent& e) {
       break;
     case Op::SetMoveFacing:
       *out += ",\"unit\":" + std::to_string(e.unit) + ",\"yaw\":" + FloatText(e.value);
+      team();
+      break;
+    case Op::SetMovePitch:
+      *out += ",\"unit\":" + std::to_string(e.unit) + ",\"pitch\":" + FloatText(e.value);
       team();
       break;
     case Op::ClickAimRay:
@@ -175,6 +180,10 @@ bool ReadInputFields(const JsonValue& obj, InputEvent* e, std::string* error) {
     case Op::SetMoveFacing:
       return need(ReadInt(obj.Find("unit"), &e->unit), "unit") &&
              need(ReadFloat(obj.Find("yaw"), &e->value), "yaw") &&
+             need(ParseTeamName(obj.Find("team"), &e->team), "team");
+    case Op::SetMovePitch:
+      return need(ReadInt(obj.Find("unit"), &e->unit), "unit") &&
+             need(ReadFloat(obj.Find("pitch"), &e->value), "pitch") &&
              need(ParseTeamName(obj.Find("team"), &e->team), "team");
     case Op::ClickAimRay:
       return need(ReadVec3(obj.Find("origin"), &e->point), "origin") &&
@@ -534,6 +543,7 @@ ReplayReport ReplayReproLog(const ReproLog& log, const Scene& scene, GameLogic* 
       case Op::ChoosePass: game->ChoosePass(); break;
       case Op::CancelAction: game->CancelAction(); break;
       case Op::SetMoveFacing: game->SetPlannedMoveFacing(e.unit, e.value, e.team); break;
+      case Op::SetMovePitch: game->SetPlannedMovePitch(e.unit, e.value, e.team); break;
       case Op::ClickAimRay: game->ClickAimRay(e.point, e.direction, e.team); break;
       case Op::PlaceAimPoint: game->PlaceAimPoint(e.point, e.team); break;
       case Op::ConfirmAim: game->ConfirmAim(e.team); break;

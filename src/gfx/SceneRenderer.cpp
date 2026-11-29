@@ -3371,6 +3371,11 @@ std::vector<glm::vec3> CollectSeeThroughProbes(const GameLogic& game, Team team,
     }
   }
   if (fogActive) {
+    // Remembered artifacts keep their building see-through like a figure inside.
+    for (size_t i = 0; i < game.Artifacts().size(); ++i) {
+      glm::vec3 at;
+      if (game.ArtifactGhost(team, i, &at)) probes.push_back(at);
+    }
     for (const Unit& unit : game.GetScene().units) {
       if (unit.team == team) continue;
       for (const auto& s : game.Sightings(team, unit.id)) {
@@ -6238,6 +6243,14 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
         DrawSighting(unlitShader_, pathLine_, viewProj, unit, s, game.GetScene().sidewalks,
                      life * kSightingMaxAlpha, terrain);
       }
+    }
+    // Remembered artifacts not in sight right now: green wireframe ghost.
+    for (size_t i = 0; i < game.Artifacts().size() && !debug.disableArtifacts; ++i) {
+      glm::vec3 at;
+      if (!game.ArtifactGhost(team, i, &at) || game.ArtifactVisibleTo(team, i)) continue;
+      const float r = tactics::constants::kArtifactBallRadius * 1.35f;
+      glm::mat4 m = glm::scale(glm::translate(glm::mat4(1.0f), at), glm::vec3(r));
+      DrawWireRounded(unlitShader_, pathLine_, viewProj, m, glm::vec4(0.2f, 1.0f, 0.35f, 0.9f));
     }
     glDepthMask(GL_TRUE);
     glDisable(GL_BLEND);

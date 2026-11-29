@@ -308,6 +308,11 @@ class GameLogic {
   // The ball itself follows normal FOV: a loose one is drawn when it is in
   // `team`'s sight (own figures' FOV); a carried one never (it is stowed).
   bool ArtifactVisibleTo(Team team, size_t index) const;
+  // Once `team` has seen a loose artifact it stays known (at the spot last
+  // seen) until picked up by anyone: true + `position` while it is. Such an
+  // artifact no longer pulses its building (we know where it is).
+  // Updated by UpdateSightingMemory; not serialized.
+  bool ArtifactGhost(Team team, size_t index, glm::vec3* position) const;
   // Re-draws the placement from the match seed (a no-op when disabled).
   void PlaceArtifacts();
   // Test seam: put an artifact at `position` (building derived).
@@ -991,6 +996,11 @@ class GameLogic {
 
   // Sighting memory, indexed [viewing team][target unit id].
   std::vector<std::vector<EnemySighting>> sightings_[2];
+  struct ArtifactMemory {
+    bool known = false;
+    glm::vec3 position{0.0f};
+  };
+  std::vector<ArtifactMemory> artifactMemory_[2];  // [team][artifact index].
   std::vector<Tracer> tracers_;
   void RecordTracer(const Unit& shooter, const glm::vec3& from, const glm::vec3& to,
                     float age = 0.0f);

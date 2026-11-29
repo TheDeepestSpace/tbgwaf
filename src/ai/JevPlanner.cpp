@@ -487,8 +487,7 @@ std::vector<JevCandidate> GenerateCandidateSpecs(const GameLogic& game, Team tea
           "Go for the green artifact at " + PointJson(target) + " (" +
           std::to_string(static_cast<int>(bestDist + 0.5f)) + " units away, backpack " +
           std::to_string(actor->backpack) + "/" + std::to_string(constants::kBackpackCapacity) +
-          "). Each artifact carried at game end scores for your team; prefer it when no "
-          "enemy threatens the route, not at the cost of ignoring threats.";
+          "); scores if carried at game end. Prefer when no enemy threatens the route.";
       candidates.push_back(std::move(candidate));
     }
   }
@@ -736,6 +735,13 @@ std::vector<std::string> BuildGrid(const GameLogic& game, Team team,
     }
   }
   return rows;
+}
+
+// The adapter rejects candidate descriptions longer than 512 characters.
+std::string ClampDescription(const std::string& text) {
+  constexpr size_t kMax = 512;
+  if (text.size() <= kMax) return text;
+  return text.substr(0, kMax - 3) + "...";
 }
 
 const char* ObjectiveText(const GameLogic& game) {
@@ -990,7 +996,7 @@ std::optional<JevRequest> JevRequestBuilder::Finish() {
     if (i) out << ',';
     out << "{\"id\":" << JsonString(request_.candidates[i].id) << ",\"figure\":"
         << request_.candidates[i].actorId << ",\"description\":"
-        << JsonString(request_.candidates[i].description) << "}";
+        << JsonString(ClampDescription(request_.candidates[i].description)) << "}";
   }
   out << "]}";
   request_.json = out.str();

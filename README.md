@@ -247,8 +247,7 @@ Issue #291, on top of #290's cover detection. From a **tactical** cover tile
 (an open corner to lean around) the action menu offers **Peek L / Peek R**,
 one button per open corner side. A peek is the figure's whole action for the
 round and a temporary stance, not a move: the figure stays planted on its
-tile, turns its torso toward the wall (legs holding the pre-peek heading, an
-up-to-half-turn twist) and leans its head out past the corner on a fixed
+tile and leans its head out past the corner on a fixed
 clock schedule (0.7 s out, 1.6 s hold, 0.7 s back --
 `constants::kPeek*Seconds`), then pulls back and restores its facing
 automatically. The exposure is resolved in the sim: the lean really moves
@@ -263,7 +262,13 @@ replay-safe: the schedule runs on the round's execution clock, the lean is
 re-derived from live geometry at commit (a corner no longer open degrades
 the plan to a hold), and the pose state
 (`Unit::peekElapsed`/`peekYaw`/`peekLean`/`peekLegYaw`) rides in snapshots
-so followers and timeline replays draw the same twist/lean/return.
+so followers and timeline replays draw the same twist/lean/return. How much
+of the drawn body turns with the look scales with the corner's distance: a
+corner right at the figure's shoulder is peeked with the feet planted and
+the body held to a quarter-ish turn (the look reads as a head turn and a
+shoulder poking out), while a corner further along the wall lets the whole
+figure swing round, torso first, feet pivoting along past a believable
+twist. The sim facing (FOV, aim) is never capped -- only the drawn body.
 
 **Take cover on return fire** is a per-squad playbook checkbox (off by
 default). The trigger is being *targeted*: a locked-on or reaction burst

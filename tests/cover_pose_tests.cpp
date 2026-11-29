@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdio>
 
+#include "game/Cover.h"
 #include "game/Unit.h"
 #include "gfx/FigureRig.h"
 
@@ -90,6 +91,37 @@ int main() {
   u.peekLean = 0.0f;
   CHECK(std::fabs(Head(u).y - stand.y) < 1e-4f);
   CHECK(std::fabs(Head(u).z - stand.z) < 1e-4f);
+
+  // The body swing is capped by corner distance (PR #371 review): with the
+  // corner right at the shoulder (lean barely past the head clearance) a
+  // facing flipped a half-turn draws the body held to a quarter-ish turn --
+  // the peek reads as a head turn and a poke out -- while a corner at the
+  // far end of the tactical stretch lets the torso swing all the way round.
+  u.facingYaw = glm::pi<float>();  // Sim facing flipped toward the wall...
+  u.turnLag = 0.0f;                // ...and the drawn heading caught up.
+  u.weapon = WeaponType::DesertEagle;  // No rifle blade: torso yaw is the body yaw.
+  u.peekLegYaw = 0.0f;             // Feet still planted at the old heading.
+  u.peekYaw = glm::half_pi<float>();
+  u.peekElapsed = tactics::constants::kPeekOutSeconds + 0.2f;  // Holding.
+  const auto torsoYawOf = [](const Unit& unit) {
+    // The torso is the first part BuildFigure emits; its model's X column
+    // is the figure's forward (scaled). Project onto the ground plane.
+    const glm::vec4 fwd = gfx::BuildFigure(unit)[0].model[0];
+    return std::atan2(fwd.z, fwd.x);
+  };
+  u.peekLean = tactics::kPeekHeadClearance + 0.05f;  // Corner at the shoulder.
+  const float nearYaw = std::fabs(torsoYawOf(u));
+  u.peekLean = tactics::kPeekHeadClearance + tactics::kCoverEdgeReach;  // Far corner.
+  const float farYaw = std::fabs(torsoYawOf(u));
+  CHECK(nearYaw < glm::radians(130.0f));  // Held short: quarter-to-half turn.
+  CHECK(farYaw > glm::radians(150.0f));   // Swung all the way round.
+  // Capped body or not, the drawn head still travels the sim's exact lean.
+  u.peekLean = 0.0f;
+  const glm::vec3 nearBase = Head(u);
+  u.peekLean = tactics::kPeekHeadClearance + 0.05f;
+  const glm::vec3 nearHold = Head(u);
+  CHECK(std::fabs((nearHold.z - nearBase.z) - u.peekLean) < 0.08f);
+  CHECK(std::fabs(nearHold.x - nearBase.x) < 0.15f);
 
   if (gFailures == 0) std::printf("cover pose tests passed\n");
   return gFailures == 0 ? 0 : 1;

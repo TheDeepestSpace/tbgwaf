@@ -571,6 +571,21 @@ constexpr float kFlagGrabRadius = 0.6f;
 constexpr float kFlagGrabHeight = 1.2f;
 constexpr float kGrabAnimDuration = 0.6f;  // Visual reach/pickup beat on the grabber.
 constexpr float kFlagDropDuration = 0.8f;  // Visual drop/plant settle of a dropped flag.
+// Artifacts (regular-mode collectibles). Each figure's backpack holds at most
+// kBackpackCapacity of them (the one knob to change that); walking within
+// kArtifactPickupRadius picks one up (reusing the flag's reach beat).
+constexpr int kBackpackCapacity = 3;
+constexpr int kArtifactMinCount = 4;  // Placed per game: [min, max], seeded.
+constexpr int kArtifactMaxCount = 5;
+constexpr float kArtifactPickupRadius = 0.6f;
+constexpr float kArtifactPickupHeight = 1.2f;
+constexpr float kArtifactBallRadius = 0.18f;
+constexpr float kArtifactRestHeight = 0.18f;   // Ball centre above its floor at rest.
+constexpr float kArtifactGravity = 18.0f;
+constexpr float kArtifactRollDamping = 2.5f;   // 1/s exponential speed decay while rolling.
+constexpr float kArtifactBounce = 0.35f;       // Vertical restitution on landing.
+constexpr float kArtifactDropSpeed = 2.0f;     // Horizontal toss when a carrier dies.
+constexpr float kArtifactStopSpeed = 0.05f;
 }  // namespace constants
 
 inline float ZiplineRideCost(const Zipline& zipline) {

@@ -2055,10 +2055,11 @@ void DrawArtifacts(const Shader& shader, const CubeMesh& cube, const SphereMesh&
       continue;
     }
     const tactics::Obstacle& roof = scene.obstacles[building.obstacle];
-    const size_t n = roof.footprint.size();
+    const std::vector<glm::vec2> footprint = tactics::ObstacleFootprint(roof);
+    const size_t n = footprint.size();
     for (size_t i = 0; i < n && n >= 3; ++i) {
-      const glm::vec2 p0 = roof.footprint[i];
-      const glm::vec2 p1 = roof.footprint[(i + 1) % n];
+      const glm::vec2 p0 = footprint[i];
+      const glm::vec2 p1 = footprint[(i + 1) % n];
       const glm::vec2 d = p1 - p0;
       const float len = glm::length(d);
       if (len < 1e-3f) continue;
@@ -2067,6 +2068,9 @@ void DrawArtifacts(const Shader& shader, const CubeMesh& cube, const SphereMesh&
         glm::mat4 m = glm::translate(glm::mat4(1.0f), glm::vec3((p0.x + p1.x) * 0.5f, y, (p0.y + p1.y) * 0.5f));
         m = glm::rotate(m, yaw, glm::vec3(0.0f, 1.0f, 0.0f));
         m = glm::scale(m, glm::vec3(len, 0.12f, 0.12f));
+        // CubeMesh spans [0,1]^3, so recenter: without this the bar runs from
+        // the edge midpoint and overshoots the corner by half the edge length.
+        m = glm::translate(m, glm::vec3(-0.5f));
         DrawLitModel(shader, cube, viewProj, lightSpaceMatrix, m, outline);
       }
     }
@@ -2076,7 +2080,8 @@ void DrawArtifacts(const Shader& shader, const CubeMesh& cube, const SphereMesh&
     if (a.carrierId >= 0) continue;
     if (fogActive && !game.ArtifactVisibleTo(team, i)) continue;
     glm::mat4 m = glm::translate(glm::mat4(1.0f), a.position);
-    m = glm::scale(m, glm::vec3(tactics::constants::kArtifactBallRadius * 2.0f));
+    // SphereMesh is unit-radius, so scale by the radius (not the diameter).
+    m = glm::scale(m, glm::vec3(tactics::constants::kArtifactBallRadius));
     DrawLitModel(shader, sphere, viewProj, lightSpaceMatrix, m, glm::vec4(0.15f, 0.85f, 0.3f, 1.0f));
   }
 }

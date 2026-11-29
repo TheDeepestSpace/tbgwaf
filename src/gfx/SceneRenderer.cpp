@@ -2035,15 +2035,36 @@ void DrawPlantedFlag(const Shader& shader, const CubeMesh& cube, const SphereMes
 // picked it up, resumes if dropped inside a building, never outdoors).
 void DrawArtifacts(const Shader& shader, const CubeMesh& cube, const SphereMesh& sphere,
                    const glm::mat4& viewProj, const glm::mat4& lightSpaceMatrix,
-                   const tactics::GameLogic& game, tactics::Team team, bool fogActive) {
+                   const tactics::GameLogic& game, tactics::Team team, bool fogActive,
+                   float pinnedSeconds) {
   const auto& artifacts = game.Artifacts();
   if (artifacts.empty()) return;
   const tactics::Scene& scene = game.GetScene();
   const double seconds =
-      std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
-  // Slow, shallow pulse so it stays unobtrusive.
-  const float pulse = 0.5f + 0.5f * static_cast<float>(std::sin(seconds * 2.6));
-  const glm::vec4 outline(0.22f + 0.12f * pulse, 0.72f + 0.2f * pulse, 0.28f + 0.1f * pulse, 1.0f);
+      pinnedSeconds >= 0.0f
+          ? static_cast<double>(pinnedSeconds)
+          : std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  // Clearly readable from the default zoomed-out camera: thick bars that
+  // swell and brighten with the pulse.
+  const float pulse = 0.5f + 0.5f * static_cast<float>(std::sin(seconds * 3.2));
+  const glm::vec4 outline(0.25f + 0.2f * pulse, 0.9f + 0.1f * pulse, 0.3f + 0.2f * pulse, 1.0f);
+  const float thick = 0.32f + 0.18f * pulse;
+  // One axis-aligned-in-local-space bar between two world points, centred on
+  // the segment (CubeMesh spans [0,1]^3, hence the -0.5 recentring).
+  auto drawBar = [&](const glm::vec3& from, const glm::vec3& to) {
+    const glm::vec3 d = to - from;
+    const float len = glm::length(d);
+    if (len < 1e-3f) return;
+    glm::mat4 m = glm::translate(glm::mat4(1.0f), (from + to) * 0.5f);
+    if (std::abs(d.y) > std::abs(d.x) + std::abs(d.z)) {
+      m = glm::scale(m, glm::vec3(thick, len + thick, thick));
+    } else {
+      m = glm::rotate(m, std::atan2(-d.z, d.x), glm::vec3(0.0f, 1.0f, 0.0f));
+      m = glm::scale(m, glm::vec3(len + thick, thick, thick));
+    }
+    m = glm::translate(m, glm::vec3(-0.5f));
+    DrawLitModel(shader, cube, viewProj, lightSpaceMatrix, m, outline);
+  };
   std::vector<char> done(scene.buildings.size(), 0);
   for (const tactics::ArtifactState& a : artifacts) {
     const int b = a.building;
@@ -2057,22 +2078,15 @@ void DrawArtifacts(const Shader& shader, const CubeMesh& cube, const SphereMesh&
     const tactics::Obstacle& roof = scene.obstacles[building.obstacle];
     const std::vector<glm::vec2> footprint = tactics::ObstacleFootprint(roof);
     const size_t n = footprint.size();
-    for (size_t i = 0; i < n && n >= 3; ++i) {
+    if (n < 3) continue;
+    const float yLo = building.baseY + 0.1f;
+    const float yHi = roof.bounds.max.y + 0.1f;
+    for (size_t i = 0; i < n; ++i) {
       const glm::vec2 p0 = footprint[i];
       const glm::vec2 p1 = footprint[(i + 1) % n];
-      const glm::vec2 d = p1 - p0;
-      const float len = glm::length(d);
-      if (len < 1e-3f) continue;
-      const float yaw = std::atan2(-d.y, d.x);
-      for (const float y : {building.baseY + 0.06f, roof.bounds.max.y + 0.06f}) {
-        glm::mat4 m = glm::translate(glm::mat4(1.0f), glm::vec3((p0.x + p1.x) * 0.5f, y, (p0.y + p1.y) * 0.5f));
-        m = glm::rotate(m, yaw, glm::vec3(0.0f, 1.0f, 0.0f));
-        m = glm::scale(m, glm::vec3(len, 0.12f, 0.12f));
-        // CubeMesh spans [0,1]^3, so recenter: without this the bar runs from
-        // the edge midpoint and overshoots the corner by half the edge length.
-        m = glm::translate(m, glm::vec3(-0.5f));
-        DrawLitModel(shader, cube, viewProj, lightSpaceMatrix, m, outline);
-      }
+      drawBar(glm::vec3(p0.x, yLo, p0.y), glm::vec3(p1.x, yLo, p1.y));
+      drawBar(glm::vec3(p0.x, yHi, p0.y), glm::vec3(p1.x, yHi, p1.y));
+      drawBar(glm::vec3(p0.x, yLo, p0.y), glm::vec3(p0.x, yHi, p0.y));  // Corner post.
     }
   }
   for (size_t i = 0; i < artifacts.size(); ++i) {
@@ -2081,8 +2095,8 @@ void DrawArtifacts(const Shader& shader, const CubeMesh& cube, const SphereMesh&
     if (fogActive && !game.ArtifactVisibleTo(team, i)) continue;
     glm::mat4 m = glm::translate(glm::mat4(1.0f), a.position);
     // SphereMesh is unit-radius, so scale by the radius (not the diameter).
-    m = glm::scale(m, glm::vec3(tactics::constants::kArtifactBallRadius));
-    DrawLitModel(shader, sphere, viewProj, lightSpaceMatrix, m, glm::vec4(0.15f, 0.85f, 0.3f, 1.0f));
+    m = glm::scale(m, glm::vec3(tactics::constants::kArtifactBallRadius * 1.35f));
+    DrawLitModel(shader, sphere, viewProj, lightSpaceMatrix, m, glm::vec4(0.2f, 1.0f, 0.35f, 1.0f));
   }
 }
 
@@ -4857,8 +4871,11 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   thermalMaterial(ThermalMaterial::Metal);
   DrawPlantedFlag(litShader_, cubeMesh_, sphereMesh_, viewProj, lightSpaceMatrix_, game);
   if (!debug.disableArtifacts) {
+    // Figure material keeps uColor in the AO/thermal and NPR views (which
+    // otherwise grey every surface), so the green stays green.
+    thermalMaterial(ThermalMaterial::Figure);
     DrawArtifacts(litShader_, cubeMesh_, sphereMesh_, viewProj, lightSpaceMatrix_, game, team,
-                  fogActive);
+                  fogActive, debug.artifactPulseSeconds);
   }
 
   if (thermalAo) {

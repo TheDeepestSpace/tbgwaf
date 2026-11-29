@@ -2372,6 +2372,16 @@ int main() {
       // Planning the blast took real time; it is not game time.
       if (game.WorldLog().size() > worldBefore) lastFrameTicks = SDL_GetTicks();
     }
+    if (bombPanel.grenadeEdited) {
+      // Applies to flights predicted from now on (preview ring included); in
+      // a server-backed match the server's simulation needs it too.
+      game.SetGrenadeBlast(bombPanel.grenadeRadius, bombPanel.grenadeImpulse);
+      if (remoteMode && !remote->spectating() &&
+          remote->status() == tactics::net::RemoteClient::Status::Playing) {
+        remote->SendGrenadeBlast(bombPanel.grenadeRadius, bombPanel.grenadeImpulse);
+      }
+      bombPanel.grenadeEdited = false;
+    }
     bombPanel.requestPlace = bombPanel.requestGround = false;
     bombPanel.requestDetonate = bombPanel.requestArm = false;
     const bool bombShown = remoteMode ? remoteBombPlaced : game.GetDebugBomb().has_value();

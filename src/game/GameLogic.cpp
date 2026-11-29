@@ -586,6 +586,11 @@ void GameLogic::DebugPlaceBomb(const glm::vec3& position, float radius, float im
   debugBomb_ = bomb;
 }
 
+void GameLogic::SetGrenadeBlast(float radius, float impulse) {
+  grenadeBlastRadius_ = std::clamp(radius, 0.5f, 10.0f);
+  grenadeImpulse_ = std::clamp(impulse, 0.0f, kMaxBombImpulse);
+}
+
 bool GameLogic::DebugArmBomb(float atSeconds) {
   if (!debugBomb_ || atSeconds < 0.0f) return false;
   debugBomb_->detonateAt = atSeconds;
@@ -2220,7 +2225,10 @@ std::optional<ThrowPreview> GameLogic::PreviewThrow(const glm::vec3& point) cons
 }
 
 ThrowPreview GameLogic::PredictThrowFor(const Unit& thrower, const glm::vec3& point) const {
-  return SimulateThrow(thrower, point, sightObstacles_, scene_.walkSurfaces, scene_.ground);
+  ThrowPreview flight =
+      SimulateThrow(thrower, point, sightObstacles_, scene_.walkSurfaces, scene_.ground);
+  flight.blastRadius = grenadeBlastRadius_;
+  return flight;
 }
 
 bool GameLogic::GrenadePointVisibleTo(Team team, const glm::vec3& position) const {
@@ -2290,6 +2298,16 @@ void GameLogic::DetonateGrenade(const ActiveGrenade& grenade) {
     }
     KnockDown(unit, dir, true);
   }
+
+  // Destruction: the same fracture plan the debug bomb applies, after the
+  // kills so cover still shielded figures from the intact geometry. The
+  // chunks fly through the world log like a bomb's (clients rebuild them).
+  BombSpec spec;
+  spec.position = explosion.position;
+  spec.radius = explosion.radius;
+  spec.impulse = grenadeImpulse_;
+  spec.seed = ExplosionSeed(matchSeed_, roundNumber_, kGrenadeBombIdBase + grenade.throwerId);
+  for (const WorldChange& change : PlanExplosion(scene_, spec)) ApplyWorldChange(change);
 }
 
 void GameLogic::PlaceThrowPoint(const glm::vec3& point, Team byTeam) {

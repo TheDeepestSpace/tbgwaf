@@ -31,6 +31,7 @@
 //                                                  server-side Jevs (starts paused) and watches it
 //                                                  (needs TBGWAF_JEV_ADAPTER_URL on the server)
 //   {"t":"place_bomb","pos":[x,y,z],"radius":r[,"impulse":k]} / {"t":"detonate_bomb"[,"at":s]}   debug bomb (#350), any seated player; same as the control tap, own room
+//   {"t":"grenade_blast","radius":r,"impulse":k}                debug: blast radius / debris impulse of thrown grenades (they now destroy buildings)
 //   {"t":"bot_control","run":bool,"retry":bool,"fallback":bool}   Jev rooms only, any member:
 //                                                  run=false/true pauses/starts Jev vs Jev; retry
 //                                                  re-asks after an error; fallback=true switches to

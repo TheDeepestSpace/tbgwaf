@@ -159,6 +159,10 @@ struct BombPanelState {
   bool requestGround = false;
   bool requestDetonate = false;
   bool requestArm = false;
+  // Grenade blast tuning (grenades destroy buildings like the bomb does).
+  float grenadeRadius = 4.0f;
+  float grenadeImpulse = 1.0f;
+  bool grenadeEdited = false;
 };
 
 void DrawDebugPanel(bool& disableFov, bool& coverView, bool& disableShadows, bool& thermal, bool& thermalBlackHot,

@@ -290,7 +290,8 @@ void Lobby::HandleAction(int conn, Member& member, const Json& message) {
     return;
   }
   if (message["t"].IsString() && (message["t"].AsString() == "place_bomb" ||
-                                  message["t"].AsString() == "detonate_bomb")) {
+                                  message["t"].AsString() == "detonate_bomb" ||
+                                  message["t"].AsString() == "grenade_blast")) {
     // Debug bomb from a player's debug panel (issue #350): same effect as the
     // control tap, scoped to the sender's own room.
     if (member.spectator) {
@@ -602,6 +603,16 @@ Json Lobby::OnControl(const Json& message) {
                               ? static_cast<float>(message["impulse"].AsNumber())
                               : kDefaultBombImpulse;
     it->second.session->DebugPlaceBomb(pos, radius, impulse);
+    return reply(true, "");
+  }
+  if (type == "grenade_blast") {  // Debug: grenade blast radius / impulse.
+    auto it = rooms_.find(name);
+    if (it == rooms_.end() || !it->second.session) return reply(false, "no running match in room");
+    if (!message["radius"].IsNumber() || !message["impulse"].IsNumber()) {
+      return reply(false, "radius and impulse must be numbers");
+    }
+    it->second.session->SetGrenadeBlast(static_cast<float>(message["radius"].AsNumber()),
+                                        static_cast<float>(message["impulse"].AsNumber()));
     return reply(true, "");
   }
   if (type == "detonate_bomb") {  // Debug: blow the placed bomb (issue #350).

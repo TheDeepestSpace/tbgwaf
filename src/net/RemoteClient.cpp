@@ -641,6 +641,12 @@ void RemoteClient::SendPlaceBomb(const glm::vec3& pos, float radius, float impul
   Queue(m);
 }
 
+void RemoteClient::SendGrenadeBlast(float radius, float impulse) {
+  Queue(Json(Json::Object{{"t", Json("grenade_blast")},
+                          {"radius", Json(double(radius))},
+                          {"impulse", Json(double(impulse))}}));
+}
+
 void RemoteClient::SendDetonateBomb(float at) {
   Json m(Json::Object{{"t", Json("detonate_bomb")}});
   if (at >= 0.0f) m.Set("at", Json(double(at)));

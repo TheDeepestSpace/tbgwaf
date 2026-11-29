@@ -79,6 +79,8 @@ class GameSession {
                       float impulse = kDefaultBombImpulse) {
     game_.DebugPlaceBomb(position, radius, impulse);
   }
+  // Debug menu: radius / debris impulse of thrown grenades' blasts.
+  void SetGrenadeBlast(float radius, float impulse) { game_.SetGrenadeBlast(radius, impulse); }
   bool DebugArmBomb(float atSeconds) { return game_.DebugArmBomb(atSeconds); }
   bool DebugDetonateBomb() { return game_.DebugDetonateBomb(); }
   // Unsent world changes (empty array when none); marks them sent.

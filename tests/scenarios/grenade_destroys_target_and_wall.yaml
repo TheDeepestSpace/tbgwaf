@@ -1,0 +1,39 @@
+name: grenade_destroys_target_and_wall
+description: >
+  Grenades destroy (issue #349 + #350): a thrown grenade detonates with the same fracture plan the
+  debug bomb applies. Red0 stands in the open right beside a thin wall; red1 hides behind that
+  wall, outside the blast radius, and is not visible to blue. The grenade lands on red0: the blast
+  kills red0 and brings the adjacent wall down, so after the round blue sees red1 through the
+  breach. The goldens show the holed wall and rubble.
+
+camera:
+  target: [20, 0]
+  zoom: 20
+
+map:
+  half_extent: 40
+  obstacles:
+    # Thin wall straddling the sightline from blue0 to red1, 2 m from red0.
+    - {center: [22, 0], half_extent: [0.15, 4], height: 3}
+
+friendly_fire: false
+
+units:
+  - {id: 0, team: blue, position: [10, 0, 0], facing_degrees: 0}
+  - {id: 1, team: red, position: [20, 0, 1.5], facing_degrees: 180}  # Target, beside the wall.
+  - {id: 2, team: red, position: [27, 0, 0], facing_degrees: 180}    # Behind the wall, out of the blast.
+
+script:
+  - assert: {unit: 2, visible_to: blue, visible: false}
+  - action: throw
+    actor: 0
+    at: [20, 0, 1.5]
+  - action: pass
+    actor: 1
+  - action: pass
+    actor: 2
+  - action: commit
+  - assert: {unit: 1, alive: false}   # The target is in the blast.
+  - assert: {unit: 2, alive: true}    # Out of the radius.
+  - assert: {round: 2}
+  - assert: {unit: 2, visible_to: blue, visible: true}  # The wall is gone: blue sees through the breach.

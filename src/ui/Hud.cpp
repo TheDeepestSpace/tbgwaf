@@ -573,6 +573,17 @@ void DrawDebugPanel(bool& disableFov, bool& coverView, bool& disableShadows, boo
       if (bomb->armed) ImGui::TextUnformatted("Armed: goes off in the next round");
     }
   }
+  // Grenade blast: thrown grenades kill and fracture like the bomb; these
+  // tune how far the blast reaches and how hard the debris is thrown.
+  if (bomb && ImGui::CollapsingHeader("Grenade blast")) {
+    bool edited = false;
+    ImGui::SetNextItemWidth(130.0f);
+    edited |= ImGui::SliderFloat("Grenade radius", &bomb->grenadeRadius, 0.5f, 10.0f, "%.1f");
+    ImGui::SetNextItemWidth(130.0f);
+    edited |= ImGui::SliderFloat("Grenade impulse", &bomb->grenadeImpulse, 0.0f, 6.0f, "%.2fx");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Scales debris launch velocity (1 = stock)");
+    if (edited) bomb->grenadeEdited = true;
+  }
   ImGui::Checkbox("Disable occlusion fade", &disableOcclusionFade);
   ImGui::Checkbox("Rotation dome", &showRotationDome);
   ImGui::Checkbox("Show FPS", &showFps);

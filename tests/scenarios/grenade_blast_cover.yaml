@@ -3,7 +3,7 @@ description: >
   Grenade execution (issue #349): a committed throw flies, detonates at its fixed fuse within
   the round, and the blast kills the figure standing in the radius while sparing the one the
   cover wall blocks from the blast centre. With friendly fire off, the thrower's teammate
-  beside the blast is spared too. Walls and terrain are untouched by the blast.
+  beside the blast is spared too. The blast also fractures the walls it reaches (destruction), but only after resolving kills against the intact cover.
 
 map:
   half_extent: 40

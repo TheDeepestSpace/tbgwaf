@@ -656,7 +656,7 @@ class GameLogic {
   // --- Debug bomb (issue #350): a debug explosive the player moves around
   // the map and detonates, either immediately between rounds or at an armed
   // time into the executing round. It emits the same explosion record a
-  // grenade will later (position, radius, seed = hash(match seed, round,
+  // grenade does (position, radius, seed = hash(match seed, round,
   // bomb id)) and applies the fracture plan (see game/Destruction.h) through
   // the world log, so clients, replay scrubbing and reconnects all rebuild
   // the same holes. Planning-local debug state: never serialized. ---
@@ -676,6 +676,13 @@ class GameLogic {
   // Detonates the placed bomb now. False without a placed bomb or when the
   // blast touches nothing destructible.
   bool DebugDetonateBomb();
+  // Grenade blast tuning (debug menu): the radius a thrown grenade's blast
+  // reaches (kills and fracture alike) and the debris launch-velocity scale
+  // of the fracture it causes. Planning-local debug state like the bomb:
+  // never serialized, survives Reset, applies to flights predicted from now.
+  void SetGrenadeBlast(float radius, float impulse);
+  float GrenadeBlastRadius() const { return grenadeBlastRadius_; }
+  float GrenadeImpulse() const { return grenadeImpulse_; }
   // Seed half of the explosion record; set by whoever generated the map
   // (defaults to 0 for hand-authored scenes). Survives Reset like playbooks.
   void SetMatchSeed(uint32_t seed) { matchSeed_ = seed; }
@@ -944,6 +951,8 @@ class GameLogic {
   // Debug bomb (issue #350): placement/arming state, blast counter for the
   // deterministic explosion seed, and the generator seed it is hashed with.
   std::optional<DebugBomb> debugBomb_;
+  float grenadeBlastRadius_ = constants::kGrenadeBlastRadius;
+  float grenadeImpulse_ = kDefaultBombImpulse;
   int bombsDetonated_ = 0;
   uint32_t matchSeed_ = 0;
   // A figure left without footing by a floor hole or a removed surface (ids

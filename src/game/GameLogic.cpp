@@ -470,6 +470,7 @@ GameSnapshot GameLogic::ExportState() const {
     u.peekYaw = unit.peekYaw;
     u.peekLean = unit.peekLean;
     u.peekLegYaw = unit.peekLegYaw;
+    u.peekWallYaw = unit.peekWallYaw;
     u.moving = IsUnitMoving(unit.id);
     u.coverKind = unit.coverKind;
     u.coverTileKind = unit.coverTileKind;
@@ -788,6 +789,7 @@ bool GameLogic::ImportState(const GameSnapshot& snap) {
     unit->peekYaw = u.peekYaw;
     unit->peekLean = u.peekLean;
     unit->peekLegYaw = u.peekLegYaw;
+    unit->peekWallYaw = u.peekWallYaw;
     unit->coverKind = u.coverKind;
     unit->coverTileKind = u.coverTileKind;
     unit->coverYaw = u.coverYaw;
@@ -902,7 +904,7 @@ std::string SerializeSnapshot(const GameSnapshot& snap) {
         << u.idleElapsed << ' ' << u.shootElapsed << ' ' << u.shootAimYaw << ' '
         << u.rideTravel << ' ' << u.rideLength << ' ' << u.rideSlope << ' '
         << u.grabElapsed << ' ' << u.peekElapsed << ' ' << u.peekYaw << ' ' << u.peekLean << ' '
-        << u.peekLegYaw << ' ' << u.turnLag << ' '
+        << u.peekLegYaw << ' ' << u.peekWallYaw << ' ' << u.turnLag << ' '
         << (u.moving ? 1 : 0) << ' ' << u.planPath.size();
     for (const auto& p : u.planPath) out << ' ' << p.x << ' ' << p.y << ' ' << p.z;
     out << ' ' << u.planQueuedLegs.size();
@@ -969,7 +971,7 @@ bool DeserializeSnapshot(const std::string& text, GameSnapshot* outSnap) {
           u.knockdownAxis.y >> u.knockdownAxis.z >> u.knockdownElapsed >> u.walkPhase >>
           u.walkBlend >> u.idleElapsed >> u.shootElapsed >> u.shootAimYaw >> u.rideTravel >> u.rideLength >>
           u.rideSlope >> u.grabElapsed >> u.peekElapsed >> u.peekYaw >> u.peekLean >>
-          u.peekLegYaw >> u.turnLag >> moving >>
+          u.peekLegYaw >> u.peekWallYaw >> u.turnLag >> moving >>
           pathCount)) {
       return false;
     }
@@ -3124,9 +3126,13 @@ void GameLogic::CommitRound() {
         unit.peekElapsed = 0.0f;
         unit.peekYaw = option.stepYaw;
         unit.peekLean = option.lean;
-        // The legs stay planted at the pre-peek heading; only the torso
-        // turns with the facing below (the rig reads both).
+        // The legs keep the pre-peek heading while the torso turns with
+        // the facing below (the rig reads both); the wall yaw stays
+        // available through the pull-back (the facing itself is restored
+        // at the hold's end) so the rig keeps the drawn swing on the
+        // corner's side for the whole beat.
         unit.peekLegYaw = unit.facingYaw;
+        unit.peekWallYaw = option.wallYaw;
         // Face past the end of the wall: the FOV sweeps what hides behind it.
         unit.SetFacingYaw(option.wallYaw);
         break;

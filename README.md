@@ -261,14 +261,19 @@ corner; a passive row makes it pure recon. The beat is deterministic and
 replay-safe: the schedule runs on the round's execution clock, the lean is
 re-derived from live geometry at commit (a corner no longer open degrades
 the plan to a hold), and the pose state
-(`Unit::peekElapsed`/`peekYaw`/`peekLean`/`peekLegYaw`) rides in snapshots
-so followers and timeline replays draw the same twist/lean/return. How much
+(`Unit::peekElapsed`/`peekYaw`/`peekLean`/`peekLegYaw`/`peekWallYaw`) rides
+in snapshots so followers and timeline replays draw the same beat. How much
 of the drawn body turns with the look scales with the corner's distance: a
-corner right at the figure's shoulder is peeked with the feet planted and
-the body held to a quarter-ish turn (the look reads as a head turn and a
-shoulder poking out), while a corner further along the wall lets the whole
-figure swing round, torso first, feet pivoting along past a believable
-twist. The sim facing (FOV, aim) is never capped -- only the drawn body.
+corner right at the figure's shoulder is peeked with the body held to a
+quarter-ish turn (the look reads as a head turn and a shoulder poking out),
+while a corner further along the wall lets the whole figure swing round,
+torso first, feet pivoting along past a believable twist -- and the drawn
+swing always goes out on the corner's side, mirrored there when the sim's
+shortest-arc turn to the wall facing would wind the other way round. The
+head travel the lean alone cannot cover is drawn as a step toward the
+corner, feet included and straddling the stride, so the legs never shear
+off the torso; the step eases out and back with the lean itself. The sim
+facing (FOV, aim) and exposure are never capped -- only the drawn body.
 
 **Take cover on return fire** is a per-squad playbook checkbox (off by
 default). The trigger is being *targeted*: a locked-on or reaction burst

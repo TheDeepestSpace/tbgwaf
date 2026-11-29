@@ -359,6 +359,7 @@ Unit AnimationUnit(const GalleryItem& item, double t) {
       unit.peekYaw = unit.facingYaw + glm::half_pi<float>();
       unit.peekLean = 0.7f;
       unit.facingYaw = unit.peekLegYaw + glm::pi<float>();
+      unit.peekWallYaw = unit.facingYaw;
       break;
   }
   return unit;

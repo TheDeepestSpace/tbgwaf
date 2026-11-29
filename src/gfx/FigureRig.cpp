@@ -117,27 +117,37 @@ constexpr float kCoverSpinePitchScale = 0.6f;
 constexpr float kCrouchLean = 16.0f;     // Spine toward the edge, degrees.
 constexpr float kFlatCoverLean = 11.0f;  // Spine resting back on the wall, degrees.
 
-// Tactical peek (issue #291, reworked in PR #371): the figure never leaves
-// its tile. It peeks *in place*: the legs hold their pre-peek heading
-// (unit.peekLegYaw) in the subtle bent-knee stance of the kLean* clip above
-// while the spine tips out past the corner. How much of the figure swings
-// with the turned sim facing depends on where the corner is:
+// Tactical peek (issue #291, reworked in PR #371): the figure's sim
+// position never leaves its tile, but the drawn figure peeks like a
+// person would. The legs hold their pre-peek heading (unit.peekLegYaw) in
+// the subtle bent-knee stance of the kLean* clip above while the spine
+// tips out past the corner. How much of the figure swings with the turned
+// sim facing depends on where the corner is:
 //  - corner right at the shoulder (within kPeekBodyNearDist): the body
-//    holds at kPeekBodyTurnNear -- a quarter-ish turn over planted feet --
-//    and the look around the corner reads as a head turn and a shoulder
-//    poking out (the FOV cone carries the head's view);
+//    holds at kPeekBodyTurnNear -- a quarter-ish turn -- and the look
+//    around the corner reads as a head turn and a shoulder poking out
+//    (the FOV cone carries the head's view);
 //  - corner further along the wall: the swing cap opens up to a full turn,
 //    read as a torso twist of up to kPeekTorsoTwistMax before the feet
 //    pivot along.
+// The drawn swing always goes out on the corner's side: the sim's own
+// turn takes the shortest arc to the wall facing, which for one of a
+// tile's two corners winds through the direction pointing away from the
+// corner (PR #371 review: the "extra rotation" on one peek side), so the
+// rig mirrors that sweep onto the corner's side.
 // The drawn head's lateral travel follows the sim's Unit::PeekLeanOffset()
 // exactly (a spine lean of up to kPeekLeanMaxDegrees, any remaining
-// distance as a torso shift at the hips), so the figure is drawn peeking
-// from precisely where its FOV, LOS and exposure actually originate. The
-// arms keep carrying the weapon; the aim raise reuses the shot beat's pose.
+// distance as a whole-figure *step* toward the corner -- feet included,
+// straddling the step line -- so the legs never shear off the torso), and
+// the figure is drawn peeking from precisely where its FOV, LOS and
+// exposure actually originate. The arms keep carrying the weapon; the aim
+// raise reuses the shot beat's pose.
 constexpr float kPeekLeanMaxDegrees = 26.0f;  // Spine tip toward the corner.
 constexpr float kPeekTorsoTwistMax = 2.1f;    // Radians of torso-vs-legs twist.
 constexpr float kPeekBodyTurnNear = glm::radians(100.0f);  // Swing cap at the shoulder.
 constexpr float kPeekBodyNearDist = 0.30f;  // Corner-to-body gap that counts as "at the shoulder".
+constexpr float kPeekStrideSplit = 0.4f;  // Fraction of the step the feet straddle...
+constexpr float kPeekStrideMax = 0.22f;   // ...up to this wide a split.
 
 constexpr float kTwoPi = 6.28318530717958647692f;
 constexpr float kGrabLean = glm::radians(32.0f);  // Peak forward dip of the flag-grab reach.
@@ -804,7 +814,8 @@ FigureParts BuildFigureBase(const Unit& unit, bool compactWeapon, RagdollPose* j
   // cover pose into the peek stance as the cover blend eases out.
   float legYaw = legTwist;
   float bodyYaw = unit.VisualYaw();
-  glm::vec3 peekShift(0.0f);
+  glm::vec3 peekStep(0.0f);    // World: the whole drawn figure, feet included.
+  glm::vec3 peekStride(0.0f);  // Hip-local: half the feet's straddle of the step.
   if (!joints && unit.alive && unit.peekElapsed >= 0.0f && !ride.riding) {
     const float t = unit.peekElapsed;
     constexpr float kOut = tactics::constants::kPeekOutSeconds;
@@ -826,8 +837,9 @@ FigureParts BuildFigureBase(const Unit& unit, bool compactWeapon, RagdollPose* j
       aim = 1.0f - SmoothStep01(r);
     }
     const float b = stance;
-    // Planted ready stance: the subtle bent-knee lean clip, alive on the
-    // idle clock like the cover poses (no creep -- the feet never move).
+    // Ready stance: the subtle bent-knee lean clip, alive on the idle
+    // clock like the cover poses (no creep -- the feet only move with the
+    // peek's own step below, never with the loop).
     const float phase =
         unit.idleElapsed * (kTwoPi / kCoverLeanLoopSeconds) + unit.id * 0.73f;
     const auto sample = [&](const BipedCurve& curve) {
@@ -856,10 +868,24 @@ FigureParts BuildFigureBase(const Unit& unit, bool compactWeapon, RagdollPose* j
                        (tactics::kCoverEdgeReach - kPeekBodyNearDist),
                    0.0f, 1.0f);
     const float bodyCap = glm::mix(kPeekBodyTurnNear, glm::pi<float>(), far01);
-    const float swing = std::remainder(unit.VisualYaw() - unit.peekLegYaw, kTwoPi);
+    // The sim's turn to the wall facing takes the shortest arc, which for
+    // one of a tile's two corners winds through the direction pointing
+    // *away* from that corner -- drawn as-is the figure rotates away from
+    // the corner it is peeking (the odd extra rotation on one peek side).
+    // Keep the sweep's magnitude but mirror it onto the corner's side
+    // whenever the shortest arc to the wall passes the anti-corner;
+    // peekWallYaw stays valid through the pull-back (the sim facing is
+    // already restored then), so the unwind retraces the same side.
+    const float wallTurn = std::remainder(unit.peekWallYaw - unit.peekLegYaw, kTwoPi);
+    const float antiCorner =
+        std::remainder(unit.peekYaw + glm::pi<float>() - unit.peekLegYaw, kTwoPi);
+    const bool mirrored =
+        antiCorner * wallTurn > 0.0f && std::fabs(antiCorner) < std::fabs(wallTurn);
+    float swing = std::remainder(unit.VisualYaw() - unit.peekLegYaw, kTwoPi);
+    if (mirrored) swing = -std::copysign(swing, wallTurn);
     bodyYaw = unit.peekLegYaw + glm::clamp(swing, -bodyCap, bodyCap);
     // The legs hold the pre-peek heading while the body frame turns toward
-    // the wall: the turn reads as a torso twist over planted feet. Past the
+    // the wall: the turn reads as a torso twist over the feet. Past the
     // believable twist the feet pivot along (only reachable with the far
     // corner's open cap). No stance ramp here: turnLag makes the body turn
     // gradual, so the correction starts at zero on its own, winds up with
@@ -867,10 +893,14 @@ FigureParts BuildFigureBase(const Unit& unit, bool compactWeapon, RagdollPose* j
     // unwinds to zero through the return before the beat state clears.
     legYaw += glm::clamp(std::remainder(unit.peekLegYaw - bodyYaw, kTwoPi),
                          -kPeekTorsoTwistMax, kPeekTorsoTwistMax);
-    // Tip and shift the upper body so the drawn head travels exactly the
-    // sim's lean offset: a spine lean covers the first stretch, a torso
-    // shift at the hips carries any remainder (a deep lean from a tile
-    // further along the wall).
+    // Tip and step the figure so the drawn head travels exactly the sim's
+    // lean offset: a spine lean covers the first stretch, and any
+    // remainder (a deep lean from a tile further along the wall) is a
+    // whole-figure step toward the corner -- feet included, so the legs
+    // never shear off the torso (PR #371 review). The feet straddle the
+    // step line, corner-side foot leading, so the wider the step the more
+    // it reads as one taken stride; everything rides the lean envelope,
+    // so the step eases out and back with the lean itself.
     const glm::vec3 worldLean = unit.PeekLeanOffset();
     const float leanDist = glm::length(worldLean);
     const float lever = kHeadCenterHeight - kHipHeight;
@@ -880,8 +910,11 @@ FigureParts BuildFigureBase(const Unit& unit, bool compactWeapon, RagdollPose* j
     const float sy = std::sin(unit.peekYaw - bodyYaw);
     spineAxis = glm::vec3(sy, 0.0f, -cy);  // Tips +Y toward the corner side.
     spineLean = leanAngle;  // The out/hold/return envelope is baked into leanDist.
-    peekShift = glm::vec3(cy, 0.0f, sy) *
-                std::max(0.0f, leanDist - std::sin(leanAngle) * lever);
+    const float stepDist = std::max(0.0f, leanDist - std::sin(leanAngle) * lever);
+    peekStep = glm::vec3(std::cos(unit.peekYaw), 0.0f, std::sin(unit.peekYaw)) * stepDist;
+    peekStride = glm::vec3(cy, 0.0f, sy) *
+                 ((sy >= 0.0f ? 0.5f : -0.5f) *
+                  std::min(stepDist * kPeekStrideSplit, kPeekStrideMax));
     coverPitch = sample(kLeanSpinePitch) * kCoverSpinePitchScale * b;
     coverShift = glm::vec3(0.0f);
     // The weapon comes up as the figure leans out (shouldering a rifle,
@@ -898,17 +931,18 @@ FigureParts BuildFigureBase(const Unit& unit, bool compactWeapon, RagdollPose* j
   }
 
   const glm::mat4 hipFrame =
-      fall * YawFrame(unit.position + glm::vec3(0.0f, bob + ride.lift - coverDrop, 0.0f),
+      fall * YawFrame(unit.position + peekStep +
+                          glm::vec3(0.0f, bob + ride.lift - coverDrop, 0.0f),
                       bodyYaw) *
       glm::rotate(glm::mat4(1.0f), bank, glm::vec3(1.0f, 0.0f, 0.0f)) *
       glm::translate(glm::mat4(1.0f), glm::vec3(coverShift));
   // Everything above the hips (torso, head, arms, weapon) rides the spine.
   // The cover clip's sagittal pitch (hunching forward over the knees in the
   // crouch, a slight slouch in the lean) pivots at the hips like the wall
-  // tip. A peek's torso shift (peekShift) slides the whole upper body
-  // sideways off the planted hips toward the corner.
+  // tip. A peek's step (peekStep) already moved the hip frame itself, legs
+  // and all, so nothing here shears the upper body off the legs.
   const glm::mat4 figure =
-      hipFrame * glm::translate(glm::mat4(1.0f), peekShift + glm::vec3(0.0f, kHipHeight, 0.0f)) *
+      hipFrame * glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, kHipHeight, 0.0f)) *
       glm::rotate(glm::mat4(1.0f), spineLean, spineAxis) *
       glm::rotate(glm::mat4(1.0f), -coverPitch, glm::vec3(0.0f, 0.0f, 1.0f)) *
       glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, -kHipHeight, 0.0f)) *
@@ -946,11 +980,11 @@ FigureParts BuildFigureBase(const Unit& unit, bool compactWeapon, RagdollPose* j
                    teamColor});
   parts.push_back({EllipsoidModel(figure, headCenter, glm::vec3(kHeadRadius)), teamColor});
 
-  const glm::mat4 leftThigh =
-      LimbFrame(hipFrame, glm::vec3(0.0f, kHipHeight, -kLegSideOffset), leftHip, legYaw);
+  const glm::mat4 leftThigh = LimbFrame(
+      hipFrame, glm::vec3(0.0f, kHipHeight, -kLegSideOffset) - peekStride, leftHip, legYaw);
   const glm::mat4 leftShin = ChildBoneFrame(leftThigh, kUpperLegLength, leftKnee);
-  const glm::mat4 rightThigh =
-      LimbFrame(hipFrame, glm::vec3(0.0f, kHipHeight, kLegSideOffset), rightHip, legYaw);
+  const glm::mat4 rightThigh = LimbFrame(
+      hipFrame, glm::vec3(0.0f, kHipHeight, kLegSideOffset) + peekStride, rightHip, legYaw);
   const glm::mat4 rightShin = ChildBoneFrame(rightThigh, kUpperLegLength, rightKnee);
   // Where an IK-solved arm ends up, for the ragdoll's starting pose.
   auto armOut = [&](int elbow, int hand, glm::vec3** e, glm::vec3** h) {

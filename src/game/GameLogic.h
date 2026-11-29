@@ -167,6 +167,7 @@ struct GameSnapshot {
     float peekYaw = 0.0f;
     float peekLean = 0.0f;
     float peekLegYaw = 0.0f;
+    float peekWallYaw = 0.0f;
     bool moving = false;  // Has an in-flight move in the executing round.
     // Cover pose (issues #290/#292), mirrored so a follower replaying a
     // round from snapshots shows the crouch/lean the moment the simulator's

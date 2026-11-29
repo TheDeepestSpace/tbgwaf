@@ -178,17 +178,22 @@ struct Unit {
   glm::vec3 coverFrom{1e9f};
   // Peek beat (issue #291, reworked in PR #371): seconds into an executing
   // peek (<0 = not peeking), the world yaw of the lean from the tile past
-  // the corner, how far the head travels at full extension, and the world
-  // yaw the planted legs keep while the torso turns (the figure's facing at
-  // commit). The figure's *position never moves*: PeekLeanOffset() below
-  // shifts the eye/sight/aim points past the corner on the fixed
-  // out/hold/return clock, which is the sim's whole exposure -- and the rig
-  // draws the same twist-and-lean from the same state. All four are
-  // mirrored in snapshots so followers and replays see the identical beat.
+  // the corner, how far the head travels at full extension, the world yaw
+  // the legs keep while the torso turns (the figure's facing at commit),
+  // and the world yaw toward the wall being peeked around (the facing the
+  // sim turns to; kept here because the sim restores the facing at the
+  // hold's end while the rig still needs the wall through the pull-back to
+  // keep the drawn swing on the corner's side). The figure's sim *position
+  // never moves*: PeekLeanOffset() below shifts the eye/sight/aim points
+  // past the corner on the fixed out/hold/return clock, which is the sim's
+  // whole exposure -- the rig draws the matching step-and-lean from the
+  // same state. All five are mirrored in snapshots so followers and
+  // replays see the identical beat.
   float peekElapsed = -1.0f;
   float peekYaw = 0.0f;
   float peekLean = 0.0f;
   float peekLegYaw = 0.0f;
+  float peekWallYaw = 0.0f;
   // Visual-only quick-draw beat: seconds since this figure's shot resolved
   // (<0 = idle) and the world yaw toward the target it fired at, so the gun
   // arm can swing onto the target even when it sits off-center in the FOV.

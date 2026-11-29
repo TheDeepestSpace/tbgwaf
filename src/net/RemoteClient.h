@@ -121,6 +121,7 @@ class RemoteClient {
     float peekYaw = 0.0f;
     float peekLean = 0.0f;
     float peekLegYaw = 0.0f;
+    float peekWallYaw = 0.0f;
   };
   struct Frame {
     float t = 0.0f;

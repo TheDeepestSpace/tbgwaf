@@ -326,6 +326,9 @@ RemoteClient::Playback RemoteClient::ParseRound(const Json& m) {
         s.peekLean = glm::clamp(static_cast<float>(a[12].AsNumber()), 0.0f, 4.0f);
         s.peekLegYaw = static_cast<float>(a[13].AsNumber());
       }
+      if (a.size() >= 15) {
+        s.peekWallYaw = static_cast<float>(a[14].AsNumber());
+      }
       frame.units.push_back(s);
     }
     pb.frames.push_back(std::move(frame));
@@ -446,6 +449,7 @@ void RemoteClient::PosePlayback(GameSnapshot* snapOut, const Playback& pb, float
     u.peekYaw = sa->peekYaw;
     u.peekLean = sa->peekLean;
     u.peekLegYaw = sa->peekLegYaw;
+    u.peekWallYaw = sa->peekWallYaw;
     if (u.alive && !sa->alive) {  // Fell this segment: start the knockdown beat.
       u.alive = false;
       u.knockdownElapsed = 0.0f;

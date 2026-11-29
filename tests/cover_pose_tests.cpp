@@ -61,14 +61,15 @@ int main() {
   u.coverBlend = 0.0f;
   CHECK(std::fabs(Head(u).z - stand.z) < 1e-4f);
 
-  // Tactical peek beat (issue #291, reworked in PR #371): an in-place lean,
-  // not a slide. Holding, the figure's feet are still at the origin while
-  // the head has travelled the sim's full lean offset toward the peek side
-  // (+Z here) -- the drawn head tracks Unit::PeekLeanOffset exactly -- and
-  // the pose stays alive across the hold (idle loop). On the way out the
-  // head is partway through the same travel.
+  // Tactical peek beat (issue #291, reworked in PR #371): a lean plus, when
+  // the lean alone cannot cover the distance, a step. Holding, the head has
+  // travelled the sim's full lean offset toward the peek side (+Z here) --
+  // the drawn head tracks Unit::PeekLeanOffset exactly -- and the pose
+  // stays alive across the hold (idle loop). On the way out the head is
+  // partway through the same travel.
   u.peekYaw = glm::half_pi<float>();  // Leaning toward +Z (figure's right).
-  u.peekLegYaw = u.facingYaw;        // Legs planted at the pre-peek heading.
+  u.peekLegYaw = u.facingYaw;        // Legs keep the pre-peek heading.
+  u.peekWallYaw = u.facingYaw;       // No turn in this beat: facing held.
   u.peekElapsed = tactics::constants::kPeekOutSeconds + 0.2f;  // Holding.
   u.peekLean = 0.0f;  // Same stance with no lean: the travel baseline.
   const glm::vec3 holdBase = Head(u);
@@ -99,8 +100,9 @@ int main() {
   // far end of the tactical stretch lets the torso swing all the way round.
   u.facingYaw = glm::pi<float>();  // Sim facing flipped toward the wall...
   u.turnLag = 0.0f;                // ...and the drawn heading caught up.
+  u.peekWallYaw = u.facingYaw;
   u.weapon = WeaponType::DesertEagle;  // No rifle blade: torso yaw is the body yaw.
-  u.peekLegYaw = 0.0f;             // Feet still planted at the old heading.
+  u.peekLegYaw = 0.0f;             // Feet keep the old heading.
   u.peekYaw = glm::half_pi<float>();
   u.peekElapsed = tactics::constants::kPeekOutSeconds + 0.2f;  // Holding.
   const auto torsoYawOf = [](const Unit& unit) {
@@ -122,6 +124,37 @@ int main() {
   const glm::vec3 nearHold = Head(u);
   CHECK(std::fabs((nearHold.z - nearBase.z) - u.peekLean) < 0.08f);
   CHECK(std::fabs(nearHold.x - nearBase.x) < 0.15f);
+
+  // A deep lean is a step, not a shear (PR #371 review: the legs must
+  // never detach from the torso): what the spine lean cannot cover moves
+  // the whole figure, feet included, and the feet straddle the step.
+  const auto lowestOf = [](const Unit& unit) {
+    glm::vec3 best(0.0f, 1e9f, 0.0f);
+    for (const gfx::FigurePart& p : gfx::BuildFigure(unit)) {
+      const glm::vec3 c(p.model[3]);
+      if (c.y < best.y) best = c;
+    }
+    return best;
+  };
+  u.peekLean = tactics::kPeekHeadClearance + tactics::kCoverEdgeReach;
+  const glm::vec3 farTorso(gfx::BuildFigure(u)[0].model[3]);
+  const glm::vec3 farFoot = lowestOf(u);
+  CHECK(farFoot.z > 0.3f);  // The feet stepped toward the corner (+Z)...
+  CHECK(std::hypot(farTorso.x - farFoot.x, farTorso.z - farFoot.z) < 0.6f);  // ...under the torso.
+  // And the head still lands on the sim's exact lean offset.
+  CHECK(std::fabs((Head(u).z - nearBase.z) - u.peekLean) < 0.08f);
+
+  // The drawn swing goes out on the corner's side (PR #371 review: the
+  // odd "extra rotation" on one peek side): when the sim's shortest-arc
+  // turn to the wall facing winds through the anti-corner, the drawn body
+  // mirrors the sweep onto the corner's side.
+  u.facingYaw = 0.9f * glm::pi<float>();  // Shortest arc from the legs: +.
+  u.peekWallYaw = u.facingYaw;
+  u.peekLean = tactics::kPeekHeadClearance + tactics::kCoverEdgeReach;  // Open cap.
+  u.peekYaw = -glm::half_pi<float>();  // Corner on the other (-) side...
+  CHECK(torsoYawOf(u) < -glm::radians(120.0f));  // ...so the swing mirrors.
+  u.peekYaw = glm::half_pi<float>();  // Corner on the sim turn's own side:
+  CHECK(torsoYawOf(u) > glm::radians(120.0f));  // ...the sweep is kept as-is.
 
   if (gFailures == 0) std::printf("cover pose tests passed\n");
   return gFailures == 0 ? 0 : 1;

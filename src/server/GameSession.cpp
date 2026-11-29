@@ -126,7 +126,8 @@ std::array<Json, 3> GameSession::RunRound() {
       for (const Unit& u : units) {
         if (!spectator && !Visible(game_, viewer, u, vis)) continue;
         // [id,x,y,z,yaw,alive,moving,coverKind,coverBlend,coverYaw,
-        //  peekElapsed,peekYaw,peekLean,peekLegYaw]: the cover pose ships
+        //  peekElapsed,peekYaw,peekLean,peekLegYaw,peekWallYaw]: the cover
+        //  pose ships
         // with each frame (issue #292) because a client never simulates a
         // round -- without it the crouch/lean would only appear once
         // planning reopens, not when the figure takes it. The peek beat
@@ -141,7 +142,8 @@ std::array<Json, 3> GameSession::RunRound() {
                                    Num(std::round(u.peekElapsed * 1000.0) / 1000.0),
                                    Num(std::round(u.peekYaw * 1000.0) / 1000.0),
                                    Num(std::round(u.peekLean * 1000.0) / 1000.0),
-                                   Num(std::round(u.peekLegYaw * 1000.0) / 1000.0)}));
+                                   Num(std::round(u.peekLegYaw * 1000.0) / 1000.0),
+                                   Num(std::round(u.peekWallYaw * 1000.0) / 1000.0)}));
       }
       Json frame;
       frame.Set("t", Num(std::round(t * 100.0) / 100.0));

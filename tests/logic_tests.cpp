@@ -5378,6 +5378,7 @@ void TestPeekPlanAndPlaybookSnapshotRoundTrip() {
   CHECK(std::fabs(mirror.FindUnit(0)->peekYaw - game.FindUnit(0)->peekYaw) < 1e-4f);
   CHECK(std::fabs(mirror.FindUnit(0)->peekLean - game.FindUnit(0)->peekLean) < 1e-4f);
   CHECK(std::fabs(mirror.FindUnit(0)->peekLegYaw - game.FindUnit(0)->peekLegYaw) < 1e-4f);
+  CHECK(std::fabs(mirror.FindUnit(0)->peekWallYaw - game.FindUnit(0)->peekWallYaw) < 1e-4f);
   CHECK(glm::distance(mirror.FindUnit(0)->PeekLeanOffset(), game.FindUnit(0)->PeekLeanOffset()) <
         1e-4f);
   CHECK(glm::distance(mirror.FindUnit(0)->position, game.FindUnit(0)->position) < 1e-4f);

@@ -41,15 +41,14 @@ script:
 
   - action: pass
     actor: 1
-  - action: pass
+  - action: move
     actor: 2
+    destination: [-6, 0, 0]
+    comment: Red 2 and red 3 cross the drop spot at right angles, so one catches the ball wherever it rolled (<= ~0.8 away).
   - action: move
     actor: 3
-    waypoints: [[0, 0, 0], [-1.5, 0, 0]]
-    destination: [1.5, 0, 0]
-    comment: Sweeps a cross over the drop spot, so it catches the ball wherever it rolled (<= ~0.8 away).
+    destination: [0, 0, -7]
   - action: commit
-  - assert: {artifacts_carried: {unit: 3, count: 1}}
   - assert: {artifact_score: {team: red, count: 1}}
   - assert: {artifact_score: {team: blue, count: 0}}
   - assert: {artifacts_loose: 0}

@@ -1976,6 +1976,45 @@ void DrawFigureWirePart(const Shader& shader, LineMesh& lines, const glm::mat4& 
   }
 }
 
+// Frozen stand-in for `unit` at the end of its planned move: the destination,
+// the planned final facing and the pose (cover crouch/lean, attack-position
+// lean) the figure will take on arrival. Drawn as the wireframe ghost, and its
+// eye is where the preview FOV is cast from.
+Unit BuildMoveGhost(const GameLogic& game, const Unit& unit) {
+  Unit ghost = unit;
+  ghost.position = unit.plan.movePath.back();
+  ghost.facingYaw = unit.plan.endFacingYaw;
+  ghost.turnLag = 0.0f;
+  // Frozen stand-in: the copy would otherwise inherit the live figure's
+  // idle/walk clocks and cover pose (which belongs to its current tile).
+  ghost.idleElapsed = 0.0f;
+  ghost.walkPhase = 0.0f;
+  ghost.walkBlend = 0.0f;
+  // The cover pose belongs to the destination, not the current tile:
+  // classify it so a ghost ending behind cover crouches (or leans) as
+  // the figure will on arrival.
+  {
+    float coverYaw = 0.0f;
+    const tactics::CoverTile tile =
+        tactics::ClassifyCover(game.SightObstacles(), ghost.position, &coverYaw);
+    ghost.coverKind = tile.kind == tactics::CoverKind::None ? 0 : (tile.crouch ? 2 : 1);
+    ghost.coverYaw = coverYaw;
+    // Attack position (issue #369): the ghost leans on the sill/railing
+    // at the chosen facing, which stays inside the position's arc.
+    float normalYaw = 0.0f;
+    if (tactics::ClassifyAttackPosition(game.SightObstacles(), ghost.position,
+                                        &normalYaw)) {
+      ghost.coverKind = 3;
+      ghost.coverYaw = tactics::ClampAttackFacing(ghost.facingYaw, normalYaw);
+    }
+    ghost.coverBlend = ghost.coverKind != 0 ? 1.0f : 0.0f;
+  }
+  ghost.shootElapsed = -1.0f;
+  ghost.rideTravel = -1.0f;
+  ghost.grabElapsed = -1.0f;
+  return ghost;
+}
+
 void DrawUnitWireframe(const Shader& shader, LineMesh& lines, const glm::mat4& viewProj,
                        const Unit& unit, const glm::vec4& color) {
   for (const FigurePart& part : BuildFigureWireframe(unit)) {
@@ -3923,13 +3962,15 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   // sweep's), re-rendered only where stale, all before the main pass so the
   // pane framebuffer is not switched away from once it is in use.
   ++fovMapClock_;
-  std::vector<FovMask> teamFovMasks, otherFovMasks, aimFovMasks;
+  std::vector<FovMask> teamFovMasks, otherFovMasks, aimFovMasks, ghostFovMasks;
+  const bool planningMoves =
+      game.Mode() != InputMode::GameOver && game.Mode() != InputMode::Executing;
   const bool shadowMapFov = fovOverlayMode_ == FovOverlayMode::ShadowMap && !debug.disableFov;
   const bool aimSweep = overlays.aimShooter && overlays.aimShooter->alive && !debug.disableFov;
   // Aim overlays: acid green normally, the thermal HUD green (dark in black-hot) otherwise.
   const glm::vec3 aimColor =
       !debug.thermal ? kAimColor : (debug.thermalBlackHot ? kThermalGreenDark : kThermalGreen);
-  if (shadowMapFov || aimSweep) {
+  if (shadowMapFov || aimSweep || (planningMoves && !debug.disableFov)) {
     // Static receivers/casters for the shadow-map mask, cached per scene.
     const unsigned long long sceneKey = FovSceneFingerprint(game.GetScene());
     if (sceneKey != fovSceneKey_) {
@@ -3955,6 +3996,20 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
         if (!masks) continue;
         masks->push_back({AcquireFovMaps(unit, -1, unit.VisualYaw(), drawTerrain, mapHalfExtent),
                           tactics::constants::kShootHalfFovDegrees});
+      }
+    }
+    // Planned moves' ghosts (sector 3): the FOV the figure will have at its
+    // destination and final facing, so rotating the ghost swings the cone.
+    if (planningMoves && !debug.disableFov) {
+      for (const Unit& unit : game.GetScene().units) {
+        if (!unit.alive || (!overlays.spectatorFov && unit.team != team)) continue;
+        if (unit.plan.type != tactics::PlannedActionType::Move || unit.plan.movePath.size() < 2) {
+          continue;
+        }
+        const Unit ghost = BuildMoveGhost(game, unit);
+        ghostFovMasks.push_back({AcquireFovMaps(ghost, 3, ghost.facingYaw, drawTerrain,
+                                                mapHalfExtent),
+                                 tactics::constants::kShootHalfFovDegrees});
       }
     }
     // Free-aim (issue #129): three 120-degree sectors (each within the two
@@ -5130,6 +5185,19 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
                  !debug.disableTrees);
     colorShader_.Use();
   }
+  // Planned-move ghosts' preview FOV, in the highlight green of the ghost
+  // wireframe. Own stencil pass so it layers over the team's FOV tint.
+  if (!ghostFovMasks.empty()) {
+    const glm::vec3 ghostFovColor =
+        !debug.thermal ? glm::vec3(0.3f, 0.9f, 0.4f)
+                       : (debug.thermalBlackHot ? kThermalGreenDark : kThermalGreen);
+    glEnable(GL_STENCIL_TEST);
+    glStencilMask(0xFF);
+    glClear(GL_STENCIL_BUFFER_BIT);
+    DrawFovMasks(ghostFovMasks, glm::vec4(ghostFovColor, 0.22f), viewProj, drawTerrain,
+                 mapHalfExtent, !debug.disableTrees);
+    colorShader_.Use();
+  }
   glDisable(GL_STENCIL_TEST);
   // Shot probability cones are setup feedback, drawn over the FOV overlay:
   // the selected figure gets one while choosing a target, and every planned
@@ -5969,37 +6037,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
                      glm::vec4(pathGreen, 1.0f));
         // Wireframe stand-in at the destination, showing the planned final
         // facing (persists until the turn is committed).
-        Unit ghost = unit;
-        ghost.position = unit.plan.movePath.back();
-        ghost.facingYaw = unit.plan.endFacingYaw;
-        ghost.turnLag = 0.0f;
-        // Frozen stand-in: the copy would otherwise inherit the live figure's
-        // idle/walk clocks and cover pose (which belongs to its current tile).
-        ghost.idleElapsed = 0.0f;
-        ghost.walkPhase = 0.0f;
-        ghost.walkBlend = 0.0f;
-        // The cover pose belongs to the destination, not the current tile:
-        // classify it so a ghost ending behind cover crouches (or leans) as
-        // the figure will on arrival.
-        {
-          float coverYaw = 0.0f;
-          const tactics::CoverTile tile =
-              tactics::ClassifyCover(game.SightObstacles(), ghost.position, &coverYaw);
-          ghost.coverKind = tile.kind == tactics::CoverKind::None ? 0 : (tile.crouch ? 2 : 1);
-          ghost.coverYaw = coverYaw;
-          // Attack position (issue #369): the ghost leans on the sill/railing
-          // at the chosen facing, which stays inside the position's arc.
-          float normalYaw = 0.0f;
-          if (tactics::ClassifyAttackPosition(game.SightObstacles(), ghost.position,
-                                              &normalYaw)) {
-            ghost.coverKind = 3;
-            ghost.coverYaw = tactics::ClampAttackFacing(ghost.facingYaw, normalYaw);
-          }
-          ghost.coverBlend = ghost.coverKind != 0 ? 1.0f : 0.0f;
-        }
-        ghost.shootElapsed = -1.0f;
-        ghost.rideTravel = -1.0f;
-        ghost.grabElapsed = -1.0f;
+        const Unit ghost = BuildMoveGhost(game, unit);
         // Common highlight green for both teams (darker in the black-hot view).
         DrawUnitWireframe(unlitShader_, pathLine_, viewProj, ghost,
                           debug.thermal ? glm::vec4(thermalGreen, 1.0f)

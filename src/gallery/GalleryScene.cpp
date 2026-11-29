@@ -346,12 +346,19 @@ Unit AnimationUnit(const GalleryItem& item, double t) {
       unit.coverYaw = glm::pi<float>();
       break;
     case AnimKind::Peek:
-      // One full peek beat: creep out to the figure's right, aim around the
-      // corner, creep back.
+      // One full peek beat, in place: the legs stay planted at the original
+      // heading while the torso turns a half circle (as if the figure had
+      // its back to a wall and swings to aim past its corner), tips out to
+      // the figure's right, holds, and unwinds. The facing is pre-turned
+      // (turnLag 0 freezes the gallery's turn), so the twist reads for the
+      // whole beat.
       unit.idleElapsed = static_cast<float>(t);
       unit.peekElapsed =
           static_cast<float>(std::fmod(t, tactics::constants::kPeekTotalSeconds));
+      unit.peekLegYaw = unit.facingYaw;
       unit.peekYaw = unit.facingYaw + glm::half_pi<float>();
+      unit.peekLean = 0.7f;
+      unit.facingYaw = unit.peekLegYaw + glm::pi<float>();
       break;
   }
   return unit;

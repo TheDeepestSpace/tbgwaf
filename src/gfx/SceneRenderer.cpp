@@ -6386,9 +6386,11 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
         }
         glDisable(GL_BLEND);
       }
-      // Planned peek (issue #291): a short out-and-back line to the corner
-      // spot plus a wireframe stand-in there, aimed past the wall, so the
-      // plan reads like a miniature move preview.
+      // Planned peek (issue #291, reworked in PR #371): a short line from
+      // the tile to the lean point past the corner plus a wireframe
+      // stand-in *on the tile itself*, twisted into the leaned-out hold, so
+      // the plan reads as "this figure will peek from here around that
+      // corner" -- the feet never move.
       if (unit.plan.type == tactics::PlannedActionType::Peek) {
         for (const tactics::PeekOption& option :
              tactics::PeekOptions(game.SightObstacles(), unit.position)) {
@@ -6398,7 +6400,6 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
           static const std::vector<tactics::PathRide> kNoPeekRides;
           drawMovePath({unit.position, option.spot}, kNoPeekRides, glm::vec4(pathGreen, 1.0f));
           Unit ghost = unit;
-          ghost.position = option.spot;
           ghost.facingYaw = option.wallYaw;
           ghost.turnLag = 0.0f;
           ghost.idleElapsed = 0.0f;
@@ -6409,9 +6410,11 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
           ghost.shootElapsed = -1.0f;
           ghost.rideTravel = -1.0f;
           ghost.grabElapsed = -1.0f;
-          // The stand-in holds the peek's aimed stance at the corner.
+          // The stand-in holds the peek's fully leaned-out aimed stance.
           ghost.peekElapsed = tactics::constants::kPeekOutSeconds;
           ghost.peekYaw = option.stepYaw;
+          ghost.peekLean = option.lean;
+          ghost.peekLegYaw = unit.facingYaw;
           DrawUnitWireframe(unlitShader_, pathLine_, viewProj, ghost,
                             debug.thermal ? glm::vec4(thermalGreen, 1.0f)
                                           : glm::vec4(0.3f, 0.9f, 0.4f, 1.0f));

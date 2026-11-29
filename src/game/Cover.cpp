@@ -212,10 +212,11 @@ std::vector<PeekOption> PeekOptions(const std::vector<Obstacle>& obstacles,
         const glm::vec2 base = end.corner + end.out * kCoverEdgeProbeOut;
         if (Blocked(obstacles, base - n * kCoverEdgeProbeIn, feet.y)) continue;
         if (Blocked(obstacles, base + n * kCoverEdgeProbeOut, feet.y)) continue;
-        // The spot slides along the wall, keeping the figure's offset from
-        // the face, until the body clears the corner. Spot and midpoint must
-        // be free (nothing to slide into).
-        const glm::vec2 spot = c + end.out * (end.a + kPeekClearance);
+        // The lean travels along the wall, keeping the figure's offset from
+        // the face, until the head clears the corner. The lean point and the
+        // midpoint must be free (nothing to lean into).
+        const float lean = end.a + kPeekHeadClearance;
+        const glm::vec2 spot = c + end.out * lean;
         if (Blocked(obstacles, spot, feet.y)) continue;
         if (Blocked(obstacles, 0.5f * (c + spot), feet.y)) continue;
         PeekOption option;
@@ -223,17 +224,17 @@ std::vector<PeekOption> PeekOptions(const std::vector<Obstacle>& obstacles,
         // right-hand side: (-z, x).
         const glm::vec2 right(-toWall.y, toWall.x);
         option.side = glm::dot(end.out, right) > 0.0f ? 1 : 0;
+        option.lean = lean;
         option.spot = glm::vec3(spot.x, feet.y, spot.y);
         option.wallYaw = std::atan2(toWall.y, toWall.x);
         option.stepYaw = std::atan2(end.out.y, end.out.x);
-        // One option per side: keep the shortest step (deterministic:
+        // One option per side: keep the shortest lean (deterministic:
         // obstacles and faces are visited in a fixed order).
         bool kept = false;
         for (PeekOption& existing : options) {
           if (existing.side != option.side) continue;
           kept = true;
-          const float existingStep = glm::distance(glm::vec2(existing.spot.x, existing.spot.z), c);
-          if (end.a + kPeekClearance < existingStep) existing = option;
+          if (option.lean < existing.lean) existing = option;
           break;
         }
         if (!kept) options.push_back(option);

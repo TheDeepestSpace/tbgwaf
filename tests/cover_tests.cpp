@@ -209,10 +209,11 @@ int main() {
     const std::vector<PeekOption> one = PeekOptions(car, {0.3f, 0, -0.25f});
     CHECK(one.size() == 1);
     CHECK(one[0].side == 1);
-    CHECK(std::fabs(one[0].spot.x - (0.3f - (0.3f + kPeekClearance))) < 1e-4f);
+    CHECK(std::fabs(one[0].lean - (0.3f + kPeekHeadClearance)) < 1e-4f);
+    CHECK(std::fabs(one[0].spot.x - (0.3f - (0.3f + kPeekHeadClearance))) < 1e-4f);
     CHECK(std::fabs(one[0].spot.z - (-0.25f)) < 1e-4f);
     CHECK(one[0].wallYaw > 1.5f && one[0].wallYaw < 1.65f);  // Toward +Z.
-    CHECK(std::fabs(std::fabs(one[0].stepYaw) - kPi) < 0.01f);  // Step toward -X.
+    CHECK(std::fabs(std::fabs(one[0].stepYaw) - kPi) < 0.01f);  // Lean toward -X.
 
     // Mid-face and close in: both corners are inside the wedge -> two
     // options, sorted left (side 0) first; left steps +X past x = 1.2.
@@ -222,10 +223,10 @@ int main() {
     CHECK(both[0].spot.x > 1.2f);
     CHECK(both[1].spot.x < 0.0f);
 
-    // A blocker parked on the peek spot (but clear of the corner-openness
+    // A blocker parked on the lean point (but clear of the corner-openness
     // probes, so the tile itself stays tactical) removes the option.
     const std::vector<Obstacle> parked = {Box(0, 0, 1.2f, 1),
-                                          Box(-0.9f, -0.5f, -0.45f, -0.1f)};
+                                          Box(-0.62f, -0.5f, -0.32f, -0.1f)};
     CHECK(ClassifyCover(parked, {0.3f, 0, -0.25f}).kind == CoverKind::Tactical);
     CHECK(PeekOptions(parked, {0.3f, 0, -0.25f}).empty());
 

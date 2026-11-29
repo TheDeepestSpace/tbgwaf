@@ -32,13 +32,10 @@ Library packs:
   (Standard), flat-cover lean (legs/spine only; the arms keep carrying the
   weapon).
 
-The tactical-peek beat (issue #291) additionally includes a compact,
-retargeted sample of:
-
-- `Crouch_Fwd_Loop` from `UAL1_Standard.glb`, Universal Animation Library
-  (Standard), the crouched creep used while the figure slides out past the
-  corner and back (legs/spine only; the arms keep carrying the weapon, and
-  the aimed hold reuses the `Crouch_Idle_Loop` samples above).
+(The tactical-peek beat of issue #291 formerly also sampled `Crouch_Fwd_Loop`
+from `UAL1_Standard.glb` for a crouched creep; the peek was reworked in
+PR #371 into an in-place torso twist and lean that reuses the
+`Idle_FoldArms_Loop` stance above, so that clip is no longer included.)
 
 Only eight scalar pose samples per joint curve are included, produced with
 `scripts/extract_biped_clip.py`; the source meshes, rigs and GLBs are not

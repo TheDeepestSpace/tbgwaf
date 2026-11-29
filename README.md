@@ -244,23 +244,26 @@ snapshot text protocol (`ExportState`/`ImportState`).
 ### Cover phase 2: tactical peek & take cover on return fire
 
 Issue #291, on top of #290's cover detection. From a **tactical** cover tile
-(an open corner to step around) the action menu offers **Peek L / Peek R**,
+(an open corner to lean around) the action menu offers **Peek L / Peek R**,
 one button per open corner side. A peek is the figure's whole action for the
-round and a temporary stance, not a move: on commit it slides out past the
-corner on a fixed clock schedule (0.7 s out, 1.6 s hold, 0.7 s back --
-`constants::kPeek*Seconds`), then returns to its tile and original facing
-automatically. The exposure is resolved in the sim: the figure's position
-really moves, so during the window it sees around the wall (recon --
-sightings are recorded as ghosts) and is itself visible and shootable.
-Whether the peek *attacks* is the squad playbook's stationary row: with
-"shoot when seen" (the default) the figure opens fire on what it sights
-around the corner; a passive row makes it pure recon. The beat is
-deterministic and replay-safe: the schedule runs on the round's execution
-clock, the peek spot is re-derived from live geometry at commit (a corner no
-longer open degrades the plan to a hold), and the pose state
-(`Unit::peekElapsed`/`peekYaw`) rides in snapshots so followers and timeline
-replays draw the same slide/aim/return (a crouched creep retargeted from the
-CC0 Quaternius `Crouch_Fwd_Loop`, see THIRD_PARTY.md).
+round and a temporary stance, not a move: the figure stays planted on its
+tile, turns its torso toward the wall (legs holding the pre-peek heading, an
+up-to-half-turn twist) and leans its head out past the corner on a fixed
+clock schedule (0.7 s out, 1.6 s hold, 0.7 s back --
+`constants::kPeek*Seconds`), then pulls back and restores its facing
+automatically. The exposure is resolved in the sim: the lean really moves
+the eye/sight/aim points (`Unit::PeekLeanOffset`), so during the window the
+figure sees around the wall (recon -- sightings are recorded as ghosts) and
+its exposed head/torso is itself visible, lockable and hittable (bullet/aim
+rays also trace the leaned upper body, `Unit::PeekLeanBounds`). Whether the
+peek *attacks* is the squad playbook's stationary row: with "shoot when
+seen" (the default) the figure opens fire on what it sights around the
+corner; a passive row makes it pure recon. The beat is deterministic and
+replay-safe: the schedule runs on the round's execution clock, the lean is
+re-derived from live geometry at commit (a corner no longer open degrades
+the plan to a hold), and the pose state
+(`Unit::peekElapsed`/`peekYaw`/`peekLean`/`peekLegYaw`) rides in snapshots
+so followers and timeline replays draw the same twist/lean/return.
 
 **Take cover on return fire** is a per-squad playbook checkbox (off by
 default). The trigger is being *targeted*: a locked-on or reaction burst

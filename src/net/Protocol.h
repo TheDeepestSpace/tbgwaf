@@ -95,8 +95,11 @@ namespace tactics::net {
 // pieces -- a peer on 5 would reject or mis-apply those. 7: debris is a rigid-body
 // simulation: a Debris change's pieces are the chunks at launch, its flights are
 // sampled pose tracks (not ballistic parameters), and rubble obstacles serialize
-// their tilted body -- a peer on 6 would parse none of it.
-constexpr int kProtocolVersion = 7;
+// their tilted body -- a peer on 6 would parse none of it. 8: a peek is an
+// in-place lean (PR #371), so round frame rows carry the peek beat
+// (peekElapsed/peekYaw/peekLean/peekLegYaw) -- a peer on 7 would draw the
+// peeker standing idle and its sighting memory would miss the exposure.
+constexpr int kProtocolVersion = 8;
 constexpr size_t kMaxMessageBytes = 16 * 1024;
 constexpr size_t kMaxWaypoints = 32;
 

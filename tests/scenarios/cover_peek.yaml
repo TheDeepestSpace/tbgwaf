@@ -1,12 +1,13 @@
 name: cover_peek
 description: >
-  Tactical peek (issue #291). Blue 0 is tucked behind the open corner of a tall wall (a
-  tactical cover tile); Red 1 waits in the lane beyond, hidden from Blue and vice versa.
-  Blue spends its round's action on a peek: it slides out past the wall's end, holds
-  there exposed (recon -- both sides sight each other and remember the glimpse), and
-  returns to its tile with its original facing before the round ends. Nobody fires: both
-  playbooks are passive. Out in the open, Red has no corner to peek around, so the same
-  action is refused for it.
+  Tactical peek (issue #291, reworked in PR #371). Blue 0 is tucked behind the open
+  corner of a tall wall (a tactical cover tile); Red 1 waits in the lane beyond, hidden
+  from Blue and vice versa. Blue spends its round's action on a peek: staying planted on
+  its tile, it turns its torso and leans its head out past the wall's end, holds there
+  exposed (recon -- both sides sight each other and remember the glimpse), and pulls
+  back to its original facing before the round ends. Nobody fires: both playbooks are
+  passive. Out in the open, Red has no corner to peek around, so the same action is
+  refused for it.
 
 playbook:
   blue: {stationary_seen: do_nothing, stationary_unseen: do_nothing}
@@ -40,7 +41,7 @@ script:
     actor: 1
   - action: commit
 
-  - assert: {unit: 0, position: [-0.5, 0, 3.1], comment: Automatically back on its tile}
+  - assert: {unit: 0, position: [-0.5, 0, 3.1], comment: Never left its tile}
   - assert: {unit: 0, facing_degrees: 90, comment: Facing restored with the stance}
   - assert: {unit: 1, remembered_by: blue, remembered: true, comment: The recon paid out}
   - assert: {unit: 0, remembered_by: red, remembered: true, comment: Exposure cut both ways}

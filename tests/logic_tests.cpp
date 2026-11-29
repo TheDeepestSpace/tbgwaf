@@ -4094,10 +4094,11 @@ Scene BombWallScene() {
   return scene;
 }
 
-// Issue #291: the peek steps out past the corner on the fixed clock
-// schedule, is exposed (both ways) at the hold, and returns to its tile
-// with the original facing by the end of the round.
-void TestPeekStepsOutActsAndReturns() {
+// Issue #291 (animation reworked in PR #371): the peek leans the eye out
+// past the corner on the fixed clock schedule -- the feet never leave the
+// tile -- is exposed (both ways) at the hold, and pulls back with the
+// original facing by the end of the round.
+void TestPeekLeansOutActsAndReturns() {
   GameLogic game(PeekCornerScene());
   MakePassive(game);
   const glm::vec3 home = game.FindUnit(0)->position;
@@ -4124,8 +4125,9 @@ void TestPeekStepsOutActsAndReturns() {
   game.ChoosePass();
 
   game.CommitRound();
-  // Past the slide-out the figure holds at the peek spot, past the corner,
-  // exposed both ways; its own sight sweeps the lane (recon).
+  // Past the lean-out the figure holds with its head past the corner --
+  // feet still on the tile -- exposed both ways; its own sight sweeps the
+  // lane (recon).
   float elapsed = 0.0f;
   while (elapsed < constants::kPeekOutSeconds + 0.3f) {
     game.Update(0.02f);
@@ -4133,13 +4135,25 @@ void TestPeekStepsOutActsAndReturns() {
     elapsed += 0.02f;
   }
   const Unit* blue = game.FindUnit(0);
-  CHECK(blue->position.x > 0.3f);
+  CHECK(glm::distance(blue->position, home) < 1e-4f);  // Planted on the tile.
   CHECK(blue->peekElapsed >= 0.0f);
+  // The lean carries the eye, sight and aim points past the corner (x = 0),
+  // and the exposed upper body is hittable there: a ray down the lane
+  // through the leaned head strikes it.
+  CHECK(blue->EyePosition().x > 0.3f);
+  CHECK(blue->SightPosition().x > 0.3f);
+  CHECK(blue->TorsoAimPosition().x > 0.3f);
+  {
+    const glm::vec3 head = blue->SightPosition();
+    const glm::vec3 from(head.x, head.y, 9.0f);
+    float t = 0.0f;
+    CHECK(RayIntersectsAABB(from, glm::vec3(0.0f, 0.0f, -1.0f), blue->PeekLeanBounds(), &t));
+  }
   CHECK(game.ComputeVisibility(Team::Red).UnitVisible(0));
   CHECK(game.ComputeVisibility(Team::Blue).UnitVisible(1));
   CHECK(!game.Sightings(Team::Blue, 1).empty());
-  // The exposure window closes on schedule: position and facing restored,
-  // back under the wall's cover, still inside the same round.
+  // The exposure window closes on schedule: lean retracted and facing
+  // restored, back under the wall's cover, still inside the same round.
   while (elapsed < constants::kPeekTotalSeconds + 0.1f) {
     game.Update(0.02f);
     game.UpdateSightingMemory(0.02f);
@@ -4149,6 +4163,7 @@ void TestPeekStepsOutActsAndReturns() {
   CHECK(glm::distance(game.FindUnit(0)->position, home) < 1e-3f);
   CHECK(std::fabs(game.FindUnit(0)->facingYaw - homeYaw) < 1e-4f);
   CHECK(game.FindUnit(0)->peekElapsed < 0.0f);
+  CHECK(glm::length(game.FindUnit(0)->PeekLeanOffset()) < 1e-4f);
   CHECK(!game.ComputeVisibility(Team::Red).UnitVisible(0));
   RunRound(game);
   CHECK(game.RoundNumber() == 2);
@@ -5349,16 +5364,22 @@ void TestPeekPlanAndPlaybookSnapshotRoundTrip() {
   CHECK(mirror.Playbook(Team::Blue) == game.Playbook(Team::Blue));
   CHECK(mirror.Playbook(Team::Blue).takeCoverOnFire);
 
-  // Mid-peek, the beat state mirrors too (the follower draws the slide).
+  // Mid-peek, the beat state mirrors too: the follower computes the same
+  // lean offsets (sim-visible exposure) and draws the same twist/lean.
   game.ClickUnit(1, Team::Red);
   game.ChoosePass();
   game.CommitRound();
   for (int i = 0; i < 50; ++i) game.Update(0.02f);
   CHECK(game.FindUnit(0)->peekElapsed > 0.0f);
+  CHECK(game.FindUnit(0)->peekLean > 0.0f);
   CHECK(DeserializeSnapshot(SerializeSnapshot(game.ExportState()), &snap));
   CHECK(mirror.ImportState(snap));
   CHECK(std::fabs(mirror.FindUnit(0)->peekElapsed - game.FindUnit(0)->peekElapsed) < 1e-4f);
   CHECK(std::fabs(mirror.FindUnit(0)->peekYaw - game.FindUnit(0)->peekYaw) < 1e-4f);
+  CHECK(std::fabs(mirror.FindUnit(0)->peekLean - game.FindUnit(0)->peekLean) < 1e-4f);
+  CHECK(std::fabs(mirror.FindUnit(0)->peekLegYaw - game.FindUnit(0)->peekLegYaw) < 1e-4f);
+  CHECK(glm::distance(mirror.FindUnit(0)->PeekLeanOffset(), game.FindUnit(0)->PeekLeanOffset()) <
+        1e-4f);
   CHECK(glm::distance(mirror.FindUnit(0)->position, game.FindUnit(0)->position) < 1e-4f);
 }
 
@@ -5684,7 +5705,7 @@ int main() {
   TestCoverPoseEngagesOnArrivalMidRound();
   TestCrouchedFigureBlocksLockedShot();
   TestSnapshotCarriesCoverPose();
-  TestPeekStepsOutActsAndReturns();
+  TestPeekLeansOutActsAndReturns();
   TestPeekOfferedRightAtTheCorner();
   TestPeekAttacksThroughPlaybook();
   TestTakeCoverOnReturnFire();

@@ -60,24 +60,36 @@ int main() {
   u.coverBlend = 0.0f;
   CHECK(std::fabs(Head(u).z - stand.z) < 1e-4f);
 
-  // Tactical peek beat (issue #291): holding at the corner the figure is
-  // crouched (head low) and leaning toward the step side (+Z here), with
-  // the pose alive across the hold (crouch-idle loop), and the slide-out
-  // creep posed differently from the hold.
-  u.peekYaw = glm::half_pi<float>();  // Stepping toward +Z (figure's right).
+  // Tactical peek beat (issue #291, reworked in PR #371): an in-place lean,
+  // not a slide. Holding, the figure's feet are still at the origin while
+  // the head has travelled the sim's full lean offset toward the peek side
+  // (+Z here) -- the drawn head tracks Unit::PeekLeanOffset exactly -- and
+  // the pose stays alive across the hold (idle loop). On the way out the
+  // head is partway through the same travel.
+  u.peekYaw = glm::half_pi<float>();  // Leaning toward +Z (figure's right).
+  u.peekLegYaw = u.facingYaw;        // Legs planted at the pre-peek heading.
   u.peekElapsed = tactics::constants::kPeekOutSeconds + 0.2f;  // Holding.
+  u.peekLean = 0.0f;  // Same stance with no lean: the travel baseline.
+  const glm::vec3 holdBase = Head(u);
+  u.peekLean = 0.6f;  // Head travel the sim needs to clear the corner.
   const glm::vec3 hold = Head(u);
-  CHECK(hold.y < stand.y - 0.15f);
-  CHECK(hold.z > stand.z + 0.03f);
-  u.idleElapsed = 0.4f * gfx::kCoverCrouchLoopSeconds;
-  CHECK(glm::length(Head(u) - hold) > 1e-3f);
+  // The drawn head travels the sim's lean offset (lean angle + torso
+  // shift), toward +Z only, and stays upright-ish -- nowhere near a crouch.
+  CHECK(std::fabs((hold.z - holdBase.z) - 0.6f) < 0.08f);
+  CHECK(std::fabs(hold.x - holdBase.x) < 0.15f);
+  CHECK(hold.y < holdBase.y - 0.02f);  // Tipped over the lean...
+  CHECK(hold.y > stand.y - 0.45f);     // ...not sunk into a crouch.
+  u.idleElapsed = 0.4f * gfx::kCoverLeanLoopSeconds;
+  CHECK(glm::length(Head(u) - hold) > 1e-3f);  // Alive across the hold.
   u.idleElapsed = 0.0f;
-  u.peekElapsed = 0.5f * tactics::constants::kPeekOutSeconds;  // Mid-creep.
-  const glm::vec3 creep = Head(u);
-  CHECK(glm::length(creep - hold) > 1e-2f);
-  CHECK(creep.y < stand.y - 0.1f);  // The creep is crouched too.
+  u.peekElapsed = 0.5f * tactics::constants::kPeekOutSeconds;  // Leaning out.
+  const glm::vec3 out = Head(u);
+  CHECK(out.z > holdBase.z + 0.1f);
+  CHECK(out.z < hold.z - 0.1f);
   u.peekElapsed = -1.0f;
+  u.peekLean = 0.0f;
   CHECK(std::fabs(Head(u).y - stand.y) < 1e-4f);
+  CHECK(std::fabs(Head(u).z - stand.z) < 1e-4f);
 
   if (gFailures == 0) std::printf("cover pose tests passed\n");
   return gFailures == 0 ? 0 : 1;

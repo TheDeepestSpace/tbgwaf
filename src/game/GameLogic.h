@@ -159,10 +159,14 @@ struct GameSnapshot {
     float rideLength = 0.0f;
     float rideSlope = 0.0f;
     float grabElapsed = -1.0f;  // Flag pickup reach beat (see Unit).
-    // Peek beat (issue #291), mirrored like the walk/ride state so a
-    // follower draws the same slide-out/aim/return the simulator plays.
+    // Peek beat (issue #291, reworked in PR #371), mirrored like the
+    // walk/ride state so a follower computes the same lean offsets (which
+    // are sim-visible: see Unit::PeekLeanOffset) and draws the same
+    // twist/lean/return the simulator plays.
     float peekElapsed = -1.0f;
     float peekYaw = 0.0f;
+    float peekLean = 0.0f;
+    float peekLegYaw = 0.0f;
     bool moving = false;  // Has an in-flight move in the executing round.
     // Cover pose (issues #290/#292), mirrored so a follower replaying a
     // round from snapshots shows the crouch/lean the moment the simulator's
@@ -689,15 +693,16 @@ class GameLogic {
     int ridingZipline = -1;  // Zipline currently occupied by this rider, else -1.
   };
 
-  // One figure's executing peek (issue #291). Pure function of the
-  // execution clock: the figure's position is mix(from, to, s(t)) with the
-  // fixed out/hold/return schedule of constants::kPeek*Seconds, so any
-  // tick slicing lands the figure on the same spots at the same times.
+  // One figure's executing peek (issue #291, reworked in PR #371). The
+  // figure never leaves its tile: the beat only drives Unit::peekElapsed
+  // (whose PeekLeanOffset leans the eye/sight/aim points on the fixed
+  // out/hold/return schedule of constants::kPeek*Seconds) and turns the sim
+  // facing -- toward the wall on the way out, back to returnFacingYaw when
+  // the hold ends. A pure function of the execution clock, so any tick
+  // slicing lands the same exposure at the same times.
   struct ActivePeek {
     int unitId = -1;
-    glm::vec3 from{0.0f};
-    glm::vec3 to{0.0f};
-    float returnFacingYaw = 0.0f;  // Restored when the peek completes.
+    float returnFacingYaw = 0.0f;  // Restored when the hold ends.
   };
   // Advances/finishes every active peek at the current execution clock.
   void AdvancePeeks();

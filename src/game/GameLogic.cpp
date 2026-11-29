@@ -468,6 +468,8 @@ GameSnapshot GameLogic::ExportState() const {
     u.grabElapsed = unit.grabElapsed;
     u.peekElapsed = unit.peekElapsed;
     u.peekYaw = unit.peekYaw;
+    u.peekLean = unit.peekLean;
+    u.peekLegYaw = unit.peekLegYaw;
     u.moving = IsUnitMoving(unit.id);
     u.coverKind = unit.coverKind;
     u.coverTileKind = unit.coverTileKind;
@@ -784,6 +786,8 @@ bool GameLogic::ImportState(const GameSnapshot& snap) {
     unit->grabElapsed = u.grabElapsed;
     unit->peekElapsed = u.peekElapsed;
     unit->peekYaw = u.peekYaw;
+    unit->peekLean = u.peekLean;
+    unit->peekLegYaw = u.peekLegYaw;
     unit->coverKind = u.coverKind;
     unit->coverTileKind = u.coverTileKind;
     unit->coverYaw = u.coverYaw;
@@ -897,7 +901,8 @@ std::string SerializeSnapshot(const GameSnapshot& snap) {
         << u.knockdownElapsed << ' ' << u.walkPhase << ' ' << u.walkBlend << ' '
         << u.idleElapsed << ' ' << u.shootElapsed << ' ' << u.shootAimYaw << ' '
         << u.rideTravel << ' ' << u.rideLength << ' ' << u.rideSlope << ' '
-        << u.grabElapsed << ' ' << u.peekElapsed << ' ' << u.peekYaw << ' ' << u.turnLag << ' '
+        << u.grabElapsed << ' ' << u.peekElapsed << ' ' << u.peekYaw << ' ' << u.peekLean << ' '
+        << u.peekLegYaw << ' ' << u.turnLag << ' '
         << (u.moving ? 1 : 0) << ' ' << u.planPath.size();
     for (const auto& p : u.planPath) out << ' ' << p.x << ' ' << p.y << ' ' << p.z;
     out << ' ' << u.planQueuedLegs.size();
@@ -963,7 +968,8 @@ bool DeserializeSnapshot(const std::string& text, GameSnapshot* outSnap) {
           u.knockdownAxis.x >>
           u.knockdownAxis.y >> u.knockdownAxis.z >> u.knockdownElapsed >> u.walkPhase >>
           u.walkBlend >> u.idleElapsed >> u.shootElapsed >> u.shootAimYaw >> u.rideTravel >> u.rideLength >>
-          u.rideSlope >> u.grabElapsed >> u.peekElapsed >> u.peekYaw >> u.turnLag >> moving >>
+          u.rideSlope >> u.grabElapsed >> u.peekElapsed >> u.peekYaw >> u.peekLean >>
+          u.peekLegYaw >> u.turnLag >> moving >>
           pathCount)) {
       return false;
     }
@@ -1351,8 +1357,7 @@ void GameLogic::Update(float dtSeconds) {
 // protect from -- it takes the pose as normal.
 void GameLogic::UpdateCoverPoses(float dtSeconds) {
   for (Unit& unit : scene_.units) {
-    // A peeking figure leaves its cover pose for the rig's peek beat (and
-    // its sliding position must not churn the tile classification).
+    // A peeking figure leaves its cover pose for the rig's peek beat.
     if (!unit.alive || IsUnitMoving(unit.id) || unit.rideTravel >= 0.0f ||
         unit.peekElapsed >= 0.0f) {
       unit.coverBlend = std::max(0.0f, unit.coverBlend - dtSeconds * 4.0f);
@@ -1566,8 +1571,8 @@ void GameLogic::AdvanceExecutingRound(float dtSeconds) {
     }
   }
 
-  // Peeks slide on the same clock as the movers above, so reactions and
-  // shots below judge everyone's position for this tick.
+  // Peeks lean on the same clock as the movers above, so reactions and
+  // shots below judge everyone's sight/aim points for this tick.
   AdvancePeeks();
 
   // Grabs happen where the figures physically are, before reactions or shots
@@ -1617,37 +1622,29 @@ void GameLogic::AdvanceExecutingRound(float dtSeconds) {
 }
 
 void GameLogic::AdvancePeeks() {
-  const auto smooth = [](float t) {
-    t = glm::clamp(t, 0.0f, 1.0f);
-    return t * t * (3.0f - 2.0f * t);
-  };
   for (auto it = activePeeks_.begin(); it != activePeeks_.end();) {
     Unit* unit = FindUnit(it->unitId);
     if (!unit || !unit->alive) {
-      // Shot mid-peek: the body stays where it fell, the beat's clock
-      // freezes with the rest of the hit pose.
+      // Shot mid-peek: the beat's clock freezes with the rest of the hit
+      // pose (PeekLeanOffset is zero for the dead, so nothing keeps leaning).
       it = activePeeks_.erase(it);
       continue;
     }
     const float t = executionElapsed_;
     if (t >= constants::kPeekTotalSeconds) {
-      unit->position = it->from;
-      unit->SetFacingYaw(it->returnFacingYaw);
+      unit->SetFacingYaw(it->returnFacingYaw);  // No-op: restored at the pull-back.
       unit->peekElapsed = -1.0f;
+      unit->peekLean = 0.0f;
       it = activePeeks_.erase(it);
       continue;
     }
-    unit->peekElapsed = t;
-    float s;
-    if (t < constants::kPeekOutSeconds) {
-      s = smooth(t / constants::kPeekOutSeconds);
-    } else if (t < constants::kPeekOutSeconds + constants::kPeekHoldSeconds) {
-      s = 1.0f;
-    } else {
-      s = 1.0f - smooth((t - constants::kPeekOutSeconds - constants::kPeekHoldSeconds) /
-                        constants::kPeekReturnSeconds);
+    unit->peekElapsed = t;  // PeekLeanOffset leans the eye/sight/aim points.
+    // The hold is over: turn back home while the lean eases back, so the
+    // drawn body (turnLag) and the FOV swing back together. SetFacingYaw is
+    // a no-op once the facing matches, so repeating it each tick is safe.
+    if (t >= constants::kPeekOutSeconds + constants::kPeekHoldSeconds) {
+      unit->SetFacingYaw(it->returnFacingYaw);
     }
-    unit->position = glm::mix(it->from, it->to, s);
     ++it;
   }
 }
@@ -2525,6 +2522,20 @@ bool IntersectAimSurface(const glm::vec3& origin, const glm::vec3& dir, const Sc
   return found;
 }
 
+// A unit under a ray: its body box (parked on the tile) or -- mid-peek --
+// the upper body leaned out past the corner (Unit::PeekLeanBounds), so what
+// the peek exposes really can be aimed at and struck. Nearest hit wins.
+bool RayIntersectsUnit(const glm::vec3& origin, const glm::vec3& dir, const Unit& unit,
+                       float* outT) {
+  float tBody = 0.0f, tLean = 0.0f;
+  const bool body = RayIntersectsAABB(origin, dir, unit.Bounds(), &tBody);
+  const bool lean = unit.alive && unit.peekElapsed >= 0.0f &&
+                    RayIntersectsAABB(origin, dir, unit.PeekLeanBounds(), &tLean);
+  if (!body && !lean) return false;
+  *outT = body && lean ? std::min(tBody, tLean) : (body ? tBody : tLean);
+  return true;
+}
+
 }  // namespace
 
 bool GameLogic::IsAimSurfaceVisible(const glm::vec3& point) const {
@@ -2555,7 +2566,7 @@ GameLogic::AimRayResult GameLogic::ResolveAimRay(const glm::vec3& origin,
     for (const Unit& unit : scene_.units) {
       if (!unit.alive || unit.team == shooter->team || !visibility.UnitVisible(unit.id)) continue;
       float t = 0.0f;
-      if (RayIntersectsAABB(origin, dir, unit.Bounds(), &t) && t < bestT) {
+      if (RayIntersectsUnit(origin, dir, unit, &t) && t < bestT) {
         bestT = t;
         result.unitId = unit.id;
       }
@@ -2668,7 +2679,7 @@ std::vector<GameLogic::AimTraceCandidate> GameLogic::RayTraceCandidates(
     if ((!unit.alive && !IsFalling(unit)) || unit.id == shooter.id) continue;
     if (!friendlyFire_ && unit.team == shooter.team) continue;  // Transparent to the trace.
     float t = 0.0f;
-    if (!RayIntersectsAABB(muzzle, dir, unit.Bounds(), &t)) continue;
+    if (!RayIntersectsUnit(muzzle, dir, unit, &t)) continue;
     if (t < 0.0f || t > constants::kAimTraceRange) continue;
     // Walls/decks/terrain between the muzzle and the figure stop the bullet
     // before it gets there -- and, the ray being straight, before anything
@@ -3017,14 +3028,14 @@ void GameLogic::ApplyPlaybookReactions(bool roundStart) {
     for (Unit& enemy : scene_.units) {
       if (!enemy.alive || enemy.team == unit.team) continue;
       // With ignoreIdle a stationary figure reacts only to enemies *moving*
-      // into its view, not to everyone idling in its cone. A peeker sliding
-      // out of (or back behind) its corner counts as movement; the held
-      // part of the peek is a stance.
-      const bool enemySliding =
+      // into its view, not to everyone idling in its cone. A peeker leaning
+      // out of (or pulling back behind) its corner counts as movement; the
+      // held part of the peek is a stance.
+      const bool enemyLeaning =
           enemy.peekElapsed >= 0.0f &&
           (enemy.peekElapsed < constants::kPeekOutSeconds ||
            enemy.peekElapsed >= constants::kPeekOutSeconds + constants::kPeekHoldSeconds);
-      const bool enemyMoving = isMidMove(enemy.id) || enemySliding;
+      const bool enemyMoving = isMidMove(enemy.id) || enemyLeaning;
       if (roundStart && enemyMoving) continue;
       if (!moving && Playbook(unit.team).ignoreIdle && !enemyMoving) continue;
       if (!CanUnitSee(unit, enemy, sightObstacles_, scene_.walkSurfaces, scene_.ground)) continue;
@@ -3105,21 +3116,17 @@ void GameLogic::CommitRound() {
       pendingShots_.push_back(
           PendingShot{unit.id, plan.shootTargetId, plan.hasAimPoint, plan.aimPoint, plan.shots});
     } else if (plan.type == PlannedActionType::Peek) {
-      // Re-derive the peek spot from the live geometry (walls may have
-      // changed since planning); a side no longer open degrades to a Pass.
+      // Re-derive the lean from the live geometry (walls may have changed
+      // since planning); a side no longer open degrades to a Pass.
       for (const PeekOption& option : PeekOptions(sightObstacles_, unit.position)) {
         if (option.side != plan.peekSide) continue;
-        glm::vec3 spot = option.spot;
-        // Follow the terrain if the spot is on the ground; a figure on a
-        // deck/roof keeps its surface height (spots are same-level by
-        // construction).
-        if (!scene_.ground.Empty()) {
-          const float groundY = scene_.ground.HeightAt(spot.x, spot.z);
-          if (std::fabs(groundY - unit.position.y) < 0.5f) spot.y = groundY;
-        }
-        activePeeks_.push_back(ActivePeek{unit.id, unit.position, spot, unit.facingYaw});
+        activePeeks_.push_back(ActivePeek{unit.id, unit.facingYaw});
         unit.peekElapsed = 0.0f;
         unit.peekYaw = option.stepYaw;
+        unit.peekLean = option.lean;
+        // The legs stay planted at the pre-peek heading; only the torso
+        // turns with the facing below (the rig reads both).
+        unit.peekLegYaw = unit.facingYaw;
         // Face past the end of the wall: the FOV sweeps what hides behind it.
         unit.SetFacingYaw(option.wallYaw);
         break;
@@ -3165,8 +3172,8 @@ void GameLogic::CommitRound() {
     return;
   }
 
-  // With no movement in flight (peeks move geometry too), nothing can
-  // change a still-blocked shot's geometry: it expires now. The round stays
+  // With no movement in flight (a peek's lean moves sight geometry too),
+  // nothing can change a still-blocked shot's geometry: it expires now. The round stays
   // executing while any opened burst still has shots scheduled; otherwise
   // it is already over.
   if (activeMoves_.empty() && activePeeks_.empty()) {
@@ -3279,13 +3286,13 @@ void GameLogic::FinishRound() {
   }
   selectedUnitId_.reset();
   // A peek should have completed inside the window; close out any
-  // straggler exactly as its schedule would have (position and facing
+  // straggler exactly as its schedule would have (lean retracted, facing
   // restored into cover).
   for (const ActivePeek& peek : activePeeks_) {
     if (Unit* unit = FindUnit(peek.unitId); unit && unit->alive) {
-      unit->position = peek.from;
       unit->SetFacingYaw(peek.returnFacingYaw);
       unit->peekElapsed = -1.0f;
+      unit->peekLean = 0.0f;
     }
   }
   activeMoves_.clear();

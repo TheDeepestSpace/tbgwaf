@@ -3110,6 +3110,10 @@ void GameLogic::PlaceArtifacts() {
   artifacts_.clear();
   for (Unit& unit : scene_.units) unit.backpack = 0;
   if (!scene_.artifacts.enabled) return;
+  for (const glm::vec3& p : scene_.artifacts.positions) {
+    AddArtifactForTest(p + glm::vec3(0.0f, constants::kArtifactRestHeight, 0.0f));
+    artifacts_.back().settled = true;
+  }
 
   std::vector<int> candidates;
   for (size_t b = 0; b < scene_.buildings.size(); ++b) {

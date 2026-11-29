@@ -422,7 +422,6 @@ int main(int argc, char** argv) {
       overlays.navMeshDebug = &navMesh;
     }
     debug.disableTrees = true;  // Tree rendering has its own coverage, preserving existing goldens.
-    debug.disableArtifacts = true;
     renderer.RenderPane(game, tactics::Team::Blue, /*fogActive=*/false, tactics::TeamVisibility{},
                         camera, 0, 0, kWindowWidth, kWindowHeight, overlays, 0, debug);
     const visual::Image image = visual::CaptureFramebuffer(kWindowWidth, kWindowHeight);

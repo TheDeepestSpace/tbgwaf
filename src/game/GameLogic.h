@@ -12,7 +12,6 @@
 #include <glm/glm.hpp>
 
 #include "game/Cover.h"
-#include "game/Destruction.h"
 #include "game/NavMesh.h"
 #include "game/Scene.h"
 #include "game/Types.h"
@@ -125,19 +124,6 @@ struct FlagState {
   float dropElapsed = -1.0f;  // Seconds since dropped (<0 = never dropped / at rest).
 };
 
-// One artifact (regular-mode collectible green ball). Carried (carrierId >= 0:
-// it rides in that figure's backpack) or loose (a ball obeying simple physics
-// until it rests). `building` is the Scene::buildings index it lies in (-1
-// outside); while carried it keeps the last loose value so the opposing team's
-// pulsing outline lead persists (see GameLogic::ArtifactPulseVisible).
-struct ArtifactState {
-  glm::vec3 position{0.0f};
-  glm::vec3 velocity{0.0f};
-  int carrierId = -1;
-  int building = -1;
-  bool settled = false;  // At rest (physics skipped); not serialized, recomputed on import.
-};
-
 struct GameSnapshot {
   struct UnitState {
     int id = -1;
@@ -188,7 +174,6 @@ struct GameSnapshot {
   float executionElapsed = 0.0f;
   int winner = -1;  // -1 = none, else static_cast<int>(Team).
   FlagState flag;
-  std::vector<ArtifactState> artifacts;
   // The full world-change log since match start (see game/WorldChange.h).
   // Importing it brings the receiver's geometry in line with the sender's.
   std::vector<WorldChange> world;
@@ -267,9 +252,6 @@ class GameLogic {
   std::optional<int> SelectedUnitId() const { return selectedUnitId_; }
   std::optional<Team> Winner() const { return winner_; }
   int RoundNumber() const { return roundNumber_; }
-  // Seconds into the executing round (also valid during replay playback);
-  // the renderer replays debris flights against it.
-  float ExecutionElapsed() const { return executionElapsed_; }
 
   // --- Neutral flag objective (CTF part 1). A living figure whose move
   // passes through the flag's spot (anywhere along its path, not just where
@@ -286,32 +268,6 @@ class GameLogic {
   // The flag is a neutral objective, so at rest or dropped it is visible to
   // both teams regardless of fog. A carried flag is visible with its carrier.
   bool FlagVisibleTo(Team team) const;
-
-  // --- Artifacts (regular mode). 4-5 per game (ArtifactConfig), each on a
-  // random indoor floor of a random enterable building, drawn from
-  // Scene::artifacts.seed (set by the map generators: same seed, same placement). A living
-  // figure walking over a loose one with a free backpack slot (capacity
-  // constants::kBackpackCapacity) picks it up -- free, with the flag's reach
-  // beat, shooting unaffected. A dead carrier's artifacts drop as loose balls
-  // that fall/roll under simple physics (and may leave the building). Win
-  // condition is unchanged; ArtifactScore() is what a team carries. ---
-  const std::vector<ArtifactState>& Artifacts() const { return artifacts_; }
-  int ArtifactsCarriedBy(int unitId) const;
-  // Artifacts carried by living figures of `team` (counted at game end).
-  int ArtifactScore(Team team) const;
-  // Loose artifacts still lying on the map.
-  int ArtifactsLoose() const;
-  // Pulsing green outline rule for building `building`: some artifact lies
-  // (or last lay) there and is loose (both teams see it), or is carried (only
-  // the team that did NOT pick it up keeps seeing it). Outside: never.
-  bool ArtifactPulseVisible(Team viewer, int building) const;
-  // The ball itself follows normal FOV: a loose one is drawn when it is in
-  // `team`'s sight (own figures' FOV); a carried one never (it is stowed).
-  bool ArtifactVisibleTo(Team team, size_t index) const;
-  // Re-draws the placement from the match seed (a no-op when disabled).
-  void PlaceArtifacts();
-  // Test seam: put an artifact at `position` (building derived).
-  void AddArtifactForTest(const glm::vec3& position);
 
   // True once every living figure on *both* teams has a non-None plan,
   // i.e. CommitRound() is ready to be called.
@@ -335,12 +291,6 @@ class GameLogic {
   bool PathOverlapsFigure(const Unit& mover, const std::vector<glm::vec3>& path,
                           const std::vector<PathRide>& rides) const;
   bool HasPlanOverlap() const;
-  // True when a planned walk crosses settled rubble (a blast landed on it
-  // after it was planned). Such a move is dropped with its queued legs, the
-  // same as one that now runs into another figure.
-  bool PathBlockedByRubble(const std::vector<glm::vec3>& path,
-                           const std::vector<PathRide>& rides) const;
-  void DropRubbleBlockedPlans();
   // True when the hover preview is invalid only because every route to it
   // would overlap another figure's planned movement (for UI messaging).
   bool MovePreviewBlockedByFigure() const { return movePreviewBlocked_; }
@@ -623,34 +573,6 @@ class GameLogic {
   // Debug command: remove obstacle `index` now (the stump of
   // ApplyWorldChange). Safe mid-match.
   bool DebugRemoveObstacle(int index);
-
-  // --- Debug bomb (issue #350): a debug explosive the player moves around
-  // the map and detonates, either immediately between rounds or at an armed
-  // time into the executing round. It emits the same explosion record a
-  // grenade will later (position, radius, seed = hash(match seed, round,
-  // bomb id)) and applies the fracture plan (see game/Destruction.h) through
-  // the world log, so clients, replay scrubbing and reconnects all rebuild
-  // the same holes. Planning-local debug state: never serialized. ---
-  struct DebugBomb {
-    glm::vec3 position{0.0f};
-    float radius = kDefaultBombRadius;
-    float impulse = kDefaultBombImpulse;  // Debris launch-velocity scale.
-    float detonateAt = -1.0f;  // Armed: seconds into the executing round; <0 = manual.
-  };
-  const std::optional<DebugBomb>& GetDebugBomb() const { return debugBomb_; }
-  // Places (or moves) the bomb. Radius is clamped to a sane debug range.
-  void DebugPlaceBomb(const glm::vec3& position, float radius = kDefaultBombRadius,
-                      float impulse = kDefaultBombImpulse);
-  // Arms the placed bomb: it detonates once the executing round's clock
-  // reaches `atSeconds` (this round if already executing, else the next).
-  bool DebugArmBomb(float atSeconds);
-  // Detonates the placed bomb now. False without a placed bomb or when the
-  // blast touches nothing destructible.
-  bool DebugDetonateBomb();
-  // Seed half of the explosion record; set by whoever generated the map
-  // (defaults to 0 for hand-authored scenes). Survives Reset like playbooks.
-  void SetMatchSeed(uint32_t seed) { matchSeed_ = seed; }
-  uint32_t MatchSeed() const { return matchSeed_; }
   // Follower side: applies a change received from the authority. Changes
   // already in the log (same id) are ignored; a gap in ids is rejected.
   bool AcceptWorldChange(const WorldChange& change);
@@ -809,16 +731,6 @@ class GameLogic {
   void CollectStationaryFlagTouches(float arrival, std::vector<FlagTouch>* touches) const;
   void GrabFlagFrom(const std::vector<FlagTouch>& touches);
 
-  // Artifact helpers. SyncArtifacts drops a dead carrier's balls and refreshes
-  // each unit's backpack; StepArtifacts runs the loose-ball physics;
-  // PickUpArtifacts resolves who reached which ball this tick (`starts` are the
-  // movers' positions before the tick; absent = stationary).
-  void SyncArtifacts();
-  void StepArtifacts(float dtSeconds);
-  void PickUpArtifacts(const std::vector<std::pair<int, glm::vec3>>& starts);
-  float ArtifactSupportY(const glm::vec3& at) const;
-  int BuildingAt(const glm::vec3& point) const;
-
   // The Executing-mode body of Update(): advances every in-flight move,
   // re-checks held shots, and finishes the round once nothing is in flight.
   void AdvanceExecutingRound(float dtSeconds);
@@ -909,34 +821,13 @@ class GameLogic {
   std::optional<Scene> pristine_;
   void OnWorldChanged();  // Rebuilds geometry-derived caches.
   bool SyncWorld(const std::vector<WorldChange>& log);
-  // Rubble whose chunk is still in flight on the round clock is dormant
-  // (RubbleAtRest): no sight or movement blocking until it lands, so a
-  // player may knowingly route a figure through a future landing spot.
-  bool RubbleAtRestNow(const Obstacle& o) const;
-  size_t CountRubbleAtRest() const;
-  void RebuildSightObstacles();  // SightObstacles(scene_) minus dormant rubble.
-  void RefreshRubbleState();     // Re-derives caches when chunks have landed.
-  // A solid chunk whose body overlaps a figure -- falling onto it, sliding
-  // into it, or walked into after it landed this round -- knocks it down.
-  void CrushFiguresUnderDebris();
-  size_t rubbleAtRestCount_ = 0;  // Count RebuildSightObstacles() last saw.
   std::vector<Obstacle> sightObstacles_;  // See SightObstacles(); rebuilt in Reset.
   std::vector<AABB> obstacleBounds_;  // Retained for compatibility/debug broad-phase inspection.
-  // Debug bomb (issue #350): placement/arming state, blast counter for the
-  // deterministic explosion seed, and the generator seed it is hashed with.
-  std::optional<DebugBomb> debugBomb_;
-  int bombsDetonated_ = 0;
-  uint32_t matchSeed_ = 0;
-  // A figure left without footing by a floor hole or a removed surface (ids
-  // `wasOn` stood on the target before the change) falls: knocked down
-  // (ragdoll) with a drop to whatever support remains below it.
-  void DropFiguresThroughHole(const WorldChange& change, const std::vector<int>& wasOn);
 
   InputMode mode_ = InputMode::AwaitingSelection;
   std::optional<int> selectedUnitId_;
   std::optional<Team> winner_;
   FlagState flag_;
-  std::vector<ArtifactState> artifacts_;
   std::optional<Team> flagWinner_;  // Set by a win-on-grab pickup until FinishRound.
 
   std::vector<glm::vec3> movePreviewPath_;

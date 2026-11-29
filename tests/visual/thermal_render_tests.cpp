@@ -61,7 +61,6 @@ void CheckRenderer() {
 
   gfx::RenderDebugOptions options;
   options.disableFov = true;
-  options.disableArtifacts = true;
   auto render = [&](int paneX, int w, int h) {
     renderer.RenderPane(game, tactics::Team::Blue, false, {}, camera,
                          paneX, y, w, h, {}, fbo, options);

@@ -5,7 +5,7 @@ description: >
   one. The committed throw executes (issue #349): it spends one of the thrower's two grenades
   and detonates at its landing, far from every figure here, so nobody dies.
 
-map: {half_extent: 60}
+map: {half_extent: 40}
 
 units:
   - {id: 0, team: blue, position: [-10, 0, 0], facing_degrees: 0}

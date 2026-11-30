@@ -431,6 +431,17 @@ void RemoteClient::PosePlayback(GameSnapshot* snapOut, const Playback& pb, float
     u.coverYaw = sa->coverYaw;
     u.coverBlend = sb ? glm::mix(sa->coverBlend, sb->coverBlend, s) : sa->coverBlend;
     u.facingPitch = sb ? glm::mix(sa->facingPitch, sb->facingPitch, s) : sa->facingPitch;
+    if (u.alive && !sa->alive && IsHidden(before)) {
+      // Died while out of our view and only now re-entered it: nobody saw the
+      // fall, so show the settled pose instead of replaying the ragdoll.
+      u.alive = false;
+      u.knockdownElapsed = constants::kKnockdownMaxSeconds;
+      u.knockdownAxis = glm::vec3(std::sin(yaw), 0.0f, -std::cos(yaw));
+      u.knockdownDrop = std::max(
+          0.0f, pos.y - game_->GetScene().ground.HeightAt(pos.x, pos.z));
+      u.rideTravel = -1.0f;
+      continue;
+    }
     if (u.alive && !sa->alive) {  // Fell this segment: start the knockdown beat.
       u.alive = false;
       u.knockdownElapsed = 0.0f;

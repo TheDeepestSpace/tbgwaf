@@ -269,7 +269,9 @@ quarter-ish turn (the look reads as a head turn and a shoulder poking out),
 while a corner further along the wall lets the whole figure swing round,
 torso first, feet pivoting along past a believable twist -- and the drawn
 swing always goes out on the corner's side, mirrored there when the sim's
-shortest-arc turn to the wall facing would wind the other way round. The
+shortest-arc turn to the wall facing would wind the other way round, and
+sweeps on the beat's own out/hold/return envelope, so the turn and the
+lean read as one smooth motion rather than an instant about-face. The
 head travel the lean alone cannot cover is drawn as a step toward the
 corner, feet included and straddling the stride, so the legs never shear
 off the torso; the step eases out and back with the lean itself. The sim
@@ -451,7 +453,11 @@ Every weapon model and animation can be inspected on the **asset &
 animation gallery**, a standalone page built alongside the game:
 [live gallery](https://thedeepestspace.github.io/tbgwaf/gallery/) on Pages,
 and `pr-preview/pr-<number>/gallery/` in each PR preview. The page lists
-the three weapon turntables plus idle/run/shoot/empty-mag and downhill/uphill zipline rides per weapon — the
+the three weapon turntables plus every figure animation per weapon:
+idle, run, shoot, downhill/uphill zipline rides, empty-mag, the two cover
+poses (wall lean and crouch), tactical peek L and R (each a full beat
+around the far corner of a wall prop: the smooth half-turn with the lean,
+the deep lean's step, the hold, and the unwind), and the flag grab — the
 empty-mag clip dumps the whole magazine at the weapon's own fire interval,
 each bullet leaving its own scattered tracer line (drag to orbit,
 scroll to zoom, play/pause and scrub the loop) — and a turntable for every

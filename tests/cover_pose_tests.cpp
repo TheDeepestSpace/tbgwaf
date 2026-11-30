@@ -156,6 +156,17 @@ int main() {
   u.peekYaw = glm::half_pi<float>();  // Corner on the sim turn's own side:
   CHECK(torsoYawOf(u) > glm::radians(120.0f));  // ...the sweep is kept as-is.
 
+  // The turn rides the peek's own envelope, not turnLag (PR #371 review:
+  // the figure whipped around in a blink and only then leaned): even with
+  // the sim facing already snapped to the wall (turnLag 0), halfway out
+  // the body has swept only part of the wall turn; the full sweep is only
+  // reached at the hold.
+  const float holdYaw = torsoYawOf(u);
+  u.peekElapsed = 0.5f * tactics::constants::kPeekOutSeconds;
+  const float midYaw = torsoYawOf(u);
+  CHECK(midYaw > glm::radians(30.0f));
+  CHECK(midYaw < 0.75f * holdYaw);
+
   if (gFailures == 0) std::printf("cover pose tests passed\n");
   return gFailures == 0 ? 0 : 1;
 }

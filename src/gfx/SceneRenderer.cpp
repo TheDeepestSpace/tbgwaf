@@ -6411,10 +6411,13 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
           ghost.rideTravel = -1.0f;
           ghost.grabElapsed = -1.0f;
           // The stand-in holds the peek's fully leaned-out aimed stance.
+          // peekWallYaw drives the drawn swing (the rig sweeps it on the
+          // beat's envelope), so the ghost must carry the option's wall.
           ghost.peekElapsed = tactics::constants::kPeekOutSeconds;
           ghost.peekYaw = option.stepYaw;
           ghost.peekLean = option.lean;
           ghost.peekLegYaw = unit.facingYaw;
+          ghost.peekWallYaw = option.wallYaw;
           DrawUnitWireframe(unlitShader_, pathLine_, viewProj, ghost,
                             debug.thermal ? glm::vec4(thermalGreen, 1.0f)
                                           : glm::vec4(0.3f, 0.9f, 0.4f, 1.0f));

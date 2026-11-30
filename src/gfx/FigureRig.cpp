@@ -134,7 +134,11 @@ constexpr float kFlatCoverLean = 11.0f;  // Spine resting back on the wall, degr
 // turn takes the shortest arc to the wall facing, which for one of a
 // tile's two corners winds through the direction pointing away from the
 // corner (PR #371 review: the "extra rotation" on one peek side), so the
-// rig mirrors that sweep onto the corner's side.
+// rig mirrors that sweep onto the corner's side. The sweep also rides the
+// beat's out/hold/return envelope rather than turnLag (which snaps even a
+// half turn closed in a fraction of a second -- PR #371 review: the
+// instant about-face before the lean), so the turn and the lean read as
+// one smooth motion.
 // The drawn head's lateral travel follows the sim's Unit::PeekLeanOffset()
 // exactly (a spine lean of up to kPeekLeanMaxDegrees, any remaining
 // distance as a whole-figure *step* toward the corner -- feet included,
@@ -750,8 +754,12 @@ FigureParts BuildFigureBase(const Unit& unit, bool compactWeapon, RagdollPose* j
   // by a fraction of the remaining angle (legTwist) and then catch up, with
   // the foot on the turning side stepping toward the new heading (pivot
   // step, strongest when standing). Moving figures instead bank into the
-  // turn, which reads as an arc for shallow path corners.
-  const float lag = ride.riding ? 0.0f : unit.turnLag;
+  // turn, which reads as an arc for shallow path corners. A peeking figure
+  // is the exception: its drawn swing rides the peek beat's own envelope
+  // (below), not turnLag, so the sim's snap to the wall facing at the
+  // beat's start must not fire the leg trail / pivot step either.
+  const bool peeking = !joints && unit.alive && unit.peekElapsed >= 0.0f && !ride.riding;
+  const float lag = ride.riding || peeking ? 0.0f : unit.turnLag;
   const float legTwist = -glm::clamp(lag * kTurnLegTrail, -kTurnLegTwistMax, kTurnLegTwistMax);
   const float stepAmount = glm::clamp(std::fabs(lag) / kTurnStepFullAngle, 0.0f, 1.0f) *
                            kTurnStepHip * (1.0f - walk);
@@ -816,7 +824,7 @@ FigureParts BuildFigureBase(const Unit& unit, bool compactWeapon, RagdollPose* j
   float bodyYaw = unit.VisualYaw();
   glm::vec3 peekStep(0.0f);    // World: the whole drawn figure, feet included.
   glm::vec3 peekStride(0.0f);  // Hip-local: half the feet's straddle of the step.
-  if (!joints && unit.alive && unit.peekElapsed >= 0.0f && !ride.riding) {
+  if (peeking) {
     const float t = unit.peekElapsed;
     constexpr float kOut = tactics::constants::kPeekOutSeconds;
     constexpr float kHold = tactics::constants::kPeekHoldSeconds;
@@ -881,16 +889,21 @@ FigureParts BuildFigureBase(const Unit& unit, bool compactWeapon, RagdollPose* j
         std::remainder(unit.peekYaw + glm::pi<float>() - unit.peekLegYaw, kTwoPi);
     const bool mirrored =
         antiCorner * wallTurn > 0.0f && std::fabs(antiCorner) < std::fabs(wallTurn);
-    float swing = std::remainder(unit.VisualYaw() - unit.peekLegYaw, kTwoPi);
-    if (mirrored) swing = -std::copysign(swing, wallTurn);
+    // The sweep rides the beat's own aim envelope, not VisualYaw: the sim
+    // facing snaps to the wall when the beat starts and turnLag closes
+    // even a half turn in a fraction of a second, which drew as an instant
+    // about-face followed by the lean (PR #371 review). On the envelope
+    // the turn eases out *with* the lean over kPeekOutSeconds, holds, and
+    // unwinds through the return -- one smooth rotation-and-peek.
+    const float swing = (mirrored ? -wallTurn : wallTurn) * aim;
     bodyYaw = unit.peekLegYaw + glm::clamp(swing, -bodyCap, bodyCap);
     // The legs hold the pre-peek heading while the body frame turns toward
     // the wall: the turn reads as a torso twist over the feet. Past the
     // believable twist the feet pivot along (only reachable with the far
-    // corner's open cap). No stance ramp here: turnLag makes the body turn
-    // gradual, so the correction starts at zero on its own, winds up with
-    // the turn, and -- the sim restores the facing when the hold ends --
-    // unwinds to zero through the return before the beat state clears.
+    // corner's open cap). No stance ramp here: the swing itself rides the
+    // aim envelope, so the correction starts at zero on its own, winds up
+    // with the turn, and unwinds to zero through the return before the
+    // beat state clears.
     legYaw += glm::clamp(std::remainder(unit.peekLegYaw - bodyYaw, kTwoPi),
                          -kPeekTorsoTwistMax, kPeekTorsoTwistMax);
     // Tip and step the figure so the drawn head travels exactly the sim's

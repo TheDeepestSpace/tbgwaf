@@ -27,6 +27,7 @@
 #include "game/Cover.h"
 #include "game/Geometry.h"
 #include "game/WorldChange.h"
+#include "gfx/AimGizmo.h"
 
 using tactics::AABB;
 using tactics::GameLogic;
@@ -2145,6 +2146,57 @@ void DrawUnitWireframe(const Shader& shader, LineMesh& lines, const glm::mat4& v
   for (const FigurePart& part : BuildFigureWireframe(unit)) {
     DrawFigureWirePart(shader, lines, viewProj, part, color);
   }
+}
+
+// Aim gizmo for a planned attack position (issue #370): two angled slider
+// arcs floating just outside the window frame -- the left/right facing arc
+// swept at the current pitch, the up/down arc at the current yaw -- crossing
+// at the planned aim direction. End ticks mark each axis' stops; the diamond
+// at the intersection is the handle the player drags (main.cpp picks it via
+// the same AimGizmo math).
+void DrawAimGizmo(const Shader& shader, LineMesh& lines, const glm::mat4& viewProj,
+                  const glm::vec3& feet, float normalYaw, float yaw, float pitch,
+                  const glm::vec4& color) {
+  constexpr int kSegments = 24;
+  const glm::vec3 center = AimGizmoCenter(feet, normalYaw);
+  shader.SetMat4("uMVP", viewProj);
+  shader.SetVec4("uColor", color);
+  const auto strip = [&](const std::vector<glm::vec3>& points) {
+    lines.SetPoints(points);
+    lines.Draw();
+  };
+  std::vector<glm::vec3> arc;
+  arc.reserve(kSegments + 1);
+  for (int i = 0; i <= kSegments; ++i) {  // Yaw slider, at the current pitch.
+    const float a = normalYaw + tactics::kAttackArc * (2.0f * i / kSegments - 1.0f);
+    arc.push_back(center + AimGizmoDirection(a, pitch) * kAimGizmoRadius);
+  }
+  strip(arc);
+  arc.clear();
+  for (int i = 0; i <= kSegments; ++i) {  // Pitch slider, at the current yaw.
+    const float a = tactics::constants::kAttackPitchArc * (2.0f * i / kSegments - 1.0f);
+    arc.push_back(center + AimGizmoDirection(yaw, a) * kAimGizmoRadius);
+  }
+  strip(arc);
+  // Radial end ticks at the four stops.
+  const auto tick = [&](float tickYaw, float tickPitch) {
+    const glm::vec3 d = AimGizmoDirection(tickYaw, tickPitch);
+    strip({center + d * (kAimGizmoRadius - 0.1f), center + d * (kAimGizmoRadius + 0.1f)});
+  };
+  tick(normalYaw - tactics::kAttackArc, pitch);
+  tick(normalYaw + tactics::kAttackArc, pitch);
+  tick(yaw, -tactics::constants::kAttackPitchArc);
+  tick(yaw, tactics::constants::kAttackPitchArc);
+  // The handle: a small diamond in the sphere's tangent plane at the
+  // intersection, its corners along the two sliders' travel directions.
+  const glm::vec3 handle = AimGizmoHandle(center, yaw, pitch);
+  const glm::vec3 alongYaw(-std::sin(yaw), 0.0f, std::cos(yaw));
+  const glm::vec3 alongPitch(-std::sin(pitch) * std::cos(yaw), std::cos(pitch),
+                             -std::sin(pitch) * std::sin(yaw));
+  constexpr float kHandleSize = 0.12f;
+  strip({handle + alongYaw * kHandleSize, handle + alongPitch * kHandleSize,
+         handle - alongYaw * kHandleSize, handle - alongPitch * kHandleSize,
+         handle + alongYaw * kHandleSize});
 }
 
 // Faded, team-colored wireframe of a remembered sighting plus a floor arrow
@@ -6406,6 +6458,19 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
         DrawUnitWireframe(unlitShader_, pathLine_, viewProj, ghost,
                           debug.thermal ? glm::vec4(thermalGreen, 1.0f)
                                         : glm::vec4(0.3f, 0.9f, 0.4f, 1.0f));
+        // Attack position: the two-axis aim gizmo floats in front of the
+        // ghost, outside the window frame (issue #370). Amber -- darkened
+        // against the washed-bright black-hot world -- so it reads apart
+        // from the green ghost/FOV it steers.
+        float gizmoNormal = 0.0f;
+        if (ghost.coverKind == 3 &&
+            tactics::ClassifyAttackPosition(game.SightObstacles(), ghost.position, &gizmoNormal)) {
+          DrawAimGizmo(unlitShader_, pathLine_, viewProj, ghost.position, gizmoNormal,
+                       ghost.coverYaw, ghost.facingPitch,
+                       debug.thermal && debug.thermalBlackHot
+                           ? glm::vec4(0.70f, 0.48f, 0.06f, 1.0f)
+                           : glm::vec4(1.0f, 0.78f, 0.25f, 1.0f));
+        }
         // Chained legs for later rounds: the same green at 50% alpha, with a
         // marker at each leg end so they read apart from the leg about to
         // execute (solid).

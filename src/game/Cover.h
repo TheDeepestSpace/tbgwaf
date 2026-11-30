@@ -84,7 +84,8 @@ std::vector<CoverZoneRect> CoverZoneRects(const std::vector<Obstacle>& obstacles
 // over plain cover on the same tile: it faces the obstacle (not back to it)
 // and the player may rotate within +-kAttackArc of that normal.
 constexpr float kAttackProbeDistance = 0.7f;  // Tile centre to obstacle face.
-constexpr float kAttackMinHeight = 0.8f;      // Lowest edge worth leaning on.
+constexpr float kAttackMinHeight = 0.7f;      // Lowest edge worth leaning on (covers the
+                                              // generator's 0.75 residential sills).
 constexpr float kAttackMaxHeight = 1.3f;      // Highest: above this is a wall, not a rest.
 constexpr float kAttackMinFaceLength = 0.6f;  // Narrower than this is a post, not a sill.
 // Allowed facing arc either side of the obstacle normal (30 degrees). Tune here.

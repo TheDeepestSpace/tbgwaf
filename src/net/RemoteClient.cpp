@@ -439,6 +439,17 @@ void RemoteClient::PosePlayback(GameSnapshot* snapOut, const Playback& pb, float
     u.coverTileKind = sa->coverKind;
     u.coverYaw = sa->coverYaw;
     u.coverBlend = sb ? glm::mix(sa->coverBlend, sb->coverBlend, s) : sa->coverBlend;
+    if (u.alive && !sa->alive && IsHidden(before)) {
+      // Died while out of our view and only now re-entered it: nobody saw the
+      // fall, so show the settled pose instead of replaying the ragdoll.
+      u.alive = false;
+      u.knockdownElapsed = constants::kKnockdownMaxSeconds;
+      u.knockdownAxis = glm::vec3(std::sin(yaw), 0.0f, -std::cos(yaw));
+      u.knockdownDrop = std::max(
+          0.0f, pos.y - game_->GetScene().ground.HeightAt(pos.x, pos.z));
+      u.rideTravel = -1.0f;
+      continue;
+    }
     // Peek beat straight from the server's frames (PR #371): the lean is
     // the exposure, so mirroring it here is what lets this client's own
     // sighting memory and drawn pose match the simulating side. The clock

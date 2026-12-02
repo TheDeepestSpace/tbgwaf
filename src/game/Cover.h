@@ -87,9 +87,18 @@ std::vector<CoverZoneRect> CoverZoneRects(const std::vector<Obstacle>& obstacles
 // wall until the head clears the corner by kPeekHeadClearance; `spot` is
 // that lean point at feet level, and it and the midpoint back to the tile
 // must both be free of blockers, or the side is not offered.
+//
+// Over-the-top (side 2, kPeekOver): a figure crouched behind low cover
+// (CoverTile::crouch) can instead stand up, turn about to face the wall, hold
+// with its head and shoulders clear of the blocker, then turn back and drop
+// into the crouch again. It never leans sideways (lean 0, spot = the tile);
+// the exposure is the stand-up itself (Unit::SightPosition/TorsoAimPosition
+// rise as the crouch blend eases out). Offered on any low-cover tile, flat
+// or tactical, alongside the corner sides when those exist.
 constexpr float kPeekHeadClearance = 0.35f;  // Past the corner, along the wall.
+constexpr int kPeekOver = 2;
 struct PeekOption {
-  int side = 0;            // 0 = left of the corner, 1 = right.
+  int side = 0;            // 0 = left of the corner, 1 = right, kPeekOver = over the top.
   float lean = 0.0f;       // Lateral head travel along stepYaw to clear the corner.
   glm::vec3 spot{0.0f};    // The lean point at feet level (feet + stepYaw * lean).
   float wallYaw = 0.0f;    // World yaw toward the wall: the peek's aim facing.

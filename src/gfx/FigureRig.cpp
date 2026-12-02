@@ -875,7 +875,11 @@ FigureParts BuildFigureBase(const Unit& unit, bool compactWeapon, RagdollPose* j
         glm::clamp((cornerDist - kPeekBodyNearDist) /
                        (tactics::kCoverEdgeReach - kPeekBodyNearDist),
                    0.0f, 1.0f);
-    const float bodyCap = glm::mix(kPeekBodyTurnNear, glm::pi<float>(), far01);
+    // An over-the-top peek (no lean) is a full about-face: stand, turn to the
+    // wall, and turn back -- nothing is held to a shoulder-poke cap.
+    const float bodyCap =
+        unit.peekLean <= 0.0f ? glm::pi<float>()
+                              : glm::mix(kPeekBodyTurnNear, glm::pi<float>(), far01);
     // The sim's turn to the wall facing takes the shortest arc, which for
     // one of a tile's two corners winds through the direction pointing
     // *away* from that corner -- drawn as-is the figure rotates away from

@@ -310,7 +310,8 @@ HudActions DrawHud(const GameLogic& game, Team team, bool planning, const PaneRe
           // within the tactical stretch beside an open corner (anywhere in
           // the zone drawn tactical, corner included); one button per side.
           for (const tactics::PeekOption& option : game.PeekOptionsForSelected()) {
-            if (Button(option.side == 0 ? "Peek L" : "Peek R")) actions.peek = option.side;
+            if (Button(option.side == tactics::kPeekOver ? "Peek over"
+                                                      : option.side == 0 ? "Peek L" : "Peek R")) actions.peek = option.side;
             ImGui::SameLine();
           }
           if (Button("Pass")) actions.pass = true;

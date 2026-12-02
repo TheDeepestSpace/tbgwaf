@@ -236,6 +236,22 @@ int main() {
     CHECK(PeekOptions(longWall, {0, 0, -0.4f}).empty());
     CHECK(PeekOptions(longWall, {0, 0, -5.0f}).empty());
 
+    // Low cover (chest high: the figure crouches behind it) offers the
+    // over-the-top peek -- mid-wall as well as at a corner, no lean, facing
+    // the wall -- while tall cover and open ground never do.
+    const std::vector<Obstacle> lowWall = {Box(-20, 0, 20, 1, 1.2f)};
+    const std::vector<PeekOption> over = PeekOptions(lowWall, {0, 0, -0.4f});
+    CHECK(over.size() == 1);
+    CHECK(over[0].side == kPeekOver);
+    CHECK(over[0].lean == 0.0f);
+    CHECK(over[0].spot == glm::vec3(0, 0, -0.4f));
+    CHECK(over[0].wallYaw > 1.5f && over[0].wallYaw < 1.65f);  // Toward +Z.
+    CHECK(PeekOptions(lowWall, {0, 0, -5.0f}).empty());
+    const std::vector<Obstacle> lowCar = {Box(0, 0, 1.2f, 1, 1.2f)};
+    const std::vector<PeekOption> lowBoth = PeekOptions(lowCar, {0.3f, 0, -0.25f});
+    CHECK(lowBoth.size() == 2);  // The corner side, then over (sorted by side).
+    CHECK(lowBoth[0].side == 1 && lowBoth[1].side == kPeekOver);
+
     // Deterministic.
     const std::vector<PeekOption> again = PeekOptions(car, {0.6f, 0, -0.3f});
     CHECK(again.size() == both.size());

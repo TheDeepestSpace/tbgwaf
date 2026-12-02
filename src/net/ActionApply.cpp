@@ -72,7 +72,7 @@ bool ApplyPlanAction(GameLogic& game, Team team, const Action& action, std::stri
     case ActionKind::Peek:
       game.ChoosePeek(action.side);
       if (game.Mode() != InputMode::AwaitingSelection) {
-        return Rollback("cannot peek there (not a tactical cover tile with that corner open)");
+        return Rollback("cannot peek there (not a tactical cover tile with that corner open, nor low cover)");
       }
       return true;
     case ActionKind::Shoot: {

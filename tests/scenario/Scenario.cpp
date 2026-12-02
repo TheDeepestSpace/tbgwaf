@@ -221,11 +221,12 @@ ScenarioAction ParseAction(const YAML::Node& node) {
     action.expectNoop = node["expect_noop"] && node["expect_noop"].as<bool>();
   } else if (kind == "peek") {
     action.kind = ScenarioAction::Kind::Peek;
-    if (!node["side"]) throw std::runtime_error("script 'peek' requires 'side' (left|right)");
+    if (!node["side"]) throw std::runtime_error("script 'peek' requires 'side' (left|right|over)");
     const std::string side = node["side"].as<std::string>();
     if (side == "left") action.peekSide = 0;
     else if (side == "right") action.peekSide = 1;
-    else throw std::runtime_error("script 'peek' side must be left or right");
+    else if (side == "over") action.peekSide = kPeekOver;
+    else throw std::runtime_error("script 'peek' side must be left, right or over");
     action.expectNoop = node["expect_noop"] && node["expect_noop"].as<bool>();
   } else if (kind == "begin_move") {
     action.kind = ScenarioAction::Kind::BeginMove;
@@ -653,7 +654,8 @@ bool ExecuteActionImpl(GameLogic& game, const Scene& scene, const ScenarioAction
       game.ChoosePass();
       return true;
     case ScenarioAction::Kind::Peek: {
-      NotifyMenuClick(actorTeam, action.peekSide == 0 ? "Peek L" : "Peek R");
+      NotifyMenuClick(actorTeam, action.peekSide == kPeekOver ? "Peek over"
+                                               : action.peekSide == 0 ? "Peek L" : "Peek R");
       game.ChoosePeek(action.peekSide);
       const tactics::Unit* actor = game.FindUnit(action.actor);
       const bool planned = actor && actor->plan.type == PlannedActionType::Peek &&
@@ -667,8 +669,8 @@ bool ExecuteActionImpl(GameLogic& game, const Scene& scene, const ScenarioAction
         return true;
       }
       if (!planned) {
-        return Fail("peek could not be planned (not a tactical cover tile, or that corner "
-                    "is not open)");
+        return Fail("peek could not be planned (not a cover tile with that corner open, nor low "
+                    "cover for over)");
       }
       return true;
     }

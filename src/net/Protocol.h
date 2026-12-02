@@ -38,8 +38,9 @@
 //   {"t":"move","unit":3,"waypoints":[[x,y,z],...],"facing":yaw}
 //   {"t":"shoot","unit":3,"target":4}
 //   {"t":"pass","unit":3}
-//   {"t":"peek","unit":3,"side":"left"|"right"}       tactical peek (issue #291); only valid on a
-//                                                     tactical cover tile with that corner open
+//   {"t":"peek","unit":3,"side":"left"|"right"|"over"} tactical peek (issue #291); left/right only valid on a
+//                                                     tactical cover tile with that corner open, over
+//                                                     on a low-cover (crouch) tile
 //   {"t":"cancel","unit":3}                           drop that unit's plan
 //   {"t":"focus","unit":3}                            validated no-op (camera is client-side)
 //   {"t":"reaction","table":[a,b,c,d]}               squad playbook, a..d = actions for

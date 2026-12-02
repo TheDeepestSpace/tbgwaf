@@ -1,7 +1,8 @@
-name: cover_peek
+name: cover_peek_right
 description: >
-  Tactical peek (issue #291, reworked in PR #371). Blue 0 is tucked behind the open
-  corner of a tall wall (a tactical cover tile); Red 1 waits in the lane beyond, hidden
+  Tactical peek right (issue #291, reworked in PR #371). Blue 0 is tucked behind the open
+  corner of a tall wall (a tactical cover tile), back to the wall as a figure in cover
+  stands; Red 1 waits in the lane beyond, hidden
   from Blue and vice versa. Blue spends its round's action on a peek: staying planted on
   its tile, it turns its torso and leans its head out past the wall's end, holds there
   exposed (recon -- both sides sight each other and remember the glimpse), and pulls
@@ -18,11 +19,11 @@ map:
     - {center: [-3, 4], half_extent: [3, 0.4], height: 2.0}
 
 units:
-  - {id: 0, team: blue, position: [-0.5, 0, 3.1], facing_degrees: 90}
-  - {id: 1, team: red, position: [0.55, 0, 10], facing_degrees: 270}
+  - {id: 0, team: blue, position: [-5.5, 0, 3.1], facing_degrees: 270}
+  - {id: 1, team: red, position: [-6.55, 0, 10], facing_degrees: 270}
 
 camera:
-  target: [0, 4]
+  target: [-6, 4]
   zoom: -1
 
 script:
@@ -31,18 +32,18 @@ script:
   - action: peek
     description: No corner in the open; the peek is refused and nothing is planned.
     actor: 1
-    side: left
+    side: right
     expect_noop: true
   - action: peek
-    description: Blue peeks around the wall's open end (its left, facing the wall).
+    description: Blue peeks around the wall's open end (its right, once turned to face the wall).
     actor: 0
-    side: left
+    side: right
   - action: pass
     actor: 1
   - action: commit
 
-  - assert: {unit: 0, position: [-0.5, 0, 3.1], comment: Never left its tile}
-  - assert: {unit: 0, facing_degrees: 90, comment: Facing restored with the stance}
+  - assert: {unit: 0, position: [-5.5, 0, 3.1], comment: Never left its tile}
+  - assert: {unit: 0, facing_degrees: 270, comment: Back to the wall again with the stance restored}
   - assert: {unit: 1, remembered_by: blue, remembered: true, comment: The recon paid out}
   - assert: {unit: 0, remembered_by: red, remembered: true, comment: Exposure cut both ways}
   - assert: {unit: 0, alive: true}

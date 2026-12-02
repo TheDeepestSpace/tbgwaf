@@ -728,7 +728,7 @@ void ApplyPlan(const GameSnapshot::UnitState& u, Unit* unit) {
   // plan that fires past the magazine/round-window cap.
   unit->plan.shots =
       std::clamp(u.planShots, 1, MaxShotsPerAction(unit->weapon, constants::kRoundDuration));
-  unit->plan.peekSide = std::clamp(u.planPeekSide, 0, 1);
+  unit->plan.peekSide = std::clamp(u.planPeekSide, 0, kPeekOver);
   unit->plan.movePath = u.planPath;
   unit->plan.queuedLegs = u.planQueuedLegs;
   unit->plan.moveRides = u.planRides;
@@ -976,7 +976,7 @@ bool DeserializeSnapshot(const std::string& text, GameSnapshot* outSnap) {
       return false;
     }
     if (plan < 0 || plan > static_cast<int>(PlannedActionType::Peek)) return false;
-    if (u.planPeekSide < 0 || u.planPeekSide > 1) return false;
+    if (u.planPeekSide < 0 || u.planPeekSide > kPeekOver) return false;
     if (u.planShots < 1 || u.planShots > static_cast<int>(kMaxEntries)) return false;
     if (pathCount > kMaxEntries) return false;
     u.planType = static_cast<PlannedActionType>(plan);
@@ -1360,8 +1360,13 @@ void GameLogic::Update(float dtSeconds) {
 void GameLogic::UpdateCoverPoses(float dtSeconds) {
   for (Unit& unit : scene_.units) {
     // A peeking figure leaves its cover pose for the rig's peek beat.
-    if (!unit.alive || IsUnitMoving(unit.id) || unit.rideTravel >= 0.0f ||
-        unit.peekElapsed >= 0.0f) {
+    // An over-the-top peek (no lean) drops back into the crouch once its
+    // hold ends, so the pull-back is the figure ducking behind the blocker.
+    const bool leaning =
+        unit.peekElapsed >= 0.0f &&
+        (unit.peekLean > 0.0f ||
+         unit.peekElapsed < constants::kPeekOutSeconds + constants::kPeekHoldSeconds);
+    if (!unit.alive || IsUnitMoving(unit.id) || unit.rideTravel >= 0.0f || leaning) {
       unit.coverBlend = std::max(0.0f, unit.coverBlend - dtSeconds * 4.0f);
       continue;
     }

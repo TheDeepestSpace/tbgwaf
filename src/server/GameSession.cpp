@@ -276,6 +276,12 @@ Json GameSession::DumpState() const {
     j.Set("pos", net::EncodeVec3(u.position));
     j.Set("yaw", Num(u.facingYaw));
     j.Set("alive", Json(u.alive));
+    // Cover pose, so a test oracle sights a crouched figure at its crouched
+    // height rather than standing.
+    j.Set("cover_kind", Num(u.coverKind));
+    j.Set("cover_tile_kind", Num(u.coverTileKind));
+    j.Set("cover_yaw", Num(u.coverYaw));
+    j.Set("cover_blend", Num(u.coverBlend));
     units.Push(std::move(j));
   }
   dump.Set("units", std::move(units));

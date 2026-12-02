@@ -241,6 +241,17 @@ std::vector<PeekOption> PeekOptions(const std::vector<Obstacle>& obstacles,
       }
     }
   }
+  float coverYaw = 0.0f;
+  const CoverTile tile = ClassifyCover(obstacles, feet, &coverYaw);
+  if (tile.kind != CoverKind::None && tile.crouch) {
+    PeekOption over;
+    over.side = kPeekOver;
+    over.lean = 0.0f;
+    over.spot = feet;
+    over.wallYaw = coverYaw;
+    over.stepYaw = coverYaw;
+    options.push_back(over);
+  }
   std::sort(options.begin(), options.end(),
             [](const PeekOption& a, const PeekOption& b) { return a.side < b.side; });
   return options;

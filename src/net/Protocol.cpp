@@ -1,5 +1,7 @@
 #include "net/Protocol.h"
 
+#include "game/Cover.h"
+
 #include <sstream>
 
 #include <algorithm>
@@ -158,6 +160,7 @@ bool ParseAction(const Json& m, Action* out, std::string* error) {
       const std::string& side = m["side"].AsString();
       if (side == "left") a.side = 0;
       else if (side == "right") a.side = 1;
+      else if (side == "over") a.side = kPeekOver;
       else return Fail("bad peek side");
       break;
     }
@@ -194,7 +197,7 @@ Json EncodeAction(const Action& a) {
     if (a.facing) j.Set("facing", static_cast<double>(*a.facing));
   }
   if (a.kind == ActionKind::Peek) {
-    j.Set("side", a.side == 0 ? "left" : "right");
+    j.Set("side", a.side == kPeekOver ? "over" : a.side == 0 ? "left" : "right");
   }
   if (a.kind == ActionKind::Reaction) {
     j.Set("table", EncodePlaybook(a.playbook));

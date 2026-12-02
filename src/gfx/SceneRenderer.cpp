@@ -6467,6 +6467,46 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
         }
         glDisable(GL_BLEND);
       }
+      // Planned peek (issue #291, reworked in PR #371): a short line from
+      // the tile to the lean point past the corner plus a translucent
+      // stand-in *on the tile itself*, twisted into the leaned-out hold, so
+      // the plan reads as "this figure will peek from here around that
+      // corner" -- the feet never move.
+      if (unit.plan.type == tactics::PlannedActionType::Peek) {
+        for (const tactics::PeekOption& option :
+             tactics::PeekOptions(game.SightObstacles(), unit.position)) {
+          if (option.side != unit.plan.peekSide) continue;
+          glEnable(GL_BLEND);
+          glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+          static const std::vector<tactics::PathRide> kNoPeekRides;
+          drawMovePath({unit.position, option.spot}, kNoPeekRides, glm::vec4(pathGreen, 1.0f));
+          Unit ghost = unit;
+          ghost.facingYaw = option.wallYaw;
+          ghost.turnLag = 0.0f;
+          ghost.idleElapsed = 0.0f;
+          ghost.walkPhase = 0.0f;
+          ghost.walkBlend = 0.0f;
+          ghost.coverKind = 0;
+          ghost.coverBlend = 0.0f;
+          ghost.shootElapsed = -1.0f;
+          ghost.rideTravel = -1.0f;
+          ghost.grabElapsed = -1.0f;
+          // The stand-in holds the peek's fully leaned-out aimed stance.
+          // peekWallYaw drives the drawn swing (the rig sweeps it on the
+          // beat's envelope), so the ghost must carry the option's wall.
+          ghost.peekElapsed = tactics::constants::kPeekOutSeconds;
+          ghost.peekYaw = option.stepYaw;
+          ghost.peekLean = option.lean;
+          ghost.peekLegYaw = unit.facingYaw;
+          ghost.peekWallYaw = option.wallYaw;
+          DrawGhostFigure(unlitShader_, cubeMesh_, sphereMesh_, viewProj, ghost,
+                          glm::vec4(debug.thermal ? thermalGreen : glm::vec3(0.3f, 0.9f, 0.4f),
+                                    0.5f));
+          glDepthMask(GL_TRUE);
+          glDisable(GL_BLEND);
+          break;
+        }
+      }
       // Planned locked shots draw no line here: the shot cone aimed at the
       // target's torso (plus the "+" marker) is the whole preview, same as
       // a planned free-aim shot.

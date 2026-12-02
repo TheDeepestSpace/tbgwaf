@@ -219,6 +219,101 @@ float ClampAttackPitch(float pitch) {
   return std::clamp(pitch, -constants::kAttackPitchArc, constants::kAttackPitchArc);
 }
 
+std::vector<PeekOption> PeekOptions(const std::vector<Obstacle>& obstacles,
+                                    const glm::vec3& feet) {
+  std::vector<PeekOption> options;
+  const glm::vec2 c(feet.x, feet.z);
+  if (Blocked(obstacles, c, feet.y)) return options;
+  std::vector<glm::vec2> poly;
+  for (const Obstacle& ob : obstacles) {
+    if (ob.navOnly) continue;
+    const AABB& b = ob.bounds;
+    if (b.max.y < feet.y + kCoverMinHeight || b.min.y > feet.y + 0.3f) continue;
+    const float band = kCoverProbeDistance;
+    if (c.x < b.min.x - band || c.x > b.max.x + band || c.y < b.min.z - band ||
+        c.y > b.max.z + band) {
+      continue;
+    }
+    if (!WideEnoughForCover(ob)) continue;
+    if (!ob.footprint.empty()) {
+      poly = ob.footprint;
+    } else {
+      poly = {{b.min.x, b.min.z}, {b.max.x, b.min.z}, {b.max.x, b.max.z}, {b.min.x, b.max.z}};
+    }
+    glm::vec2 centroid(0.0f);
+    for (const glm::vec2& v : poly) centroid += v;
+    centroid /= static_cast<float>(poly.size());
+    for (size_t i = 0; i < poly.size(); ++i) {
+      const glm::vec2 v0 = poly[i], v1 = poly[(i + 1) % poly.size()];
+      const float len = glm::length(v1 - v0);
+      if (len < 1e-4f) continue;
+      const glm::vec2 along = (v1 - v0) / len;
+      glm::vec2 n(along.y, -along.x);
+      if (glm::dot(centroid - v0, n) > 0.0f) n = -n;  // Outward.
+      const float o = glm::dot(c - v0, n);
+      if (o <= 1e-4f || o > kCoverProbeDistance) continue;
+      const float t = glm::dot(c - v0, along);
+      if (t < 0.0f || t > len) continue;  // Past the face's span.
+      const glm::vec2 toWall = -n;
+      const struct {
+        glm::vec2 corner, out;
+        float a;  // Distance from the point to this end along the wall.
+      } ends[2] = {{v0, -along, t}, {v1, along, len - t}};
+      for (const auto& end : ends) {
+        // Corner-openness gates as in CollectWalls, but no 45-degree taper:
+        // the peek is offered on the whole stretch the overlay draws as
+        // tactical, including right at the corner. (The taper only shapes
+        // cover *protection*; a figure hugging the corner can still step
+        // out and peek.)
+        if (end.a > kCoverEdgeReach) continue;
+        const glm::vec2 base = end.corner + end.out * kCoverEdgeProbeOut;
+        if (Blocked(obstacles, base - n * kCoverEdgeProbeIn, feet.y)) continue;
+        if (Blocked(obstacles, base + n * kCoverEdgeProbeOut, feet.y)) continue;
+        // The lean travels along the wall, keeping the figure's offset from
+        // the face, until the head clears the corner. The lean point and the
+        // midpoint must be free (nothing to lean into).
+        const float lean = end.a + kPeekHeadClearance;
+        const glm::vec2 spot = c + end.out * lean;
+        if (Blocked(obstacles, spot, feet.y)) continue;
+        if (Blocked(obstacles, 0.5f * (c + spot), feet.y)) continue;
+        PeekOption option;
+        // Facing the wall, "right" is toWall rotated like Unit::FacingDirection's
+        // right-hand side: (-z, x).
+        const glm::vec2 right(-toWall.y, toWall.x);
+        option.side = glm::dot(end.out, right) > 0.0f ? 1 : 0;
+        option.lean = lean;
+        option.spot = glm::vec3(spot.x, feet.y, spot.y);
+        option.wallYaw = std::atan2(toWall.y, toWall.x);
+        option.stepYaw = std::atan2(end.out.y, end.out.x);
+        // One option per side: keep the shortest lean (deterministic:
+        // obstacles and faces are visited in a fixed order).
+        bool kept = false;
+        for (PeekOption& existing : options) {
+          if (existing.side != option.side) continue;
+          kept = true;
+          if (option.lean < existing.lean) existing = option;
+          break;
+        }
+        if (!kept) options.push_back(option);
+      }
+    }
+  }
+  float coverYaw = 0.0f;
+  const CoverTile tile = ClassifyCover(obstacles, feet, &coverYaw);
+  if (tile.kind != CoverKind::None && tile.crouch) {
+    PeekOption over;
+    over.side = kPeekOver;
+    over.lean = 0.0f;
+    over.spot = feet;
+    over.wallYaw = coverYaw;
+    over.stepYaw = coverYaw;
+    options.push_back(over);
+  }
+  std::sort(options.begin(), options.end(),
+            [](const PeekOption& a, const PeekOption& b) { return a.side < b.side; });
+  return options;
+}
+
 std::vector<CoverZoneRect> CoverZoneRects(const std::vector<Obstacle>& obstacles, float feetY,
                                           float band) {
   std::vector<CoverZoneRect> rects;

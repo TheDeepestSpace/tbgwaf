@@ -8,6 +8,7 @@
 #include <glm/gtc/constants.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 
+#include "game/Cover.h"
 #include "game/Types.h"
 #include "game/Weapon.h"
 #include "gfx/FigureRig.h"
@@ -29,6 +30,10 @@ constexpr float kRunCycleSeconds =
 constexpr float kZipRideLength = 12.0f;
 constexpr float kZipRideSlope = 0.6f;
 constexpr float kZipRideSeconds = 3.0f;
+// Flag grab loop: the game's pickup dip, then a stretch standing with the
+// grabbed flag on the back before the loop restarts.
+constexpr float kFlagGrabLoopSeconds =
+    tactics::constants::kGrabAnimDuration + 1.4f;
 
 // Same single directional light as the game scene, minus the shadow map:
 // the gallery shows one model on an empty stage, so shadows would only
@@ -216,6 +221,11 @@ const std::vector<GalleryItem>& Catalog() {
          gfx::kCoverLeanLoopSeconds},
         {AnimKind::CoverCrouch, "cover_crouch", "cover (crouch)",
          gfx::kCoverCrouchLoopSeconds},
+        {AnimKind::PeekLeft, "peek_l", "tactical peek L",
+         tactics::constants::kPeekTotalSeconds},
+        {AnimKind::PeekRight, "peek_r", "tactical peek R",
+         tactics::constants::kPeekTotalSeconds},
+        {AnimKind::FlagGrab, "flag_grab", "flag grab", kFlagGrabLoopSeconds},
         {AnimKind::AttackLean, "attack_lean", "attack (elbows on sill)",
          gfx::kCoverLeanLoopSeconds},
     };
@@ -292,6 +302,13 @@ ViewState DefaultView(int itemIndex) {
     view.yawRadians = glm::radians(30.0f);
     view.pitchRadians = glm::radians(14.0f);
     view.distance = 3.6f;
+    if (item.anim == AnimKind::PeekLeft || item.anim == AnimKind::PeekRight) {
+      // The peek travels its full lean toward the corner (world +/-Z for
+      // the L/R items): frame the midpoint of that travel from further out
+      // so the leaned-out hold stays on screen.
+      view.target.z = item.anim == AnimKind::PeekLeft ? 0.55f : -0.55f;
+      view.distance = 4.6f;
+    }
     if (item.anim == AnimKind::EmptyMag) {
       // Over the shooter's shoulder, so the fan of scattered bullet lines
       // downrange (+X) toward the backstop reads as a spread.
@@ -352,6 +369,33 @@ Unit AnimationUnit(const GalleryItem& item, double t) {
       unit.coverKind = 3;
       unit.coverBlend = 1.0f;
       unit.coverYaw = 0.0f;
+      break;
+    case AnimKind::PeekLeft:
+    case AnimKind::PeekRight:
+      // One full peek beat, in place, around the far corner of a wall
+      // behind the figure's starting heading -- the deepest tactical spot,
+      // so the beat shows everything: the half-turn to the wall sweeping
+      // out smoothly with the lean, the step the deep lean needs, the
+      // exposed hold, and the unwind. L/R matches the game's Peek L /
+      // Peek R buttons: the side relative to the figure once it faces
+      // the wall.
+      unit.idleElapsed = static_cast<float>(t);
+      unit.peekElapsed =
+          static_cast<float>(std::fmod(t, tactics::constants::kPeekTotalSeconds));
+      unit.peekLegYaw = unit.facingYaw;
+      unit.peekWallYaw = unit.peekLegYaw + glm::pi<float>();
+      unit.peekYaw = unit.peekWallYaw + (item.anim == AnimKind::PeekRight
+                                             ? glm::half_pi<float>()
+                                             : -glm::half_pi<float>());
+      unit.peekLean = tactics::kPeekHeadClearance + tactics::kCoverEdgeReach;
+      unit.facingYaw = unit.peekWallYaw;  // As the sim holds it mid-beat.
+      break;
+    case AnimKind::FlagGrab:
+      // The pickup dip (kGrabAnimDuration), then standing with the grabbed
+      // flag on the back for the rest of the loop.
+      unit.idleElapsed = static_cast<float>(t);
+      unit.grabElapsed = static_cast<float>(std::fmod(t, kFlagGrabLoopSeconds));
+      unit.carryingFlag = unit.grabElapsed >= tactics::constants::kGrabAnimDuration;
       break;
   }
   return unit;
@@ -467,6 +511,24 @@ void GalleryRenderer::Render(int itemIndex, double t, const ViewState& view, int
       sill.color = glm::vec4(0.45f, 0.45f, 0.48f, 1.0f);
       sill.primitive = gfx::FigurePrimitive::Box;
       parts.push_back(sill);
+    }
+    if (item.anim == AnimKind::PeekLeft || item.anim == AnimKind::PeekRight) {
+      // The wall the beat peeks around: its face toward the figure (the
+      // figure turns to -X), with the open corner kCoverEdgeReach along
+      // the peek side, so the held lean puts the drawn head exactly
+      // kPeekHeadClearance past it (the catalog's lean).
+      const float side = item.anim == AnimKind::PeekLeft ? 1.0f : -1.0f;
+      const float corner = side * tactics::kCoverEdgeReach;
+      constexpr float kWallLength = 2.2f;
+      gfx::FigurePart prop;
+      prop.model =
+          glm::translate(glm::mat4(1.0f),
+                         glm::vec3(-0.69f, 0.0f,
+                                   std::min(corner, corner - side * kWallLength))) *
+          glm::scale(glm::mat4(1.0f), glm::vec3(0.24f, 1.9f, kWallLength));
+      prop.color = glm::vec4(0.45f, 0.45f, 0.48f, 1.0f);
+      prop.primitive = gfx::FigurePrimitive::Box;
+      parts.push_back(prop);
     }
     if (item.anim == AnimKind::EmptyMag) {
       // Longer stage with a backstop plate, plus one tracer per bullet fired

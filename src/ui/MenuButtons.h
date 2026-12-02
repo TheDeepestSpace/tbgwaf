@@ -11,7 +11,7 @@ namespace tactics::ui {
 // draws exactly these labels, and the integration runner "clicks" them by the
 // same table (no GL needed), so a renamed button cannot silently break the
 // scenarios. Buttons that carry data (a game row on My games, the Join box,
-// Builder cards) are not here: they have their own inputs.
+// Builder cards, a figure's gun on the Squad screen) are not here: they have their own inputs.
 struct MenuButton {
   tbgwaf_flow::State state;
   const char* label;
@@ -24,6 +24,7 @@ inline constexpr const char* kButtonCtf = "Capture the Flag";
 inline constexpr const char* kButtonBuilder = "Builder";
 inline constexpr const char* kButtonOnline = "Online (2 players)";
 inline constexpr const char* kButtonMyGames = "My games";
+inline constexpr const char* kButtonSquad = "Squad";
 inline constexpr const char* kButtonContinue = "Continue";
 inline constexpr const char* kButtonBack = "Back";
 inline constexpr const char* kButtonNewRoom = "New room";
@@ -38,6 +39,7 @@ inline constexpr MenuButton kMenuButtons[] = {
     {tbgwaf_flow::State::Splash, kButtonNewGame, tbgwaf_flow::Event::NewGame},
     {tbgwaf_flow::State::Splash, kButtonContinue, tbgwaf_flow::Event::ContinueGame},
     {tbgwaf_flow::State::Splash, kButtonMyGames, tbgwaf_flow::Event::SelectMyGames},
+    {tbgwaf_flow::State::Splash, kButtonSquad, tbgwaf_flow::Event::SelectSquad},
     {tbgwaf_flow::State::GameMode, kButtonRegular, tbgwaf_flow::Event::SelectRegular},
     {tbgwaf_flow::State::GameMode, kButtonCtf, tbgwaf_flow::Event::SelectCtf},
     {tbgwaf_flow::State::GameMode, kButtonBuilder, tbgwaf_flow::Event::SelectBuilder},
@@ -55,6 +57,7 @@ inline constexpr MenuButton kMenuButtons[] = {
     {tbgwaf_flow::State::Room, kButtonBack, tbgwaf_flow::Event::Back},
     {tbgwaf_flow::State::MyGames, kButtonContinue, tbgwaf_flow::Event::ContinueGame},
     {tbgwaf_flow::State::MyGames, kButtonBack, tbgwaf_flow::Event::Back},
+    {tbgwaf_flow::State::Squad, kButtonBack, tbgwaf_flow::Event::Back},
 };
 
 inline std::optional<tbgwaf_flow::Event> FindMenuButton(tbgwaf_flow::State state,

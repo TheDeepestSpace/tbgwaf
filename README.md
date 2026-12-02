@@ -440,6 +440,8 @@ cmake --build build
 **Persistence:** `TBGWAF_DB_PATH=/path/games.db` (or `--db FILE`) stores two-player
 matches in SQLite so they survive reconnects and restarts; the menu gets
 **My games** and **Continue**. See [docs/persistence.md](docs/persistence.md).
+The **Squad** screen (online) picks each figure's gun, autosaved per device; Jev picks
+its own squad from the match seed. See [docs/squads.md](docs/squads.md).
 The `integration` scenario suite (`tests/integration/`, ctest `integration_tests`)
 exercises this against a real server.
 

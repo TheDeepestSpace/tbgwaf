@@ -573,11 +573,16 @@ const float kTurnStepHip = glm::radians(35.0f);
 constexpr float kTurnBankMaxLag = 0.6f;       // Radians of lag that bank the body.
 constexpr float kTurnBank = 0.35f;            // Lean per radian of lag while moving.
 
+static glm::vec4 BodyColorOf(const Unit& unit) {
+  if (unit.bodyColorOverride.a > 0.0f) return unit.bodyColorOverride;
+  return unit.team == Team::Blue ? glm::vec4(0.2f, 0.45f, 0.95f, 1.0f)
+                                 : glm::vec4(0.9f, 0.25f, 0.22f, 1.0f);
+}
+
 // Downed figure (issue #217): the same parts as the standing rig, but placed
 // by the render-side ragdoll's joint positions instead of the animation.
 FigureParts BuildRagdollFigure(const Unit& unit, bool compactWeapon) {
-  const glm::vec4 teamColor = unit.team == Team::Blue ? glm::vec4(0.2f, 0.45f, 0.95f, 1.0f)
-                                                      : glm::vec4(0.9f, 0.25f, 0.22f, 1.0f);
+  const glm::vec4 teamColor = BodyColorOf(unit);
   const RagdollPose p = SampleRagdoll(unit);
   FigureParts parts;
   parts.reserve(32);
@@ -654,8 +659,7 @@ FigureParts BuildRagdollFigure(const Unit& unit, bool compactWeapon) {
 FigureParts BuildFigureBase(const Unit& unit, bool compactWeapon, RagdollPose* joints = nullptr) {
   if (!joints && RagdollActive(unit)) return BuildRagdollFigure(unit, compactWeapon);
   // Every body part shares the one flat team color; only the weapon differs.
-  const glm::vec4 teamColor = unit.team == Team::Blue ? glm::vec4(0.2f, 0.45f, 0.95f, 1.0f)
-                                                      : glm::vec4(0.9f, 0.25f, 0.22f, 1.0f);
+  const glm::vec4 teamColor = BodyColorOf(unit);
 
   const float idlePhase = unit.idleElapsed * (kTwoPi / tactics::constants::kIdleAnimDuration) +
                           unit.id * 0.73f;

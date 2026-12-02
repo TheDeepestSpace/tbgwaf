@@ -1,0 +1,46 @@
+name: squad_menu_autosave
+description: >
+  The Squad screen autosaves every gun change to the server under the device token: a fresh
+  device starts on the default loadout, edits survive a page reload and are seen only by their
+  own token, and the saved squad arms that player's team (and only theirs) in the next match.
+steps:
+  - server: start
+  - app: [alice, bob]
+  # Fresh device: the default loadout.
+  - click: {app: alice, button: Squad}
+  - assert: {app: alice, screen: squad, squad: [assault_rifle, assault_rifle, assault_rifle]}
+  # Every change is saved as it is made (duplicates allowed).
+  - squad: {app: alice, figure: 1, weapon: desert_eagle}
+  - squad: {app: alice, figure: 2, weapon: desert_eagle}
+  - squad: {app: alice, figure: 3, weapon: sniper_rifle}
+  - assert: {app: alice, squad: [desert_eagle, desert_eagle, sniper_rifle]}
+  - click: {app: alice, button: Back}
+  - assert: {app: alice, screen: splash}
+  # Reload (a new page): the server still has it; bob's squad is untouched.
+  - reload: alice
+  - click: {app: alice, button: Squad}
+  - assert: {app: alice, squad: [desert_eagle, desert_eagle, sniper_rifle]}
+  - click: {app: bob, button: Squad}
+  - assert: {app: bob, squad: [assault_rifle, assault_rifle, assault_rifle]}
+  - click: {app: bob, button: Back}
+  - click: {app: alice, button: Back}
+  # alice (Blue) and bob (Red) play: each team carries its own owner's squad.
+  - click: {app: alice, button: New Game}
+  - click: {app: alice, button: Regular}
+  - click: {app: alice, button: Urban}
+  - click: {app: alice, button: Online (2 players)}
+  - click: {app: alice, button: New room}
+  - click: {app: bob, button: New Game}
+  - click: {app: bob, button: Regular}
+  - click: {app: bob, button: Urban}
+  - click: {app: bob, button: Online (2 players)}
+  - type_room_code: {app: bob, from: alice}
+  - click: {app: bob, button: Join}
+  - assert: {app: alice, screen: gameplay, status: playing, blue_guns: [desert_eagle, desert_eagle, sniper_rifle], red_guns: [assault_rifle, assault_rifle, assault_rifle]}
+  - assert: {app: bob, screen: gameplay, status: playing, blue_guns: [desert_eagle, desert_eagle, sniper_rifle], red_guns: [assault_rifle, assault_rifle, assault_rifle]}
+  # The squads are stored with the match: a rejoin after a server restart still has them.
+  - round: {apps: [alice, bob]}
+  - server: restart
+  - reload: alice
+  - click: {app: alice, button: Continue}
+  - assert: {app: alice, screen: gameplay, status: playing, round: 2, blue_guns: [desert_eagle, desert_eagle, sniper_rifle], red_guns: [assault_rifle, assault_rifle, assault_rifle]}

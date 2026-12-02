@@ -119,6 +119,14 @@ class Lobby {
   // with `pending`, the commits of the round in progress).
   std::unique_ptr<GameSession> ReplayGame(const GameStore::Game& game, bool pending,
                                           int* nextTurn, std::string* error);
+  // The two squads a match starts with: Jev's seats pick theirs from the
+  // seed, a seat with a device token uses that token's saved squad (default
+  // if none or no store), anything else the default.
+  std::array<Squad, 2> MatchSquads(const Room& room, uint32_t seed, bool jevBlue,
+                                   bool jevRed) const;
+  Squad SavedSquad(const std::string& token) const;
+  // squad_get / squad_put: this device's saved squad (autosaved by the menu).
+  void HandleSquad(int conn, const net::Json& message, bool put);
   void PersistNewGame(Room& room);
   void PersistCommit(Room& room, Team team);
   void PersistTurn(Room& room, const std::array<net::Json, 3>& reports);

@@ -47,6 +47,9 @@
 //   {"t":"my_games","token":"<token>"}              -> {"t":"games","games":[{"id","status":"active"|"finished",
 //                                                  "team","round","winner"?,"created","updated"}]}  own games only,
 //                                                  newest first; usable without a join
+//   {"t":"squad_get","token":"<token>"} / {"t":"squad_put","token":"<token>","squad":[{"weapon":"assault_rifle"|"sniper_rifle"|"desert_eagle"},x3]}
+//                                                  -> {"t":"squad","squad":[..]["saved":true on a put]}  the device's saved squad
+//                                                  (docs/squads.md); usable without a join, needs a game store
 //   A dropped player's seat is held: the opponent gets {"t":"opponent_away"}, then {"t":"opponent_back"}.
 //   {"t":"move","unit":3,"waypoints":[[x,y,z],...],"facing":yaw}
 //   {"t":"shoot","unit":3,"target":4}
@@ -71,7 +74,7 @@
 //
 // Server -> client:
 //   {"t":"waiting","room":"<name>"}
-//   {"t":"start","team":"blue"|"red"|"spectator","seed":N,"protocol":2[,"scene":<spec>]}   scene only in
+//   {"t":"start","team":"blue"|"red"|"spectator","seed":N,"protocol":2[,"scene":<spec>]["squads":{"blue":[..],"red":[..]}]}   scene only in
 //                                                  test-control rooms (net/SceneSpec.h)
 //   {"t":"ack","seq":N,"ok":true|false,"error":"..."}
 //   {"t":"plans","round":N,"ready":bool,"plans":[<action>...],"playbook":[a,b,c,d]}   own team only

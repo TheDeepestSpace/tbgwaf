@@ -41,6 +41,7 @@
 #include "gfx/Camera.h"
 #include "gfx/SceneRenderer.h"
 #include "net/GamesClient.h"
+#include "net/SquadCodec.h"
 #include "net/RemoteClient.h"
 #include "AppFlow.h"
 #include "net/BuilderSceneSync.h"
@@ -530,14 +531,16 @@ void FitCameraToBuilderScene(gfx::OrbitCamera* camera, const tactics::BuilderSce
 constexpr int kThumbnailWidth = 320;
 constexpr int kThumbnailHeight = 180;
 
-void RenderBuilderThumbnail(gfx::SceneRenderer& renderer, const tactics::BuilderScene& bs,
-                            GLuint* texture, int index,
-                            gfx::RenderDebugOptions options) {
+// Renders `render(fbo)` into `*texture` (created on first use, `width` x
+// `height`, re-rendered in place) through an offscreen framebuffer with the
+// depth+stencil the scene pass needs. `afterRender(fbo)` runs while the
+// framebuffer is still valid (debug readback).
+template <typename Render, typename After>
+void RenderToTexture(GLuint* texture, int width, int height, Render render, After afterRender) {
   if (*texture == 0) {
     glGenTextures(1, texture);
     glBindTexture(GL_TEXTURE_2D, *texture);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, kThumbnailWidth, kThumbnailHeight, 0, GL_RGBA,
-                 GL_UNSIGNED_BYTE, nullptr);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -545,10 +548,9 @@ void RenderBuilderThumbnail(gfx::SceneRenderer& renderer, const tactics::Builder
     glBindTexture(GL_TEXTURE_2D, 0);
   }
   GLuint fbo = 0, depthStencil = 0;
-  // The scene pass uses depth and stencil.
   glGenRenderbuffers(1, &depthStencil);
   glBindRenderbuffer(GL_RENDERBUFFER, depthStencil);
-  glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, kThumbnailWidth, kThumbnailHeight);
+  glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, width, height);
   glBindRenderbuffer(GL_RENDERBUFFER, 0);
   glGenFramebuffers(1, &fbo);
   glBindFramebuffer(GL_FRAMEBUFFER, fbo);
@@ -558,42 +560,113 @@ void RenderBuilderThumbnail(gfx::SceneRenderer& renderer, const tactics::Builder
   const bool complete = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
   glBindFramebuffer(GL_FRAMEBUFFER, 0);
   if (complete) {
-    GameLogic preview(tactics::BuildScene(bs));
-    preview.UpdateSightingMemory(0.0f);
-    gfx::OrbitCamera camera;
-    FitCameraToBuilderScene(&camera, bs);
-    gfx::PaneOverlays overlays = gfx::BuildPaneOverlays(preview, Team::Blue, std::nullopt);
-    overlays.spectatorFov = true;
-    renderer.RenderPane(preview, Team::Blue, /*fogActive=*/false, TeamVisibility{}, camera, 0, 0,
-                        kThumbnailWidth, kThumbnailHeight, overlays, fbo, options);
-#ifndef __EMSCRIPTEN__
-    // TBGWAF_THUMBNAIL_DUMP=<dir>: write each card's render as
-    // <dir>/builder-<index>.ppm (debug aid for the offscreen path, which no
-    // golden covers).
-    if (const char* dumpDir = std::getenv("TBGWAF_THUMBNAIL_DUMP")) {
-      std::vector<unsigned char> pixels(static_cast<size_t>(kThumbnailWidth) * kThumbnailHeight * 4);
-      glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-      glReadPixels(0, 0, kThumbnailWidth, kThumbnailHeight, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
-      glBindFramebuffer(GL_FRAMEBUFFER, 0);
-      std::ofstream out(std::string(dumpDir) + "/builder-" + std::to_string(index) + ".ppm",
-                        std::ios::binary);
-      out << "P6\n" << kThumbnailWidth << ' ' << kThumbnailHeight << "\n255\n";
-      for (int y = kThumbnailHeight - 1; y >= 0; --y) {  // GL rows are bottom-up.
-        for (int x = 0; x < kThumbnailWidth; ++x) {
-          const unsigned char* p = &pixels[(static_cast<size_t>(y) * kThumbnailWidth + x) * 4];
-          out.write(reinterpret_cast<const char*>(p), 3);
-        }
-      }
-    }
-#else
-    (void)index;
-#endif
+    render(fbo);
+    afterRender(fbo);
   } else {
-    std::fprintf(stderr, "builder thumbnail framebuffer incomplete\n");
+    std::fprintf(stderr, "offscreen framebuffer incomplete\n");
   }
   glDeleteFramebuffers(1, &fbo);
   glDeleteRenderbuffers(1, &depthStencil);
   glBindFramebuffer(GL_FRAMEBUFFER, 0);
+}
+
+void RenderBuilderThumbnail(gfx::SceneRenderer& renderer, const tactics::BuilderScene& bs,
+                            GLuint* texture, int index,
+                            gfx::RenderDebugOptions options) {
+  RenderToTexture(
+      texture, kThumbnailWidth, kThumbnailHeight,
+      [&](GLuint fbo) {
+        GameLogic preview(tactics::BuildScene(bs));
+        preview.UpdateSightingMemory(0.0f);
+        gfx::OrbitCamera camera;
+        FitCameraToBuilderScene(&camera, bs);
+        gfx::PaneOverlays overlays = gfx::BuildPaneOverlays(preview, Team::Blue, std::nullopt);
+        overlays.spectatorFov = true;
+        renderer.RenderPane(preview, Team::Blue, /*fogActive=*/false, TeamVisibility{}, camera, 0,
+                            0, kThumbnailWidth, kThumbnailHeight, overlays, fbo, options);
+      },
+      [&](GLuint fbo) {
+#ifndef __EMSCRIPTEN__
+        // TBGWAF_THUMBNAIL_DUMP=<dir>: write each card's render as
+        // <dir>/builder-<index>.ppm (debug aid for the offscreen path, which no
+        // golden covers).
+        if (const char* dumpDir = std::getenv("TBGWAF_THUMBNAIL_DUMP")) {
+          std::vector<unsigned char> pixels(static_cast<size_t>(kThumbnailWidth) * kThumbnailHeight * 4);
+          glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+          glReadPixels(0, 0, kThumbnailWidth, kThumbnailHeight, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+          glBindFramebuffer(GL_FRAMEBUFFER, 0);
+          std::ofstream out(std::string(dumpDir) + "/builder-" + std::to_string(index) + ".ppm",
+                            std::ios::binary);
+          out << "P6\n" << kThumbnailWidth << ' ' << kThumbnailHeight << "\n255\n";
+          for (int y = kThumbnailHeight - 1; y >= 0; --y) {  // GL rows are bottom-up.
+            for (int x = 0; x < kThumbnailWidth; ++x) {
+              const unsigned char* p = &pixels[(static_cast<size_t>(y) * kThumbnailWidth + x) * 4];
+              out.write(reinterpret_cast<const char*>(p), 3);
+            }
+          }
+        }
+#else
+        (void)fbo;
+        (void)index;
+#endif
+      });
+}
+
+// Squad menu preview: the squad's three figures (green, idle) on a flat
+// plane, turning slowly, each holding the gun picked for it. Re-rendered
+// every frame the Squad screen is up.
+constexpr int kSquadPreviewWidth = 720;
+constexpr int kSquadPreviewHeight = 270;
+
+void RenderSquadPreview(gfx::SceneRenderer& renderer, const tactics::Squad& squad, float seconds,
+                        GLuint* texture, gfx::RenderDebugOptions options) {
+  RenderToTexture(
+      texture, kSquadPreviewWidth, kSquadPreviewHeight,
+      [&](GLuint fbo) {
+        tactics::BuilderScene bs;
+        bs.name = "squad";
+        for (int i = 0; i < tactics::kSquadSize; ++i) {
+          bs.figures.push_back({Team::Blue, squad.figures[i].weapon, 0.0f, (i - 1) * 3.0f});
+        }
+        tactics::Scene scene = tactics::BuildScene(bs);
+        for (tactics::Unit& unit : scene.units) {
+          unit.bodyColorOverride = glm::vec4(0.25f, 0.75f, 0.35f, 1.0f);
+          unit.facingYaw = seconds * 0.6f + unit.id * 0.5f;  // Slow turn, offset per figure.
+        }
+        GameLogic preview(std::move(scene));
+        preview.UpdateSightingMemory(0.0f);
+        gfx::OrbitCamera camera;
+        camera.target = glm::vec3(0.0f, 0.5f, 0.0f);
+        camera.Rotate(0.9f, -0.5f);  // Square on to the row, low enough to see the guns.
+        camera.FitToExtent(2.6f);
+        camera.Update(1.0e3f);
+        options.disableFov = true;
+        options.disableTrees = true;
+        renderer.RenderPane(preview, Team::Blue, /*fogActive=*/false, TeamVisibility{}, camera, 0,
+                            0, kSquadPreviewWidth, kSquadPreviewHeight, gfx::PaneOverlays{}, fbo,
+                            options);
+      },
+      [&](GLuint fbo) {
+#ifndef __EMSCRIPTEN__
+        // TBGWAF_THUMBNAIL_DUMP=<dir>: also write <dir>/squad.ppm.
+        if (const char* dumpDir = std::getenv("TBGWAF_THUMBNAIL_DUMP")) {
+          std::vector<unsigned char> pixels(static_cast<size_t>(kSquadPreviewWidth) * kSquadPreviewHeight * 4);
+          glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+          glReadPixels(0, 0, kSquadPreviewWidth, kSquadPreviewHeight, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+          glBindFramebuffer(GL_FRAMEBUFFER, 0);
+          std::ofstream out(std::string(dumpDir) + "/squad.ppm", std::ios::binary);
+          out << "P6\n" << kSquadPreviewWidth << ' ' << kSquadPreviewHeight << "\n255\n";
+          for (int y = kSquadPreviewHeight - 1; y >= 0; --y) {
+            for (int x = 0; x < kSquadPreviewWidth; ++x) {
+              out.write(reinterpret_cast<const char*>(
+                            &pixels[(static_cast<size_t>(y) * kSquadPreviewWidth + x) * 4]), 3);
+            }
+          }
+        }
+#else
+        (void)fbo;
+#endif
+      });
 }
 
 // The Builder's first card, and the scene TBGWAF_SMOKE_BUILDER plays: two
@@ -833,10 +906,14 @@ int main() {
 #ifdef __EMSCRIPTEN__
   bool ctfFromPreview = false;
 #endif
-  auto makeMap = [&mapSeed, &mapType, &ctfMode, &makeBaseMap]() {
+  // The player's saved squad (once the Squad screen fetched it) arms Blue in
+  // a local game; online matches get theirs from the server.
+  std::optional<tactics::Squad> localSquad;
+  auto makeMap = [&mapSeed, &mapType, &ctfMode, &makeBaseMap, &localSquad]() {
     tactics::Scene scene = makeBaseMap(mapSeed, mapType);
     tactics::ApplySpawnHints(&scene);
     scene.flag.enabled = ctfMode;
+    if (localSquad) tactics::ApplySquad(&scene, Team::Blue, *localSquad);
     return scene;
   };
   GameLogic game(makeMap());
@@ -1004,6 +1081,12 @@ int main() {
   }
 #endif
   tactics::net::GamesClient gamesClient(deviceToken);
+  // Squad menu: the device's saved guns, autosaved over a short-lived socket
+  // while the Squad screen is up (and until the last change is acknowledged).
+  tactics::net::SquadClient squadClient(deviceToken);
+  tactics::ui::SquadMenu squadMenu;
+  bool squadSocketOpen = false;  // Web build only.
+  GLuint squadPreviewTexture = 0;
   bool remoteMode = remote != nullptr;
   const bool networked = fixedTeam.has_value();
   // The Blue instance (or the lone native window) simulates rounds; the Red
@@ -1377,7 +1460,7 @@ int main() {
     // My games: a short-lived socket fetches this device's stored matches.
     if (!onlineServerUrl.empty() && !remoteMode) {
       const bool wantGamesSocket = screen == tbgwaf_flow::State::MyGames;
-      if (wantGamesSocket && !gamesSocketOpen && !sceneSocketOpen) {
+      if (wantGamesSocket && !gamesSocketOpen && !sceneSocketOpen && !squadSocketOpen) {
         gamesMenu.loaded = false;
         gamesMenu.status.clear();
         tbgwaf_ws_open(onlineServerUrl.c_str());
@@ -1413,6 +1496,40 @@ int main() {
         gamesClient.OnClose();
         gamesSocketOpen = false;
       }
+    }
+    // Squad: another short-lived socket; it stays up after leaving the
+    // screen until the last change is acknowledged.
+    if (!onlineServerUrl.empty() && !remoteMode) {
+      const bool wantSquadSocket = screen == tbgwaf_flow::State::Squad;
+      if (wantSquadSocket && !squadSocketOpen && !sceneSocketOpen && !gamesSocketOpen) {
+        squadMenu.status.clear();
+        tbgwaf_ws_open(onlineServerUrl.c_str());
+        squadSocketOpen = true;
+      }
+      while (squadSocketOpen) {
+        char* raw = tbgwaf_ws_next();
+        if (!raw) break;
+        const std::string event(raw);
+        std::free(raw);
+        if (event == "O") {
+          squadClient.OnOpen();
+        } else if (event == "C") {
+          squadClient.OnClose();
+          squadSocketOpen = false;
+          if (!squadClient.loaded()) squadMenu.status = "Could not reach the server.";
+        } else if (event.size() > 1 && event[0] == 'M') {
+          squadClient.OnMessage(event.substr(1));
+        }
+      }
+      if (squadSocketOpen) {
+        for (const std::string& frame : squadClient.TakeOutgoing()) tbgwaf_ws_send(frame.c_str());
+        if (!wantSquadSocket && squadClient.saved()) {
+          tbgwaf_ws_close();
+          squadClient.OnClose();
+          squadSocketOpen = false;
+        }
+      }
+      if (squadClient.loaded()) localSquad = squadClient.squad();
     }
     if (remoteMode) {
       while (char* raw = tbgwaf_ws_next()) {
@@ -1822,9 +1939,26 @@ int main() {
         builderMenu.status = builderStatus;
       }
       gamesMenu.canContinue = !lastGameId.empty() || gamesClient.LatestActive() != nullptr;
+      if (screen == tbgwaf_flow::State::Squad) {
+        squadMenu.squad = squadClient.squad();
+        squadMenu.loaded = squadClient.loaded();
+        squadMenu.saved = squadClient.saved();
+        if (!squadClient.lastError().empty()) squadMenu.status = "Server: " + squadClient.lastError();
+        if (squadClient.loaded()) {
+          gfx::RenderDebugOptions previewOptions = debugOptions;
+          previewOptions.stats = nullptr;
+          RenderSquadPreview(renderer, squadClient.squad(), SDL_GetTicks() / 1000.0f,
+                             &squadPreviewTexture, previewOptions);
+        }
+        squadMenu.previewTexture = squadPreviewTexture;
+      }
       std::optional<tbgwaf_flow::Event> flowEvent =
           tactics::ui::DrawMenu(screen, windowWidth, windowHeight, &mapSeed,
-                                !onlineServerUrl.empty(), &roomForm, &builderMenu, &gamesMenu);
+                                !onlineServerUrl.empty(), &roomForm, &builderMenu, &gamesMenu,
+                                &squadMenu);
+      if (squadMenu.changedFigure >= 0) {
+        squadClient.SetWeapon(squadMenu.changedFigure, squadMenu.changedWeapon);
+      }
       if (builderMenu.downloadLastLog) {
         const std::string where = DownloadReproLog(reproRecorder, builderLogSceneId);
         builderStatus = where.empty() ? "Download failed" : "Saved " + where;

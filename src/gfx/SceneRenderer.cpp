@@ -2044,63 +2044,9 @@ void DrawPlantedFlagDepth(const Shader& shader, const CubeMesh& cube, const Sphe
   }
 }
 
-// Wireframe unit cube transformed by `model` (same convention as BoxModel:
-// the unit cube [0,1]^3), drawn as one line strip that retraces a few edges
-// to cover all 12. Line strips rather than GL_LINE polygon mode, which
-// WebGL2/GLES don't have.
-void DrawWireBox(const Shader& shader, LineMesh& lines, const glm::mat4& viewProj,
-                 const glm::mat4& model, const glm::vec4& color) {
-  glm::vec3 b[4] = {{0, 0, 0}, {1, 0, 0}, {1, 0, 1}, {0, 0, 1}};
-  glm::vec3 t[4] = {{0, 1, 0}, {1, 1, 0}, {1, 1, 1}, {0, 1, 1}};
-  const std::vector<glm::vec3> local = {b[0], b[1], b[2], b[3], b[0], t[0], t[1], b[1],
-                                        t[1], t[2], b[2], t[2], t[3], b[3], t[3], t[0]};
-  std::vector<glm::vec3> points;
-  points.reserve(local.size());
-  for (const glm::vec3& p : local) points.push_back(glm::vec3(model * glm::vec4(p, 1.0f)));
-  lines.SetPoints(points);
-  shader.SetMat4("uMVP", viewProj);
-  shader.SetVec4("uColor", color);
-  lines.Draw();
-}
-
-// Three great circles form a compact wire cage for an ellipsoid. This keeps
-// plan ghosts and remembered sightings faithful to the rounded live figure
-// without needing polygon-line mode (which GLES/WebGL2 do not expose).
-void DrawWireRounded(const Shader& shader, LineMesh& lines, const glm::mat4& viewProj,
-                     const glm::mat4& model, const glm::vec4& color) {
-  constexpr int kSegments = 20;
-  constexpr float kTwoPi = 6.28318530717958647692f;
-  shader.SetMat4("uMVP", viewProj);
-  shader.SetVec4("uColor", color);
-  for (int plane = 0; plane < 3; ++plane) {
-    std::vector<glm::vec3> points;
-    points.reserve(kSegments + 1);
-    for (int i = 0; i <= kSegments; ++i) {
-      const float angle = kTwoPi * static_cast<float>(i) / kSegments;
-      const float c = std::cos(angle);
-      const float s = std::sin(angle);
-      const glm::vec3 local = plane == 0   ? glm::vec3(c, s, 0.0f)
-                              : plane == 1 ? glm::vec3(0.0f, c, s)
-                                           : glm::vec3(c, 0.0f, s);
-      points.push_back(glm::vec3(model * glm::vec4(local, 1.0f)));
-    }
-    lines.SetPoints(points);
-    lines.Draw();
-  }
-}
-
-void DrawFigureWirePart(const Shader& shader, LineMesh& lines, const glm::mat4& viewProj,
-                        const FigurePart& part, const glm::vec4& color) {
-  if (part.primitive == FigurePrimitive::Rounded) {
-    DrawWireRounded(shader, lines, viewProj, part.model, color);
-  } else {
-    DrawWireBox(shader, lines, viewProj, part.model, color);
-  }
-}
-
 // Frozen stand-in for `unit` at the end of its planned move: the destination,
 // the planned final facing and the pose (cover crouch/lean, attack-position
-// lean) the figure will take on arrival. Drawn as the wireframe ghost, and its
+// lean) the figure will take on arrival. Drawn as the translucent ghost, and its
 // eye is where the preview FOV is cast from.
 Unit BuildMoveGhost(const GameLogic& game, const Unit& unit) {
   Unit ghost = unit;
@@ -2141,11 +2087,32 @@ Unit BuildMoveGhost(const GameLogic& game, const Unit& unit) {
   return ghost;
 }
 
-void DrawUnitWireframe(const Shader& shader, LineMesh& lines, const glm::mat4& viewProj,
-                       const Unit& unit, const glm::vec4& color) {
-  for (const FigurePart& part : BuildFigureWireframe(unit)) {
-    DrawFigureWirePart(shader, lines, viewProj, part, color);
-  }
+// Half-transparent solid stand-in for `unit`: the full figure in one flat
+// colour. A depth-only prepass first keeps just the nearest surface per pixel,
+// so overlapping limbs/torso blend once instead of stacking darker. Expects
+// blending on and depth writes off (the caller's ghost state); restores both.
+void DrawGhostFigure(const Shader& shader, const CubeMesh& cube, const SphereMesh& sphere,
+                     const glm::mat4& viewProj, const Unit& unit, const glm::vec4& color) {
+  const std::vector<FigurePart> parts = BuildFigure(unit);
+  shader.SetVec4("uColor", color);
+  const auto drawParts = [&]() {
+    for (const FigurePart& part : parts) {
+      shader.SetMat4("uMVP", viewProj * part.model);
+      if (part.primitive == FigurePrimitive::Rounded) {
+        sphere.Draw();
+      } else {
+        cube.Draw();
+      }
+    }
+  };
+  glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+  glDepthMask(GL_TRUE);
+  drawParts();
+  glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+  glDepthMask(GL_FALSE);
+  glDepthFunc(GL_LEQUAL);
+  drawParts();
+  glDepthFunc(GL_LESS);
 }
 
 // Aim gizmo for a planned attack position (issue #370): two angled slider
@@ -2199,10 +2166,10 @@ void DrawAimGizmo(const Shader& shader, LineMesh& lines, const glm::mat4& viewPr
          handle + alongYaw * kHandleSize});
 }
 
-// Faded, team-colored wireframe of a remembered sighting plus a floor arrow
+// Faded, team-colored translucent figure of a remembered sighting plus a floor arrow
 // along its movement direction (if it was moving).
-void DrawSighting(const Shader& shader, LineMesh& lines, const glm::mat4& viewProj,
-                  const Unit& sighted, const GameLogic::EnemySighting& s,
+void DrawSighting(const Shader& shader, LineMesh& lines, const CubeMesh& cube,
+                  const SphereMesh& sphere, const glm::mat4& viewProj, const Unit& sighted, const GameLogic::EnemySighting& s,
                   const std::vector<AABB>& sidewalks, float alpha,
                   const tactics::HeightField& terrain) {
   const glm::vec4 base = sighted.team == Team::Blue ? glm::vec4(0.2f, 0.45f, 0.95f, 1.0f)
@@ -2264,9 +2231,7 @@ void DrawSighting(const Shader& shader, LineMesh& lines, const glm::mat4& viewPr
     shader.SetVec4("uColor", color);
     lines.Draw();
   }
-  for (const FigurePart& part : BuildFigureWireframe(ghost)) {
-    DrawFigureWirePart(shader, lines, viewProj, part, color);
-  }
+  DrawGhostFigure(shader, cube, sphere, viewProj, ghost, color);
 }
 
 void DrawUnitDepth(const Shader& shader, const CubeMesh& cube, const SphereMesh& sphere,
@@ -6269,9 +6234,9 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   glDepthMask(GL_TRUE);
   glDisable(GL_BLEND);
 
-  // Enemy ghosts: faint wireframes shown during the turn, fading after it.
+  // Enemy ghosts: 50% see-through figures shown during the turn, fading after it.
   if (fogActive) {
-    constexpr float kSightingMaxAlpha = 0.35f;
+    constexpr float kSightingMaxAlpha = 0.5f;
     unlitShader_.Use();
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -6281,7 +6246,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       for (const auto& s : game.Sightings(team, unit.id)) {
         const float life = game.GhostAlpha(s.at);
         if (life <= 0.0f) continue;
-        DrawSighting(unlitShader_, pathLine_, viewProj, unit, s, game.GetScene().sidewalks,
+        DrawSighting(unlitShader_, pathLine_, cubeMesh_, sphereMesh_, viewProj, unit, s, game.GetScene().sidewalks,
                      life * kSightingMaxAlpha, terrain);
       }
     }
@@ -6451,25 +6416,26 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       if (unit.plan.type == tactics::PlannedActionType::Move && unit.plan.movePath.size() >= 2) {
         drawMovePath(unit.plan.movePath, unit.plan.moveRides,
                      glm::vec4(pathGreen, 1.0f));
-        // Wireframe stand-in at the destination, showing the planned final
-        // facing (persists until the turn is committed).
+        // Half-transparent figure at the destination, showing the planned
+        // final facing (persists until the turn is committed).
         const Unit ghost = BuildMoveGhost(game, unit);
         // Common highlight green for both teams (darker in the black-hot view).
-        DrawUnitWireframe(unlitShader_, pathLine_, viewProj, ghost,
-                          debug.thermal ? glm::vec4(thermalGreen, 1.0f)
-                                        : glm::vec4(0.3f, 0.9f, 0.4f, 1.0f));
+        const glm::vec3 ghostGreen = debug.thermal ? thermalGreen : glm::vec3(0.3f, 0.9f, 0.4f);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        DrawGhostFigure(unlitShader_, cubeMesh_, sphereMesh_, viewProj, ghost,
+                        glm::vec4(ghostGreen, 0.5f));
+        glDepthMask(GL_TRUE);
+        glDisable(GL_BLEND);
         // Attack position: the two-axis aim gizmo floats in front of the
-        // ghost, outside the window frame (issue #370). Amber -- darkened
-        // against the washed-bright black-hot world -- so it reads apart
-        // from the green ghost/FOV it steers.
+        // ghost, outside the window frame (issue #370), in the same green
+        // as the ghost it steers.
         float gizmoNormal = 0.0f;
         if (ghost.coverKind == 3 &&
             tactics::ClassifyAttackPosition(game.SightObstacles(), ghost.position, &gizmoNormal)) {
           DrawAimGizmo(unlitShader_, pathLine_, viewProj, ghost.position, gizmoNormal,
                        ghost.coverYaw, ghost.facingPitch,
-                       debug.thermal && debug.thermalBlackHot
-                           ? glm::vec4(0.70f, 0.48f, 0.06f, 1.0f)
-                           : glm::vec4(1.0f, 0.78f, 0.25f, 1.0f));
+                       glm::vec4(ghostGreen, 1.0f));
         }
         // Chained legs for later rounds: the same green at 50% alpha, with a
         // marker at each leg end so they read apart from the leg about to

@@ -84,6 +84,7 @@ void CheckRenderer() {
   glClear(GL_COLOR_BUFFER_BIT);
 
   gfx::RenderDebugOptions options;
+  options.disableArtifacts = true;
   options.disableFov = true;
   auto render = [&]() {
     renderer.RenderPane(game, tactics::Team::Blue, false, {}, camera, x, y, width, height, {},
@@ -143,7 +144,7 @@ void CheckRenderer() {
     tactics::Unit friendly;
     friendly.id = 3;
     friendly.team = tactics::Team::Blue;
-    friendly.position = away * 3.0f;
+    friendly.position = away * 4.0f;
     seeThrough.units.push_back(friendly);
     tactics::GameLogic fadeGame(seeThrough);
     auto renderFaded = [&]() {
@@ -209,7 +210,7 @@ void CheckRenderer() {
       tactics::Unit friendly;
       friendly.id = 3;
       friendly.team = tactics::Team::Blue;
-      friendly.position = figureInside ? glm::vec3(0.0f) : away * 3.0f;
+      friendly.position = figureInside ? glm::vec3(0.0f) : away * 4.0f;
       s.units.push_back(friendly);
       return s;
     };

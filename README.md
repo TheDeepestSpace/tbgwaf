@@ -287,7 +287,7 @@ tile reachable within the round's remaining window and runs there,
 replacing whatever was left of its planned move (queued legs are dropped
 for re-planning). One dive per figure per round; cover is still
 enemy-agnostic (any wall counts, even one that happens to face the wrong
-way). Free-aim area fire does not trigger it. Scenarios: `cover_peek`,
+way). Free-aim area fire does not trigger it. Scenarios: `cover_peek_left`, `cover_peek_right`, `cover_peek_over_low_cover`,
 `cover_take_cover_on_fire`; playbook YAML keys `take_cover_on_fire`,
 protocol playbook list element 6.
 

@@ -5,8 +5,11 @@ description: >
   figure standing in front of the wall dies; the red figure at the aim point behind it is
   shielded by the wall and survives.
 
+camera:
+  zoom: -18   # Same view distance as burst_free_aim_point_target (36).
+
 map:
-  half_extent: 40
+  half_extent: 22.5
   obstacles:
     - {center: [10, 0], half_extent: [0.3, 8.0], height: 6.0}
 

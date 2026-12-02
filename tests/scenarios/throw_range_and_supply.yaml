@@ -5,6 +5,9 @@ description: >
   one. The committed throw executes (issue #349): it spends one of the thrower's two grenades
   and detonates at its landing, far from every figure here, so nobody dies.
 
+camera:
+  zoom: -60   # Same view distance as burst_free_aim_point_target (36).
+
 map: {half_extent: 40}
 
 units:

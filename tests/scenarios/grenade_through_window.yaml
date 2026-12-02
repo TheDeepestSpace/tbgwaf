@@ -5,8 +5,11 @@ description: >
   The arc passes cleanly through the opening and the blast kills the figure outside. The
   second red figure, inside the room's corner behind the wall, is outside the blast radius.
 
+camera:
+  zoom: -18   # Same view distance as burst_free_aim_point_target (36).
+
 map:
-  half_extent: 40
+  half_extent: 22.5
   obstacles:
     # Wall along x = 10 with a window at z in [-1, 1], y in [1.0, 2.2].
     - {center: [10, -4.5], half_extent: [0.3, 3.5], height: 4.0}   # Left of the window.

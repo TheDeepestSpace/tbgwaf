@@ -8,10 +8,10 @@ description: >
 
 camera:
   target: [20, 0]
-  zoom: 20
+  zoom: -36
 
 map:
-  half_extent: 40
+  half_extent: 30
   obstacles:
     # Thin wall straddling the sightline from blue0 to red1, 2 m from red0.
     - {center: [22, 0], half_extent: [0.15, 4], height: 3}

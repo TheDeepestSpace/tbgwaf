@@ -2029,14 +2029,30 @@ void DrawPlantedFlag(const Shader& shader, const CubeMesh& cube, const SphereMes
   }
 }
 
-// Artifacts: the green ball where this pane's team can see it, and a subtle
-// pulsing green outline (base + roof edge) on each building the team knows
-// holds one (GameLogic::ArtifactPulseVisible: stops only for the team that
-// picked it up, resumes if dropped inside a building, never outdoors).
-void DrawArtifacts(const Shader& shader, const CubeMesh& cube, const SphereMesh& sphere,
+// Artifacts: the green ball where this pane's team can see it. (The pulsing
+// building outline is DrawArtifactOutlines, thin lines in the overlay pass.)
+void DrawArtifacts(const Shader& shader, const SphereMesh& sphere,
                    const glm::mat4& viewProj, const glm::mat4& lightSpaceMatrix,
-                   const tactics::GameLogic& game, tactics::Team team, bool fogActive,
-                   float pinnedSeconds) {
+                   const tactics::GameLogic& game, tactics::Team team, bool fogActive) {
+  const auto& artifacts = game.Artifacts();
+  for (size_t i = 0; i < artifacts.size(); ++i) {
+    const tactics::ArtifactState& a = artifacts[i];
+    if (a.carrierId >= 0) continue;
+    if (fogActive && !game.ArtifactVisibleTo(team, i)) continue;
+    glm::mat4 m = glm::translate(glm::mat4(1.0f), a.position);
+    // SphereMesh is unit-radius, so scale by the radius (not the diameter).
+    m = glm::scale(m, glm::vec3(tactics::constants::kArtifactBallRadius * 1.35f));
+    DrawLitModel(shader, sphere, viewProj, lightSpaceMatrix, m, glm::vec4(0.2f, 1.0f, 0.35f, 1.0f));
+  }
+}
+
+// A subtle pulsing green wireframe (base, roof edge, corner posts) on each
+// building the team knows holds an artifact (GameLogic::ArtifactPulseVisible:
+// stops only for the team that picked it up, resumes if dropped inside a
+// building, never outdoors). Thin lines, not bars.
+void DrawArtifactOutlines(const Shader& unlit, LineMesh& line, const glm::mat4& viewProj,
+                          const tactics::GameLogic& game, tactics::Team team,
+                          float pinnedSeconds) {
   const auto& artifacts = game.Artifacts();
   if (artifacts.empty()) return;
   const tactics::Scene& scene = game.GetScene();
@@ -2044,27 +2060,8 @@ void DrawArtifacts(const Shader& shader, const CubeMesh& cube, const SphereMesh&
       pinnedSeconds >= 0.0f
           ? static_cast<double>(pinnedSeconds)
           : std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
-  // Clearly readable from the default zoomed-out camera: thick bars that
-  // swell and brighten with the pulse.
   const float pulse = 0.5f + 0.5f * static_cast<float>(std::sin(seconds * 3.2));
-  const glm::vec4 outline(0.25f + 0.2f * pulse, 0.9f + 0.1f * pulse, 0.3f + 0.2f * pulse, 1.0f);
-  const float thick = 0.32f + 0.18f * pulse;
-  // One axis-aligned-in-local-space bar between two world points, centred on
-  // the segment (CubeMesh spans [0,1]^3, hence the -0.5 recentring).
-  auto drawBar = [&](const glm::vec3& from, const glm::vec3& to) {
-    const glm::vec3 d = to - from;
-    const float len = glm::length(d);
-    if (len < 1e-3f) return;
-    glm::mat4 m = glm::translate(glm::mat4(1.0f), (from + to) * 0.5f);
-    if (std::abs(d.y) > std::abs(d.x) + std::abs(d.z)) {
-      m = glm::scale(m, glm::vec3(thick, len + thick, thick));
-    } else {
-      m = glm::rotate(m, std::atan2(-d.z, d.x), glm::vec3(0.0f, 1.0f, 0.0f));
-      m = glm::scale(m, glm::vec3(len + thick, thick, thick));
-    }
-    m = glm::translate(m, glm::vec3(-0.5f));
-    DrawLitModel(shader, cube, viewProj, lightSpaceMatrix, m, outline);
-  };
+  std::vector<glm::vec3> pts;
   std::vector<char> done(scene.buildings.size(), 0);
   for (const tactics::ArtifactState& a : artifacts) {
     const int b = a.building;
@@ -2084,20 +2081,17 @@ void DrawArtifacts(const Shader& shader, const CubeMesh& cube, const SphereMesh&
     for (size_t i = 0; i < n; ++i) {
       const glm::vec2 p0 = footprint[i];
       const glm::vec2 p1 = footprint[(i + 1) % n];
-      drawBar(glm::vec3(p0.x, yLo, p0.y), glm::vec3(p1.x, yLo, p1.y));
-      drawBar(glm::vec3(p0.x, yHi, p0.y), glm::vec3(p1.x, yHi, p1.y));
-      drawBar(glm::vec3(p0.x, yLo, p0.y), glm::vec3(p0.x, yHi, p0.y));  // Corner post.
+      pts.insert(pts.end(), {{p0.x, yLo, p0.y}, {p1.x, yLo, p1.y},
+                             {p0.x, yHi, p0.y}, {p1.x, yHi, p1.y},
+                             {p0.x, yLo, p0.y}, {p0.x, yHi, p0.y}});
     }
   }
-  for (size_t i = 0; i < artifacts.size(); ++i) {
-    const tactics::ArtifactState& a = artifacts[i];
-    if (a.carrierId >= 0) continue;
-    if (fogActive && !game.ArtifactVisibleTo(team, i)) continue;
-    glm::mat4 m = glm::translate(glm::mat4(1.0f), a.position);
-    // SphereMesh is unit-radius, so scale by the radius (not the diameter).
-    m = glm::scale(m, glm::vec3(tactics::constants::kArtifactBallRadius * 1.35f));
-    DrawLitModel(shader, sphere, viewProj, lightSpaceMatrix, m, glm::vec4(0.2f, 1.0f, 0.35f, 1.0f));
-  }
+  if (pts.empty()) return;
+  line.SetPoints(pts);
+  unlit.SetMat4("uMVP", viewProj);
+  unlit.SetVec4("uColor", glm::vec4(0.25f + 0.2f * pulse, 0.9f + 0.1f * pulse, 0.3f + 0.2f * pulse,
+                                    0.55f + 0.45f * pulse));
+  line.DrawSegments();
 }
 
 void DrawPlantedFlagDepth(const Shader& shader, const CubeMesh& cube, const SphereMesh& sphere,
@@ -4879,8 +4873,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     // Figure material keeps uColor in the AO/thermal and NPR views (which
     // otherwise grey every surface), so the green stays green.
     thermalMaterial(ThermalMaterial::Figure);
-    DrawArtifacts(litShader_, cubeMesh_, sphereMesh_, viewProj, lightSpaceMatrix_, game, team,
-                  fogActive, debug.artifactPulseSeconds);
+    DrawArtifacts(litShader_, sphereMesh_, viewProj, lightSpaceMatrix_, game, team, fogActive);
   }
 
   if (thermalAo) {
@@ -6227,6 +6220,16 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   }
   glDepthMask(GL_TRUE);
   glDisable(GL_BLEND);
+
+  if (!debug.disableArtifacts) {
+    unlitShader_.Use();
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glDepthMask(GL_FALSE);
+    DrawArtifactOutlines(unlitShader_, pathLine_, viewProj, game, team, debug.artifactPulseSeconds);
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
+  }
 
   // Enemy ghosts: faint wireframes shown during the turn, fading after it.
   if (fogActive) {

@@ -28,7 +28,24 @@ enum class ItemKind {
 // EmptyMag: the whole magazine fired at the weapon's own pace (issue #140),
 // every bullet leaving its own scattered tracer line.
 // Throw: the overarm grenade throw (cock, release, follow-through).
-enum class AnimKind { Idle, Run, Shoot, ZipDown, ZipUp, EmptyMag, Throw, CoverLean, CoverCrouch };
+// PeekLeft / PeekRight: one tactical peek beat around each corner side
+// (PR #371), the side named as in the game's Peek L / Peek R buttons --
+// relative to the figure once it faces its wall.
+// FlagGrab: the flag pickup dip, coming back up with the flag on the back.
+enum class AnimKind {
+  Idle,
+  Run,
+  Shoot,
+  ZipDown,
+  ZipUp,
+  EmptyMag,
+  Throw,
+  CoverLean,
+  CoverCrouch,
+  PeekLeft,
+  PeekRight,
+  FlagGrab,
+};
 
 struct GalleryItem {
   const char* id;     // Stable slug; also the golden-file prefix.
@@ -44,8 +61,8 @@ struct GalleryItem {
   tactics::StreetFixtureModel fixture = tactics::StreetFixtureModel::None;
 };
 
-// 3 weapon turntables, idle/run/shoot/zip-down/zip-up/empty-mag/throw/cover-lean/
-// cover-crouch per weapon, then every street fixture model (vehicles first).
+// 3 weapon turntables, every AnimKind per weapon (idle through flag grab,
+// including throw), then every street fixture model (vehicles first).
 const std::vector<GalleryItem>& Catalog();
 
 // The obstacle a StreetFixture item renders: its gameplay box centered on

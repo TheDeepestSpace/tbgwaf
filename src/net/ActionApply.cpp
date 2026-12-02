@@ -79,6 +79,12 @@ bool ApplyPlanAction(GameLogic& game, Team team, const Action& action, std::stri
         return Rollback("throw target out of range (or no grenades)");
       }
       return true;
+    case ActionKind::Peek:
+      game.ChoosePeek(action.side);
+      if (game.Mode() != InputMode::AwaitingSelection) {
+        return Rollback("cannot peek there (not a tactical cover tile with that corner open, nor low cover)");
+      }
+      return true;
     case ActionKind::Shoot: {
       game.ChooseShoot();
       game.SetPlannedShotCount(action.shots, team);
@@ -134,6 +140,10 @@ Action PlanToAction(const Unit& unit) {
     case PlannedActionType::Throw:
       a.kind = ActionKind::Throw;
       if (unit.plan.hasAimPoint) a.aimPoint = unit.plan.aimPoint;
+      break;
+    case PlannedActionType::Peek:
+      a.kind = ActionKind::Peek;
+      a.side = unit.plan.peekSide;
       break;
     case PlannedActionType::None: a.kind = ActionKind::Cancel; break;
   }

@@ -32,9 +32,20 @@ Library packs:
   (Standard), flat-cover lean (legs/spine only; the arms keep carrying the
   weapon).
 
+(The tactical-peek beat of issue #291 formerly also sampled `Crouch_Fwd_Loop`
+from `UAL1_Standard.glb` for a crouched creep; the peek was reworked in
+PR #371 into an in-place torso twist and lean that reuses the
+`Idle_FoldArms_Loop` stance above, so that clip is no longer included.)
+
 Only eight scalar pose samples per joint curve are included, produced with
 `scripts/extract_biped_clip.py`; the source meshes, rigs and GLBs are not
 redistributed.
+
+Mixamo (Adobe) was considered as a source for the peek clip and rejected:
+its animations are royalty-free for use *in* a project, but Adobe's terms do
+not clearly permit redistributing the animation data itself (even
+retargeted) in a public open-source repository, and downloads require an
+Adobe account. The Quaternius packs are CC0, which is unambiguous.
 
 - Animations: Quaternius
 - Source: [Universal Animation Library](https://quaternius.itch.io/universal-animation-library)

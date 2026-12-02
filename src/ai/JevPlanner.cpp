@@ -532,45 +532,6 @@ std::vector<JevCandidate> GenerateCandidateSpecs(const GameLogic& game, Team tea
     candidate.description = "Fall back toward your own deployment area to guard the approach and cover the squad.";
     candidates.push_back(std::move(candidate));
   }
-  // Artifacts: offer the nearest one this team knows of (in its FOV, or in a
-  // building whose green outline it can see) while the backpack has room.
-  if (actor->backpack < constants::kBackpackCapacity) {
-    const auto& artifacts = game.Artifacts();
-    int bestIdx = -1;
-    float bestDist = 1e30f;
-    for (size_t i = 0; i < artifacts.size(); ++i) {
-      const ArtifactState& a = artifacts[i];
-      if (a.carrierId >= 0) continue;
-      if (!game.ArtifactVisibleTo(team, i) && !game.ArtifactPulseVisible(team, a.building)) continue;
-      const float d = glm::length(glm::vec2(a.position.x - actor->position.x,
-                                            a.position.z - actor->position.z));
-      if (d >= 0.3f && d < bestDist) {
-        bestDist = d;
-        bestIdx = static_cast<int>(i);
-      }
-    }
-    if (bestIdx >= 0) {
-      const glm::vec3 target = artifacts[bestIdx].position -
-                               glm::vec3(0.0f, constants::kArtifactRestHeight, 0.0f);
-      glm::vec3 dir = target - actor->position;
-      dir.y = 0.0f;
-      JevCandidate candidate;
-      candidate.id = "artifact";
-      candidate.kind = JevActionKind::Move;
-      candidate.actorId = actorId;
-      candidate.routeGoal = target;
-      candidate.destination = bestDist <= actor->MoveBudget()
-                                  ? target
-                                  : actor->position + dir / bestDist * actor->MoveBudget();
-      candidate.description =
-          "Go for the green artifact at " + PointJson(target) + " (" +
-          std::to_string(static_cast<int>(bestDist + 0.5f)) + " units away, backpack " +
-          std::to_string(actor->backpack) + "/" + std::to_string(constants::kBackpackCapacity) +
-          "). Each artifact carried at game end scores for your team; prefer it when no "
-          "enemy threatens the route, not at the cost of ignoring threats.";
-      candidates.push_back(std::move(candidate));
-    }
-  }
   int hunted = 0;
   for (const Ghost& ghost : ghosts) {
     if (hunted >= 2) break;
@@ -823,12 +784,6 @@ std::vector<std::string> BuildGrid(const GameLogic& game, Team team,
 }
 
 const char* ObjectiveText(const GameLogic& game) {
-  if (!game.Flag().enabled && !game.Artifacts().empty()) {
-    return "Eliminate the opposing squad. Side objective: green artifacts lie in glowing "
-           "buildings (state.artifacts); each one carried (backpack of 3) when the game "
-           "ends scores for your team, and carriers drop them on death. Use the 'artifact' "
-           "option when it is safe, balanced against threats.";
-  }
   if (!game.Flag().enabled) return "Eliminate the opposing squad.";
   if (game.GetScene().flag.winOnGrab) {
     return "Capture the flag: a neutral flag lies on the map (state.flag, 'F' on the grid). "
@@ -861,24 +816,6 @@ std::string FlagJson(const GameLogic& game, Team team) {
   return out.str();
 }
 
-std::string ArtifactsJson(const GameLogic& game, Team team) {
-  std::ostringstream out;
-  out << "{\"capacity\":" << constants::kBackpackCapacity << ",\"score_ally\":"
-      << game.ArtifactScore(team) << ",\"score_enemy\":"
-      << game.ArtifactScore(team == Team::Blue ? Team::Red : Team::Blue) << ",\"known\":[";
-  bool first = true;
-  const auto& artifacts = game.Artifacts();
-  for (size_t i = 0; i < artifacts.size(); ++i) {
-    const ArtifactState& a = artifacts[i];
-    if (a.carrierId >= 0) continue;
-    if (!game.ArtifactVisibleTo(team, i) && !game.ArtifactPulseVisible(team, a.building)) continue;
-    out << (first ? "" : ",") << PointJson(a.position);
-    first = false;
-  }
-  out << "]}";
-  return out.str();
-}
-
 std::string BuildVisibleState(const GameLogic& game, Team team,
                               const std::vector<int>& actorIds) {
   const TeamVisibility visibility = game.ComputeVisibility(team);
@@ -906,7 +843,6 @@ std::string BuildVisibleState(const GameLogic& game, Team team,
                     "fire). A figure that sights an enemy while idle or moving may also "
                     "react and fire on its own. There is no ammo pool across rounds.")
       << ",\"flag\":" << FlagJson(game, team)
-      << ",\"artifacts\":" << (game.Artifacts().empty() ? "null" : ArtifactsJson(game, team))
       << ",\"acting_figures\":[";
   for (size_t i = 0; i < actorIds.size(); ++i) out << (i ? "," : "") << actorIds[i];
   out << "],\"map_half_extent\":" << std::fixed

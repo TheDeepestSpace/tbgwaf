@@ -69,15 +69,6 @@ struct FlagConfig {
   bool winOnGrab = true;
 };
 
-// Artifact collectibles (regular mode). On for every scene; scenes without an
-// enterable building simply get none. `count` < 0 draws kArtifactMinCount..
-// kArtifactMaxCount from `seed`; >= 0 forces that many (tests).
-struct ArtifactConfig {
-  bool enabled = true;
-  int count = -1;
-  uint32_t seed = 0;  // Placement seed; map generators set it to the map seed.
-};
-
 // Generator-suggested placement (XZ). Unset hints keep a scene's own units and
 // the flag's default; see SuggestSpawnHints / ApplySpawnHints.
 struct SpawnHints {
@@ -155,7 +146,6 @@ struct Scene {
   std::vector<TerrainStair> terrainStairs;
   std::vector<TerrainTunnel> terrainTunnels;
   FlagConfig flag;
-  ArtifactConfig artifacts;
   SpawnHints spawnHints;
   // Round limit: when > 0 the match ends in a draw once this many rounds
   // have been played without a winner. 0 (the default) means unlimited.

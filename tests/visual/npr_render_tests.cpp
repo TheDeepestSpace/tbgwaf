@@ -84,7 +84,6 @@ void CheckRenderer() {
   glClear(GL_COLOR_BUFFER_BIT);
 
   gfx::RenderDebugOptions options;
-  options.disableArtifacts = true;
   options.disableFov = true;
   auto render = [&]() {
     renderer.RenderPane(game, tactics::Team::Blue, false, {}, camera, x, y, width, height, {},

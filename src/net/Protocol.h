@@ -38,6 +38,9 @@
 //   {"t":"move","unit":3,"waypoints":[[x,y,z],...],"facing":yaw}
 //   {"t":"shoot","unit":3,"target":4}
 //   {"t":"pass","unit":3}
+//   {"t":"peek","unit":3,"side":"left"|"right"|"over"} tactical peek (issue #291); left/right only valid on a
+//                                                     tactical cover tile with that corner open, over
+//                                                     on a low-cover (crouch) tile
 //   {"t":"cancel","unit":3}                           drop that unit's plan
 //   {"t":"focus","unit":3}                            validated no-op (camera is client-side)
 //   {"t":"reaction","table":[a,b,c,d]}               squad playbook, a..d = actions for
@@ -93,12 +96,15 @@ namespace tactics::net {
 // pieces -- a peer on 5 would reject or mis-apply those. 7: debris is a rigid-body
 // simulation: a Debris change's pieces are the chunks at launch, its flights are
 // sampled pose tracks (not ballistic parameters), and rubble obstacles serialize
-// their tilted body -- a peer on 6 would parse none of it.
-constexpr int kProtocolVersion = 7;
+// their tilted body -- a peer on 6 would parse none of it. 8: a peek is an
+// in-place lean (PR #371), so round frame rows carry the peek beat
+// (peekElapsed/peekYaw/peekLean/peekLegYaw) -- a peer on 7 would draw the
+// peeker standing idle and its sighting memory would miss the exposure.
+constexpr int kProtocolVersion = 8;
 constexpr size_t kMaxMessageBytes = 16 * 1024;
 constexpr size_t kMaxWaypoints = 32;
 
-enum class ActionKind { Move, Shoot, Pass, Cancel, Focus, Reaction, Commit, NewMatch };
+enum class ActionKind { Move, Shoot, Pass, Peek, Cancel, Focus, Reaction, Commit, NewMatch };
 
 struct Action {
   ActionKind kind = ActionKind::Pass;
@@ -108,6 +114,9 @@ struct Action {
   // target; shots is the burst size (issue #138).
   std::optional<glm::vec3> aimPoint;
   int shots = 1;
+  // Peek only (issue #291): the open corner side to step around,
+  // 0 = left / 1 = right of the figure facing its cover wall.
+  int side = 0;
   std::vector<glm::vec3> waypoints;
   std::optional<float> facing;
   tactics::SquadPlaybook playbook;  // Reaction only.

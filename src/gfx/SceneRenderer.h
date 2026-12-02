@@ -282,6 +282,10 @@ class SceneRenderer {
   float fovProbeHeight_ = 0.0f;
   Shader fovMaskShader_;
   LitTriangleMesh fovSceneMesh_;
+  // Pavement (sidewalk slabs/patches, roads) receives the tint but does not
+  // cast into the depth maps: gameplay LOS ignores it, and a 0.12 curb as a
+  // caster combs the mask edge along every sidewalk (issue #319).
+  LitTriangleMesh fovPavementMesh_;
   unsigned long long fovSceneKey_ = 0;
   // Each figure's depth maps (and each free-aim sweep sector's) are kept
   // across frames and re-rendered only when its eye, heading or the scene

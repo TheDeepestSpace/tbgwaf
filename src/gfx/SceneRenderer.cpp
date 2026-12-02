@@ -1513,10 +1513,11 @@ void BuildStreetFixtureMeshes(
 }
 
 // Everything static the shadow-map FOV prototype (issue #110) casts from
-// and receives on, apart from the ground itself: obstacles (walls + roofs),
-// decks/ramps as 0.45-thick slabs (matching the gameplay LOS slab in
-// LineOfSightClear and the lit pass), street fixtures, sidewalk slabs and
-// patches, and roads. Built once per scene so each per-unit pass is one draw.
+// and receives on, apart from the ground itself and the pavement (see
+// BuildFovPavementMesh): obstacles (walls + roofs), decks/ramps as
+// 0.45-thick slabs (matching the gameplay LOS slab in LineOfSightClear and
+// the lit pass), and street fixtures. Built once per scene so each per-unit
+// pass is one draw.
 // Facade openings are left out: they only receive the tint (drawn from the
 // facade mesh, see DrawFovMasks). As casters the recessed parts sit
 // inside the solid wall and the frames stand a few centimetres proud of it,
@@ -1553,6 +1554,17 @@ void BuildFovSceneMesh(const tactics::Scene& scene, LitTriangleMesh* mesh) {
   for (const tactics::TerrainStair& stair : scene.terrainStairs) {
     AppendTerrainStair(stair, &vertices, &indices);
   }
+  mesh->SetChunkedMesh(vertices, indices, kCullGridCells);
+}
+
+// Pavement is a mask receiver but not a caster (issue #319): gameplay LOS
+// ignores sidewalks and roads, and a 0.12 curb in the depth maps combs the
+// mask boundary along every sidewalk edge (and self-shadow acne stripes the
+// pavement at grazing sightlines). The ground box/terrain underneath is the
+// caster there instead, matching the CPU overlay.
+void BuildFovPavementMesh(const tactics::Scene& scene, LitTriangleMesh* mesh) {
+  LitVertices vertices;
+  std::vector<GLuint> indices;
   for (const AABB& slab : scene.sidewalks) AppendBox(slab, &vertices, &indices);
   for (const tactics::RoadSurface& sidewalk : scene.sidewalkSurfaces) {
     AppendSurfacePatch(sidewalk.vertices, 0.10f, &vertices, &indices);
@@ -3481,6 +3493,7 @@ bool SceneRenderer::Init() {
   streetPropDepthMesh_.Init();
   for (LitTriangleMesh& mesh : streetPropMeshes_) mesh.Init();
   fovSceneMesh_.Init();
+  fovPavementMesh_.Init();
   treeMesh_.Init();
   massingMesh_.Init();
   facadeMesh_.Init();
@@ -3562,6 +3575,7 @@ void SceneRenderer::Destroy() {
   streetFurnitureKey_.clear();
   streetPropKey_.clear();
   fovSceneMesh_.Destroy();
+  fovPavementMesh_.Destroy();
   treeMesh_.Destroy();
   treeKey_.clear();
   fovSceneKey_ = 0;
@@ -3853,6 +3867,10 @@ void SceneRenderer::DrawFovMasks(const std::vector<FovMask>& masks, const glm::v
       cubeMesh_.Draw();
     }
     if (fovSceneMesh_.HasGeometry()) drawReceiver(fovSceneMesh_);
+    // Pavement is tinted like everything else but casts nothing: its 0.12
+    // curbs in the depth maps combed the mask edge along every sidewalk and
+    // striped the pavement with self-shadow acne (issue #319).
+    if (fovPavementMesh_.HasGeometry()) drawReceiver(fovPavementMesh_);
     if (debrisFovHasGeometry_) drawReceiver(debrisFovMesh_);
     // Facade pane extrusions receive the tint like the walls they sit on: the
     // extruded frames stand proud of the wall and need their own coverage.
@@ -4229,6 +4247,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     const unsigned long long sceneKey = FovSceneFingerprint(game.GetScene());
     if (sceneKey != fovSceneKey_) {
       BuildFovSceneMesh(game.GetScene(), &fovSceneMesh_);
+      BuildFovPavementMesh(game.GetScene(), &fovPavementMesh_);
       fovSceneKey_ = sceneKey;
       ++fovMapGeneration_;
     }

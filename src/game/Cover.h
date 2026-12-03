@@ -76,6 +76,37 @@ struct CoverZoneRect {
 std::vector<CoverZoneRect> CoverZoneRects(const std::vector<Obstacle>& obstacles, float feetY,
                                           float band);
 
+// Tactical peek (issue #291, reworked in PR #371): where a figure standing
+// by an open corner can lean its head and torso out past it -- the feet
+// never leave the tile. Offered on the whole tactical stretch of the face --
+// within kCoverEdgeReach of the open end, right up to the corner itself --
+// matching the zone the overlay draws (no 45-degree taper; that taper only
+// shapes cover protection in ClassifyCover). One candidate per open corner
+// side, at most one per side; `side` is relative to the figure facing its
+// wall (0 = lean to its left, 1 = to its right). The lean travels along the
+// wall until the head clears the corner by kPeekHeadClearance; `spot` is
+// that lean point at feet level, and it and the midpoint back to the tile
+// must both be free of blockers, or the side is not offered.
+//
+// Over-the-top (side 2, kPeekOver): a figure crouched behind low cover
+// (CoverTile::crouch) can instead stand up, turn about to face the wall, hold
+// with its head and shoulders clear of the blocker, then turn back and drop
+// into the crouch again. It never leans sideways (lean 0, spot = the tile);
+// the exposure is the stand-up itself (Unit::SightPosition/TorsoAimPosition
+// rise as the crouch blend eases out). Offered on any low-cover tile, flat
+// or tactical, alongside the corner sides when those exist.
+constexpr float kPeekHeadClearance = 0.35f;  // Past the corner, along the wall.
+constexpr int kPeekOver = 2;
+struct PeekOption {
+  int side = 0;            // 0 = left of the corner, 1 = right, kPeekOver = over the top.
+  float lean = 0.0f;       // Lateral head travel along stepYaw to clear the corner.
+  glm::vec3 spot{0.0f};    // The lean point at feet level (feet + stepYaw * lean).
+  float wallYaw = 0.0f;    // World yaw toward the wall: the peek's aim facing.
+  float stepYaw = 0.0f;    // World yaw of the lean from the tile past the corner.
+};
+std::vector<PeekOption> PeekOptions(const std::vector<Obstacle>& obstacles,
+                                    const glm::vec3& feet);
+
 // Per-node cover for every node of `field` (same grid and indexing). Nodes
 // the field does not reach stay None.
 struct CoverMap {

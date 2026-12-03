@@ -3399,8 +3399,12 @@ void GameLogic::CommitRound() {
       // aim point (its new standing facing, like a free-aim shot's).
       --unit.grenades;
       unit.throwElapsed = 0.0f;
+      // A figure in cover keeps its facing: turning toward the aim point
+      // could bring a sighted enemy into its cone, which drops the cover
+      // pose (see UpdateCoverPoses) and would leave it standing after the
+      // throw instead of back in cover.
       const glm::vec3 toAim = plan.aimPoint - unit.position;
-      if (glm::length(glm::vec2(toAim.x, toAim.z)) > 1e-4f) {
+      if (unit.coverKind == 0 && glm::length(glm::vec2(toAim.x, toAim.z)) > 1e-4f) {
         unit.SetFacingYaw(std::atan2(toAim.z, toAim.x));
       }
       ActiveGrenade grenade;

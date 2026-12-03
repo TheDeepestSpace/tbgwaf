@@ -5655,7 +5655,35 @@ void TestFallingChunkCrushesFigureInItsPath() {
   CHECK(game.GetScene().units[1].alive);
 }
 
+// A figure leaning on a thin wall (rail, deck edge) has its gun tip 0.3 aside
+// poked through it; the shot must still leave from the body side.
+void TestShotLeavesFromBodyWhenMuzzlePokesThroughLeanedWall() {
+  Scene scene;
+  scene.mapHalfExtent = 20.0f;
+  // Thin wall along X just right of the figure (+Z), 0.1 thick, 2 tall.
+  scene.obstacles.push_back(
+      Obstacle{AABB{glm::vec3(-5.0f, 0.0f, 0.15f), glm::vec3(15.0f, 2.0f, 0.25f)}});
+  Unit shooter;
+  shooter.id = 0;
+  shooter.team = Team::Blue;
+  shooter.position = glm::vec3(0.0f, 0.0f, 0.05f);
+  shooter.facingYaw = 0.0f;
+  Unit target;
+  target.id = 1;
+  target.team = Team::Red;
+  target.position = glm::vec3(10.0f, 0.0f, 0.05f);
+  scene.units = {shooter, target};
+  GameLogic game(scene);
+  const Unit* s = game.FindUnit(0);
+  const glm::vec3 aim = game.FindUnit(1)->TorsoAimPosition();
+  const Unit aimed = *s;  // Already facing the target (+X).
+  const glm::vec3 origin = game.ShotOrigin(aimed);
+  CHECK(!LineOfSightClear(aimed.MuzzlePosition(), aim, scene.obstacles));  // The old origin.
+  CHECK(LineOfSightClear(origin, aim, scene.obstacles));
+}
+
 int main() {
+  TestShotLeavesFromBodyWhenMuzzlePokesThroughLeanedWall();
   TestDebrisFollowsRoundClock();
   TestAirborneDebrisNeitherBlocksNorPreviews();
   TestFallingChunkCrushesFigureInItsPath();

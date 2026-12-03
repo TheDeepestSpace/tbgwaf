@@ -2499,7 +2499,7 @@ void GameLogic::ApplyShot(Unit& shooter, Unit& target, bool hit) {
   PlayShootBeat(shooter, std::atan2(dir.z, dir.x));
   Unit aimed = shooter;
   aimed.facingYaw = shooter.shootAimYaw;
-  RecordTracer(shooter, aimed.MuzzlePosition(), target.SightPosition());
+  RecordTracer(shooter, ShotOrigin(aimed), target.SightPosition());
   if (recorder_.ptr) {
     char buf[160];
     std::snprintf(buf, sizeof buf, "shot shooter=%d target=%d hit=%d exec=%.4f round=%d",
@@ -2712,6 +2712,20 @@ void GameLogic::ConfirmAim(Team byTeam) {
   mode_ = InputMode::AwaitingSelection;
 }
 
+glm::vec3 GameLogic::ShotOrigin(const Unit& aimed) const {
+  // A figure leaning on a wall, deck edge or pier has its gun tip (0.85 ahead,
+  // 0.3 aside) poked into or through that blocker; the bullet must not then
+  // fight the very thing the figure leans on. If the tip is not reachable from
+  // the body, fire from the body's own gun-height point instead.
+  const glm::vec3 muzzle = aimed.MuzzlePosition();
+  const glm::vec3 body = aimed.position + aimed.PeekLeanOffset() +
+                         glm::vec3(0.0f, constants::kMuzzleHeight, 0.0f);
+  if (LineOfSightClear(body, muzzle, sightObstacles_, scene_.walkSurfaces, scene_.ground)) {
+    return muzzle;
+  }
+  return body;
+}
+
 Unit GameLogic::AimedAt(const Unit& shooter, const glm::vec3& point) {
   // The shot leaves the muzzle of the figure already turned to its aim
   // point.
@@ -2724,7 +2738,7 @@ Unit GameLogic::AimedAt(const Unit& shooter, const glm::vec3& point) {
 std::vector<GameLogic::AimTraceCandidate> GameLogic::AimTraceCandidates(
     const Unit& shooter, const glm::vec3& aimPoint) const {
   const Unit aimed = AimedAt(shooter, aimPoint);
-  const glm::vec3 muzzle = aimed.MuzzlePosition();
+  const glm::vec3 muzzle = ShotOrigin(aimed);
   glm::vec3 dir = aimPoint - muzzle;
   if (glm::length(dir) < 1e-4f) {
     dir = aimed.FacingDirection();
@@ -2870,7 +2884,7 @@ void GameLogic::ResolvePendingShots() {
       // a crouched target's torso is its in-cover chest.
       const glm::vec3 aimPoint = target->TorsoAimPosition();
       const Unit aimed = AimedAt(*shooter, aimPoint);
-      if (!LineOfSightClear(aimed.MuzzlePosition(), aimPoint, sightObstacles_,
+      if (!LineOfSightClear(ShotOrigin(aimed), aimPoint, sightObstacles_,
                             scene_.walkSurfaces, scene_.ground)) {
         continue;
       }
@@ -2953,7 +2967,7 @@ void GameLogic::ResolvePendingShots() {
       b.aimPoint = b.target ? b.target->TorsoAimPosition() : b.shot->aimPoint;
     }
     const Unit aimed = AimedAt(*b.shooter, b.aimPoint);
-    bullet.from = aimed.MuzzlePosition();
+    bullet.from = ShotOrigin(aimed);
     glm::vec3 base = b.aimPoint - bullet.from;
     base = glm::length(base) < 1e-4f ? aimed.FacingDirection() : glm::normalize(base);
     const float radius = std::sqrt(ScatterUnit(sid, roundNumber_, bullet.index, 1)) * scatter;

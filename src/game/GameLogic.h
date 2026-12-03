@@ -673,6 +673,10 @@ class GameLogic {
   // shooter's profile at the target's bearing/distance.
   float ShotHitChance(const Unit& shooter, const Unit& target) const;
 
+  // Where `aimed`'s bullets leave: the muzzle, or the body's gun-height point
+  // when the muzzle sits behind a blocker the figure is leaning on.
+  glm::vec3 ShotOrigin(const Unit& aimed) const;
+
   // Test seam: replaces the uniform [0,1) roll used by ResolveShot. Pass an
   // empty function to restore the default seeded RNG.
   void SetShotRollSource(std::function<float()> source) { shotRollSource_ = std::move(source); }

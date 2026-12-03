@@ -6,7 +6,8 @@ description: >
   point. A red figure behind the platform is out of the blast.
 
 camera:
-  zoom: -18   # Same view distance as burst_free_aim_point_target (36).
+  target: [2, 0]  # Centre the whole action in frame.
+  zoom: 0     # Map-fitted distance (was -18, which cropped the action).
 
 map:
   half_extent: 22.5

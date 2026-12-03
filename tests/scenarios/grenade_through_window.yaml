@@ -6,7 +6,8 @@ description: >
   second red figure, inside the room's corner behind the wall, is outside the blast radius.
 
 camera:
-  zoom: -18   # Same view distance as burst_free_aim_point_target (36).
+  target: [11, 2]  # Centre the whole action in frame.
+  zoom: 0     # Map-fitted distance (was -18, which cropped the action).
 
 map:
   half_extent: 22.5

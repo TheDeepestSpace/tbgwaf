@@ -4762,6 +4762,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   // Zipline anchor posts (the cable itself is drawn with the line overlays).
   thermalMaterial(ThermalMaterial::Metal);
   for (const tactics::Zipline& line : game.GetScene().ziplines) {
+    if (line.dead) continue;
     for (const glm::vec3& foot : {line.a, line.b}) {
       constexpr float kPostHalf = 0.12f;
       DrawBoxLit(litShader_, cubeMesh_, viewProj, lightSpaceMatrix_,
@@ -5587,6 +5588,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   unlitShader_.SetMat4("uMVP", viewProj);
   unlitShader_.SetVec4("uColor", glm::vec4(0.12f, 0.12f, 0.12f, 1.0f));
   for (const tactics::Zipline& line : game.GetScene().ziplines) {
+    if (line.dead) continue;
     pathLine_.SetPoints(cablePoints(line));
     pathLine_.Draw();
   }

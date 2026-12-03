@@ -1,0 +1,46 @@
+#pragma once
+
+// Destruction II (issue #351): structural collapse, falling bodies, rubble
+// and chain reactions, planned as one deterministic world-change list.
+//
+// PlanDestruction is the debug bomb's (and later the grenade's) entry point.
+// It plans the blast itself (PlanExplosion), then keeps solving the damaged
+// buildings' support (game/Support.h) and bringing every unsupported cluster
+// down until the world is stable or the caps are hit:
+//
+//   - A cluster's floors / stairs leave navigation (SurfaceRemoved; figures
+//     standing on them fall with them), its massing breaks off (MassingCut)
+//     and its prisms die (ObstacleRemoved). What stood there detaches as a
+//     few large chunks -- one per wall run per storey, one per slab -- that
+//     drop under gravity, topple about the cluster's hinge and land as
+//     Debris changes whose pose tracks clients replay verbatim; a figure a
+//     falling chunk reaches is killed by the authority's tick loop
+//     (GameLogic::CrushFiguresUnderDebris).
+//   - A chunk that slams into another building converts its impact into
+//     panel damage: a small seeded cut at the impact point (the same
+//     fracture machinery as the blast), stamped with the impact's own time
+//     so clients see the wall break when the chunk arrives. The damaged
+//     building is re-solved; cascade depth and the per-wave caps below
+//     bound the chain.
+//   - Once a collapsed building's pile settles, most of it becomes a low
+//     walkable heightfield mound (HeightPatch changes) with the largest
+//     chunks left standing as cover-height rubble prisms; ziplines anchored
+//     to a roof that no longer exists are removed (ZiplineRemoved).
+//
+// Every change's `at` field holds a *relative* delay in seconds after the
+// detonation (0 = at the blast); GameLogic::ApplyWorldChange turns it into
+// an absolute round stamp. The plan is a pure function of (scene, spec).
+
+#include <vector>
+
+#include "game/Destruction.h"
+#include "game/Scene.h"
+#include "game/WorldChange.h"
+
+namespace tactics {
+
+// Full destruction plan for one blast: fracture, collapse, chain reactions,
+// rubble. Apply in order (GameLogic::ApplyWorldChange).
+std::vector<WorldChange> PlanDestruction(const Scene& scene, const BombSpec& bomb);
+
+}  // namespace tactics

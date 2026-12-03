@@ -813,6 +813,13 @@ bool ApplyWorldChange(Scene* scene, const WorldChange& c) {
       }
       scene->facadeOpenings[c.target].dead = true;
       return true;
+    case WorldChangeKind::ZiplineRemoved:
+      if (c.target < 0 || c.target >= static_cast<int>(scene->ziplines.size()) ||
+          scene->ziplines[c.target].dead) {
+        return false;
+      }
+      scene->ziplines[c.target].dead = true;
+      return true;
   }
   return false;
 }

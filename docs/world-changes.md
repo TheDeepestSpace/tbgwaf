@@ -6,7 +6,7 @@ same log to the same seeded map, so drawn == simulated geometry.
 
 - **Kinds:** obstacle removed / replaced by pieces, walk surface removed / cut,
   heightfield patch, wall hole (`FacadeOpening::Kind::Breach`), floor hole,
-  massing cut, debris, opening removed.
+  massing cut, debris, opening removed, zipline removed.
 - **Fracture (issue #350):** a blast pre-cracks every concrete element it
   reaches into seeded Voronoi cells in the element's own plane, the usual
   pre-fractured-destruction scheme (cells + damage radius): walls, the jamb /
@@ -30,8 +30,9 @@ same log to the same seeded map, so drawn == simulated geometry.
   (0.5-1.2 m, anchored to the bomb's height), each layer pre-cracked in XZ
   with its own turn of the crack pattern, and the cells within the blast come
   out; the standing cells are plain prisms (cell footprint x layer), what is
-  above or below the blast's reach stays in one piece. Nothing collapses for
-  lack of support yet (upper parts may levitate). Terrain is not cut.
+  above or below the blast's reach stays in one piece. Terrain is not cut.
+  What the cuts leave unsupported comes down -- see **Structural collapse**
+  below.
 - **Slabs** (ceilings, roofs) are an `ObstacleReplaced` with the standing
   cells as plain prisms. **Floor holes** (`FloorHole`) carry the standing
   cells as `pieces` footprints -- the same cells as the slab under the floor
@@ -128,6 +129,45 @@ same log to the same seeded map, so drawn == simulated geometry.
   sight (FoV) maps the renderer draws solid chunks at their pose *right now*,
   not at their landing spot. Street fixtures (cars, benches) in a blast are
   still removed outright.
+- **Structural collapse (issue #351):** after the fracture, `PlanDestruction`
+  (`src/game/Collapse.h`) asks the support solve what the cuts left standing on
+  nothing. `SolveSupport` (`src/game/Support.h`) builds a contact graph per
+  building -- wall panels, slab pieces, stairs and walk surfaces, edges where
+  they touch, ground-storey elements as anchors -- and flood-fills support
+  upward from the anchors; a storey of an enterable building fails when the
+  covered perimeter run at its base falls under `kMinStoreySupport` (cracked
+  pieces count `kCrackedSupport` of their run). Everything unsupported comes
+  off as clusters, each with its mass, centre and the hinge edge of its
+  strongest remaining run. A detached cluster is cut from the scene
+  (`SurfaceRemoved` / `MassingCut` / `ObstacleRemoved`) and its geometry is
+  grouped into a few large chunks (coplanar wall runs merge into one box; each
+  slab piece is one chunk) that drop and topple about the hinge in the same
+  debris simulation as blast chunks -- with figures *not* treated as posts, so
+  a falling slab sweeps through and `CrushFiguresUnderDebris` kills what it
+  hits above speed (big litter also kills while moving >= 2 m/s, never at
+  rest); a figure standing on a failed floor falls with it
+  (`DropFiguresThroughHole`). **Chain reactions:** chunk pose tracks are
+  scanned for hard decelerations against a *neighbouring* building
+  (`GatherImpacts`: >= 5 m/s into its prism); each impact sparks a small
+  secondary `PlanExplosion` at the struck point, stamped at the moment of
+  impact, and the support solve re-runs on every touched building -- capped at
+  a few waves and a cascade depth of 2, each wave's sim cut off like a blast.
+  **Rubble:** at most a handful of the heaviest resting bodies stay solid
+  cover; the rest are demoted to litter and replaced by a `HeightPatch` mound
+  (clamped to the building's own footprint, raised only where no live figure
+  or other building stands), stamped when the pile has settled -- walkable and
+  coverable by both teams like any terrain. **Ziplines** whose high anchor sat
+  on a roof the collapse took are a `ZiplineRemoved` (the line gets
+  `dead = true`; a figure mid-ride is dropped and knocked down).
+  **Timing:** the planner stamps every follow-on change with a *relative*
+  delay (seconds after detonation); `ApplyWorldChange` turns it into an
+  absolute round stamp, so clients see a neighbour's wall burst when the
+  toppling chunk arrives, replays agree, and rubble dormancy
+  (`landRound`/`landAt`) keys off the same stamp. When a change lands
+  mid-round, active moves are re-checked (`RecheckActiveMoves`): a figure
+  whose remaining path lost its footing (a floor or stair that died under a
+  later waypoint) is re-routed within its remaining time budget or stopped;
+  a ride on a dead zipline ends at the anchor.
 - **Stable ids:** nothing is erased. Removed obstacles / surfaces / buildings /
   openings / massing get `dead = true` and stay in their vectors, so every
   index holder (`Obstacle::building`, `Building::obstacle|upperObstacle|
@@ -141,7 +181,7 @@ same log to the same seeded map, so drawn == simulated geometry.
   snapshot text (only when non-empty, so old hashes are unchanged) and hence
   `StateHash()`. `ImportState` syncs geometry to the snapshot's log (rewinding
   from `BaseScene()` when it is shorter/different). `Reset` clears it.
-- **Wire (protocol 7):** `round.world` = changes not yet sent (each has `at`,
+- **Wire (protocol 9):** `round.world` = changes not yet sent (each has `at`,
   seconds into the round; the client applies them as playback passes it);
   `state.world` = full log (join/reconnect/spectator); `{"t":"world"}` for
   changes made outside a round. `RemoteClient` ignores ids it already has.

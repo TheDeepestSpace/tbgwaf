@@ -1,0 +1,715 @@
+#include "game/Collapse.h"
+
+#include <algorithm>
+#include <cmath>
+#include <random>
+
+#include <glm/gtc/matrix_transform.hpp>
+
+#include "game/DebrisPhysics.h"
+#include "game/Geometry.h"
+#include "game/Support.h"
+
+namespace tactics {
+namespace {
+
+// Collapse tuning (issue #351). The caps bound the whole chain per
+// detonation: how deep a cascade may run, how many impact cuts a wave may
+// spark, how many chunks a cluster may shed and how long each rigid-body
+// settle may simulate.
+constexpr int kMaxCascadeDepth = 2;       // blast -> collapse -> impacts -> collapse.
+constexpr int kMaxCollapseWaves = 4;      // Solve/collapse rounds per detonation.
+constexpr size_t kMaxImpactCuts = 3;      // Secondary cuts sparked per wave.
+constexpr size_t kMaxCollapseChunks = 56; // Bodies per cluster (grouped, so rarely near).
+constexpr float kCollapseSimSeconds = 12.0f;
+constexpr size_t kMaxCollapseKeys = static_cast<size_t>(kCollapseSimSeconds * 20.0f) + 2;
+constexpr float kDropSpeed = 0.3f;        // Initial sag, m/s: clusters drop, not fly.
+constexpr float kToppleNudge = 0.35f;     // rad/s about the hinge edge.
+constexpr float kSolidChunkArea = 0.1f;   // Same rubble threshold as PlanExplosion.
+constexpr float kSurfaceThickness = 0.45f;
+constexpr float kMaxWallThickness = 0.7f; // Same upright cut as Destruction/Support.
+constexpr float kMinChunkArea = 0.02f;
+// A chunk slower than this dents nothing; score = volume * speed^2 must
+// also clear kMinImpactScore for a hit to cut the building it struck.
+constexpr float kImpactSpeed = 5.0f;
+constexpr float kMinImpactScore = 25.0f;
+constexpr float kImpactRadius = 1.8f;     // Secondary cut radius at a hard hit.
+constexpr float kImpactImpulse = 0.6f;
+// Rubble: the largest settled chunks stay cover prisms; the rest of the
+// pile inside the fallen building becomes a low walkable mound.
+constexpr size_t kMaxCoverRubble = 5;
+constexpr float kMoundOuter = 0.18f;      // Ground rise of the mound's skirt...
+constexpr float kMoundInner = 0.22f;      // ...plus this much over its core.
+
+using Poly = std::vector<glm::vec2>;
+
+// Same hand-drawn mt19937 draws as MapGenerator / Destruction: fully
+// specified by the standard, so a seed collapses identically everywhere.
+class Rng {
+ public:
+  explicit Rng(uint32_t seed) : engine_(seed) {}
+  int Int(int lo, int hi) {
+    return lo + static_cast<int>(engine_() % static_cast<uint32_t>(hi - lo + 1));
+  }
+  float Unit01() { return static_cast<float>(engine_() >> 8) / 16777216.0f; }
+  float Float(float lo, float hi) { return lo + (hi - lo) * Unit01(); }
+
+ private:
+  std::mt19937 engine_;
+};
+
+uint32_t Mix(uint32_t h, uint32_t v) {
+  h ^= v;
+  h *= 16777619u;  // FNV-1a prime.
+  return h;
+}
+
+glm::vec2 Perp(glm::vec2 v) { return {-v.y, v.x}; }
+
+// Distance from `point` to the prism (footprint x [min.y, max.y]), and the
+// closest point of the prism (where an impacting chunk actually strikes).
+float PointPrismDistance(const glm::vec3& point, const Obstacle& o,
+                         glm::vec3* closest = nullptr) {
+  const Poly f = ObstacleFootprint(o);
+  const glm::vec2 p(point.x, point.z);
+  glm::vec2 near = p;
+  float dxz = 0.0f;
+  if (!PointInConvexPolygon(p, f)) {
+    float best = 1e30f;
+    for (size_t i = 0; i < f.size(); ++i) {
+      const glm::vec2 a = f[i], b = f[(i + 1) % f.size()];
+      const glm::vec2 ab = b - a;
+      const float len2 = glm::dot(ab, ab);
+      const float t = len2 > 1e-9f ? std::clamp(glm::dot(p - a, ab) / len2, 0.0f, 1.0f) : 0.0f;
+      const glm::vec2 q = a + ab * t;
+      const float dist = glm::distance(p, q);
+      if (dist < best) {
+        best = dist;
+        near = q;
+      }
+    }
+    dxz = best;
+  }
+  const float y = std::clamp(point.y, o.bounds.min.y, o.bounds.max.y);
+  if (closest) *closest = glm::vec3(near.x, y, near.y);
+  const float dy = point.y - y;
+  return std::sqrt(dxz * dxz + dy * dy);
+}
+
+// Upright wall-thickness frame (the same cut Destruction and Support use):
+// footprint edge 0 (profiled) or the long face, with its lateral axis.
+struct WallFrame {
+  glm::vec2 a{0.0f}, d{1.0f, 0.0f};
+  float len = 0.0f, thickness = 0.0f;
+};
+
+bool WallFrameOf(const Obstacle& o, WallFrame* out) {
+  const Poly f = ObstacleFootprint(o);
+  if (f.size() != 4) return false;
+  const bool profiled = o.profile.size() >= 3;
+  const size_t e =
+      profiled || glm::distance(f[0], f[1]) >= glm::distance(f[1], f[2]) ? 0 : 1;
+  out->a = f[e];
+  out->len = glm::distance(f[e], f[(e + 1) % 4]);
+  out->thickness = glm::length(f[(e + 3) % 4] - f[e]);
+  if (out->len < 0.02f || out->thickness < 1e-3f || out->thickness > kMaxWallThickness) {
+    return false;
+  }
+  if (o.bounds.max.y - o.bounds.min.y < 0.05f) return false;
+  out->d = (f[(e + 1) % 4] - f[e]) / out->len;
+  return true;
+}
+
+// A box chunk: `footprint` (counter-clockwise XZ) through heights y0..y1.
+Obstacle BoxChunk(Poly footprint, float y0, float y1) {
+  Obstacle piece;
+  piece.kind = ObstacleKind::Rubble;
+  piece.building = -1;
+  if (PolygonSignedArea(footprint) < 0.0f) std::reverse(footprint.begin(), footprint.end());
+  piece.footprint = std::move(footprint);
+  piece.bounds.min = glm::vec3(1e30f, y0, 1e30f);
+  piece.bounds.max = glm::vec3(-1e30f, y1, -1e30f);
+  for (const glm::vec2& v : piece.footprint) {
+    piece.bounds.min.x = std::min(piece.bounds.min.x, v.x);
+    piece.bounds.max.x = std::max(piece.bounds.max.x, v.x);
+    piece.bounds.min.z = std::min(piece.bounds.min.z, v.y);
+    piece.bounds.max.z = std::max(piece.bounds.max.z, v.y);
+  }
+  return piece;
+}
+
+struct Impact {
+  glm::vec3 position{0.0f};
+  float time = 0.0f;   // Seconds after the detonation.
+  float score = 0.0f;  // volume * speed^2.
+  int building = -1;   // The building the chunk struck.
+};
+
+// Scans a chunk's pose track for the first hard deceleration near another
+// building's standing prism and registers it as an impact.
+void GatherImpacts(const Scene& scene, int sourceBuilding, const Obstacle& piece,
+                   const DebrisTrack& track, float delay, std::vector<Impact>* out) {
+  DebrisShape shape;
+  if (!DebrisPieceShape(piece, &shape)) return;
+  const float volume =
+      std::max(1e-4f, PolygonArea(shape.outline) * std::max(shape.thickness, 1e-3f));
+  float radius = 0.5f * shape.thickness;
+  for (const glm::vec2& p : shape.outline) radius = std::max(radius, glm::length(p));
+  const std::vector<DebrisKey>& keys = track.keys;
+  for (size_t k = 0; k + 1 < keys.size(); ++k) {
+    const float speed = glm::distance(keys[k + 1].position, keys[k].position) / kDebrisKeyDt;
+    if (speed < kImpactSpeed) continue;
+    const bool last = k + 2 >= keys.size();
+    const float next =
+        last ? 0.0f : glm::distance(keys[k + 2].position, keys[k + 1].position) / kDebrisKeyDt;
+    if (!last && next > 0.65f * speed) continue;  // Still flying, not a hit.
+    const float score = volume * speed * speed;
+    if (score < kMinImpactScore) continue;
+    const glm::vec3 at = keys[k + 1].position;
+    for (size_t i = 0; i < scene.obstacles.size(); ++i) {
+      const Obstacle& o = scene.obstacles[i];
+      if (o.dead || o.navOnly || o.building < 0 || o.building == sourceBuilding ||
+          o.kind == ObstacleKind::Rubble) {
+        continue;
+      }
+      if (at.x < o.bounds.min.x - radius - 0.4f || at.x > o.bounds.max.x + radius + 0.4f ||
+          at.z < o.bounds.min.z - radius - 0.4f || at.z > o.bounds.max.z + radius + 0.4f ||
+          at.y < o.bounds.min.y - radius - 0.4f || at.y > o.bounds.max.y + radius + 0.4f) {
+        continue;
+      }
+      glm::vec3 struck(0.0f);
+      if (PointPrismDistance(at, o, &struck) > radius + 0.4f) continue;
+      Impact hit;
+      hit.position = struck;  // The cut lands on the wall, not at the chunk's core.
+      hit.time = delay + static_cast<float>(k + 1) * kDebrisKeyDt;
+      hit.score = score;
+      hit.building = o.building;
+      out->push_back(hit);
+      return;  // One hit per chunk: the first.
+    }
+  }
+}
+
+// Convex hull of a building's live prism footprints.
+Poly BuildingHull(const Scene& scene, int building) {
+  std::vector<glm::vec2> points;
+  for (size_t i = 0; i < scene.obstacles.size(); ++i) {
+    const Obstacle& o = scene.obstacles[i];
+    const bool owned =
+        o.building == building ||
+        (building >= 0 && building < static_cast<int>(scene.buildings.size()) &&
+         (scene.buildings[building].obstacle == static_cast<int>(i) ||
+          scene.buildings[building].upperObstacle == static_cast<int>(i)));
+    if (!owned || o.dead || o.navOnly || o.kind == ObstacleKind::Rubble) continue;
+    for (const glm::vec2& p : ObstacleFootprint(o)) points.push_back(p);
+  }
+  return ConvexHull2D(std::move(points));
+}
+
+float BuildingTop(const Scene& scene, int building) {
+  float top = -1e30f;
+  for (size_t i = 0; i < scene.obstacles.size(); ++i) {
+    const Obstacle& o = scene.obstacles[i];
+    const bool owned =
+        o.building == building ||
+        (building >= 0 && building < static_cast<int>(scene.buildings.size()) &&
+         (scene.buildings[building].obstacle == static_cast<int>(i) ||
+          scene.buildings[building].upperObstacle == static_cast<int>(i)));
+    if (!owned || o.dead || o.navOnly || o.kind == ObstacleKind::Rubble) continue;
+    top = std::max(top, o.bounds.max.y);
+  }
+  return top;
+}
+
+// Brings one unsupported cluster down against `scratch`, appending its
+// changes (all stamped with the relative `delay`) and any chunk impacts on
+// other buildings. Mirrors PlanExplosion's rule: an element whose removal
+// does not apply keeps standing and sheds no chunk.
+void CollapseCluster(Scene* scratch, const SupportCluster& cluster, uint32_t seed, float delay,
+                     bool wantImpacts, std::vector<WorldChange>* plan,
+                     std::vector<Impact>* impacts) {
+  const auto planChange = [&](WorldChange change) {
+    change.at = delay;
+    if (!ApplyWorldChange(scratch, change)) return false;
+    plan->push_back(std::move(change));
+    return true;
+  };
+
+  // Captured before the removals clear them.
+  const Poly hull = BuildingHull(*scratch, cluster.building);
+  std::vector<Building::Floor> bands;
+  if (cluster.building >= 0 && cluster.building < static_cast<int>(scratch->buildings.size())) {
+    bands = scratch->buildings[cluster.building].floors;
+  }
+  struct Member {
+    Obstacle obstacle;
+    bool removed = false;
+  };
+  std::vector<Member> prisms;
+  for (const int index : cluster.obstacles) {
+    if (index < 0 || index >= static_cast<int>(scratch->obstacles.size())) continue;
+    prisms.push_back({scratch->obstacles[index], false});
+  }
+  struct SurfaceMember {
+    std::vector<glm::vec3> vertices;
+    bool stair = false;
+    bool removed = false;
+  };
+  std::vector<SurfaceMember> floors;
+  for (const int index : cluster.surfaces) {
+    if (index < 0 || index >= static_cast<int>(scratch->walkSurfaces.size())) continue;
+    const WalkSurface& s = scratch->walkSurfaces[index];
+    floors.push_back({s.vertices, s.stair, false});
+  }
+  struct MassingMember {
+    Poly footprint;
+    float y0 = 0.0f, y1 = 0.0f;
+    bool removed = false;
+  };
+  std::vector<MassingMember> details;
+  for (const int index : cluster.massing) {
+    if (index < 0 || index >= static_cast<int>(scratch->massing.size())) continue;
+    const MassingDetail& d = scratch->massing[index];
+    details.push_back({d.footprint, d.y0, d.y1, false});
+  }
+
+  // --- Remove the cluster from the world: floors and stairs first (figures
+  // standing on them fall with them -- GameLogic::DropFiguresThroughHole),
+  // then the massing, then the prisms.
+  for (size_t i = 0; i < floors.size(); ++i) {
+    WorldChange gone;
+    gone.kind = WorldChangeKind::SurfaceRemoved;
+    gone.target = cluster.surfaces[i];
+    floors[i].removed = planChange(std::move(gone));
+  }
+  for (size_t i = 0; i < details.size(); ++i) {
+    WorldChange cut;
+    cut.kind = WorldChangeKind::MassingCut;
+    cut.target = cluster.massing[i];
+    glm::vec2 lo(1e30f), hi(-1e30f);
+    for (const glm::vec2& p : details[i].footprint) {
+      lo = glm::min(lo, p);
+      hi = glm::max(hi, p);
+    }
+    cut.rect = glm::vec4(lo.x - 0.1f, lo.y - 0.1f, hi.x + 0.1f, hi.y + 0.1f);
+    details[i].removed = planChange(std::move(cut));
+  }
+  for (size_t i = 0; i < prisms.size(); ++i) {
+    WorldChange gone;
+    gone.kind = WorldChangeKind::ObstacleRemoved;
+    gone.target = cluster.obstacles[i];
+    prisms[i].removed = planChange(std::move(gone));
+  }
+
+  // --- Group what came loose into a few large chunks: one per wall run per
+  // storey, one per slab / solid piece, one per stair flight, one per
+  // massing detail. Floor surfaces ride the ceiling slab under them.
+  const auto bandOf = [&](float midY) {
+    for (size_t k = 0; k < bands.size(); ++k) {
+      if (midY >= bands[k].y0 - 0.05f && midY < bands[k].y1 - 0.05f) return static_cast<int>(k);
+    }
+    return -1;
+  };
+  struct WallGroup {
+    glm::vec2 d{1.0f, 0.0f};
+    float offset = 0.0f, thickness = 0.1f;
+    float u0 = 1e30f, u1 = -1e30f, y0 = 1e30f, y1 = -1e30f;
+    long key0 = 0, key1 = 0, key2 = 0;
+    int band = 0;
+  };
+  std::vector<WallGroup> groups;
+  struct Chunk {
+    Obstacle piece;
+    float volume = 0.0f;
+  };
+  std::vector<Chunk> chunks;
+  const auto pushChunk = [&](Obstacle piece) {
+    if (piece.footprint.size() < 3) return;
+    const float area = PolygonArea(piece.footprint);
+    const float height = piece.bounds.max.y - piece.bounds.min.y;
+    if (area < kMinChunkArea || height < 1e-3f) return;
+    chunks.push_back({std::move(piece), area * height});
+  };
+
+  for (const Member& m : prisms) {
+    if (!m.removed) continue;
+    WallFrame frame;
+    if (!WallFrameOf(m.obstacle, &frame)) {
+      // A slab, a thick solid layer or an odd prism: its own chunk.
+      Obstacle piece = m.obstacle;
+      piece.kind = ObstacleKind::Rubble;
+      piece.building = -1;
+      piece.dead = false;
+      piece.navOnly = false;
+      piece.profile.clear();
+      pushChunk(std::move(piece));
+      continue;
+    }
+    // Canonical direction so both windings of a wall line share a group.
+    glm::vec2 d = frame.d;
+    glm::vec2 a = frame.a;
+    if (d.x < -1e-6f || (std::fabs(d.x) <= 1e-6f && d.y < 0.0f)) {
+      d = -d;
+      a = frame.a + frame.d * frame.len;
+    }
+    const glm::vec2 n = Perp(d);
+    const float offset = glm::dot(n, a) + 0.5f * frame.thickness;
+    const float u0 = glm::dot(d, a);
+    const int band = bandOf(0.5f * (m.obstacle.bounds.min.y + m.obstacle.bounds.max.y));
+    const long key0 = std::lround(std::atan2(d.y, d.x) * 100.0f);
+    const long key1 = std::lround(offset * 20.0f);
+    const long key2 = std::lround(frame.thickness * 50.0f) * 100 + band;
+    WallGroup* group = nullptr;
+    for (WallGroup& g : groups) {
+      if (g.key0 == key0 && g.key1 == key1 && g.key2 == key2) {
+        group = &g;
+        break;
+      }
+    }
+    if (!group) {
+      groups.push_back(WallGroup{});
+      group = &groups.back();
+      group->d = d;
+      group->offset = offset;
+      group->thickness = frame.thickness;
+      group->key0 = key0;
+      group->key1 = key1;
+      group->key2 = key2;
+      group->band = band;
+    }
+    group->u0 = std::min(group->u0, u0);
+    group->u1 = std::max(group->u1, u0 + frame.len);
+    group->y0 = std::min(group->y0, m.obstacle.bounds.min.y);
+    group->y1 = std::max(group->y1, m.obstacle.bounds.max.y);
+  }
+  for (const WallGroup& g : groups) {
+    if (g.u1 - g.u0 < 0.03f || g.y1 - g.y0 < 0.03f) continue;
+    const glm::vec2 n = Perp(g.d);
+    const glm::vec2 s0 = g.d * g.u0 + n * (g.offset - 0.5f * g.thickness);
+    const glm::vec2 s1 = g.d * g.u1 + n * (g.offset - 0.5f * g.thickness);
+    const glm::vec2 tv = n * g.thickness;
+    pushChunk(BoxChunk({s0, s1, s1 + tv, s0 + tv}, g.y0, g.y1));
+  }
+  for (const SurfaceMember& s : floors) {
+    if (!s.removed || s.vertices.size() < 3) continue;
+    Poly outline;
+    float yMin = s.vertices.front().y, yMax = yMin;
+    for (const glm::vec3& v : s.vertices) {
+      outline.emplace_back(v.x, v.z);
+      yMin = std::min(yMin, v.y);
+      yMax = std::max(yMax, v.y);
+    }
+    if (s.stair) {
+      const float mid = 0.5f * (yMin + yMax);
+      pushChunk(BoxChunk(std::move(outline), mid - 0.5f * kSurfaceThickness,
+                         mid + 0.5f * kSurfaceThickness));
+      continue;
+    }
+    // A flat floor whose ceiling slab fell with it is that slab's concrete:
+    // no second chunk.
+    bool carried = false;
+    for (const Member& m : prisms) {
+      if (!m.removed) continue;
+      WallFrame unused;
+      if (WallFrameOf(m.obstacle, &unused)) continue;
+      if (std::fabs(m.obstacle.bounds.max.y - yMin) > 0.8f) continue;
+      const Poly f = ObstacleFootprint(m.obstacle);
+      glm::vec2 mean(0.0f);
+      for (const glm::vec2& p : outline) mean += p;
+      mean /= static_cast<float>(outline.size());
+      if (PointInConvexPolygon(mean, f, 0.3f)) {
+        carried = true;
+        break;
+      }
+    }
+    if (!carried) pushChunk(BoxChunk(std::move(outline), yMin - kSurfaceThickness, yMin));
+  }
+  for (const MassingMember& d : details) {
+    if (!d.removed || d.footprint.size() < 3 || d.y1 <= d.y0) continue;
+    pushChunk(BoxChunk(d.footprint, d.y0, d.y1));
+  }
+  if (chunks.size() > kMaxCollapseChunks) {
+    std::stable_sort(chunks.begin(), chunks.end(),
+                     [](const Chunk& a, const Chunk& b) { return a.volume > b.volume; });
+    chunks.resize(kMaxCollapseChunks);
+  }
+  if (chunks.empty()) return;
+
+  // --- The chunks drop under gravity, nudged about the hinge edge, and
+  // settle against whatever the removals left standing.
+  Rng rng(Mix(seed, 0x2545f491u));
+  const bool hinged = glm::distance(cluster.hingeA, cluster.hingeB) > 0.1f;
+  glm::vec3 hingeAxis(1.0f, 0.0f, 0.0f), hingeMid(0.0f);
+  if (hinged) {
+    hingeAxis = glm::normalize(cluster.hingeB - cluster.hingeA);
+    hingeMid = 0.5f * (cluster.hingeA + cluster.hingeB);
+  }
+  std::vector<DebrisBodyDesc> bodies;
+  bodies.reserve(chunks.size());
+  std::vector<Chunk> shaped;
+  shaped.reserve(chunks.size());
+  for (const Chunk& chunk : chunks) {
+    DebrisBodyDesc body;
+    if (!DebrisPieceShape(chunk.piece, &body.shape)) continue;
+    shaped.push_back(chunk);
+    body.light = PolygonArea(body.shape.outline) < kSolidChunkArea;
+    body.velocity = glm::vec3(rng.Float(-0.1f, 0.1f), -kDropSpeed, rng.Float(-0.1f, 0.1f));
+    if (hinged) {
+      glm::vec3 w = hingeAxis * (kToppleNudge * rng.Float(0.8f, 1.2f));
+      const glm::vec3 c(body.shape.pose[3]);
+      const glm::vec3 v = glm::cross(w, c - hingeMid);
+      if (v.y > 0.0f) w = -w;  // Rotate so the cluster's weight falls, never rises.
+      body.angularVelocity = w;
+    } else {
+      body.angularVelocity = glm::vec3(rng.Float(-0.1f, 0.1f), rng.Float(-0.1f, 0.1f),
+                                       rng.Float(-0.1f, 0.1f));
+    }
+    bodies.push_back(std::move(body));
+  }
+  chunks = std::move(shaped);
+  if (chunks.empty()) return;
+  const glm::vec2 centerXZ(cluster.center.x, cluster.center.z);
+  const DebrisWorldDesc world =
+      DescribeDebrisWorld(*scratch, centerXZ, 45.0f, /*figurePosts=*/false);
+  const std::vector<DebrisTrack> tracks = SimulateDebris(world, bodies, kCollapseSimSeconds);
+
+  // --- Rubble: keep the largest settled chunks as cover prisms; the rest of
+  // the pile inside the fallen building becomes a walkable mound. Chunks are
+  // demoted to litter before the Debris change ships, so every peer applies
+  // the same solidity.
+  std::vector<DebrisFlight> flights(chunks.size());
+  float settle = 0.0f;
+  std::vector<size_t> solidIdx;
+  for (size_t i = 0; i < chunks.size(); ++i) {
+    flights[i].keys = tracks[i].keys;
+    if (flights[i].keys.size() > kMaxCollapseKeys) flights[i].keys.resize(kMaxCollapseKeys);
+    settle = std::max(settle, flights[i].Duration());
+    bool solid = tracks[i].settled && PolygonArea(chunks[i].piece.footprint) >= kSolidChunkArea;
+    if (solid) solid = !DebrisRestPinsFigure(*scratch, chunks[i].piece, flights[i]);
+    flights[i].solid = solid;
+    if (solid) solidIdx.push_back(i);
+  }
+  const Poly moundHull = hull.size() >= 3 ? ExpandConvexPolygon(hull, 2.0f) : hull;
+  std::vector<size_t> demoted;
+  if (!moundHull.empty() && solidIdx.size() > kMaxCoverRubble) {
+    std::stable_sort(solidIdx.begin(), solidIdx.end(), [&](size_t a, size_t b) {
+      return chunks[a].volume > chunks[b].volume;
+    });
+    for (size_t k = kMaxCoverRubble; k < solidIdx.size(); ++k) {
+      const size_t i = solidIdx[k];
+      const Obstacle rest = DebrisRestObstacle(chunks[i].piece, flights[i]);
+      const glm::vec3 c = rest.bounds.Center();
+      if (!PointInConvexPolygon(glm::vec2(c.x, c.z), moundHull)) continue;
+      flights[i].solid = false;
+      demoted.push_back(i);
+    }
+  }
+
+  WorldChange debris;
+  debris.kind = WorldChangeKind::Debris;
+  debris.target = -1;
+  for (size_t i = 0; i < chunks.size(); ++i) {
+    if (flights[i].keys.size() < 2) continue;
+    debris.pieces.push_back(chunks[i].piece);
+    debris.flights.push_back(flights[i]);
+  }
+  if (!debris.pieces.empty()) planChange(std::move(debris));
+
+  // The mound: two nested height patches over where the demoted pile lies
+  // (bilinear ground sampling rounds the steps into walkable slopes). Kept
+  // clear of live figures and other buildings' standing prisms.
+  if (!scratch->ground.Empty() && demoted.size() >= 2) {
+    glm::vec2 lo(1e30f), hi(-1e30f);
+    for (const size_t i : demoted) {
+      const Obstacle rest = DebrisRestObstacle(chunks[i].piece, flights[i]);
+      lo = glm::min(lo, glm::vec2(rest.bounds.min.x, rest.bounds.min.z));
+      hi = glm::max(hi, glm::vec2(rest.bounds.max.x, rest.bounds.max.z));
+    }
+    // The mound stays where the building stood, however far a chunk slid.
+    glm::vec2 hullLo(1e30f), hullHi(-1e30f);
+    for (const glm::vec2& p : moundHull) {
+      hullLo = glm::min(hullLo, p);
+      hullHi = glm::max(hullHi, p);
+    }
+    lo = glm::max(lo, hullLo);
+    hi = glm::min(hi, hullHi);
+    const auto patchOk = [&](glm::vec2 a, glm::vec2 b) {
+      if (b.x - a.x < 1.0f || b.y - a.y < 1.0f) return false;
+      for (const Unit& unit : scratch->units) {
+        if (!unit.alive) continue;
+        if (unit.position.x >= a.x - 0.5f && unit.position.x <= b.x + 0.5f &&
+            unit.position.z >= a.y - 0.5f && unit.position.z <= b.y + 0.5f) {
+          return false;
+        }
+      }
+      for (size_t i = 0; i < scratch->obstacles.size(); ++i) {
+        const Obstacle& o = scratch->obstacles[i];
+        if (o.dead || o.navOnly || o.kind == ObstacleKind::Rubble ||
+            o.building == cluster.building || IsStreetFixture(o.kind)) {
+          continue;
+        }
+        if (o.building < 0) continue;
+        if (o.bounds.max.x < a.x || o.bounds.min.x > b.x || o.bounds.max.z < a.y ||
+            o.bounds.min.z > b.y) {
+          continue;
+        }
+        return false;
+      }
+      return true;
+    };
+    const auto patch = [&](glm::vec2 a, glm::vec2 b, float delta) {
+      if (!patchOk(a, b)) return;
+      WorldChange rise;
+      rise.kind = WorldChangeKind::HeightPatch;
+      rise.rect = glm::vec4(a.x, a.y, b.x, b.y);
+      rise.delta = delta;
+      rise.at = delay + settle;
+      if (ApplyWorldChange(scratch, rise)) plan->push_back(std::move(rise));
+    };
+    patch(lo, hi, kMoundOuter);
+    const glm::vec2 inset = 0.3f * (hi - lo);
+    patch(lo + inset, hi - inset, kMoundInner);
+  }
+
+  if (wantImpacts) {
+    for (size_t i = 0; i < chunks.size(); ++i) {
+      GatherImpacts(*scratch, cluster.building, chunks[i].piece, tracks[i], delay, impacts);
+    }
+  }
+}
+
+}  // namespace
+
+std::vector<WorldChange> PlanDestruction(const Scene& scene, const BombSpec& bomb) {
+  std::vector<WorldChange> plan = PlanExplosion(scene, bomb);
+  if (plan.empty()) return plan;
+  Scene scratch = scene;
+  std::vector<int> touched;
+  const auto touch = [&](std::vector<int>* into, int b) {
+    if (b < 0 || b >= static_cast<int>(scratch.buildings.size())) return;
+    if (std::find(into->begin(), into->end(), b) == into->end()) into->push_back(b);
+  };
+  const auto touchChange = [&](std::vector<int>* into, const WorldChange& c) {
+    switch (c.kind) {
+      case WorldChangeKind::ObstacleRemoved:
+      case WorldChangeKind::ObstacleReplaced:
+      case WorldChangeKind::WallHole:
+        if (c.target >= 0 && c.target < static_cast<int>(scratch.obstacles.size())) {
+          touch(into, scratch.obstacles[c.target].building);
+          for (int b = 0; b < static_cast<int>(scratch.buildings.size()); ++b) {
+            if (scratch.buildings[b].obstacle == c.target ||
+                scratch.buildings[b].upperObstacle == c.target) {
+              touch(into, b);
+            }
+          }
+        }
+        break;
+      case WorldChangeKind::SurfaceRemoved:
+      case WorldChangeKind::SurfaceCut:
+      case WorldChangeKind::FloorHole:
+        if (c.target >= 0 && c.target < static_cast<int>(scratch.walkSurfaces.size())) {
+          touch(into, scratch.walkSurfaces[c.target].building);
+        }
+        break;
+      case WorldChangeKind::MassingCut:
+        if (c.target >= 0 && c.target < static_cast<int>(scratch.massing.size())) {
+          touch(into, scratch.massing[c.target].building);
+        }
+        break;
+      default:
+        break;
+    }
+  };
+  for (const WorldChange& c : plan) {
+    touchChange(&touched, c);
+    ApplyWorldChange(&scratch, c);
+  }
+
+  float waveDelay = 0.0f;
+  int depth = 0;
+  for (int wave = 0; wave < kMaxCollapseWaves && !touched.empty(); ++wave) {
+    std::sort(touched.begin(), touched.end());
+    // Building tops before this wave's collapse, for the ziplines anchored
+    // on a roof about to go.
+    struct Roof {
+      int building = -1;
+      Poly hull;
+      float top = 0.0f;
+    };
+    std::vector<Roof> roofs;
+    for (const int b : touched) {
+      Roof roof;
+      roof.building = b;
+      roof.hull = BuildingHull(scratch, b);
+      roof.top = BuildingTop(scratch, b);
+      if (roof.hull.size() >= 3) roofs.push_back(std::move(roof));
+    }
+
+    const std::vector<SupportCluster> clusters = SolveSupport(scratch, touched);
+    std::vector<Impact> impacts;
+    for (size_t i = 0; i < clusters.size(); ++i) {
+      const uint32_t seed = Mix(Mix(bomb.seed, 0x51ed270bu + static_cast<uint32_t>(wave)),
+                                static_cast<uint32_t>(i) * 2654435761u);
+      CollapseCluster(&scratch, clusters[i], seed, waveDelay, depth < kMaxCascadeDepth, &plan,
+                      &impacts);
+    }
+
+    // Ziplines whose roof anchor no longer exists come down with it.
+    for (size_t zi = 0; zi < scratch.ziplines.size(); ++zi) {
+      const Zipline& line = scratch.ziplines[zi];
+      if (line.dead) continue;
+      const glm::vec3 top = line.a.y >= line.b.y ? line.a : line.b;
+      if (top.y < 1.0f) continue;  // Both ends on the ground: nothing to lose.
+      for (const Roof& roof : roofs) {
+        if (std::fabs(top.y - (roof.top + 0.05f)) > 1.6f) continue;
+        const Poly fat = ExpandConvexPolygon(roof.hull, 0.6f);
+        if (fat.empty() || !PointInConvexPolygon(glm::vec2(top.x, top.z), fat)) continue;
+        if (BuildingTop(scratch, roof.building) >= top.y - 1.0f) continue;
+        WorldChange gone;
+        gone.kind = WorldChangeKind::ZiplineRemoved;
+        gone.target = static_cast<int>(zi);
+        gone.at = waveDelay;
+        if (ApplyWorldChange(&scratch, gone)) plan.push_back(std::move(gone));
+        break;
+      }
+    }
+
+    if (impacts.empty() || depth >= kMaxCascadeDepth) break;
+    // The strongest hit per struck building, hardest first, capped.
+    std::stable_sort(impacts.begin(), impacts.end(), [](const Impact& a, const Impact& b) {
+      if (a.score != b.score) return a.score > b.score;
+      return a.time < b.time;
+    });
+    std::vector<Impact> cuts;
+    for (const Impact& hit : impacts) {
+      bool dup = false;
+      for (const Impact& kept : cuts) dup |= kept.building == hit.building;
+      if (!dup) cuts.push_back(hit);
+      if (cuts.size() >= kMaxImpactCuts) break;
+    }
+    ++depth;
+    std::vector<int> next;
+    float nextDelay = waveDelay;
+    for (size_t i = 0; i < cuts.size(); ++i) {
+      const Impact& hit = cuts[i];
+      BombSpec spark;
+      spark.position = hit.position;
+      spark.radius = kImpactRadius;
+      spark.impulse = kImpactImpulse;
+      spark.seed = Mix(Mix(bomb.seed, 0x94d049bbu), static_cast<uint32_t>(i) * 40503u +
+                                                        static_cast<uint32_t>(hit.building));
+      for (WorldChange c : PlanExplosion(scratch, spark)) {
+        touchChange(&next, c);
+        c.at = hit.time;
+        if (ApplyWorldChange(&scratch, c)) plan.push_back(std::move(c));
+      }
+      nextDelay = std::max(nextDelay, hit.time);
+    }
+    if (next.empty()) break;
+    touched = std::move(next);
+    waveDelay = nextDelay;
+  }
+  return plan;
+}
+
+}  // namespace tactics

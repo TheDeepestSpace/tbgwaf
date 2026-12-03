@@ -11,7 +11,9 @@
 #include <vector>
 
 #include "game/BuilderScene.h"
+#include "game/Collapse.h"
 #include "game/Destruction.h"
+#include "game/Support.h"
 #include "game/GameLogic.h"
 #include "game/Geometry.h"
 #include "game/NavMesh.h"
@@ -5587,6 +5589,299 @@ void TestFallingChunkCrushesFigureInItsPath() {
   CHECK(game.GetScene().units[1].alive);
 }
 
+// ---------------------------------------------------------------------------
+// Destruction II (issue #351): support solve, structural collapse, rubble.
+
+// Hand-built enterable building for the support solve: one wall piece per
+// footprint edge per 3 m storey (thickness 0.3), a ceiling slab under every
+// upper floor plus the floor surface itself, and a roof slab.
+struct TestBuilding {
+  int building = -1;
+  std::vector<std::vector<int>> walls;  // walls[storey][edge] obstacle index.
+  std::vector<int> ceilings;            // Ceiling slab per upper floor.
+  std::vector<int> floorSurfaces;       // Walk surface per upper floor.
+  int roof = -1;
+};
+
+TestBuilding AppendTestBuilding(Scene* scene, glm::vec2 c, float half, int storeys) {
+  TestBuilding out;
+  out.building = static_cast<int>(scene->buildings.size());
+  Building b;
+  b.enterable = true;
+  b.floorCount = storeys;
+  b.groundFloorHeight = 3.0f;
+  b.floorHeight = 3.0f;
+  b.baseY = 0.0f;
+  for (int f = 0; f < storeys; ++f) b.floors.push_back({3.0f * f, 3.0f * (f + 1)});
+  const glm::vec2 fp[4] = {{c.x - half, c.y - half},
+                           {c.x + half, c.y - half},
+                           {c.x + half, c.y + half},
+                           {c.x - half, c.y + half}};
+  const auto fitBounds = [](Obstacle* o, float y0, float y1) {
+    o->bounds.min = glm::vec3(1e30f, y0, 1e30f);
+    o->bounds.max = glm::vec3(-1e30f, y1, -1e30f);
+    for (const glm::vec2& v : o->footprint) {
+      o->bounds.min.x = std::min(o->bounds.min.x, v.x);
+      o->bounds.max.x = std::max(o->bounds.max.x, v.x);
+      o->bounds.min.z = std::min(o->bounds.min.z, v.y);
+      o->bounds.max.z = std::max(o->bounds.max.z, v.y);
+    }
+  };
+  constexpr float kT = 0.3f;  // Wall thickness.
+  out.walls.resize(storeys);
+  for (int f = 0; f < storeys; ++f) {
+    for (int e = 0; e < 4; ++e) {
+      const glm::vec2 a = fp[e], q = fp[(e + 1) % 4];
+      const glm::vec2 d = glm::normalize(q - a);
+      const glm::vec2 in(-d.y, d.x);
+      Obstacle wall;
+      wall.kind = ObstacleKind::Wall;
+      wall.building = out.building;
+      wall.footprint = {a, q, q + in * kT, a + in * kT};
+      fitBounds(&wall, 3.0f * f, 3.0f * (f + 1));
+      scene->obstacles.push_back(std::move(wall));
+      out.walls[f].push_back(static_cast<int>(scene->obstacles.size()) - 1);
+    }
+  }
+  for (int f = 1; f < storeys; ++f) {
+    const float y = 3.0f * f;
+    Obstacle slab;
+    slab.building = out.building;
+    slab.footprint = {fp[0], fp[1], fp[2], fp[3]};
+    fitBounds(&slab, y - 0.5f, y - 0.01f);
+    scene->obstacles.push_back(std::move(slab));
+    out.ceilings.push_back(static_cast<int>(scene->obstacles.size()) - 1);
+    const float inset = 0.55f;
+    WalkSurface floor;
+    floor.building = out.building;
+    floor.vertices = {{c.x - half + inset, y, c.y - half + inset},
+                      {c.x + half - inset, y, c.y - half + inset},
+                      {c.x + half - inset, y, c.y + half - inset},
+                      {c.x - half + inset, y, c.y + half - inset}};
+    scene->walkSurfaces.push_back(std::move(floor));
+    const int surface = static_cast<int>(scene->walkSurfaces.size()) - 1;
+    out.floorSurfaces.push_back(surface);
+    b.floorSurfaces.push_back(surface);
+  }
+  Obstacle roof;
+  roof.building = out.building;
+  roof.footprint = {fp[0], fp[1], fp[2], fp[3]};
+  fitBounds(&roof, 3.0f * storeys - 0.3f, 3.0f * storeys);
+  scene->obstacles.push_back(std::move(roof));
+  out.roof = static_cast<int>(scene->obstacles.size()) - 1;
+  b.obstacle = out.roof;
+  scene->buildings.push_back(std::move(b));
+  return out;
+}
+
+// All-zero heightfield over the playable square, so collapse can mound
+// rubble into the ground.
+void AddFlatGround(Scene* scene) {
+  HeightField& g = scene->ground;
+  g.minX = g.minZ = -scene->mapHalfExtent;
+  g.step = 1.0f;
+  g.nx = g.nz = static_cast<int>(2.0f * scene->mapHalfExtent) + 1;
+  g.heights.assign(static_cast<size_t>(g.nx) * g.nz, 0.0f);
+}
+
+void AddFarUnits(Scene* scene) {
+  Unit blue;
+  blue.id = 0;
+  blue.team = Team::Blue;
+  blue.position = glm::vec3(-14.0f, 0.0f, -14.0f);
+  scene->units.push_back(blue);
+  Unit red;
+  red.id = 1;
+  red.team = Team::Red;
+  red.position = glm::vec3(14.0f, 0.0f, 14.0f);
+  scene->units.push_back(red);
+}
+
+template <typename T>
+bool Contains(const std::vector<T>& v, const T& value) {
+  return std::find(v.begin(), v.end(), value) != v.end();
+}
+
+// Removing known panels detaches exactly the expected cluster: one missing
+// ground wall bridges over its side neighbours, three missing ones fail the
+// storey and everything above the ceiling comes off as one hinged cluster.
+void TestSupportSolveDetachesExpectedCluster() {
+  Scene scene;
+  scene.mapHalfExtent = 20.0f;
+  const TestBuilding tb = AppendTestBuilding(&scene, {0.0f, 0.0f}, 3.0f, 2);
+  AddFarUnits(&scene);
+  CHECK(SolveSupport(scene).empty());
+
+  WorldChange gone;
+  gone.kind = WorldChangeKind::ObstacleRemoved;
+  gone.target = tb.walls[0][0];
+  CHECK(ApplyWorldChange(&scene, gone));
+  // One of four ground walls gone: the storey keeps 18 of 24 m standing and
+  // the wall above the gap hangs on its side neighbours.
+  CHECK(SolveSupport(scene).empty());
+
+  for (const int e : {1, 2}) {
+    gone.target = tb.walls[0][e];
+    CHECK(ApplyWorldChange(&scene, gone));
+  }
+  // Three gone: 6 of 24 m is under kMinStoreySupport, the storey fails.
+  const std::vector<SupportCluster> clusters = SolveSupport(scene);
+  CHECK(clusters.size() == 1);
+  if (clusters.size() != 1) return;
+  const SupportCluster& cluster = clusters[0];
+  CHECK(cluster.building == tb.building);
+  CHECK(cluster.obstacles.size() == 6);  // 4 upper walls + ceiling + roof.
+  for (const int e : {0, 1, 2, 3}) CHECK(Contains(cluster.obstacles, tb.walls[1][e]));
+  CHECK(Contains(cluster.obstacles, tb.ceilings[0]));
+  CHECK(Contains(cluster.obstacles, tb.roof));
+  CHECK(cluster.surfaces == std::vector<int>{tb.floorSurfaces[0]});
+  CHECK(cluster.mass > 5.0f);
+  CHECK(std::fabs(cluster.center.x) < 0.8f && std::fabs(cluster.center.z) < 0.8f);
+  CHECK(cluster.center.y > 2.0f && cluster.center.y < 6.5f);
+  // The hinge runs along the surviving ground wall (edge 3, the x = -3 face).
+  CHECK(glm::distance(cluster.hingeA, cluster.hingeB) > 3.0f);
+  CHECK(std::fabs(cluster.hingeA.x + 3.0f) < 0.2f);
+  CHECK(std::fabs(cluster.hingeB.x + 3.0f) < 0.2f);
+  // The stub of the failed storey (the surviving ground wall) stays put.
+  CHECK(!Contains(cluster.obstacles, tb.walls[0][3]));
+}
+
+// Blasting out the ground floor brings the upper storeys down: floors leave
+// navigation, a figure standing on one falls with it, and a follower
+// importing the state agrees bit for bit.
+void TestCollapseKillsFigureOnUpperFloor() {
+  Scene scene;
+  scene.mapHalfExtent = 20.0f;
+  AddFlatGround(&scene);
+  const TestBuilding tb = AppendTestBuilding(&scene, {0.0f, 0.0f}, 3.0f, 2);
+  AddFarUnits(&scene);
+  scene.units[0].position = glm::vec3(1.2f, 3.0f, 1.2f);  // On the upper floor.
+  GameLogic game(scene);
+  game.SetMatchSeed(11u);
+  game.DebugPlaceBomb(glm::vec3(0.0f, 1.2f, 0.0f), 4.5f);
+  CHECK(game.DebugDetonateBomb());
+  const Scene& after = game.GetScene();
+  CHECK(!after.units[0].alive);  // Its floor fell: the figure fell with it.
+  CHECK(after.units[1].alive);
+  for (const int s : tb.floorSurfaces) CHECK(after.walkSurfaces[s].dead);
+  CHECK(after.obstacles[tb.roof].dead);
+  bool sawDebris = false;
+  for (const WorldChange& c : game.WorldLog()) {
+    sawDebris |= c.kind == WorldChangeKind::Debris && !c.pieces.empty();
+  }
+  CHECK(sawDebris);
+  GameLogic follower(scene);
+  CHECK(follower.ImportState(game.ExportState()));
+  CHECK(follower.StateHash() == game.StateHash());
+}
+
+// With no one in the way, the pile becomes a low walkable mound plus a few
+// cover prisms, and the zipline that ended on the lost roof is removed.
+void TestCollapseLeavesMoundCoverAndTakesZipline() {
+  Scene scene;
+  scene.mapHalfExtent = 20.0f;
+  AddFlatGround(&scene);
+  const TestBuilding tb = AppendTestBuilding(&scene, {0.0f, 0.0f}, 3.0f, 3);
+  AddFarUnits(&scene);
+  scene.ziplines.push_back(Zipline{glm::vec3(8.0f, 0.0f, 8.0f), glm::vec3(0.0f, 9.05f, 0.0f)});
+  GameLogic game(scene);
+  game.SetMatchSeed(11u);
+  game.DebugPlaceBomb(glm::vec3(0.0f, 1.2f, 0.0f), 4.5f);
+  CHECK(game.DebugDetonateBomb());
+  const Scene& after = game.GetScene();
+  CHECK(after.obstacles[tb.roof].dead);
+  bool sawDebris = false, sawMound = false, sawZipline = false;
+  for (const WorldChange& c : game.WorldLog()) {
+    sawDebris |= c.kind == WorldChangeKind::Debris && !c.pieces.empty();
+    sawMound |= c.kind == WorldChangeKind::HeightPatch && c.delta > 0.0f;
+    sawZipline |= c.kind == WorldChangeKind::ZiplineRemoved && c.target == 0;
+  }
+  CHECK(sawDebris);
+  CHECK(sawMound);
+  CHECK(sawZipline);
+  CHECK(after.ziplines[0].dead);
+  CHECK(after.ground.HeightAt(0.0f, 0.0f) > 0.1f);  // The mound where it stood.
+  size_t cover = 0;
+  for (const Obstacle& o : after.obstacles) {
+    cover += !o.dead && o.kind == ObstacleKind::Rubble;
+  }
+  CHECK(cover > 0);  // A few chunks stay standing cover.
+  CHECK(StandingVolume(after) < 0.55f * StandingVolume(scene));
+  // Replays rebuild the same world: the plan is a pure function of the scene.
+  GameLogic again(scene);
+  again.SetMatchSeed(11u);
+  again.DebugPlaceBomb(glm::vec3(0.0f, 1.2f, 0.0f), 4.5f);
+  CHECK(again.DebugDetonateBomb());
+  CHECK(again.WorldLog().size() == game.WorldLog().size());
+  for (size_t i = 0; i < std::min(again.WorldLog().size(), game.WorldLog().size()); ++i) {
+    CHECK(again.WorldLog()[i] == game.WorldLog()[i]);
+  }
+  CHECK(again.StateHash() == game.StateHash());
+}
+
+// A collapsing tower damages the shed beside it: some chunk slams into the
+// neighbour hard enough to cut its wall, stamped at the moment of impact.
+void TestCollapseChainDamagesNeighbour() {
+  Scene scene;
+  scene.mapHalfExtent = 24.0f;
+  AddFlatGround(&scene);
+  const TestBuilding tower = AppendTestBuilding(&scene, {0.0f, 0.0f}, 3.0f, 3);
+  // Just out of the blast's own reach (nearest wall 4.8 m from the bomb), so
+  // only a chunk of the falling tower can cut it.
+  const TestBuilding shed = AppendTestBuilding(&scene, {6.8f, 0.0f}, 2.0f, 1);
+  AddFarUnits(&scene);
+  BombSpec bomb;
+  bomb.position = glm::vec3(0.0f, 1.2f, 0.0f);
+  bomb.radius = 4.5f;
+  bomb.seed = ExplosionSeed(5u, 1, 0);
+  const std::vector<WorldChange> plan = PlanDestruction(scene, bomb);
+  CHECK(!plan.empty());
+  const std::vector<WorldChange> replay = PlanDestruction(scene, bomb);
+  CHECK(plan.size() == replay.size());
+  for (size_t i = 0; i < std::min(plan.size(), replay.size()); ++i) {
+    CHECK(plan[i] == replay[i]);
+  }
+  std::vector<int> shedPieces = shed.walls[0];
+  shedPieces.push_back(shed.roof);
+  bool hitShed = false;
+  float hitAt = 0.0f;
+  for (const WorldChange& c : plan) {
+    if (c.kind != WorldChangeKind::ObstacleRemoved &&
+        c.kind != WorldChangeKind::ObstacleReplaced && c.kind != WorldChangeKind::WallHole) {
+      continue;
+    }
+    if (!Contains(shedPieces, c.target)) continue;
+    hitShed = true;
+    hitAt = std::max(hitAt, c.at);
+  }
+  CHECK(hitShed);
+  CHECK(hitAt > 0.0f);  // Chain damage lands when the chunk does, not at the blast.
+}
+
+// The ZiplineRemoved change kind: applies once, rejects dead/bad targets,
+// and round-trips the text codec.
+void TestZiplineRemovedChangeAndCodec() {
+  Scene scene;
+  scene.ziplines.push_back(Zipline{glm::vec3(0.0f), glm::vec3(5.0f, 3.0f, 5.0f)});
+  WorldChange gone;
+  gone.kind = WorldChangeKind::ZiplineRemoved;
+  gone.target = 0;
+  CHECK(ApplyWorldChange(&scene, gone));
+  CHECK(scene.ziplines[0].dead);
+  CHECK(!ApplyWorldChange(&scene, gone));  // Already dead: rejected.
+  WorldChange bad = gone;
+  bad.target = 1;
+  CHECK(!ApplyWorldChange(&scene, bad));  // No such line.
+  gone.id = 7;
+  gone.round = 3;
+  gone.at = 1.25f;
+  std::stringstream stream;
+  WriteWorldChange(stream, gone);
+  WorldChange back;
+  CHECK(ReadWorldChange(stream, &back));
+  CHECK(back == gone);
+}
+
 int main() {
   TestDebrisFollowsRoundClock();
   TestAirborneDebrisNeitherBlocksNorPreviews();
@@ -5740,6 +6035,11 @@ int main() {
   TestRubbleBandFootprintClipsBody();
   TestFigureBesideBlastKeepsMoves();
   TestMassingCutKeepsSlopedTop();
+  TestSupportSolveDetachesExpectedCluster();
+  TestCollapseKillsFigureOnUpperFloor();
+  TestCollapseLeavesMoundCoverAndTakesZipline();
+  TestCollapseChainDamagesNeighbour();
+  TestZiplineRemovedChangeAndCodec();
 
   if (g_failures == 0) {
     std::printf("All logic tests passed.\n");

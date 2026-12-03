@@ -91,4 +91,20 @@ float DebrisRoundAge(const WorldChange& change, int round, bool executing, float
 // every client applying the change, so they agree to the bit.
 Obstacle DebrisRestObstacle(const Obstacle& piece, const DebrisFlight& flight);
 
+// Everything debris collides with in `scene` within `range` of `center`
+// (XZ): the standing prisms and massing, floors / roofs / ramps, the ground,
+// the map edge and -- with `figurePosts` -- the live figures (immovable
+// posts a chunk deflects off; collapse omits them so a falling building
+// sweeps through whoever is inside and the crush check decides who dies).
+// Deck pointers borrow from the scene: keep it alive and unmoved while the
+// simulation runs.
+DebrisWorldDesc DescribeDebrisWorld(const Scene& scene, glm::vec2 center, float range,
+                                    bool figurePosts = true);
+
+// True when the chunk's rest pose would entomb a live figure or pin it where
+// it stands (the navmesh pads every blocking footprint by kAgentRadius, so
+// rubble that close would swallow its start node). Such a chunk must stay
+// litter, never a rubble obstacle.
+bool DebrisRestPinsFigure(const Scene& scene, const Obstacle& piece, const DebrisFlight& flight);
+
 }  // namespace tactics

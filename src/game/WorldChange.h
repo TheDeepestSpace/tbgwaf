@@ -83,8 +83,12 @@ enum class WorldChangeKind : int {
   // Scene::facadeOpenings[target] (a window frame / door leaf) blown off its
   // wall: the opening dies. Its bars leave as debris chunks.
   OpeningRemoved = 9,
+  // Scene::ziplines[target] removed (collapse, issue #351: its roof anchor
+  // no longer exists). The line dies in place; a figure mid-ride falls
+  // (authority side, GameLogic).
+  ZiplineRemoved = 10,
 };
-constexpr int kWorldChangeKindCount = 10;
+constexpr int kWorldChangeKindCount = 11;
 
 // Seconds between a debris chunk's pose samples (20 Hz).
 constexpr float kDebrisKeyDt = 1.0f / 20.0f;

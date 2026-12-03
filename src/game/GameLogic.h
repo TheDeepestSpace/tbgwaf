@@ -908,6 +908,20 @@ class GameLogic {
   size_t CountRubbleAtRest() const;
   void RebuildSightObstacles();  // SightObstacles(scene_) minus dormant rubble.
   void RefreshRubbleState();     // Re-derives caches when chunks have landed.
+  // Zipline `zipline` was removed mid-match: whoever is riding it falls
+  // (knocked down with a drop to the ground below).
+  void DropZiplineRiders(int zipline);
+  // Standing room at `p`: the ground or a live walk surface within 0.6.
+  bool PointSupported(const glm::vec3& p) const;
+  // After a world change mid-round: moves whose remaining path lost its
+  // footing (a floor hole, a collapsed storey) are rerouted to their
+  // destination within the round's remaining budget, or cut short where the
+  // footing ends. Fresh rubble is not a reason to stop (see
+  // CrushFiguresUnderDebris: crossing a landing spot is the player's own
+  // gamble).
+  void RecheckActiveMoves();
+  bool worldChangedThisTick_ = false;
+
   // A solid chunk whose body overlaps a figure -- falling onto it, sliding
   // into it, or walked into after it landed this round -- knocks it down.
   void CrushFiguresUnderDebris();

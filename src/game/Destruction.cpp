@@ -466,8 +466,10 @@ class DebrisWorld {
 
   // Everything chunks collide with besides each other: the standing prisms,
   // the figures (immovable posts: a chunk deflects off one, never lies on
-  // it), floors / roofs / ramps and the ground.
-  DebrisWorldDesc Describe() const {
+  // it), floors / roofs / ramps and the ground. Collapse passes
+  // `figurePosts` false: a falling building sweeps through whoever is inside
+  // (the crush check kills them), it does not part around them.
+  DebrisWorldDesc Describe(bool figurePosts = true) const {
     DebrisWorldDesc desc;
     desc.ground = &scene_.ground;
     desc.statics = shapes_;
@@ -475,6 +477,7 @@ class DebrisWorld {
     for (const WalkSurface& w : scene_.walkSurfaces) {
       if (!w.dead && !w.climbProxy && w.vertices.size() >= 3) desc.decks.push_back(&w);
     }
+    if (!figurePosts) return desc;
     for (const Unit& unit : scene_.units) {
       if (!unit.alive) continue;
       DebrisShape post;
@@ -540,6 +543,40 @@ bool DebrisPieceShape(const Obstacle& piece, DebrisShape* out) {
   out->thickness = piece.bounds.max.y - piece.bounds.min.y;
   out->pose = FlatFrame(glm::vec3(mean.x, 0.5f * (piece.bounds.min.y + piece.bounds.max.y), mean.y));
   return true;
+}
+
+DebrisWorldDesc DescribeDebrisWorld(const Scene& scene, glm::vec2 center, float range,
+                                    bool figurePosts) {
+  return DebrisWorld(scene, center, range).Describe(figurePosts);
+}
+
+bool DebrisRestPinsFigure(const Scene& scene, const Obstacle& piece, const DebrisFlight& flight) {
+  const Obstacle rest = DebrisRestObstacle(piece, flight);
+  if (rest.footprint.size() < 3) return false;
+  float ground = 0.0f;
+  if (!scene.ground.Empty()) {
+    for (const glm::vec2& v : rest.footprint) {
+      ground = std::max(ground, scene.ground.HeightAt(v.x, v.y));
+    }
+  }
+  const Poly band = RubbleBandFootprint(rest, ground + constants::kStepOverHeight,
+                                        ground + constants::kUnitHeight);
+  const Poly fat = ExpandConvexPolygon(rest.footprint, 0.2f);
+  const Poly pinning =
+      band.empty() ? band : ExpandConvexPolygon(band, constants::kAgentRadius + 0.25f);
+  for (const Unit& unit : scene.units) {
+    if (!unit.alive) continue;
+    if (rest.bounds.min.y > unit.position.y + kUnitBodyHeight ||
+        rest.bounds.max.y < unit.position.y - 0.05f) {
+      continue;
+    }
+    const glm::vec2 foot(unit.position.x, unit.position.z);
+    if (PointInConvexPolygon(foot, fat) ||
+        (!pinning.empty() && PointInConvexPolygon(foot, pinning))) {
+      return true;
+    }
+  }
+  return false;
 }
 
 uint32_t ExplosionSeed(uint32_t matchSeed, int round, int bombId) {
@@ -1207,32 +1244,7 @@ std::vector<WorldChange> PlanExplosion(const Scene& scene, const BombSpec& bomb)
       // that padding (plus one 0.25 routing step of clearance) of a figure
       // would swallow its start node and leave it with no legal move at all.
       bool solid = chunks[i].area >= kSolidChunkArea && tracks[i].settled;
-      if (solid) {
-        const Obstacle rest = DebrisRestObstacle(chunks[i].piece, flight);
-        float ground = 0.0f;
-        if (!scratch.ground.Empty()) {
-          for (const glm::vec2& v : rest.footprint) {
-            ground = std::max(ground, scratch.ground.HeightAt(v.x, v.y));
-          }
-        }
-        const Poly band = RubbleBandFootprint(rest, ground + constants::kStepOverHeight,
-                                              ground + constants::kUnitHeight);
-        const Poly fat = ExpandConvexPolygon(rest.footprint, 0.2f);
-        const Poly pinning =
-            band.empty() ? band : ExpandConvexPolygon(band, constants::kAgentRadius + 0.25f);
-        for (const Unit& unit : scratch.units) {
-          if (!unit.alive) continue;
-          if (rest.bounds.min.y > unit.position.y + kUnitBodyHeight ||
-              rest.bounds.max.y < unit.position.y - 0.05f) {
-            continue;
-          }
-          const glm::vec2 foot(unit.position.x, unit.position.z);
-          if (PointInConvexPolygon(foot, fat) ||
-              (!pinning.empty() && PointInConvexPolygon(foot, pinning))) {
-            solid = false;
-          }
-        }
-      }
+      if (solid) solid = !DebrisRestPinsFigure(scratch, chunks[i].piece, flight);
       flight.solid = solid;
       debris.pieces.push_back(chunks[i].piece);
       debris.flights.push_back(std::move(flight));

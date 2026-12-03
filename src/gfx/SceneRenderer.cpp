@@ -2048,6 +2048,39 @@ void DrawPlantedFlagDepth(const Shader& shader, const CubeMesh& cube, const Sphe
 // the planned final facing and the pose (cover crouch/lean, attack-position
 // lean) the figure will take on arrival. Drawn as the translucent ghost, and its
 // eye is where the preview FOV is cast from.
+// The planned peek's stand-in: the figure on its own tile, held at the fully
+// leaned-out aimed stance (so EyePosition() is the corner-peeking eye, and its
+// facing is the wall it peeks around). False if the plan's corner isn't open.
+bool BuildPeekGhost(const GameLogic& game, const Unit& unit, Unit* out,
+                    tactics::PeekOption* optionOut = nullptr) {
+  for (const tactics::PeekOption& option :
+       tactics::PeekOptions(game.SightObstacles(), unit.position)) {
+    if (option.side != unit.plan.peekSide) continue;
+    Unit ghost = unit;
+    ghost.facingYaw = option.wallYaw;
+    ghost.turnLag = 0.0f;
+    ghost.idleElapsed = 0.0f;
+    ghost.walkPhase = 0.0f;
+    ghost.walkBlend = 0.0f;
+    ghost.coverKind = 0;
+    ghost.coverBlend = 0.0f;
+    ghost.shootElapsed = -1.0f;
+    ghost.rideTravel = -1.0f;
+    ghost.grabElapsed = -1.0f;
+    // peekWallYaw drives the drawn swing (the rig sweeps it on the beat's
+    // envelope), so the ghost must carry the option's wall.
+    ghost.peekElapsed = tactics::constants::kPeekOutSeconds;
+    ghost.peekYaw = option.stepYaw;
+    ghost.peekLean = option.lean;
+    ghost.peekLegYaw = unit.facingYaw;
+    ghost.peekWallYaw = option.wallYaw;
+    *out = ghost;
+    if (optionOut) *optionOut = option;
+    return true;
+  }
+  return false;
+}
+
 Unit BuildMoveGhost(const GameLogic& game, const Unit& unit) {
   Unit ghost = unit;
   ghost.position = unit.plan.movePath.back();
@@ -4269,6 +4302,17 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     if (planningMoves && !debug.disableFov) {
       for (const Unit& unit : game.GetScene().units) {
         if (!unit.alive || (!overlays.spectatorFov && unit.team != team)) continue;
+        // A planned peek previews the FOV from its furthest lean, facing the
+        // wall it peeks around.
+        if (unit.plan.type == tactics::PlannedActionType::Peek) {
+          Unit peekGhost;
+          if (BuildPeekGhost(game, unit, &peekGhost)) {
+            ghostFovMasks.push_back({AcquireFovMaps(peekGhost, 3, peekGhost.facingYaw,
+                                                    drawTerrain, mapHalfExtent),
+                                     tactics::constants::kShootHalfFovDegrees});
+          }
+          continue;
+        }
         if (unit.plan.type != tactics::PlannedActionType::Move || unit.plan.movePath.size() < 2) {
           continue;
         }
@@ -6473,38 +6517,18 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       // the plan reads as "this figure will peek from here around that
       // corner" -- the feet never move.
       if (unit.plan.type == tactics::PlannedActionType::Peek) {
-        for (const tactics::PeekOption& option :
-             tactics::PeekOptions(game.SightObstacles(), unit.position)) {
-          if (option.side != unit.plan.peekSide) continue;
+        Unit ghost;
+        tactics::PeekOption option;
+        if (BuildPeekGhost(game, unit, &ghost, &option)) {
           glEnable(GL_BLEND);
           glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
           static const std::vector<tactics::PathRide> kNoPeekRides;
           drawMovePath({unit.position, option.spot}, kNoPeekRides, glm::vec4(pathGreen, 1.0f));
-          Unit ghost = unit;
-          ghost.facingYaw = option.wallYaw;
-          ghost.turnLag = 0.0f;
-          ghost.idleElapsed = 0.0f;
-          ghost.walkPhase = 0.0f;
-          ghost.walkBlend = 0.0f;
-          ghost.coverKind = 0;
-          ghost.coverBlend = 0.0f;
-          ghost.shootElapsed = -1.0f;
-          ghost.rideTravel = -1.0f;
-          ghost.grabElapsed = -1.0f;
-          // The stand-in holds the peek's fully leaned-out aimed stance.
-          // peekWallYaw drives the drawn swing (the rig sweeps it on the
-          // beat's envelope), so the ghost must carry the option's wall.
-          ghost.peekElapsed = tactics::constants::kPeekOutSeconds;
-          ghost.peekYaw = option.stepYaw;
-          ghost.peekLean = option.lean;
-          ghost.peekLegYaw = unit.facingYaw;
-          ghost.peekWallYaw = option.wallYaw;
           DrawGhostFigure(unlitShader_, cubeMesh_, sphereMesh_, viewProj, ghost,
                           glm::vec4(debug.thermal ? thermalGreen : glm::vec3(0.3f, 0.9f, 0.4f),
                                     0.5f));
           glDepthMask(GL_TRUE);
           glDisable(GL_BLEND);
-          break;
         }
       }
       // Planned locked shots draw no line here: the shot cone aimed at the

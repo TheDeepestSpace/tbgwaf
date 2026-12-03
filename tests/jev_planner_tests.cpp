@@ -120,6 +120,25 @@ void TestShootCandidateIsFullBurstAndStateDescribesWeapons() {
   CHECK(request->json.find("friendly fire") != std::string::npos);
 }
 
+// Regression: a stale shoot choice (target gone) used to make the whole plan
+// "no longer legal" and Retry/fallback could never recover.
+void TestStaleShootChoiceFallsBackToHold() {
+  GameLogic game(TwoUnitScene(10.0f, true));
+  auto request = BuildJevRequest(game, Team::Blue, 3);
+  CHECK(request.has_value());
+  auto shoot = std::find_if(request->candidates.begin(), request->candidates.end(),
+                            [](const auto& c) { return c.kind == JevActionKind::Shoot; });
+  CHECK(shoot != request->candidates.end());
+  if (shoot == request->candidates.end()) return;
+  shoot->targetId = 999;
+  GameLogic copy = game;
+  CHECK(ApplyJevChoice(&copy, *request, {shoot->id}));
+  CHECK(copy.FindUnit(0)->plan.type != PlannedActionType::None);
+  GameLogic viaFallback = game;
+  CHECK(ApplyJevChoice(&viaFallback, *request, DeterministicFallbackChoice(*request)));
+  CHECK(viaFallback.FindUnit(0)->plan.type != PlannedActionType::None);
+}
+
 void TestMapGhostsAndTacticalMovesAreCommunicated() {
   Scene scene = TwoUnitScene(20.0f, true);
   tactics::Obstacle wall;
@@ -660,6 +679,7 @@ int main(int argc, char** argv) {
       TBG_TEST(TestIncrementalBuilderMatchesBlockingBuild),
       TBG_TEST(TestBoundedCandidatesUseNormalLegalPath),
       TBG_TEST(TestShootCandidateIsFullBurstAndStateDescribesWeapons),
+      TBG_TEST(TestStaleShootChoiceFallsBackToHold),
       TBG_TEST(TestMapGhostsAndTacticalMovesAreCommunicated),
       TBG_TEST(TestCaptureTheFlagIsExplained),
       TBG_TEST(TestWholeSquadIsPlannedAtOnce),

@@ -10,11 +10,15 @@
 //
 //   - A cluster's floors / stairs leave navigation (SurfaceRemoved; figures
 //     standing on them fall with them), its massing breaks off (MassingCut)
-//     and its prisms die (ObstacleRemoved). What stood there detaches as a
-//     few large chunks -- one per wall run per storey, one per slab -- that
-//     drop under gravity, topple about the cluster's hinge and land as
-//     Debris changes whose pose tracks clients replay verbatim; a figure a
-//     falling chunk reaches is killed by the authority's tick loop
+//     and its prisms die (ObstacleRemoved). What stood there detaches as
+//     chunks of exactly the material that stood: fracture pieces keep their
+//     torn shapes, slabs / stairs / massing are one chunk each, and only
+//     intact rect wall panels merge into contiguous runs (never across a
+//     blown-out gap, so nothing is minted twice). The chunks drop under
+//     gravity, topple about the cluster's hinge -- and, inside the blast's
+//     own radius, are thrown like blast debris -- and land as Debris
+//     changes whose pose tracks clients replay verbatim; a figure a falling
+//     chunk reaches is killed by the authority's tick loop
 //     (GameLogic::CrushFiguresUnderDebris).
 //   - A chunk that slams into another building converts its impact into
 //     panel damage: a small seeded cut at the impact point (the same

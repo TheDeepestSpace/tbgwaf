@@ -5819,6 +5819,37 @@ void TestCollapseLeavesMoundCoverAndTakesZipline() {
   CHECK(again.StateHash() == game.StateHash());
 }
 
+// Collapse conserves material: fracture pieces come down as exactly the torn
+// shapes they stood as and merged panel runs never bridge a blown-out gap
+// (whose cells already left as blast debris), so the whole destruction
+// plan's debris never exceeds the concrete that actually left the scene.
+void TestCollapseConservesMaterial() {
+  Scene scene;
+  scene.mapHalfExtent = 20.0f;
+  AddFlatGround(&scene);
+  AppendTestBuilding(&scene, {0.0f, 0.0f}, 3.0f, 3);
+  AddFarUnits(&scene);
+  BombSpec bomb;
+  // Mid second storey: the failed storey's half-broken panels and the
+  // fractured ceiling all ride the collapse, the worst case for minting.
+  bomb.position = glm::vec3(0.0f, 3.0f, 0.0f);
+  bomb.radius = 5.5f;
+  bomb.seed = ExplosionSeed(11u, 1, 0);
+  const float before = StandingVolume(scene);
+  const std::vector<WorldChange> plan = PlanDestruction(scene, bomb);
+  CHECK(!plan.empty());
+  Scene after = scene;
+  for (const WorldChange& c : plan) CHECK(ApplyWorldChange(&after, c));
+  const float lost = before - StandingVolume(after);
+  const float debris = DebrisVolume(plan);
+  CHECK(lost > 1.0f);
+  // Never more debris than material lost...
+  CHECK(debris <= 1.03f * lost);
+  // ...and nearly all of what fell is accounted for in the chunks (only
+  // slivers under kMinChunkArea may go to dust).
+  CHECK(debris >= 0.9f * lost);
+}
+
 // A collapsing tower damages the shed beside it: some chunk slams into the
 // neighbour hard enough to cut its wall, stamped at the moment of impact.
 void TestCollapseChainDamagesNeighbour() {
@@ -6038,6 +6069,7 @@ int main() {
   TestSupportSolveDetachesExpectedCluster();
   TestCollapseKillsFigureOnUpperFloor();
   TestCollapseLeavesMoundCoverAndTakesZipline();
+  TestCollapseConservesMaterial();
   TestCollapseChainDamagesNeighbour();
   TestZiplineRemovedChangeAndCodec();
 

@@ -20,7 +20,11 @@ namespace {
 constexpr int kMaxCascadeDepth = 2;       // blast -> collapse -> impacts -> collapse.
 constexpr int kMaxCollapseWaves = 4;      // Solve/collapse rounds per detonation.
 constexpr size_t kMaxImpactCuts = 3;      // Secondary cuts sparked per wave.
-constexpr size_t kMaxCollapseChunks = 56; // Bodies per cluster (grouped, so rarely near).
+// Bodies per cluster. Fracture pieces fall as their own torn shapes (only
+// intact rect panels merge into runs), so a cut-up cluster sheds many
+// chunks; past the cap the smallest are dropped, so it sits high enough
+// that only sliver-sized stragglers ever go.
+constexpr size_t kMaxCollapseChunks = 160;
 constexpr float kCollapseSimSeconds = 12.0f;
 constexpr size_t kMaxCollapseKeys = static_cast<size_t>(kCollapseSimSeconds * 20.0f) + 2;
 constexpr float kDropSpeed = 0.3f;        // Initial sag, m/s: clusters drop, not fly.
@@ -224,9 +228,11 @@ float BuildingTop(const Scene& scene, int building) {
 // Brings one unsupported cluster down against `scratch`, appending its
 // changes (all stamped with the relative `delay`) and any chunk impacts on
 // other buildings. Mirrors PlanExplosion's rule: an element whose removal
-// does not apply keeps standing and sheds no chunk.
+// does not apply keeps standing and sheds no chunk. `blast` (nullable) is
+// the detonation that sparked this collapse: chunks inside its radius are
+// thrown like blast debris, not just dropped.
 void CollapseCluster(Scene* scratch, const SupportCluster& cluster, uint32_t seed, float delay,
-                     bool wantImpacts, std::vector<WorldChange>* plan,
+                     bool wantImpacts, const BombSpec* blast, std::vector<WorldChange>* plan,
                      std::vector<Impact>* impacts) {
   const auto planChange = [&](WorldChange change) {
     change.at = delay;
@@ -237,10 +243,6 @@ void CollapseCluster(Scene* scratch, const SupportCluster& cluster, uint32_t see
 
   // Captured before the removals clear them.
   const Poly hull = BuildingHull(*scratch, cluster.building);
-  std::vector<Building::Floor> bands;
-  if (cluster.building >= 0 && cluster.building < static_cast<int>(scratch->buildings.size())) {
-    bands = scratch->buildings[cluster.building].floors;
-  }
   struct Member {
     Obstacle obstacle;
     bool removed = false;
@@ -301,21 +303,19 @@ void CollapseCluster(Scene* scratch, const SupportCluster& cluster, uint32_t see
     prisms[i].removed = planChange(std::move(gone));
   }
 
-  // --- Group what came loose into a few large chunks: one per wall run per
-  // storey, one per slab / solid piece, one per stair flight, one per
-  // massing detail. Floor surfaces ride the ceiling slab under them.
-  const auto bandOf = [&](float midY) {
-    for (size_t k = 0; k < bands.size(); ++k) {
-      if (midY >= bands[k].y0 - 0.05f && midY < bands[k].y1 - 0.05f) return static_cast<int>(k);
-    }
-    return -1;
-  };
+  // --- Group what came loose into chunks. Material is conserved: a fracture
+  // piece (torn profile) keeps exactly its own shape, every slab / solid
+  // piece, stair flight and massing detail is its own chunk, and only intact
+  // rect wall panels merge -- per contiguous run of the same wall plane and
+  // height band, never across a gap the blast already blew out (those cells
+  // left as blast debris; a bounding box over the hole would mint the same
+  // concrete twice). Floor surfaces ride the ceiling slab under them.
   struct WallGroup {
     glm::vec2 d{1.0f, 0.0f};
     float offset = 0.0f, thickness = 0.1f;
-    float u0 = 1e30f, u1 = -1e30f, y0 = 1e30f, y1 = -1e30f;
-    long key0 = 0, key1 = 0, key2 = 0;
-    int band = 0;
+    float y0 = 0.0f, y1 = 0.0f;
+    long key0 = 0, key1 = 0, key2 = 0, key3 = 0;
+    std::vector<glm::vec2> spans;  // (u0, u1) runs along the wall line.
   };
   std::vector<WallGroup> groups;
   struct Chunk {
@@ -333,6 +333,20 @@ void CollapseCluster(Scene* scratch, const SupportCluster& cluster, uint32_t see
 
   for (const Member& m : prisms) {
     if (!m.removed) continue;
+    if (m.obstacle.profile.size() >= 3) {
+      // A fracture piece: it falls as exactly the torn shape it stood as.
+      Obstacle piece = m.obstacle;
+      piece.kind = ObstacleKind::Rubble;
+      piece.building = -1;
+      piece.dead = false;
+      piece.navOnly = false;
+      const float face = PolygonArea(piece.profile);
+      const Poly f = ObstacleFootprint(piece);
+      const float thickness =
+          f.size() == 4 ? std::max(glm::length(f[3] - f[0]), 1e-3f) : kSurfaceThickness;
+      if (face >= kMinChunkArea) chunks.push_back({std::move(piece), face * thickness});
+      continue;
+    }
     WallFrame frame;
     if (!WallFrameOf(m.obstacle, &frame)) {
       // A slab, a thick solid layer or an odd prism: its own chunk.
@@ -341,7 +355,6 @@ void CollapseCluster(Scene* scratch, const SupportCluster& cluster, uint32_t see
       piece.building = -1;
       piece.dead = false;
       piece.navOnly = false;
-      piece.profile.clear();
       pushChunk(std::move(piece));
       continue;
     }
@@ -355,13 +368,16 @@ void CollapseCluster(Scene* scratch, const SupportCluster& cluster, uint32_t see
     const glm::vec2 n = Perp(d);
     const float offset = glm::dot(n, a) + 0.5f * frame.thickness;
     const float u0 = glm::dot(d, a);
-    const int band = bandOf(0.5f * (m.obstacle.bounds.min.y + m.obstacle.bounds.max.y));
     const long key0 = std::lround(std::atan2(d.y, d.x) * 100.0f);
     const long key1 = std::lround(offset * 20.0f);
-    const long key2 = std::lround(frame.thickness * 50.0f) * 100 + band;
+    const long key2 = std::lround(frame.thickness * 50.0f);
+    // Panels merge only when their height band matches: a sill strip boxed
+    // with a full panel would cover the window that was never concrete.
+    const long key3 = std::lround(m.obstacle.bounds.min.y * 20.0f) * 4096 +
+                      std::lround(m.obstacle.bounds.max.y * 20.0f);
     WallGroup* group = nullptr;
     for (WallGroup& g : groups) {
-      if (g.key0 == key0 && g.key1 == key1 && g.key2 == key2) {
+      if (g.key0 == key0 && g.key1 == key1 && g.key2 == key2 && g.key3 == key3) {
         group = &g;
         break;
       }
@@ -372,23 +388,38 @@ void CollapseCluster(Scene* scratch, const SupportCluster& cluster, uint32_t see
       group->d = d;
       group->offset = offset;
       group->thickness = frame.thickness;
+      group->y0 = m.obstacle.bounds.min.y;
+      group->y1 = m.obstacle.bounds.max.y;
       group->key0 = key0;
       group->key1 = key1;
       group->key2 = key2;
-      group->band = band;
+      group->key3 = key3;
     }
-    group->u0 = std::min(group->u0, u0);
-    group->u1 = std::max(group->u1, u0 + frame.len);
-    group->y0 = std::min(group->y0, m.obstacle.bounds.min.y);
-    group->y1 = std::max(group->y1, m.obstacle.bounds.max.y);
+    group->spans.emplace_back(u0, u0 + frame.len);
   }
-  for (const WallGroup& g : groups) {
-    if (g.u1 - g.u0 < 0.03f || g.y1 - g.y0 < 0.03f) continue;
+  for (WallGroup& g : groups) {
+    if (g.spans.empty() || g.y1 - g.y0 < 0.03f) continue;
+    std::sort(g.spans.begin(), g.spans.end(),
+              [](const glm::vec2& a, const glm::vec2& b) { return a.x < b.x; });
     const glm::vec2 n = Perp(g.d);
-    const glm::vec2 s0 = g.d * g.u0 + n * (g.offset - 0.5f * g.thickness);
-    const glm::vec2 s1 = g.d * g.u1 + n * (g.offset - 0.5f * g.thickness);
-    const glm::vec2 tv = n * g.thickness;
-    pushChunk(BoxChunk({s0, s1, s1 + tv, s0 + tv}, g.y0, g.y1));
+    const auto emit = [&](float u0, float u1) {
+      if (u1 - u0 < 0.03f) return;
+      const glm::vec2 s0 = g.d * u0 + n * (g.offset - 0.5f * g.thickness);
+      const glm::vec2 s1 = g.d * u1 + n * (g.offset - 0.5f * g.thickness);
+      const glm::vec2 tv = n * g.thickness;
+      pushChunk(BoxChunk({s0, s1, s1 + tv, s0 + tv}, g.y0, g.y1));
+    };
+    float u0 = g.spans[0].x, u1 = g.spans[0].y;
+    for (size_t i = 1; i < g.spans.size(); ++i) {
+      if (g.spans[i].x <= u1 + 0.05f) {
+        u1 = std::max(u1, g.spans[i].y);
+      } else {
+        emit(u0, u1);  // A gap (blown-out cells already in flight): new run.
+        u0 = g.spans[i].x;
+        u1 = g.spans[i].y;
+      }
+    }
+    emit(u0, u1);
   }
   for (const SurfaceMember& s : floors) {
     if (!s.removed || s.vertices.size() < 3) continue;
@@ -405,22 +436,28 @@ void CollapseCluster(Scene* scratch, const SupportCluster& cluster, uint32_t see
                          mid + 0.5f * kSurfaceThickness));
       continue;
     }
-    // A flat floor whose ceiling slab fell with it is that slab's concrete:
-    // no second chunk.
+    // A flat floor is the walkable top of the ceiling slab under it: when any
+    // of that slab's concrete (whole, or the standing pieces of a fractured
+    // one) falls in this cluster, the floor is already in those chunks and
+    // sheds none of its own. Only a standalone surface with no slab under it
+    // at all (an overpass deck) is its own material.
+    glm::vec2 flo(1e30f), fhi(-1e30f);
+    for (const glm::vec2& p : outline) {
+      flo = glm::min(flo, p);
+      fhi = glm::max(fhi, p);
+    }
     bool carried = false;
     for (const Member& m : prisms) {
       if (!m.removed) continue;
       WallFrame unused;
       if (WallFrameOf(m.obstacle, &unused)) continue;
       if (std::fabs(m.obstacle.bounds.max.y - yMin) > 0.8f) continue;
-      const Poly f = ObstacleFootprint(m.obstacle);
-      glm::vec2 mean(0.0f);
-      for (const glm::vec2& p : outline) mean += p;
-      mean /= static_cast<float>(outline.size());
-      if (PointInConvexPolygon(mean, f, 0.3f)) {
-        carried = true;
-        break;
+      if (m.obstacle.bounds.max.x < flo.x - 0.3f || m.obstacle.bounds.min.x > fhi.x + 0.3f ||
+          m.obstacle.bounds.max.z < flo.y - 0.3f || m.obstacle.bounds.min.z > fhi.y + 0.3f) {
+        continue;
       }
+      carried = true;
+      break;
     }
     if (!carried) pushChunk(BoxChunk(std::move(outline), yMin - kSurfaceThickness, yMin));
   }
@@ -463,6 +500,28 @@ void CollapseCluster(Scene* scratch, const SupportCluster& cluster, uint32_t see
     } else {
       body.angularVelocity = glm::vec3(rng.Float(-0.1f, 0.1f), rng.Float(-0.1f, 0.1f),
                                        rng.Float(-0.1f, 0.1f));
+    }
+    if (blast) {
+      // Standing next to the detonation, an unsupported piece is thrown like
+      // the knocked-out cells around it (PlanExplosion step 8), fading to a
+      // plain drop at the blast's radius.
+      const glm::vec3 c(body.shape.pose[3]);
+      const glm::vec3 radial = c - blast->position;
+      const float dist = glm::length(radial);
+      const float push =
+          std::clamp(1.0f - dist / std::max(blast->radius, 0.1f), 0.0f, 1.0f);
+      if (push > 0.0f) {
+        glm::vec2 away(radial.x, radial.z);
+        away = glm::length(away) > 1e-3f ? glm::normalize(away) : glm::vec2(1.0f, 0.0f);
+        const float turn = rng.Float(-0.45f, 0.45f);
+        const glm::vec2 dir(away.x * std::cos(turn) - away.y * std::sin(turn),
+                            away.x * std::sin(turn) + away.y * std::cos(turn));
+        const float speed = (2.5f + 5.5f * push + rng.Float(0.0f, 1.5f)) * blast->impulse;
+        const float vy = (0.6f + 2.6f * push + rng.Float(0.0f, 1.0f)) * blast->impulse;
+        body.velocity += glm::vec3(dir.x * speed, vy, dir.y * speed);
+        body.angularVelocity += push * glm::vec3(rng.Float(-2.5f, 2.5f), rng.Float(-1.5f, 1.5f),
+                                                 rng.Float(-2.5f, 2.5f));
+      }
     }
     bodies.push_back(std::move(body));
   }
@@ -650,8 +709,8 @@ std::vector<WorldChange> PlanDestruction(const Scene& scene, const BombSpec& bom
     for (size_t i = 0; i < clusters.size(); ++i) {
       const uint32_t seed = Mix(Mix(bomb.seed, 0x51ed270bu + static_cast<uint32_t>(wave)),
                                 static_cast<uint32_t>(i) * 2654435761u);
-      CollapseCluster(&scratch, clusters[i], seed, waveDelay, depth < kMaxCascadeDepth, &plan,
-                      &impacts);
+      CollapseCluster(&scratch, clusters[i], seed, waveDelay, depth < kMaxCascadeDepth,
+                      wave == 0 ? &bomb : nullptr, &plan, &impacts);
     }
 
     // Ziplines whose roof anchor no longer exists come down with it.

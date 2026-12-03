@@ -139,10 +139,19 @@ same log to the same seeded map, so drawn == simulated geometry.
   pieces count `kCrackedSupport` of their run). Everything unsupported comes
   off as clusters, each with its mass, centre and the hinge edge of its
   strongest remaining run. A detached cluster is cut from the scene
-  (`SurfaceRemoved` / `MassingCut` / `ObstacleRemoved`) and its geometry is
-  grouped into a few large chunks (coplanar wall runs merge into one box; each
-  slab piece is one chunk) that drop and topple about the hinge in the same
-  debris simulation as blast chunks -- with figures *not* treated as posts, so
+  (`SurfaceRemoved` / `MassingCut` / `ObstacleRemoved`) and its geometry
+  detaches as chunks that conserve material: a fracture piece falls as
+  exactly the torn shape it stood as (its wall-plane profile rides along),
+  each slab piece / stair flight / massing detail is its own chunk, and only
+  intact rect wall panels merge -- per contiguous run of the same plane and
+  height band, never across a gap the blast already blew out (those cells
+  left as blast debris, so no concrete is minted twice); a floor surface
+  whose ceiling slab falls in the same cluster is that slab's concrete and
+  sheds no chunk of its own. The chunks drop and topple about the hinge in
+  the same debris simulation as blast chunks -- a chunk inside the
+  detonation's radius is also thrown like blast debris (the same launch-speed
+  scheme, fading to a plain drop at the radius), and figures are *not*
+  treated as posts, so
   a falling slab sweeps through and `CrushFiguresUnderDebris` kills what it
   hits above speed (big litter also kills while moving >= 2 m/s, never at
   rest); a figure standing on a failed floor falls with it

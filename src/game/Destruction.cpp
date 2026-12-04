@@ -16,6 +16,7 @@ namespace {
 // prisms, XZ for slabs, floors and roof massing). Cells near the blast are
 // knocked out -- each one becomes a debris chunk of exactly that shape --
 // and the cells further out stay standing as cracked pieces.
+constexpr float kShakeMargin = 2.5f;      // Old rubble this far past the blast radius resettles.
 constexpr float kRemovedRing = 0.72f;     // Sites within this share of the radius go.
 constexpr float kWindowScale = 1.3f;      // Cracks reach this far (x in-plane radius).
 constexpr float kMaxWallThickness = 0.7f; // Thicker solids fracture in layers (3D).
@@ -377,6 +378,7 @@ struct Chunk {
   glm::vec2 outward{0.0f};      // Through the wall, away from the bomb (upright only).
   bool flat = false;     // A slab / layer / parapet cell: launched lying down.
   bool thrown = false;   // Flat, but blasted outward (a thick solid's cell, old rubble).
+  bool shaken = false;   // Old rubble woken to resettle in place: no launch velocity.
   float thickness = 0.2f;
   float area = 0.0f;
   float radius = 0.0f;   // Furthest outline vertex from the centre.
@@ -782,19 +784,57 @@ std::vector<WorldChange> PlanExplosion(const Scene& scene, const BombSpec& bomb)
   };
 
   // 1. Street fixtures in the blast are blown away; rubble an earlier blast
-  // left there is thrown again.
+  // left there is thrown again. Rubble just outside (its support may be
+  // among what this blast removes), and whatever lies on top of woken rubble,
+  // is woken too and resettles from rest -- so a pile never hangs in the air
+  // after what held it up is gone.
   const size_t baseObstacles = scene.obstacles.size();
+  std::vector<char> woken(baseObstacles, 0);
+  {
+    const auto isRubble = [&](size_t i) {
+      const Obstacle& o = scene.obstacles[i];
+      return !o.dead && o.kind == ObstacleKind::Rubble && o.rubble.outline.size() >= 3;
+    };
+    for (size_t i = 0; i < baseObstacles; ++i) {
+      if (isRubble(i) && DistanceToPrism(bomb.position, scene.obstacles[i]) < bomb.radius + kShakeMargin) {
+        woken[i] = 1;
+      }
+    }
+    for (bool grew = true; grew;) {
+      grew = false;
+      for (size_t j = 0; j < baseObstacles; ++j) {
+        if (woken[j] || !isRubble(j)) continue;
+        const Obstacle& up = scene.obstacles[j];
+        for (size_t k = 0; k < baseObstacles && !woken[j]; ++k) {
+          if (!woken[k]) continue;
+          const Obstacle& low = scene.obstacles[k];
+          const float m = 0.2f;
+          if (up.bounds.min.x > low.bounds.max.x + m || up.bounds.max.x < low.bounds.min.x - m ||
+              up.bounds.min.z > low.bounds.max.z + m || up.bounds.max.z < low.bounds.min.z - m ||
+              up.bounds.min.y > low.bounds.max.y + m ||
+              up.bounds.Center().y <= low.bounds.Center().y) {
+            continue;
+          }
+          woken[j] = 1;
+          grew = true;
+        }
+      }
+    }
+  }
   for (size_t i = 0; i < baseObstacles; ++i) {
     const Obstacle& o = scene.obstacles[i];
     if (o.dead || !(IsStreetFixture(o.kind) || o.kind == ObstacleKind::Rubble)) continue;
-    if (DistanceToPrism(bomb.position, o) >= bomb.radius) continue;
+    const bool inBlast = DistanceToPrism(bomb.position, o) < bomb.radius;
+    if (!inBlast && !woken[i]) continue;
     WorldChange remove;
     remove.kind = WorldChangeKind::ObstacleRemoved;
     remove.target = static_cast<int>(i);
     const bool rubble = o.kind == ObstacleKind::Rubble;
     if (planChange(std::move(remove)) && rubble) {
       if (o.rubble.outline.size() >= 3) {
+        const size_t before = chunks.size();
         rubbleChunk(o);
+        if (chunks.size() > before) chunks.back().shaken = !inBlast;
       } else {
         flatChunk(ObstacleFootprint(o), o.bounds.min.y, o.bounds.max.y, true);
       }
@@ -1262,6 +1302,7 @@ std::vector<WorldChange> PlanExplosion(const Scene& scene, const BombSpec& bomb)
       body.light = chunk.area < kSolidChunkArea;
       body.velocity = glm::vec3(dir.x * speed, vy, dir.y * speed) * bomb.impulse;
       body.angularVelocity = spin;
+      if (chunk.shaken) body.velocity = body.angularVelocity = glm::vec3(0.0f);
       bodies.push_back(std::move(body));
     }
     const std::vector<DebrisTrack> tracks =

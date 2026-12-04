@@ -701,6 +701,42 @@ void CollapseCluster(Scene* scratch, const SupportCluster& cluster, uint32_t see
   }
 }
 
+// A window frame or door leaf is laid out on the wall around it. Once no wall
+// piece stands near it any more (everything it hung from was blasted away or
+// came down with a collapse) it would float in the air: it goes too.
+void RemoveOrphanOpenings(Scene* scratch, float delay, std::vector<WorldChange>* plan) {
+  constexpr float kMargin = 0.35f;
+  for (size_t i = 0; i < scratch->facadeOpenings.size(); ++i) {
+    const FacadeOpening& o = scratch->facadeOpenings[i];
+    if (o.dead || o.kind == FacadeOpening::Kind::Breach) continue;
+    glm::vec2 a, b;
+    if (!FacadeOpeningEdge(*scratch, o, &a, &b)) continue;
+    const glm::vec2 d = glm::normalize(b - a);
+    const glm::vec2 n(-d.y, d.x);
+    bool held = false;
+    for (const Obstacle& w : scratch->obstacles) {
+      if (held) break;
+      if (w.dead || w.navOnly || w.kind == ObstacleKind::Rubble) continue;
+      if (w.bounds.max.y < o.y0 - kMargin || w.bounds.min.y > o.y1 + kMargin) continue;
+      float u0 = 1e30f, u1 = -1e30f, n0 = 1e30f, n1 = -1e30f;
+      for (const glm::vec2& v : ObstacleFootprint(w)) {
+        const float u = glm::dot(v - a, d), nn = glm::dot(v - a, n);
+        u0 = std::min(u0, u);
+        u1 = std::max(u1, u);
+        n0 = std::min(n0, nn);
+        n1 = std::max(n1, nn);
+      }
+      held = u1 >= o.u0 - kMargin && u0 <= o.u1 + kMargin && n1 >= -kMargin && n0 <= kMargin;
+    }
+    if (held) continue;
+    WorldChange gone;
+    gone.kind = WorldChangeKind::OpeningRemoved;
+    gone.target = static_cast<int>(i);
+    gone.at = delay;
+    if (ApplyWorldChange(scratch, gone)) plan->push_back(std::move(gone));
+  }
+}
+
 }  // namespace
 
 std::vector<WorldChange> PlanDestruction(const Scene& scene, const BombSpec& bomb) {
@@ -832,6 +868,7 @@ std::vector<WorldChange> PlanDestruction(const Scene& scene, const BombSpec& bom
     touched = std::move(next);
     waveDelay = nextDelay;
   }
+  RemoveOrphanOpenings(&scratch, waveDelay, &plan);
   return plan;
 }
 

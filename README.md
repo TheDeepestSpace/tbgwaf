@@ -250,6 +250,56 @@ hides it (a carried one shows with its carrier). `round_limit: N` ends the
 match as a draw after N rounds with no winner. Flag state travels in the
 snapshot text protocol (`ExportState`/`ImportState`).
 
+### Cover phase 2: tactical peek & take cover on return fire
+
+Issue #291, on top of #290's cover detection. From a **tactical** cover tile
+(an open corner to lean around) the action menu offers **Peek L / Peek R**,
+one button per open corner side. A peek is the figure's whole action for the
+round and a temporary stance, not a move: the figure stays planted on its
+tile and leans its head out past the corner on a fixed
+clock schedule (0.7 s out, 1.6 s hold, 0.7 s back --
+`constants::kPeek*Seconds`), then pulls back and restores its facing
+automatically. The exposure is resolved in the sim: the lean really moves
+the eye/sight/aim points (`Unit::PeekLeanOffset`), so during the window the
+figure sees around the wall (recon -- sightings are recorded as ghosts) and
+its exposed head/torso is itself visible, lockable and hittable (bullet/aim
+rays also trace the leaned upper body, `Unit::PeekLeanBounds`). Whether the
+peek *attacks* is the squad playbook's stationary row: with "shoot when
+seen" (the default) the figure opens fire on what it sights around the
+corner; a passive row makes it pure recon. The beat is deterministic and
+replay-safe: the schedule runs on the round's execution clock, the lean is
+re-derived from live geometry at commit (a corner no longer open degrades
+the plan to a hold), and the pose state
+(`Unit::peekElapsed`/`peekYaw`/`peekLean`/`peekLegYaw`/`peekWallYaw`) rides
+in snapshots so followers and timeline replays draw the same beat. How much
+of the drawn body turns with the look scales with the corner's distance: a
+corner right at the figure's shoulder is peeked with the body held to a
+quarter-ish turn (the look reads as a head turn and a shoulder poking out),
+while a corner further along the wall lets the whole figure swing round,
+torso first, feet pivoting along past a believable twist -- and the drawn
+swing always goes out on the corner's side, mirrored there when the sim's
+shortest-arc turn to the wall facing would wind the other way round, and
+sweeps on the beat's own out/hold/return envelope, so the turn and the
+lean read as one smooth motion rather than an instant about-face. The
+head travel the lean alone cannot cover is drawn as a step toward the
+corner, feet included and straddling the stride, so the legs never shear
+off the torso; the step eases out and back with the lean itself. The sim
+facing (FOV, aim) and exposure are never capped -- only the drawn body.
+
+**Take cover on return fire** is a per-squad playbook checkbox (off by
+default). The trigger is being *targeted*: a locked-on or reaction burst
+opening fire on the figure, hit or miss (a hit already knocks it down; the
+shots due on the trigger tick still resolve against the tick-start
+snapshot). From the next tick the figure dives: if it already stands on a
+cover tile it stops and holds it; otherwise it routes to the nearest cover
+tile reachable within the round's remaining window and runs there,
+replacing whatever was left of its planned move (queued legs are dropped
+for re-planning). One dive per figure per round; cover is still
+enemy-agnostic (any wall counts, even one that happens to face the wrong
+way). Free-aim area fire does not trigger it. Scenarios: `cover_peek_left`, `cover_peek_right`, `cover_peek_over_low_cover`,
+`cover_take_cover_on_fire`; playbook YAML keys `take_cover_on_fire`,
+protocol playbook list element 6.
+
 ### Builder
 
 Game Mode → **Builder** shows one card per scene you have built (a rendered
@@ -412,7 +462,11 @@ Every weapon model and animation can be inspected on the **asset &
 animation gallery**, a standalone page built alongside the game:
 [live gallery](https://thedeepestspace.github.io/tbgwaf/gallery/) on Pages,
 and `pr-preview/pr-<number>/gallery/` in each PR preview. The page lists
-the three weapon turntables plus idle/run/shoot/empty-mag and downhill/uphill zipline rides per weapon — the
+the three weapon turntables plus every figure animation per weapon:
+idle, run, shoot, downhill/uphill zipline rides, empty-mag, the two cover
+poses (wall lean and crouch), tactical peek L and R (each a full beat
+around the far corner of a wall prop: the smooth half-turn with the lean,
+the deep lean's step, the hold, and the unwind), and the flag grab — the
 empty-mag clip dumps the whole magazine at the weapon's own fire interval,
 each bullet leaving its own scattered tracer line (drag to orbit,
 scroll to zoom, play/pause and scrub the loop) — and a turntable for every

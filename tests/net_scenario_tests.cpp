@@ -79,6 +79,10 @@ GameLogic OracleFromDump(const Scenario& scenario, const Json& dump) {
       net::DecodeVec3(e["pos"], &u.position);
       u.facingYaw = static_cast<float>(e["yaw"].AsNumber());
       u.alive = e["alive"].AsBool(true);
+      u.coverKind = static_cast<uint8_t>(e["cover_kind"].AsNumber(0));
+      u.coverTileKind = static_cast<uint8_t>(e["cover_tile_kind"].AsNumber(0));
+      u.coverYaw = static_cast<float>(e["cover_yaw"].AsNumber(0));
+      u.coverBlend = static_cast<float>(e["cover_blend"].AsNumber(0));
       u.knockdownElapsed = u.alive ? -1.0f : constants::kKnockdownDuration;
     }
   }

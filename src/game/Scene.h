@@ -126,6 +126,11 @@ struct Scene {
   // Pre-built ziplines (extra nav-graph edges; see Zipline). Anchors are
   // clear ground spots; the straight line between them avoids obstacles.
   std::vector<Zipline> ziplines;
+  // Debris litter at rest (WorldChange Debris flights that are not `solid`):
+  // the chunk's rest envelope, exactly as DebrisRestObstacle builds it, never
+  // an obstacle. Kept so a later blast or collapse can wake a chunk whose
+  // support went (LitterRemoved) instead of leaving it hanging in the air.
+  std::vector<Obstacle> litter;
   // Rendered street fixtures (issue #150); see StreetProp.
   std::vector<StreetProp> props;
   std::vector<TreeDecoration> trees;

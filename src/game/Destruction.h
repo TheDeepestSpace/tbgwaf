@@ -34,6 +34,7 @@
 // rubble.
 
 #include <cstdint>
+#include <functional>
 #include <vector>
 
 #include <glm/glm.hpp>
@@ -115,5 +116,20 @@ DebrisWorldDesc DescribeDebrisWorld(const Scene& scene, glm::vec2 center, float 
 // rubble that close would swallow its start node). Such a chunk must stay
 // litter, never a rubble obstacle.
 bool DebrisRestPinsFigure(const Scene& scene, const Obstacle& piece, const DebrisFlight& flight);
+
+// Settled debris that may have lost what held it up: every live rubble
+// obstacle (Scene::obstacles index) and litter chunk (Scene::litter index)
+// `seed` picks, plus -- transitively -- whatever lies on top of a picked
+// piece. At most `maxLitter` litter chunks (lowest indices first). A blast
+// wakes what lies near it, a collapse what lay on the cluster it brought
+// down; the woken pieces are carried on by the planner's own Debris flights
+// (from rest) so nothing is left hanging in the air.
+struct RestingDebris {
+  std::vector<int> rubble;
+  std::vector<int> litter;
+};
+RestingDebris WakeRestingDebris(const Scene& scene,
+                                const std::function<bool(const Obstacle&)>& seed,
+                                size_t maxLitter);
 
 }  // namespace tactics

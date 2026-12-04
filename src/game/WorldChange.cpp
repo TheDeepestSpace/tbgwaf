@@ -576,7 +576,12 @@ bool ApplyDebris(Scene* scene, const WorldChange& c) {
   // then the obstacle is dormant (RubbleAtRest) -- planning routes through
   // the landing spot, at the player's own risk.
   for (size_t i = 0; i < c.pieces.size(); ++i) {
-    if (!c.flights[i].solid) continue;
+    if (!c.flights[i].solid) {
+      Obstacle l = DebrisRestObstacle(c.pieces[i], c.flights[i]);
+      l.dead = false;
+      scene->litter.push_back(std::move(l));
+      continue;
+    }
     Obstacle p = DebrisRestObstacle(c.pieces[i], c.flights[i]);
     p.dead = false;
     if (c.at > 0.0f) {
@@ -819,6 +824,13 @@ bool ApplyWorldChange(Scene* scene, const WorldChange& c) {
         return false;
       }
       scene->ziplines[c.target].dead = true;
+      return true;
+    case WorldChangeKind::LitterRemoved:
+      if (c.target < 0 || c.target >= static_cast<int>(scene->litter.size()) ||
+          scene->litter[c.target].dead) {
+        return false;
+      }
+      scene->litter[c.target].dead = true;
       return true;
   }
   return false;

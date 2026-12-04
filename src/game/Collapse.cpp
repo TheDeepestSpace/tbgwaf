@@ -44,6 +44,7 @@ constexpr float kImpactImpulse = 0.6f;
 constexpr size_t kMaxCoverRubble = 5;
 constexpr float kMoundOuter = 0.18f;      // Ground rise of the mound's skirt...
 constexpr float kMoundInner = 0.22f;      // ...plus this much over its core.
+constexpr size_t kMaxWokenLitter = 160;   // Litter chunks a collapse picks up at most.
 
 using Poly = std::vector<glm::vec2>;
 
@@ -227,13 +228,16 @@ float BuildingTop(const Scene& scene, int building) {
 
 // Brings one unsupported cluster down against `scratch`, appending its
 // changes (all stamped with the relative `delay`) and any chunk impacts on
-// other buildings. Mirrors PlanExplosion's rule: an element whose removal
+// other buildings. The rubble mound rises when the pile settles, later than
+// anything else the plan stamps at `delay`: it goes to `mounds` (planned, not
+// yet applied), which PlanDestruction appends once every wave is planned so
+// the log stays in time order. Mirrors PlanExplosion's rule: an element whose removal
 // does not apply keeps standing and sheds no chunk. `blast` (nullable) is
 // the detonation that sparked this collapse: chunks inside its radius are
 // thrown like blast debris, not just dropped.
 void CollapseCluster(Scene* scratch, const SupportCluster& cluster, uint32_t seed, float delay,
                      bool wantImpacts, const BombSpec* blast, std::vector<WorldChange>* plan,
-                     std::vector<Impact>* impacts) {
+                     std::vector<Impact>* impacts, std::vector<WorldChange>* mounds) {
   const auto planChange = [&](WorldChange change) {
     change.at = delay;
     if (!ApplyWorldChange(scratch, change)) return false;
@@ -303,6 +307,70 @@ void CollapseCluster(Scene* scratch, const SupportCluster& cluster, uint32_t see
     prisms[i].removed = planChange(std::move(gone));
   }
 
+  // Settled rubble and litter lying on (or against) what just came off loses
+  // its support with it: picked up here and carried down with the cluster
+  // from where it lay -- never left hanging where the roof used to be.
+  std::vector<AABB> goneBoxes;
+  for (const Member& m : prisms) {
+    if (m.removed) goneBoxes.push_back(m.obstacle.bounds);
+  }
+  for (const SurfaceMember& f : floors) {
+    if (!f.removed || f.vertices.empty()) continue;
+    AABB box{f.vertices.front(), f.vertices.front()};
+    for (const glm::vec3& v : f.vertices) {
+      box.min = glm::min(box.min, v);
+      box.max = glm::max(box.max, v);
+    }
+    goneBoxes.push_back(box);
+  }
+  for (const MassingMember& d : details) {
+    if (!d.removed || d.footprint.empty()) continue;
+    AABB box{glm::vec3(1e30f, d.y0, 1e30f), glm::vec3(-1e30f, d.y1, -1e30f)};
+    for (const glm::vec2& p : d.footprint) {
+      box.min.x = std::min(box.min.x, p.x);
+      box.max.x = std::max(box.max.x, p.x);
+      box.min.z = std::min(box.min.z, p.y);
+      box.max.z = std::max(box.max.z, p.y);
+    }
+    goneBoxes.push_back(box);
+  }
+  struct Woken {
+    Obstacle piece;
+    bool litter = false;
+  };
+  std::vector<Woken> woken;
+  if (!goneBoxes.empty()) {
+    const RestingDebris resting = WakeRestingDebris(
+        *scratch,
+        [&](const Obstacle& o) {
+          constexpr float pad = 0.3f;
+          for (const AABB& b : goneBoxes) {
+            if (o.bounds.max.x < b.min.x - pad || o.bounds.min.x > b.max.x + pad ||
+                o.bounds.max.z < b.min.z - pad || o.bounds.min.z > b.max.z + pad ||
+                o.bounds.min.y > b.max.y + pad || o.bounds.max.y < b.min.y - 0.05f) {
+              continue;
+            }
+            return true;
+          }
+          return false;
+        },
+        kMaxWokenLitter);
+    for (const int i : resting.rubble) {
+      const Obstacle piece = scratch->obstacles[i];
+      WorldChange pick;
+      pick.kind = WorldChangeKind::ObstacleRemoved;
+      pick.target = i;
+      if (planChange(std::move(pick))) woken.push_back({piece, false});
+    }
+    for (const int i : resting.litter) {
+      const Obstacle piece = scratch->litter[i];
+      WorldChange pick;
+      pick.kind = WorldChangeKind::LitterRemoved;
+      pick.target = i;
+      if (planChange(std::move(pick))) woken.push_back({piece, true});
+    }
+  }
+
   // --- Break what came loose into chunks. Nothing falls as the clean panel
   // it was built as: every wall is shattered in its own plane and every slab,
   // thick solid, floor and massing detail in XZ (ShatterConvex), so the
@@ -334,6 +402,8 @@ void CollapseCluster(Scene* scratch, const SupportCluster& cluster, uint32_t see
   struct Chunk {
     Obstacle piece;
     float volume = 0.0f;
+    bool woken = false;   // Settled debris picked up: falls from rest.
+    bool litter = false;  // ...and stays litter wherever it lands.
   };
   std::vector<Chunk> whole;  // Chunks that are not shattered (stairs, odd pieces).
   const auto pushChunk = [&](std::vector<Chunk>* into, Obstacle piece) {
@@ -534,6 +604,16 @@ void CollapseCluster(Scene* scratch, const SupportCluster& cluster, uint32_t see
                      [](const Chunk& a, const Chunk& b) { return a.volume > b.volume; });
     chunks.resize(kMaxCollapseChunks);
   }
+  // Picked-up debris is already off the scene: it always rides along.
+  for (Woken& w : woken) {
+    Chunk chunk;
+    chunk.piece = std::move(w.piece);
+    chunk.piece.dead = false;
+    chunk.volume = PolygonArea(chunk.piece.rubble.outline) * chunk.piece.rubble.thickness;
+    chunk.woken = true;
+    chunk.litter = w.litter;
+    chunks.push_back(std::move(chunk));
+  }
   if (chunks.empty()) return;
 
   // --- The chunks drop under gravity, nudged about the hinge edge, and
@@ -554,6 +634,10 @@ void CollapseCluster(Scene* scratch, const SupportCluster& cluster, uint32_t see
     if (!DebrisPieceShape(chunk.piece, &body.shape)) continue;
     shaped.push_back(chunk);
     body.light = PolygonArea(body.shape.outline) < kSolidChunkArea;
+    if (chunk.woken) {
+      bodies.push_back(std::move(body));  // At rest: gravity alone takes it down.
+      continue;
+    }
     body.velocity = glm::vec3(rng.Float(-0.1f, 0.1f), -kDropSpeed, rng.Float(-0.1f, 0.1f));
     if (hinged) {
       glm::vec3 w = hingeAxis * (kToppleNudge * rng.Float(0.8f, 1.2f));
@@ -607,7 +691,8 @@ void CollapseCluster(Scene* scratch, const SupportCluster& cluster, uint32_t see
     flights[i].keys = tracks[i].keys;
     if (flights[i].keys.size() > kMaxCollapseKeys) flights[i].keys.resize(kMaxCollapseKeys);
     settle = std::max(settle, flights[i].Duration());
-    bool solid = tracks[i].settled && PolygonArea(chunks[i].piece.footprint) >= kSolidChunkArea;
+    bool solid = !chunks[i].litter && tracks[i].settled &&
+                 PolygonArea(chunks[i].piece.footprint) >= kSolidChunkArea;
     if (solid) solid = !DebrisRestPinsFigure(*scratch, chunks[i].piece, flights[i]);
     flights[i].solid = solid;
     if (solid) solidIdx.push_back(i);
@@ -687,7 +772,7 @@ void CollapseCluster(Scene* scratch, const SupportCluster& cluster, uint32_t see
       rise.rect = glm::vec4(a.x, a.y, b.x, b.y);
       rise.delta = delta;
       rise.at = delay + settle;
-      if (ApplyWorldChange(scratch, rise)) plan->push_back(std::move(rise));
+      mounds->push_back(std::move(rise));
     };
     patch(lo, hi, kMoundOuter);
     const glm::vec2 inset = 0.3f * (hi - lo);
@@ -786,6 +871,7 @@ std::vector<WorldChange> PlanDestruction(const Scene& scene, const BombSpec& bom
 
   float waveDelay = 0.0f;
   int depth = 0;
+  std::vector<WorldChange> mounds;  // Rise when their pile settles: planned last.
   for (int wave = 0; wave < kMaxCollapseWaves && !touched.empty(); ++wave) {
     std::sort(touched.begin(), touched.end());
     // Building tops before this wave's collapse, for the ziplines anchored
@@ -810,7 +896,7 @@ std::vector<WorldChange> PlanDestruction(const Scene& scene, const BombSpec& bom
       const uint32_t seed = Mix(Mix(bomb.seed, 0x51ed270bu + static_cast<uint32_t>(wave)),
                                 static_cast<uint32_t>(i) * 2654435761u);
       CollapseCluster(&scratch, clusters[i], seed, waveDelay, depth < kMaxCascadeDepth,
-                      wave == 0 ? &bomb : nullptr, &plan, &impacts);
+                      wave == 0 ? &bomb : nullptr, &plan, &impacts, &mounds);
     }
 
     // Ziplines whose roof anchor no longer exists come down with it.
@@ -833,6 +919,9 @@ std::vector<WorldChange> PlanDestruction(const Scene& scene, const BombSpec& bom
       }
     }
 
+    // Frames left on nothing by this wave go with it.
+    RemoveOrphanOpenings(&scratch, waveDelay, &plan);
+
     if (impacts.empty() || depth >= kMaxCascadeDepth) break;
     // The strongest hit per struck building, hardest first, capped.
     std::stable_sort(impacts.begin(), impacts.end(), [](const Impact& a, const Impact& b) {
@@ -846,6 +935,9 @@ std::vector<WorldChange> PlanDestruction(const Scene& scene, const BombSpec& bom
       if (!dup) cuts.push_back(hit);
       if (cuts.size() >= kMaxImpactCuts) break;
     }
+    // Planned in the order they land, so the log runs forward in time.
+    std::stable_sort(cuts.begin(), cuts.end(),
+                     [](const Impact& a, const Impact& b) { return a.time < b.time; });
     ++depth;
     std::vector<int> next;
     float nextDelay = waveDelay;
@@ -868,7 +960,26 @@ std::vector<WorldChange> PlanDestruction(const Scene& scene, const BombSpec& bom
     touched = std::move(next);
     waveDelay = nextDelay;
   }
-  RemoveOrphanOpenings(&scratch, waveDelay, &plan);
+  // Every stamp so far is at or before the end of the cascade.
+  float end = 0.0f;
+  for (const WorldChange& c : plan) end = std::max(end, c.at);
+  RemoveOrphanOpenings(&scratch, end, &plan);
+  std::stable_sort(mounds.begin(), mounds.end(),
+                   [](const WorldChange& a, const WorldChange& b) { return a.at < b.at; });
+  for (WorldChange& rise : mounds) {
+    if (ApplyWorldChange(&scratch, rise)) plan.push_back(std::move(rise));
+  }
+  // Clients apply the log strictly in order, holding at the first entry
+  // whose stamp is still ahead of the round clock (RemoteClient,
+  // replay history): a stamp that ran backwards would hold everything
+  // after it -- an impact cut, a whole later wave -- until the late entry's
+  // moment (often the turn's end), so the wall a chunk hit would only break
+  // after the round. Stamps never decrease along the plan.
+  float run = 0.0f;
+  for (WorldChange& c : plan) {
+    run = std::max(run, c.at);
+    c.at = run;
+  }
   return plan;
 }
 

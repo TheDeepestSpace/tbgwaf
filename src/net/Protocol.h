@@ -100,10 +100,10 @@ namespace tactics::net {
 // in-place lean (PR #371), so round frame rows carry the peek beat
 // (peekElapsed/peekYaw/peekLean/peekLegYaw) -- a peer on 7 would draw the
 // peeker standing idle and its sighting memory would miss the exposure.
-// 9: structural collapse (issue #351): the ZiplineRemoved kind exists and a
-// change's `at` may be stamped later than the change that planned it (chain
-// reactions land when the toppling chunk does) -- a peer on 8 would reject
-// the new kind and desync its geometry.
+// 9: structural collapse (issue #351): the ZiplineRemoved and LitterRemoved
+// kinds exist and a change's `at` may be stamped later than the change that
+// planned it (chain reactions land when the toppling chunk does) -- a peer on
+// 8 would reject the new kinds and desync its geometry.
 constexpr int kProtocolVersion = 9;
 constexpr size_t kMaxMessageBytes = 16 * 1024;
 constexpr size_t kMaxWaypoints = 32;

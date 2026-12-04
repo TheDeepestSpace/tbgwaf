@@ -4795,11 +4795,15 @@ float StandingVolume(const Scene& scene) {
   return volume;
 }
 
-float DebrisVolume(const std::vector<WorldChange>& plan, int* pieces = nullptr) {
+// `carried`: also count settled debris a plan picks up and carries on (a
+// piece that is a body at rest -- rubble.outline set -- not new material).
+float DebrisVolume(const std::vector<WorldChange>& plan, int* pieces = nullptr,
+                   bool carried = true) {
   float volume = 0.0f;
   for (const WorldChange& c : plan) {
     if (c.kind != WorldChangeKind::Debris) continue;
     for (const Obstacle& piece : c.pieces) {
+      if (!carried && !piece.rubble.outline.empty()) continue;
       DebrisShape shape;
       if (DebrisPieceShape(piece, &shape)) volume += PolygonArea(shape.outline) * shape.thickness;
       if (pieces) ++*pieces;
@@ -5893,7 +5897,9 @@ void TestCollapseConservesMaterial() {
   Scene after = scene;
   for (const WorldChange& c : plan) CHECK(ApplyWorldChange(&after, c));
   const float lost = before - StandingVolume(after);
-  const float debris = DebrisVolume(plan);
+  // Blast chunks that landed on a storey that then fails ride it down too;
+  // that is the same concrete carried on, not new material.
+  const float debris = DebrisVolume(plan, nullptr, /*carried=*/false);
   CHECK(lost > 1.0f);
   // Never more debris than material lost...
   CHECK(debris <= 1.03f * lost);
@@ -5941,6 +5947,139 @@ void TestCollapseChainDamagesNeighbour() {
   CHECK(hitAt > 0.0f);  // Chain damage lands when the chunk does, not at the blast.
 }
 
+// Clients apply the world log strictly in order and hold at the first entry
+// still ahead of the round clock, so a destruction plan's stamps must never
+// run backwards: the neighbour's wall breaks when the chunk hits it, not when
+// the turn ends because the toppled tower's later-settling mound was logged
+// first. The mound rises last, after every impact cut.
+void TestDestructionPlanRunsForwardInTime() {
+  Scene scene;
+  scene.mapHalfExtent = 24.0f;
+  AddFlatGround(&scene);
+  AppendTestBuilding(&scene, {0.0f, 0.0f}, 3.0f, 3);
+  const TestBuilding shed = AppendTestBuilding(&scene, {7.2f, 0.0f}, 2.0f, 1);
+  AddFarUnits(&scene);
+  BombSpec bomb;
+  bomb.position = glm::vec3(0.0f, 1.2f, 0.0f);
+  bomb.radius = 5.0f;
+  bomb.seed = ExplosionSeed(5u, 1, 0);
+  const std::vector<WorldChange> plan = PlanDestruction(scene, bomb);
+  CHECK(!plan.empty());
+  float last = 0.0f, firstHit = -1.0f, firstMound = -1.0f;
+  std::vector<int> shedPieces = shed.walls[0];
+  shedPieces.push_back(shed.roof);
+  for (const WorldChange& c : plan) {
+    CHECK(c.at >= last);
+    last = std::max(last, c.at);
+    if (c.kind == WorldChangeKind::HeightPatch && firstMound < 0.0f) firstMound = c.at;
+    if ((c.kind == WorldChangeKind::ObstacleReplaced || c.kind == WorldChangeKind::ObstacleRemoved ||
+         c.kind == WorldChangeKind::WallHole) &&
+        Contains(shedPieces, c.target) && firstHit < 0.0f) {
+      firstHit = c.at;
+    }
+  }
+  CHECK(firstHit > 0.0f);
+  CHECK(firstMound >= firstHit);
+  // Inside a round the stamps stay ordered after GameLogic makes them
+  // absolute (and clamps them to the turn's end).
+  GameLogic game(scene);
+  game.SetMatchSeed(5u);
+  game.DebugPlaceBomb(bomb.position, bomb.radius);
+  CHECK(game.DebugDetonateBomb());
+  for (size_t i = 1; i < game.WorldLog().size(); ++i) {
+    CHECK(game.WorldLog()[i].at >= game.WorldLog()[i - 1].at);
+  }
+}
+
+// Debris left lying on a storey that later comes down falls with it: a
+// litter chunk and a solid rubble chunk resting on the roof, out of the
+// blast's own reach, are picked up by the collapse (LitterRemoved /
+// ObstacleRemoved) and land low, instead of hanging where the roof was.
+void TestCollapsePicksUpRestingDebris() {
+  Scene scene;
+  scene.mapHalfExtent = 20.0f;
+  AddFlatGround(&scene);
+  const TestBuilding tb = AppendTestBuilding(&scene, {0.0f, 0.0f}, 3.0f, 3);
+  AddFarUnits(&scene);
+  const float roofTop = scene.obstacles[tb.roof].bounds.max.y;
+  const auto restingBox = [&](glm::vec2 c, float half, float h) {
+    Obstacle piece;
+    piece.kind = ObstacleKind::Rubble;
+    piece.building = -1;
+    piece.footprint = {{c.x - half, c.y - half}, {c.x + half, c.y - half},
+                       {c.x + half, c.y + half}, {c.x - half, c.y + half}};
+    piece.bounds = AABB{glm::vec3(c.x - half, roofTop, c.y - half),
+                        glm::vec3(c.x + half, roofTop + h, c.y + half)};
+    return piece;
+  };
+  WorldChange lying;
+  lying.kind = WorldChangeKind::Debris;
+  lying.target = -1;
+  lying.pieces = {restingBox({1.8f, 1.8f}, 0.12f, 0.08f), restingBox({-1.6f, 1.6f}, 0.35f, 0.25f)};
+  for (const Obstacle& piece : lying.pieces) {
+    DebrisShape shape;
+    CHECK(DebrisPieceShape(piece, &shape));
+    DebrisKey key;
+    key.position = glm::vec3(shape.pose[3]);
+    DebrisFlight flight;
+    flight.keys = {key, key};  // Already at rest.
+    lying.flights.push_back(flight);
+  }
+  lying.flights[0].solid = false;
+  lying.flights[1].solid = true;
+  CHECK(ApplyWorldChange(&scene, lying));
+  CHECK(scene.litter.size() == 1);
+  const int rubbleIndex = static_cast<int>(scene.obstacles.size()) - 1;
+  CHECK(scene.obstacles[rubbleIndex].kind == ObstacleKind::Rubble);
+
+  BombSpec bomb;
+  bomb.position = glm::vec3(0.0f, 1.2f, 0.0f);
+  bomb.radius = 5.0f;
+  bomb.seed = ExplosionSeed(11u, 1, 0);
+  // Both pieces lie beyond the blast's own wake margin: only the collapse
+  // can pick them up.
+  CHECK(glm::distance(bomb.position, scene.obstacles[rubbleIndex].bounds.Center()) > 8.0f);
+  const std::vector<WorldChange> plan = PlanDestruction(scene, bomb);
+  Scene after = scene;
+  for (const WorldChange& c : plan) CHECK(ApplyWorldChange(&after, c));
+  CHECK(after.obstacles[tb.roof].dead);  // The roof came down...
+  CHECK(after.litter[0].dead);           // ...and took what lay on it along.
+  CHECK(after.obstacles[rubbleIndex].dead);
+  bool pickedLitter = false;
+  for (const WorldChange& c : plan) {
+    pickedLitter |= c.kind == WorldChangeKind::LitterRemoved && c.target == 0;
+  }
+  CHECK(pickedLitter);
+  // Nothing (litter or rubble) is left anywhere near the old roof height.
+  for (const Obstacle& o : after.litter) {
+    if (!o.dead) CHECK(o.bounds.min.y < roofTop - 1.0f);
+  }
+  for (const Obstacle& o : after.obstacles) {
+    if (!o.dead && o.kind == ObstacleKind::Rubble) CHECK(o.bounds.min.y < roofTop - 1.0f);
+  }
+  // A blast next to settled litter wakes it too (and it stays litter).
+  Scene near = after;
+  BombSpec poke;
+  poke.radius = 2.0f;
+  poke.seed = 7u;
+  int target = -1;
+  for (size_t i = 0; i < near.litter.size() && target < 0; ++i) {
+    if (!near.litter[i].dead) target = static_cast<int>(i);
+  }
+  CHECK(target >= 0);
+  if (target < 0) return;
+  poke.position = near.litter[target].bounds.Center() + glm::vec3(0.0f, 0.3f, 0.0f);
+  const size_t litterBefore = near.litter.size();
+  bool woke = false;
+  for (const WorldChange& c : PlanExplosion(near, poke)) {
+    woke |= c.kind == WorldChangeKind::LitterRemoved && c.target == target;
+    CHECK(ApplyWorldChange(&near, c));
+  }
+  CHECK(woke);
+  CHECK(near.litter[target].dead);
+  CHECK(near.litter.size() > litterBefore);  // Carried on as litter.
+}
+
 // The ZiplineRemoved change kind: applies once, rejects dead/bad targets,
 // and round-trips the text codec.
 void TestZiplineRemovedChangeAndCodec() {
@@ -5958,6 +6097,34 @@ void TestZiplineRemovedChangeAndCodec() {
   gone.id = 7;
   gone.round = 3;
   gone.at = 1.25f;
+  std::stringstream stream;
+  WriteWorldChange(stream, gone);
+  WorldChange back;
+  CHECK(ReadWorldChange(stream, &back));
+  CHECK(back == gone);
+}
+
+// LitterRemoved: applies once to a live litter chunk, rejects dead/bad
+// targets, and round-trips the text codec.
+void TestLitterRemovedChangeAndCodec() {
+  Scene scene;
+  Obstacle chunk;
+  chunk.kind = ObstacleKind::Rubble;
+  chunk.rubble.outline = {{-0.1f, -0.1f}, {0.1f, -0.1f}, {0.1f, 0.1f}};
+  chunk.rubble.thickness = 0.05f;
+  scene.litter.push_back(chunk);
+  WorldChange gone;
+  gone.kind = WorldChangeKind::LitterRemoved;
+  gone.target = 0;
+  CHECK(ApplyWorldChange(&scene, gone));
+  CHECK(scene.litter[0].dead);
+  CHECK(!ApplyWorldChange(&scene, gone));
+  WorldChange bad = gone;
+  bad.target = 1;
+  CHECK(!ApplyWorldChange(&scene, bad));
+  gone.id = 4;
+  gone.round = 2;
+  gone.at = 0.5f;
   std::stringstream stream;
   WriteWorldChange(stream, gone);
   WorldChange back;
@@ -6125,7 +6292,10 @@ int main() {
   TestCollapseLeavesMoundCoverAndTakesZipline();
   TestCollapseConservesMaterial();
   TestCollapseChainDamagesNeighbour();
+  TestDestructionPlanRunsForwardInTime();
+  TestCollapsePicksUpRestingDebris();
   TestZiplineRemovedChangeAndCodec();
+  TestLitterRemovedChangeAndCodec();
 
   if (g_failures == 0) {
     std::printf("All logic tests passed.\n");

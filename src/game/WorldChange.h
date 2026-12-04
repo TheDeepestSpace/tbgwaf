@@ -78,7 +78,7 @@ enum class WorldChangeKind : int {
   // rest -- tilted, leaning, on top of other chunks. Pieces whose flight is
   // `solid` are appended to the scene as ObstacleKind::Rubble (their vertical
   // envelope at rest) and block movement and sight like any obstacle; the
-  // rest are litter, drawn but never simulated.
+  // rest are litter (Scene::litter), drawn but never an obstacle.
   Debris = 8,
   // Scene::facadeOpenings[target] (a window frame / door leaf) blown off its
   // wall: the opening dies. Its bars leave as debris chunks.
@@ -87,8 +87,13 @@ enum class WorldChangeKind : int {
   // no longer exists). The line dies in place; a figure mid-ride falls
   // (authority side, GameLogic).
   ZiplineRemoved = 10,
+  // Scene::litter[target] picked up: a later blast or collapse woke the
+  // litter chunk (its support went, or the blast threw it) and a Debris
+  // change of the same plan carries it on from where it lay. Clients stop
+  // drawing its old flight.
+  LitterRemoved = 11,
 };
-constexpr int kWorldChangeKindCount = 11;
+constexpr int kWorldChangeKindCount = 12;
 
 // Seconds between a debris chunk's pose samples (20 Hz).
 constexpr float kDebrisKeyDt = 1.0f / 20.0f;

@@ -184,7 +184,18 @@ same log to the same seeded map, so drawn == simulated geometry.
   delay (seconds after detonation); `ApplyWorldChange` turns it into an
   absolute round stamp, so clients see a neighbour's wall burst when the
   toppling chunk arrives, replays agree, and rubble dormancy
-  (`landRound`/`landAt`) keys off the same stamp. When a change lands
+  (`landRound`/`landAt`) keys off the same stamp. Stamps never decrease
+  along a plan: clients (`RemoteClient`, replay history) apply the log
+  strictly in order and hold at the first entry still ahead of the round
+  clock, so a late entry logged early would hold everything behind it --
+  impact cuts are planned in the order they land and the mounds go last.
+  **Settled debris loses its support too:** litter is kept in
+  `Scene::litter` (rest envelopes, never obstacles). A blast wakes the rubble
+  and litter near it, a collapse whatever lay on the cluster it brings down,
+  and both whatever lies on a woken piece (`WakeRestingDebris`): rubble is
+  removed (`ObstacleRemoved`), litter picked up (`LitterRemoved`, kind 11;
+  its old flight is no longer drawn), and the plan's own Debris flight
+  carries each on from rest -- litter stays litter. When a change lands
   mid-round, active moves are re-checked (`RecheckActiveMoves`): a figure
   whose remaining path lost its footing (a floor or stair that died under a
   later waypoint) is re-routed within its remaining time budget or stopped;

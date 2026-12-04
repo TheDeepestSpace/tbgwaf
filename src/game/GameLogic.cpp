@@ -776,6 +776,7 @@ bool GameLogic::SyncWorld(const std::vector<WorldChange>& log) {
       scene_.walkSurfaces = pristine_->walkSurfaces;
       scene_.ground = pristine_->ground;
       scene_.ziplines = pristine_->ziplines;
+      scene_.litter = pristine_->litter;
     }
     worldLog_.clear();
     common = 0;

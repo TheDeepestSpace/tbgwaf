@@ -16,6 +16,7 @@
 #include "game/Support.h"
 #include "game/GameLogic.h"
 #include "game/Geometry.h"
+#include "game/MapGenerator.h"
 #include "game/NavMesh.h"
 #include "game/Raycast.h"
 #include "game/Scene.h"
@@ -5702,9 +5703,12 @@ bool Contains(const std::vector<T>& v, const T& value) {
   return std::find(v.begin(), v.end(), value) != v.end();
 }
 
-// Removing known panels detaches exactly the expected cluster: one missing
-// ground wall bridges over its side neighbours, three missing ones fail the
-// storey and everything above the ceiling comes off as one hinged cluster.
+// The building is one material with no load-bearing members: it stands as
+// long as columns remain around what they hold, and what is left hanging off
+// one wall breaks off. One missing ground wall changes nothing, nor do two
+// opposite ones (the floors still span between the two standing); with three
+// gone the upper storey overhangs the only wall left and comes off -- all of
+// it but the upper wall that still stands on that one.
 void TestSupportSolveDetachesExpectedCluster() {
   Scene scene;
   scene.mapHalfExtent = 20.0f;
@@ -5716,34 +5720,82 @@ void TestSupportSolveDetachesExpectedCluster() {
   gone.kind = WorldChangeKind::ObstacleRemoved;
   gone.target = tb.walls[0][0];
   CHECK(ApplyWorldChange(&scene, gone));
-  // One of four ground walls gone: the storey keeps 18 of 24 m standing and
-  // the wall above the gap hangs on its side neighbours.
+  // One of four ground walls gone: the wall above the gap hangs between its
+  // side neighbours.
   CHECK(SolveSupport(scene).empty());
 
-  for (const int e : {1, 2}) {
-    gone.target = tb.walls[0][e];
-    CHECK(ApplyWorldChange(&scene, gone));
-  }
-  // Three gone: 6 of 24 m is under kMinStoreySupport, the storey fails.
+  gone.target = tb.walls[0][2];
+  CHECK(ApplyWorldChange(&scene, gone));
+  // The opposite one too: everything above still spans the two left.
+  CHECK(SolveSupport(scene).empty());
+
+  gone.target = tb.walls[0][1];
+  CHECK(ApplyWorldChange(&scene, gone));
+  // Three gone: the upper storey hangs off the one wall left (edge 3, the
+  // x = -3 face) and breaks off.
   const std::vector<SupportCluster> clusters = SolveSupport(scene);
   CHECK(clusters.size() == 1);
   if (clusters.size() != 1) return;
   const SupportCluster& cluster = clusters[0];
   CHECK(cluster.building == tb.building);
-  CHECK(cluster.obstacles.size() == 6);  // 4 upper walls + ceiling + roof.
-  for (const int e : {0, 1, 2, 3}) CHECK(Contains(cluster.obstacles, tb.walls[1][e]));
+  CHECK(cluster.obstacles.size() == 5);  // 3 upper walls + ceiling + roof.
+  for (const int e : {0, 1, 2}) CHECK(Contains(cluster.obstacles, tb.walls[1][e]));
   CHECK(Contains(cluster.obstacles, tb.ceilings[0]));
   CHECK(Contains(cluster.obstacles, tb.roof));
   CHECK(cluster.surfaces == std::vector<int>{tb.floorSurfaces[0]});
   CHECK(cluster.mass > 5.0f);
   CHECK(std::fabs(cluster.center.x) < 0.8f && std::fabs(cluster.center.z) < 0.8f);
   CHECK(cluster.center.y > 2.0f && cluster.center.y < 6.5f);
-  // The hinge runs along the surviving ground wall (edge 3, the x = -3 face).
+  // The hinge runs along the surviving wall.
   CHECK(glm::distance(cluster.hingeA, cluster.hingeB) > 3.0f);
-  CHECK(std::fabs(cluster.hingeA.x + 3.0f) < 0.2f);
-  CHECK(std::fabs(cluster.hingeB.x + 3.0f) < 0.2f);
-  // The stub of the failed storey (the surviving ground wall) stays put.
+  CHECK(std::fabs(cluster.hingeA.x + 2.85f) < 0.2f);
+  CHECK(std::fabs(cluster.hingeB.x + 2.85f) < 0.2f);
+  // That wall and the upper wall standing on it stay put.
   CHECK(!Contains(cluster.obstacles, tb.walls[0][3]));
+  CHECK(!Contains(cluster.obstacles, tb.walls[1][3]));
+}
+
+// An undamaged building never sheds anything: every generated building of a
+// whole city map -- on flat lots and at the lip of terrain slopes alike --
+// solves to no unsupported cluster.
+void TestSupportSolveHoldsIntactCity() {
+  const Scene scene = GenerateUrbanMap(1);
+  CHECK(scene.buildings.size() > 50);
+  CHECK(SolveSupport(scene).empty());
+}
+
+// What breaks off comes down as torn chunks, never as the clean panels it
+// was built from: the cluster above (three intact walls and two intact
+// slabs) sheds many convex cells, none of them a whole wall or slab.
+void TestCollapseShattersIntactPanels() {
+  Scene scene;
+  scene.mapHalfExtent = 20.0f;
+  AddFlatGround(&scene);
+  const TestBuilding tb = AppendTestBuilding(&scene, {0.0f, 0.0f}, 3.0f, 2);
+  AddFarUnits(&scene);
+  BombSpec bomb;
+  bomb.position = glm::vec3(0.0f, 1.2f, 0.0f);
+  bomb.radius = 5.5f;
+  bomb.seed = ExplosionSeed(11u, 1, 0);
+  const std::vector<WorldChange> plan = PlanDestruction(scene, bomb);
+  Scene after = scene;
+  for (const WorldChange& c : plan) CHECK(ApplyWorldChange(&after, c));
+  CHECK(after.obstacles[tb.roof].dead);
+  size_t pieces = 0;
+  float biggest = 0.0f;
+  for (const WorldChange& c : plan) {
+    if (c.kind != WorldChangeKind::Debris) continue;
+    for (const Obstacle& piece : c.pieces) {
+      DebrisShape shape;
+      if (!DebrisPieceShape(piece, &shape)) continue;
+      ++pieces;
+      biggest = std::max(biggest, PolygonArea(shape.outline));
+    }
+  }
+  CHECK(pieces > 60);
+  // A whole wall is 18 m^2 and a slab 36 m^2; no chunk is even half a wall.
+  if (biggest >= 9.0f) std::printf("biggest chunk %.2f of %zu\n", biggest, pieces);
+  CHECK(biggest < 9.0f);
 }
 
 // Blasting out the ground floor brings the upper storeys down: floors leave
@@ -5758,7 +5810,7 @@ void TestCollapseKillsFigureOnUpperFloor() {
   scene.units[0].position = glm::vec3(1.2f, 3.0f, 1.2f);  // On the upper floor.
   GameLogic game(scene);
   game.SetMatchSeed(11u);
-  game.DebugPlaceBomb(glm::vec3(0.0f, 1.2f, 0.0f), 4.5f);
+  game.DebugPlaceBomb(glm::vec3(0.0f, 1.2f, 0.0f), 5.5f);
   CHECK(game.DebugDetonateBomb());
   const Scene& after = game.GetScene();
   CHECK(!after.units[0].alive);  // Its floor fell: the figure fell with it.
@@ -5786,7 +5838,7 @@ void TestCollapseLeavesMoundCoverAndTakesZipline() {
   scene.ziplines.push_back(Zipline{glm::vec3(8.0f, 0.0f, 8.0f), glm::vec3(0.0f, 9.05f, 0.0f)});
   GameLogic game(scene);
   game.SetMatchSeed(11u);
-  game.DebugPlaceBomb(glm::vec3(0.0f, 1.2f, 0.0f), 4.5f);
+  game.DebugPlaceBomb(glm::vec3(0.0f, 1.2f, 0.0f), 5.5f);
   CHECK(game.DebugDetonateBomb());
   const Scene& after = game.GetScene();
   CHECK(after.obstacles[tb.roof].dead);
@@ -5810,7 +5862,7 @@ void TestCollapseLeavesMoundCoverAndTakesZipline() {
   // Replays rebuild the same world: the plan is a pure function of the scene.
   GameLogic again(scene);
   again.SetMatchSeed(11u);
-  again.DebugPlaceBomb(glm::vec3(0.0f, 1.2f, 0.0f), 4.5f);
+  again.DebugPlaceBomb(glm::vec3(0.0f, 1.2f, 0.0f), 5.5f);
   CHECK(again.DebugDetonateBomb());
   CHECK(again.WorldLog().size() == game.WorldLog().size());
   for (size_t i = 0; i < std::min(again.WorldLog().size(), game.WorldLog().size()); ++i) {
@@ -5857,13 +5909,13 @@ void TestCollapseChainDamagesNeighbour() {
   scene.mapHalfExtent = 24.0f;
   AddFlatGround(&scene);
   const TestBuilding tower = AppendTestBuilding(&scene, {0.0f, 0.0f}, 3.0f, 3);
-  // Just out of the blast's own reach (nearest wall 4.8 m from the bomb), so
+  // Just out of the blast's own reach (nearest wall 5.2 m from the bomb), so
   // only a chunk of the falling tower can cut it.
-  const TestBuilding shed = AppendTestBuilding(&scene, {6.8f, 0.0f}, 2.0f, 1);
+  const TestBuilding shed = AppendTestBuilding(&scene, {7.2f, 0.0f}, 2.0f, 1);
   AddFarUnits(&scene);
   BombSpec bomb;
   bomb.position = glm::vec3(0.0f, 1.2f, 0.0f);
-  bomb.radius = 4.5f;
+  bomb.radius = 5.0f;
   bomb.seed = ExplosionSeed(5u, 1, 0);
   const std::vector<WorldChange> plan = PlanDestruction(scene, bomb);
   CHECK(!plan.empty());
@@ -6067,6 +6119,8 @@ int main() {
   TestFigureBesideBlastKeepsMoves();
   TestMassingCutKeepsSlopedTop();
   TestSupportSolveDetachesExpectedCluster();
+  TestSupportSolveHoldsIntactCity();
+  TestCollapseShattersIntactPanels();
   TestCollapseKillsFigureOnUpperFloor();
   TestCollapseLeavesMoundCoverAndTakesZipline();
   TestCollapseConservesMaterial();

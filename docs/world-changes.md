@@ -131,21 +131,33 @@ same log to the same seeded map, so drawn == simulated geometry.
   still removed outright.
 - **Structural collapse (issue #351):** after the fracture, `PlanDestruction`
   (`src/game/Collapse.h`) asks the support solve what the cuts left standing on
-  nothing. `SolveSupport` (`src/game/Support.h`) builds a contact graph per
-  building -- wall panels, slab pieces, stairs and walk surfaces, edges where
-  they touch, ground-storey elements as anchors -- and flood-fills support
-  upward from the anchors; a storey of an enterable building fails when the
-  covered perimeter run at its base falls under `kMinStoreySupport` (cracked
-  pieces count `kCrackedSupport` of their run). Everything unsupported comes
-  off as clusters, each with its mass, centre and the hinge edge of its
-  strongest remaining run. A detached cluster is cut from the scene
+  nothing. A building is one uniform material -- no panel, wall or storey is
+  load-bearing by decree. `SolveSupport` (`src/game/Support.h`) builds a
+  contact graph per building -- wall panels, slab pieces, stairs and walk
+  surfaces, edges where they touch, ground-storey elements as anchors -- and
+  applies two rules. *Connectivity:* support flood-fills upward from the
+  anchors, and what the flood misses falls. *Overhang:* a piece is a column
+  piece when an unbroken stack of concrete runs from the ground up under its
+  centre; the columns reaching a level hold up whatever stands between them
+  (their convex hull), a piece whose centre of mass is over that hull rests
+  on it, and one whose centre hangs outside holds only while no part of it
+  reaches more than `kMaxOverhang` (1.5 m) past the columns. So a building
+  that keeps columns around it stands however many panels it lost, while
+  upper floors left hanging off one remaining wall crack off and come down.
+  Everything unsupported comes off as clusters, each with its mass, centre
+  and the hinge edge of the standing columns it broke off from. A detached
+  cluster is cut from the scene
   (`SurfaceRemoved` / `MassingCut` / `ObstacleRemoved`) and its geometry
-  detaches as chunks that conserve material: a fracture piece falls as
-  exactly the torn shape it stood as (its wall-plane profile rides along),
-  each slab piece / stair flight / massing detail is its own chunk, and only
-  intact rect wall panels merge -- per contiguous run of the same plane and
-  height band, never across a gap the blast already blew out (those cells
-  left as blast debris, so no concrete is minted twice); a floor surface
+  detaches as torn chunks that conserve material -- nothing falls as the
+  clean panel it was built as: every wall is shattered in its own plane and
+  every slab, thick solid and massing detail in XZ (`ShatterConvex`: the
+  Voronoi cells of a seeded jittered grid, about 1.1 m across and coarser
+  when a whole building has to fit the chunk cap), the cells tiling exactly
+  the solid that stood -- a fracture piece its torn profile, intact rect
+  panels the contiguous run they form in a wall plane and height band, never
+  across a gap the blast already blew out (those cells
+  left as blast debris, so no concrete is minted twice); a stair flight
+  comes down whole, and a floor surface
   whose ceiling slab falls in the same cluster is that slab's concrete and
   sheds no chunk of its own. The chunks drop and topple about the hinge in
   the same debris simulation as blast chunks -- a chunk inside the

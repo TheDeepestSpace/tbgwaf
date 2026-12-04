@@ -14,13 +14,14 @@ constexpr float kContactPad = 0.12f;   // XZ slack for touching footprints.
 constexpr float kContactPadY = 0.12f;  // Vertical slack for touching bounds.
 constexpr float kAnchorTol = 0.35f;    // An element this close to the ground is founded on it.
 constexpr float kBelowTol = 0.1f;      // Support never flows to something below the supporter.
-constexpr float kSampleStep = 0.1f;    // Wall-run sampling for the storey rule.
 constexpr float kMaxWallThickness = 0.7f;  // Same cut as Destruction's UprightOf.
 constexpr float kSurfaceThickness = 0.45f;  // Drawn slab under a walk surface.
-// Wall columns must clear the storey's walk level and reach the ceiling
-// slab bottom (kCeilingThickness in MapGenerator) to carry the floor above.
-constexpr float kBandLift = 0.15f;
-constexpr float kBandCeiling = 0.55f;
+constexpr float kSlabHeight = 0.7f;    // Flat plates this thin never act as columns.
+// A column carries what starts no higher than this above its top (walls of
+// two storeys with the ceiling slab sandwiched between them still stack).
+constexpr float kStackGap = 0.6f;
+constexpr float kCentreSlack = 0.05f;  // A centre this close to the hull edge is over it.
+constexpr float kLevelTol = 0.15f;     // A column this short of a level still reaches it.
 
 using Poly = std::vector<glm::vec2>;
 
@@ -62,73 +63,55 @@ struct Element {
   float volume = 0.0f;
   glm::vec3 centroid{0.0f};
   bool anchored = false;
-  // Upright wall-thickness prism (a storey-support candidate), in the frame
-  // it was fractured in: (u, y) along `a -> a + d * len`.
-  bool wall = false;
-  glm::vec2 a{0.0f}, d{1.0f, 0.0f};
-  float len = 0.0f, thickness = 0.0f;
-  Poly silhouette;     // (u, y); empty = the plain bounds rect.
-  bool cracked = false;
+  bool column = false;   // May carry: anything but a flat plate or a surface.
+  // Stands on the ground through an unbroken stack of material under its
+  // own centre (see the overhang rule in SolveSupport).
+  bool carried = false;
 };
 
-// Mirror of Destruction's UprightOf, against the same tolerances: a prism of
-// wall thickness, with the (u, y) frame of its long face.
-bool WallFrameOf(const Obstacle& o, Element* e) {
-  const Poly f = ObstacleFootprint(o);
-  if (f.size() != 4) return false;
-  const bool profiled = o.profile.size() >= 3;
-  const size_t edge =
-      profiled || glm::distance(f[0], f[1]) >= glm::distance(f[1], f[2]) ? 0 : 1;
-  e->a = f[edge];
-  e->len = glm::distance(f[edge], f[(edge + 1) % 4]);
-  const glm::vec2 tv = f[(edge + 3) % 4] - f[edge];
-  e->thickness = glm::length(tv);
-  if (e->len < 0.02f || e->thickness < 1e-3f || e->thickness > kMaxWallThickness) return false;
-  if (o.bounds.max.y - o.bounds.min.y < 0.05f) return false;
-  e->d = (f[(edge + 1) % 4] - f[edge]) / e->len;
-  if (profiled) e->silhouette = o.profile;
-  e->cracked = profiled;
-  return true;
+// Volume of a fracture piece: its wall-plane silhouette through the wall's
+// thickness (footprint edge 0 is the silhouette's u axis). 0 when `o` is not
+// such a piece.
+float ProfiledVolume(const Obstacle& o, const Poly& footprint) {
+  if (o.profile.size() < 3 || footprint.size() != 4) return 0.0f;
+  const float thickness = glm::distance(footprint[3], footprint[0]);
+  if (thickness < 1e-3f || thickness > kMaxWallThickness) return 0.0f;
+  return PolygonArea(o.profile) * thickness;
 }
 
-// True when the wall's silhouette holds the full column (u, lo)..(u, hi).
-bool ColumnCovered(const Element& w, float u, float lo, float hi) {
-  if (w.silhouette.empty()) {
-    return w.bounds.min.y <= lo && w.bounds.max.y >= hi;
-  }
-  return PointInConvexPolygon(glm::vec2(u, lo), w.silhouette) &&
-         PointInConvexPolygon(glm::vec2(u, hi), w.silhouette);
+glm::vec2 MeanOf(const Poly& poly) {
+  glm::vec2 mean(0.0f);
+  for (const glm::vec2& p : poly) mean += p;
+  return mean / static_cast<float>(std::max<size_t>(poly.size(), 1));
 }
 
-// Length of the wall's run whose columns span [lo, hi], and that run's
-// u-extent (for the hinge edge).
-float CoveredRun(const Element& w, float lo, float hi, float* u0, float* u1) {
-  *u0 = 1e30f;
-  *u1 = -1e30f;
-  if (w.silhouette.empty()) {
-    if (w.bounds.min.y <= lo && w.bounds.max.y >= hi) {
-      *u0 = 0.0f;
-      *u1 = w.len;
-      return w.len;
+float SegmentDistance(glm::vec2 p, glm::vec2 a, glm::vec2 b, glm::vec2* closest = nullptr) {
+  const glm::vec2 ab = b - a;
+  const float len2 = glm::dot(ab, ab);
+  const float t = len2 > 1e-9f ? std::clamp(glm::dot(p - a, ab) / len2, 0.0f, 1.0f) : 0.0f;
+  const glm::vec2 q = a + ab * t;
+  if (closest) *closest = q;
+  return glm::distance(p, q);
+}
+
+// Distance from `p` to the convex `hull` (a polygon, or the segment / point
+// it degenerates to when the columns stand in one line); 0 inside. `edge`
+// receives the nearest hull edge. Infinite for an empty hull.
+float HullDistance(glm::vec2 p, const Poly& hull, glm::vec2* edgeA = nullptr,
+                   glm::vec2* edgeB = nullptr) {
+  if (hull.empty()) return 1e30f;
+  float best = 1e30f;
+  for (size_t i = 0; i < hull.size(); ++i) {
+    const glm::vec2 a = hull[i], b = hull[(i + 1) % hull.size()];
+    const float d = SegmentDistance(p, a, b);
+    if (d < best) {
+      best = d;
+      if (edgeA) *edgeA = a;
+      if (edgeB) *edgeB = b;
     }
-    return 0.0f;
   }
-  float run = 0.0f;
-  for (float u = 0.5f * kSampleStep; u < w.len; u += kSampleStep) {
-    if (!ColumnCovered(w, u, lo, hi)) continue;
-    run += kSampleStep;
-    *u0 = std::min(*u0, u - 0.5f * kSampleStep);
-    *u1 = std::max(*u1, u + 0.5f * kSampleStep);
-  }
-  return run;
-}
-
-float PerimeterOf(const Poly& poly) {
-  float out = 0.0f;
-  for (size_t i = 0; i < poly.size(); ++i) {
-    out += glm::distance(poly[i], poly[(i + 1) % poly.size()]);
-  }
-  return out;
+  if (hull.size() >= 3 && PolygonArea(hull) > 1e-4f && PointInConvexPolygon(p, hull)) return 0.0f;
+  return best;
 }
 
 }  // namespace
@@ -147,7 +130,13 @@ std::vector<SupportCluster> SolveSupport(const Scene& scene,
     if (!wanted(b)) continue;
     const Building& building = scene.buildings[b];
 
-    // --- Gather the building's elements.
+    // --- Gather the building's elements. An element is founded when it
+    // reaches the terrain under it or the building's own base level (a
+    // building at the lip of a slope stands on its base, not on the terrain
+    // sampled under each wall).
+    const auto foundation = [&](const glm::vec3& at) {
+      return std::max(scene.ground.HeightAt(at.x, at.z), building.baseY);
+    };
     std::vector<Element> elems;
     for (int i = 0; i < static_cast<int>(scene.obstacles.size()); ++i) {
       const Obstacle& o = scene.obstacles[i];
@@ -161,14 +150,12 @@ std::vector<SupportCluster> SolveSupport(const Scene& scene,
       e.bounds = o.bounds;
       e.footprint = ObstacleFootprint(o);
       if (e.footprint.size() < 3) continue;
-      e.wall = WallFrameOf(o, &e);
       const float height = o.bounds.max.y - o.bounds.min.y;
-      e.volume = e.wall && !e.silhouette.empty()
-                     ? PolygonArea(e.silhouette) * e.thickness
-                     : PolygonArea(e.footprint) * std::max(height, 0.01f);
+      const float profiled = ProfiledVolume(o, e.footprint);
+      e.volume = profiled > 0.0f ? profiled : PolygonArea(e.footprint) * std::max(height, 0.01f);
       e.centroid = o.bounds.Center();
-      e.anchored =
-          o.bounds.min.y <= scene.ground.HeightAt(e.centroid.x, e.centroid.z) + kAnchorTol;
+      e.column = o.kind == ObstacleKind::Wall || height > kSlabHeight;
+      e.anchored = o.bounds.min.y <= foundation(e.centroid) + kAnchorTol;
       elems.push_back(std::move(e));
     }
     const size_t obstacleCount = elems.size();
@@ -189,7 +176,7 @@ std::vector<SupportCluster> SolveSupport(const Scene& scene,
       e.volume = PolygonArea(e.footprint) * kSurfaceThickness;
       e.centroid = e.bounds.Center();
       e.anchored = s.connectsToGround || !s.groundConnections.empty() ||
-                   lo.y <= scene.ground.HeightAt(e.centroid.x, e.centroid.z) + kAnchorTol;
+                   lo.y <= foundation(e.centroid) + kAnchorTol;
       elems.push_back(std::move(e));
     }
     if (elems.empty()) continue;
@@ -232,8 +219,81 @@ std::vector<SupportCluster> SolveSupport(const Scene& scene,
       }
     }
 
-    // --- Flood support from the anchors; never to something below the
-    // supporter (a piece cannot hang from what rests on it).
+    // --- Columns. The whole building is one material with no special
+    // members: a piece is *carried* when it stands on the ground or sits,
+    // centre over footprint, on a carried piece -- an unbroken stack of
+    // concrete from the ground up to it.
+    for (size_t i = 0; i < n; ++i) elems[i].carried = elems[i].anchored;
+    {
+      std::vector<int> work;
+      for (size_t i = 0; i < n; ++i) {
+        if (elems[i].carried && elems[i].column) work.push_back(static_cast<int>(i));
+      }
+      while (!work.empty()) {
+        const Element& under = elems[work.back()];
+        const std::vector<int>& near = touch[work.back()];
+        work.pop_back();
+        const Poly fat = ExpandConvexPolygon(under.footprint, kContactPad);
+        for (const int next : near) {
+          Element& over = elems[next];
+          if (over.carried || !over.column) continue;
+          if (over.bounds.min.y < under.bounds.min.y - kBelowTol ||
+              over.bounds.min.y > under.bounds.max.y + kStackGap ||
+              over.bounds.max.y <= under.bounds.max.y) {
+            continue;
+          }
+          if (fat.empty() || !PointInConvexPolygon(MeanOf(over.footprint), fat)) continue;
+          over.carried = true;
+          work.push_back(next);
+        }
+      }
+    }
+
+    // --- Overhang rule. What the columns reaching a level stand around --
+    // their convex hull -- is held up at that level: it spans between them.
+    // A piece whose centre of mass lies over that hull rests on it; one
+    // whose centre hangs outside is a cantilever, and holds only while no
+    // part of it reaches more than kMaxOverhang past the columns. Longer
+    // than that it cracks off at its root (and takes whatever only it was
+    // holding).
+    struct Level {
+      long key;
+      Poly hull;
+    };
+    std::vector<Level> levels;
+    const auto hullAt = [&](float y) -> const Poly& {
+      const long key = std::lround(y * 10.0f);
+      for (const Level& level : levels) {
+        if (level.key == key) return level.hull;
+      }
+      std::vector<glm::vec2> points;
+      for (const Element& e : elems) {
+        if (!e.carried || !e.column || e.bounds.max.y < y - kLevelTol) continue;
+        for (const glm::vec2& p : e.footprint) points.push_back(p);
+      }
+      levels.push_back({key, ConvexHull2D(std::move(points))});
+      return levels.back().hull;
+    };
+    std::vector<char> holds(n, 0);
+    for (size_t i = 0; i < n; ++i) {
+      const Element& e = elems[i];
+      if (e.carried) {
+        holds[i] = 1;
+        continue;
+      }
+      const Poly& hull = hullAt(e.bounds.min.y);
+      if (HullDistance(glm::vec2(e.centroid.x, e.centroid.z), hull) <= kCentreSlack) {
+        holds[i] = 1;
+        continue;
+      }
+      float reach = 0.0f;
+      for (const glm::vec2& p : e.footprint) reach = std::max(reach, HullDistance(p, hull));
+      holds[i] = reach <= kMaxOverhang;
+    }
+
+    // --- Flood support from the anchors through what holds; never to
+    // something below the supporter (a piece cannot hang from what rests on
+    // it).
     std::vector<char> supported(n, 0);
     std::vector<int> work;
     for (size_t i = 0; i < n; ++i) {
@@ -245,68 +305,10 @@ std::vector<SupportCluster> SolveSupport(const Scene& scene,
       const int at = work.back();
       work.pop_back();
       for (const int next : touch[at]) {
-        if (supported[next]) continue;
+        if (supported[next] || !holds[next]) continue;
         if (elems[next].bounds.min.y < elems[at].bounds.min.y - kBelowTol) continue;
         supported[next] = 1;
         work.push_back(next);
-      }
-    }
-
-    // --- Storey rule (enterable buildings): a storey keeping less than
-    // kMinStoreySupport of the footprint perimeter standing full-height
-    // drops everything above its ceiling. The hinge is the strongest
-    // supporting run left in the lowest failed storey.
-    glm::vec3 hingeA(0.0f), hingeB(0.0f);
-    bool hinged = false;
-    if (building.enterable && !building.floors.empty()) {
-      Poly outline;
-      if (building.obstacle >= 0 &&
-          building.obstacle < static_cast<int>(scene.obstacles.size()) &&
-          !scene.obstacles[building.obstacle].dead) {
-        outline = ObstacleFootprint(scene.obstacles[building.obstacle]);
-      } else {
-        std::vector<glm::vec2> points;
-        for (const Element& e : elems) {
-          if (!e.wall) continue;
-          for (const glm::vec2& p : e.footprint) points.push_back(p);
-        }
-        outline = ConvexHull2D(std::move(points));
-      }
-      const float perimeter = PerimeterOf(outline);
-      for (size_t k = 0; perimeter > 1.0f && k < building.floors.size(); ++k) {
-        const float lo = building.floors[k].y0 + kBandLift;
-        const float hi = building.floors[k].y1 - kBandCeiling;
-        if (hi - lo < 0.3f) continue;
-        float run = 0.0f;
-        const Element* best = nullptr;
-        float bestRun = 0.0f, bestU0 = 0.0f, bestU1 = 0.0f;
-        for (size_t i = 0; i < obstacleCount; ++i) {
-          const Element& w = elems[i];
-          if (!w.wall || !supported[i]) continue;
-          float u0 = 0.0f, u1 = 0.0f;
-          const float covered = CoveredRun(w, lo, hi, &u0, &u1);
-          if (covered <= 0.0f) continue;
-          run += covered * (w.cracked ? kCrackedSupport : 1.0f);
-          if (covered > bestRun) {
-            bestRun = covered;
-            best = &w;
-            bestU0 = u0;
-            bestU1 = u1;
-          }
-        }
-        if (run >= kMinStoreySupport * perimeter) continue;
-        // The storey gives way: everything above its ceiling detaches.
-        for (size_t i = 0; i < n; ++i) {
-          if (elems[i].bounds.min.y >= hi - kBelowTol) supported[i] = 0;
-        }
-        if (best) {
-          const glm::vec2 a = best->a + best->d * bestU0;
-          const glm::vec2 q = best->a + best->d * bestU1;
-          hingeA = glm::vec3(a.x, hi, a.y);
-          hingeB = glm::vec3(q.x, hi, q.y);
-          hinged = true;
-        }
-        break;  // Lower storeys carry the upper ones: the lowest failure rules.
       }
     }
 
@@ -318,10 +320,6 @@ std::vector<SupportCluster> SolveSupport(const Scene& scene,
       const int id = static_cast<int>(local.size());
       SupportCluster cluster;
       cluster.building = b;
-      if (hinged) {
-        cluster.hingeA = hingeA;
-        cluster.hingeB = hingeB;
-      }
       std::vector<int> stack{static_cast<int>(i)};
       component[i] = id;
       glm::vec3 weighted(0.0f);
@@ -343,6 +341,18 @@ std::vector<SupportCluster> SolveSupport(const Scene& scene,
         }
       }
       if (cluster.mass > 1e-6f) cluster.center = weighted / cluster.mass;
+      // It topples about the edge of the standing columns it broke off from.
+      float bottom = 1e30f;
+      for (size_t k = 0; k < n; ++k) {
+        if (component[k] == id) bottom = std::min(bottom, elems[k].bounds.min.y);
+      }
+      const Poly& hull = hullAt(bottom);
+      glm::vec2 a(0.0f), q(0.0f);
+      const float out = HullDistance(glm::vec2(cluster.center.x, cluster.center.z), hull, &a, &q);
+      if (hull.size() >= 2 && out > 0.0f && out < 1e29f) {
+        cluster.hingeA = glm::vec3(a.x, bottom, a.y);
+        cluster.hingeB = glm::vec3(q.x, bottom, q.y);
+      }
       std::sort(cluster.obstacles.begin(), cluster.obstacles.end());
       std::sort(cluster.surfaces.begin(), cluster.surfaces.end());
       local.push_back(std::move(cluster));

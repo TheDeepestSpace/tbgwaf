@@ -579,6 +579,49 @@ bool DebrisRestPinsFigure(const Scene& scene, const Obstacle& piece, const Debri
   return false;
 }
 
+std::vector<std::vector<glm::vec2>> ShatterConvex(const std::vector<glm::vec2>& solid,
+                                                 uint32_t seed, float cell) {
+  std::vector<Poly> out;
+  if (solid.size() < 3 || !(cell > 0.05f)) return out;
+  glm::vec2 lo, hi;
+  Bounds2(solid, &lo, &hi);
+  // One jittered site per grid square, a pure function of (seed, square):
+  // every solid cut in the same pattern space sees the same sites.
+  const auto site = [&](int i, int j) {
+    uint32_t h = Mix(Mix(Mix(seed, 0x27d4eb2fu), static_cast<uint32_t>(i) * 0x9e3779b1u),
+                     static_cast<uint32_t>(j) * 0x85ebca77u);
+    h ^= h >> 15;
+    h *= 0x2c1b3c6du;
+    h ^= h >> 12;
+    const float rx = static_cast<float>(h & 0xffffu) / 65536.0f;
+    const float ry = static_cast<float>(h >> 16) / 65536.0f;
+    return cell * glm::vec2(static_cast<float>(i) + 0.075f + 0.85f * rx,
+                            static_cast<float>(j) + 0.075f + 0.85f * ry);
+  };
+  const int i0 = static_cast<int>(std::floor(lo.x / cell)) - 1;
+  const int i1 = static_cast<int>(std::floor(hi.x / cell)) + 1;
+  const int j0 = static_cast<int>(std::floor(lo.y / cell)) - 1;
+  const int j1 = static_cast<int>(std::floor(hi.y / cell)) + 1;
+  if (i1 - i0 > 400 || j1 - j0 > 400) return {solid};
+  for (int i = i0; i <= i1; ++i) {
+    for (int j = j0; j <= j1; ++j) {
+      const glm::vec2 own = site(i, j);
+      Poly piece = solid;
+      for (int di = -2; di <= 2 && piece.size() >= 3; ++di) {
+        for (int dj = -2; dj <= 2 && piece.size() >= 3; ++dj) {
+          if (di == 0 && dj == 0) continue;
+          const glm::vec2 other = site(i + di, j + dj);
+          const glm::vec2 normal = other - own;
+          piece = ClipHalf(piece, normal, glm::dot(0.5f * (own + other), normal));
+        }
+      }
+      Tidy(&piece);
+      if (piece.size() >= 3 && PolygonArea(piece) >= 1e-4f) out.push_back(std::move(piece));
+    }
+  }
+  return out;
+}
+
 uint32_t ExplosionSeed(uint32_t matchSeed, int round, int bombId) {
   uint32_t h = 2166136261u;  // FNV-1a offset basis.
   h = Mix(h, matchSeed);

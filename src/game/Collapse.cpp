@@ -20,11 +20,11 @@ namespace {
 constexpr int kMaxCascadeDepth = 2;       // blast -> collapse -> impacts -> collapse.
 constexpr int kMaxCollapseWaves = 4;      // Solve/collapse rounds per detonation.
 constexpr size_t kMaxImpactCuts = 3;      // Secondary cuts sparked per wave.
-// Bodies per cluster. Fracture pieces fall as their own torn shapes (only
-// intact rect panels merge into runs), so a cut-up cluster sheds many
-// chunks; past the cap the smallest are dropped, so it sits high enough
-// that only sliver-sized stragglers ever go.
+// Bodies per cluster. Everything that breaks off is shattered into cells
+// about kCollapseCell across; the cell size grows until the cluster fits
+// the cap, and past that the smallest chunks are dropped (slivers only).
 constexpr size_t kMaxCollapseChunks = 160;
+constexpr float kCollapseCell = 1.1f;
 constexpr float kCollapseSimSeconds = 12.0f;
 constexpr size_t kMaxCollapseKeys = static_cast<size_t>(kCollapseSimSeconds * 20.0f) + 2;
 constexpr float kDropSpeed = 0.3f;        // Initial sag, m/s: clusters drop, not fly.
@@ -303,13 +303,26 @@ void CollapseCluster(Scene* scratch, const SupportCluster& cluster, uint32_t see
     prisms[i].removed = planChange(std::move(gone));
   }
 
-  // --- Group what came loose into chunks. Material is conserved: a fracture
-  // piece (torn profile) keeps exactly its own shape, every slab / solid
-  // piece, stair flight and massing detail is its own chunk, and only intact
-  // rect wall panels merge -- per contiguous run of the same wall plane and
-  // height band, never across a gap the blast already blew out (those cells
-  // left as blast debris; a bounding box over the hole would mint the same
-  // concrete twice). Floor surfaces ride the ceiling slab under them.
+  // --- Break what came loose into chunks. Nothing falls as the clean panel
+  // it was built as: every wall is shattered in its own plane and every slab,
+  // thick solid, floor and massing detail in XZ (ShatterConvex), so the
+  // chunks are torn cells like the blast's own. Material is conserved: the
+  // cells tile exactly the solid that stood -- a fracture piece its torn
+  // profile, intact rect panels the contiguous run they form in a wall plane
+  // and height band (never across a gap the blast already blew out: those
+  // cells left as blast debris, and a box over the hole would mint the same
+  // concrete twice). Floor surfaces ride the ceiling slab under them; a
+  // stair flight comes down in one piece.
+  struct WallSolid {
+    glm::vec2 a{0.0f}, d{1.0f, 0.0f}, tv{0.0f};  // Frame: u along d from a, through tv.
+    Poly shape;                                  // Silhouette in (u, y).
+  };
+  struct FlatSolid {
+    Poly footprint;
+    float y0 = 0.0f, y1 = 0.0f;
+  };
+  std::vector<WallSolid> wallSolids;
+  std::vector<FlatSolid> flatSolids;
   struct WallGroup {
     glm::vec2 d{1.0f, 0.0f};
     float offset = 0.0f, thickness = 0.1f;
@@ -322,40 +335,41 @@ void CollapseCluster(Scene* scratch, const SupportCluster& cluster, uint32_t see
     Obstacle piece;
     float volume = 0.0f;
   };
-  std::vector<Chunk> chunks;
-  const auto pushChunk = [&](Obstacle piece) {
+  std::vector<Chunk> whole;  // Chunks that are not shattered (stairs, odd pieces).
+  const auto pushChunk = [&](std::vector<Chunk>* into, Obstacle piece) {
     if (piece.footprint.size() < 3) return;
     const float area = PolygonArea(piece.footprint);
     const float height = piece.bounds.max.y - piece.bounds.min.y;
     if (area < kMinChunkArea || height < 1e-3f) return;
-    chunks.push_back({std::move(piece), area * height});
+    into->push_back({std::move(piece), area * height});
   };
 
   for (const Member& m : prisms) {
     if (!m.removed) continue;
+    WallFrame frame;
+    const bool upright = WallFrameOf(m.obstacle, &frame);
     if (m.obstacle.profile.size() >= 3) {
-      // A fracture piece: it falls as exactly the torn shape it stood as.
+      // A fracture piece: the torn shape it stood as, broken further.
+      const Poly f = ObstacleFootprint(m.obstacle);
+      if (upright && f.size() == 4) {
+        wallSolids.push_back({frame.a, frame.d, f[3] - f[0], m.obstacle.profile});
+        continue;
+      }
       Obstacle piece = m.obstacle;
       piece.kind = ObstacleKind::Rubble;
       piece.building = -1;
       piece.dead = false;
       piece.navOnly = false;
       const float face = PolygonArea(piece.profile);
-      const Poly f = ObstacleFootprint(piece);
       const float thickness =
           f.size() == 4 ? std::max(glm::length(f[3] - f[0]), 1e-3f) : kSurfaceThickness;
-      if (face >= kMinChunkArea) chunks.push_back({std::move(piece), face * thickness});
+      if (face >= kMinChunkArea) whole.push_back({std::move(piece), face * thickness});
       continue;
     }
-    WallFrame frame;
-    if (!WallFrameOf(m.obstacle, &frame)) {
-      // A slab, a thick solid layer or an odd prism: its own chunk.
-      Obstacle piece = m.obstacle;
-      piece.kind = ObstacleKind::Rubble;
-      piece.building = -1;
-      piece.dead = false;
-      piece.navOnly = false;
-      pushChunk(std::move(piece));
+    if (!upright) {
+      // A slab, a thick solid layer or an odd prism.
+      flatSolids.push_back({ObstacleFootprint(m.obstacle), m.obstacle.bounds.min.y,
+                            m.obstacle.bounds.max.y});
       continue;
     }
     // Canonical direction so both windings of a wall line share a group.
@@ -406,8 +420,10 @@ void CollapseCluster(Scene* scratch, const SupportCluster& cluster, uint32_t see
       if (u1 - u0 < 0.03f) return;
       const glm::vec2 s0 = g.d * u0 + n * (g.offset - 0.5f * g.thickness);
       const glm::vec2 s1 = g.d * u1 + n * (g.offset - 0.5f * g.thickness);
-      const glm::vec2 tv = n * g.thickness;
-      pushChunk(BoxChunk({s0, s1, s1 + tv, s0 + tv}, g.y0, g.y1));
+      const float len = u1 - u0;
+      wallSolids.push_back(
+          {s0, g.d, n * g.thickness, {{0.0f, g.y0}, {len, g.y0}, {len, g.y1}, {0.0f, g.y1}}});
+      (void)s1;
     };
     float u0 = g.spans[0].x, u1 = g.spans[0].y;
     for (size_t i = 1; i < g.spans.size(); ++i) {
@@ -432,8 +448,8 @@ void CollapseCluster(Scene* scratch, const SupportCluster& cluster, uint32_t see
     }
     if (s.stair) {
       const float mid = 0.5f * (yMin + yMax);
-      pushChunk(BoxChunk(std::move(outline), mid - 0.5f * kSurfaceThickness,
-                         mid + 0.5f * kSurfaceThickness));
+      pushChunk(&whole, BoxChunk(std::move(outline), mid - 0.5f * kSurfaceThickness,
+                                 mid + 0.5f * kSurfaceThickness));
       continue;
     }
     // A flat floor is the walkable top of the ceiling slab under it: when any
@@ -459,11 +475,59 @@ void CollapseCluster(Scene* scratch, const SupportCluster& cluster, uint32_t see
       carried = true;
       break;
     }
-    if (!carried) pushChunk(BoxChunk(std::move(outline), yMin - kSurfaceThickness, yMin));
+    if (!carried) flatSolids.push_back({std::move(outline), yMin - kSurfaceThickness, yMin});
   }
   for (const MassingMember& d : details) {
     if (!d.removed || d.footprint.size() < 3 || d.y1 <= d.y0) continue;
-    pushChunk(BoxChunk(d.footprint, d.y0, d.y1));
+    flatSolids.push_back({d.footprint, d.y0, d.y1});
+  }
+
+  // Shatter. The cell size grows until the cluster fits the chunk cap, so a
+  // whole building coming down breaks coarser than a corner of it.
+  std::vector<Chunk> chunks;
+  float cell = kCollapseCell;
+  for (int attempt = 0; attempt < 8; ++attempt, cell *= 1.3f) {
+    chunks = whole;
+    for (const WallSolid& w : wallSolids) {
+      // Pattern space: (canonical along-coordinate, height), shared by every
+      // solid of the same wall plane whichever way its own frame runs.
+      const bool flip = w.d.x < -1e-6f || (std::fabs(w.d.x) <= 1e-6f && w.d.y < 0.0f);
+      const float sign = flip ? -1.0f : 1.0f;
+      const float c0 = sign * glm::dot(w.d, w.a);
+      const float thickness = glm::length(w.tv);
+      const float plane = glm::dot(Perp(sign * w.d), w.a + 0.5f * w.tv);
+      Poly pattern;
+      for (const glm::vec2& p : w.shape) pattern.emplace_back(c0 + sign * p.x, p.y);
+      const uint32_t planeSeed =
+          Mix(Mix(seed, 0x3c6ef372u + static_cast<uint32_t>(std::lround(plane * 20.0f))),
+              static_cast<uint32_t>(std::lround(std::atan2(sign * w.d.y, sign * w.d.x) * 100.0f)));
+      for (Poly& shape : ShatterConvex(pattern, planeSeed, cell)) {
+        for (glm::vec2& p : shape) p.x = sign * (p.x - c0);
+        if (PolygonSignedArea(shape) < 0.0f) std::reverse(shape.begin(), shape.end());
+        const float face = PolygonArea(shape);
+        if (face < kMinChunkArea) continue;
+        glm::vec2 lo = shape.front(), hi = shape.front();
+        for (const glm::vec2& p : shape) {
+          lo = glm::min(lo, p);
+          hi = glm::max(hi, p);
+        }
+        const glm::vec2 s0 = w.a + w.d * lo.x, s1 = w.a + w.d * hi.x;
+        Obstacle piece = BoxChunk({s0, s1, s1 + w.tv, s0 + w.tv}, lo.y, hi.y);
+        // Footprint edge 0 is the profile's u axis, whatever BoxChunk made
+        // of the winding.
+        piece.footprint = {s0, s1, s1 + w.tv, s0 + w.tv};
+        for (const glm::vec2& p : shape) piece.profile.emplace_back(p.x - lo.x, p.y);
+        chunks.push_back({std::move(piece), face * thickness});
+      }
+    }
+    for (const FlatSolid& f : flatSolids) {
+      const uint32_t levelSeed =
+          Mix(seed, 0xa54ff53au + static_cast<uint32_t>(std::lround(f.y1 * 10.0f)));
+      for (Poly& cellPoly : ShatterConvex(f.footprint, levelSeed, cell)) {
+        pushChunk(&chunks, BoxChunk(std::move(cellPoly), f.y0, f.y1));
+      }
+    }
+    if (chunks.size() <= kMaxCollapseChunks) break;
   }
   if (chunks.size() > kMaxCollapseChunks) {
     std::stable_sort(chunks.begin(), chunks.end(),

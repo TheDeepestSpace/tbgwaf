@@ -67,6 +67,15 @@ uint32_t ExplosionSeed(uint32_t matchSeed, int round, int bombId);
 // is in range.
 std::vector<WorldChange> PlanExplosion(const Scene& scene, const BombSpec& spec);
 
+// Breaks convex `solid` (any 2D pattern space: a wall's (along, height)
+// plane, a slab's XZ) into the convex Voronoi cells of a jittered grid of
+// sites `cell` apart. The sites are a pure function of (seed, grid square),
+// so solids cut in the same pattern space crack along the same lines. The
+// cells keep the solid's winding and tile it exactly. Collapse uses it so
+// what breaks off a building comes down as torn chunks, not whole panels.
+std::vector<std::vector<glm::vec2>> ShatterConvex(const std::vector<glm::vec2>& solid,
+                                                 uint32_t seed, float cell);
+
 // The prism of a Debris change's `piece` at launch (in the wall or slab it
 // was cut from), or of a rubble obstacle where it lies. False when `piece`
 // has no usable outline.

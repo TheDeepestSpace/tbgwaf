@@ -146,6 +146,12 @@ float FloorAt(float x, float z, float refY, float r, float base) {
 // metres in one step, which Verlet reads as a huge velocity.
 constexpr float kMaxJointStep = 0.25f;  // m per step (15 m/s).
 constexpr float kMaxPushPerIter = 0.015f;
+// Hits on a falling body stack (up to 8, even at the same instant). Uncapped,
+// that is 8x the launch speed: the body outruns the capped wall push-out and
+// tunnels through thin walls, and the one-step safety cap below then reads as
+// a violent jerk (#377). The summed shove is limited to this joint speed.
+constexpr float kMaxShoveSpeed = 2.0f * 3.4f;  // m/s (2x the launch speed).
+constexpr float kMaxGunSpeed = 8.0f;           // m/s for a thrown weapon.
 
 glm::vec3 PushOutOfWalls(glm::vec3& p, float refY, float r) {
   glm::vec3 normal(0.0f);
@@ -405,9 +411,15 @@ Trajectory Simulate(const Unit& unit) {
       const glm::vec3 hitV = launchVelocity(impacts[nextImpact].axis, hitDir);
       for (int i = 0; i < kRagJointCount; ++i) {
         prev[i] -= hitV * kLaunchWeight[i] * kRagdollStep;
+        const glm::vec3 stepV = pos[i] - prev[i];
+        const float len = glm::length(stepV);
+        const float maxLen = kMaxShoveSpeed * kRagdollStep;
+        if (!(len <= maxLen)) prev[i] = pos[i] - (len > 0.0f ? stepV * (maxLen / len) : stepV);
       }
       if (drops) {
         gunVel += hitDir * 0.8f + glm::vec3(0.0f, 0.6f, 0.0f);
+        const float gl = glm::length(gunVel);
+        if (gl > kMaxGunSpeed) gunVel *= kMaxGunSpeed / gl;
         gunAsleep = false;
         gunSettling = 0;
       }

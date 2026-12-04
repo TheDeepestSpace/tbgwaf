@@ -323,6 +323,37 @@ void TestSecondHitShovesFallingBody() {
   CHECK(glm::length(after[gfx::kRagHead] - before[gfx::kRagHead]) > 0.05f);
 }
 
+// Issue #377: a body jerked by several hits at once beside a thin wall must
+// stay finite, move a bounded distance per step, never tunnel through the
+// wall, and still come to rest (no lasting glitch).
+void TestViolentJerkNextToWallStaysStable() {
+  tactics::Obstacle wall;  // Thin wall in the +X path of the shot.
+  wall.bounds.min = glm::vec3(0.5f, 0.0f, -4.0f);
+  wall.bounds.max = glm::vec3(0.7f, 3.0f, 4.0f);
+  gfx::SetRagdollObstacles({wall});
+  for (int id = 1; id <= 12; ++id) {
+    tactics::Unit u = Downed(id, tactics::constants::kKnockdownMaxSeconds);
+    u.position = glm::vec3(0.0f, 0.0f, 0.0f);
+    for (int k = 0; k < 8; ++k) u.knockdownImpacts.push_back({0.1f, u.knockdownAxis});
+    gfx::RagdollPose prev = gfx::SampleRagdollStep(u, 0);
+    for (int s = 1; s <= gfx::kRagdollSteps; ++s) {
+      const gfx::RagdollPose pose = gfx::SampleRagdollStep(u, s);
+      for (int i = 0; i < gfx::kRagJointCount; ++i) {
+        CHECK(std::isfinite(pose[i].x) && std::isfinite(pose[i].y) && std::isfinite(pose[i].z));
+        CHECK(glm::length(pose[i] - prev[i]) <= 0.26f);  // <= 15 m/s per joint.
+        CHECK(pose[i].x < 0.5f);                          // Never through the wall.
+      }
+      const gfx::RagdollGun g = gfx::SampleRagdollGunStep(u, s);
+      CHECK(std::isfinite(g.pos.x) && std::isfinite(g.pos.y) && std::isfinite(g.pos.z));
+      prev = pose;
+    }
+    const gfx::RagdollPose end = gfx::SampleRagdollStep(u, gfx::kRagdollSteps);
+    const gfx::RagdollPose before = gfx::SampleRagdollStep(u, gfx::kRagdollSteps - 30);
+    for (int i = 0; i < gfx::kRagJointCount; ++i) CHECK(glm::length(end[i] - before[i]) < 0.05f);
+  }
+  gfx::SetRagdollObstacles({});
+}
+
 }  // namespace
 
 // The fall begins from the pose held at the hit: a unit caught mid-stride
@@ -430,6 +461,7 @@ void TestRagdollRestsOnStandingFigure() {
 }
 
 int main() {
+  TestViolentJerkNextToWallStaysStable();
   TestRagdollRestsOnStandingFigure();
   TestRiderFallsToGroundBelowCable();
   TestStartsFromAnimatedPose();

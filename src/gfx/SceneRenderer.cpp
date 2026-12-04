@@ -1514,10 +1514,11 @@ void BuildStreetFixtureMeshes(
 }
 
 // Everything static the shadow-map FOV prototype (issue #110) casts from
-// and receives on, apart from the ground itself: obstacles (walls + roofs),
-// decks/ramps as 0.45-thick slabs (matching the gameplay LOS slab in
-// LineOfSightClear and the lit pass), street fixtures, sidewalk slabs and
-// patches, and roads. Built once per scene so each per-unit pass is one draw.
+// and receives on, apart from the ground itself and the pavement (see
+// BuildFovPavementMesh): obstacles (walls + roofs), decks/ramps as
+// 0.45-thick slabs (matching the gameplay LOS slab in LineOfSightClear and
+// the lit pass), and street fixtures. Built once per scene so each per-unit
+// pass is one draw.
 // Facade openings are left out: they only receive the tint (drawn from the
 // facade mesh, see DrawFovMasks). As casters the recessed parts sit
 // inside the solid wall and the frames stand a few centimetres proud of it,
@@ -1554,6 +1555,17 @@ void BuildFovSceneMesh(const tactics::Scene& scene, LitTriangleMesh* mesh) {
   for (const tactics::TerrainStair& stair : scene.terrainStairs) {
     AppendTerrainStair(stair, &vertices, &indices);
   }
+  mesh->SetChunkedMesh(vertices, indices, kCullGridCells);
+}
+
+// Pavement is a mask receiver but not a caster (issue #319): gameplay LOS
+// ignores sidewalks and roads, and a 0.12 curb in the depth maps combs the
+// mask boundary along every sidewalk edge (and self-shadow acne stripes the
+// pavement at grazing sightlines). The ground box/terrain underneath is the
+// caster there instead, matching the CPU overlay.
+void BuildFovPavementMesh(const tactics::Scene& scene, LitTriangleMesh* mesh) {
+  LitVertices vertices;
+  std::vector<GLuint> indices;
   for (const AABB& slab : scene.sidewalks) AppendBox(slab, &vertices, &indices);
   for (const tactics::RoadSurface& sidewalk : scene.sidewalkSurfaces) {
     AppendSurfacePatch(sidewalk.vertices, 0.10f, &vertices, &indices);
@@ -3052,12 +3064,10 @@ std::vector<glm::vec3> BuildFovCone(const Unit& unit,
     const float x = eye.x + dir.x * t;
     const float z = eye.z + dir.y * t;
     float y = terrain.HeightAt(x, z);
-    for (const tactics::RoadSurface& sidewalk : polygonSidewalks) {
-      if (PatchContainsXZ(sidewalk, x, z)) {
-        y = std::max(y, terrain.Empty() ? sidewalk.vertices.front().y
-                                        : terrain.MeshHeightAt(x, z) + 0.12f);
-      }
-    }
+    // Polygon sidewalks are NOT lifted per vertex here: a triangle straddling
+    // the curb would slope across the 0.12 step and sink partly under the
+    // sidewalk top (sawtooth gaps along the curb). They get their own clipped
+    // copy at curb height below, like the slabs.
     return glm::vec3(x, y + kGroundOffset, z);
   };
   std::vector<glm::vec3> points;
@@ -3141,6 +3151,58 @@ std::vector<glm::vec3> BuildFovCone(const Unit& unit,
         points.emplace_back(poly[0].x, y, poly[0].y);
         points.emplace_back(poly[v].x, y, poly[v].y);
         points.emplace_back(poly[v + 1].x, y, poly[v + 1].y);
+      }
+    }
+  }
+  // Polygon sidewalks (convex patches): clip each ground triangle to the
+  // patch outline and lay the piece on the sidewalk top. Bounding-box reject
+  // keeps the cost near the number of triangles actually touching a curb.
+  for (const tactics::RoadSurface& sidewalk : polygonSidewalks) {
+    const auto& sv = sidewalk.vertices;
+    if (sv.size() < 3) continue;
+    float minX = sv[0].x, maxX = sv[0].x, minZ = sv[0].z, maxZ = sv[0].z;
+    float area = 0.0f;
+    for (size_t i = 0; i < sv.size(); ++i) {
+      const glm::vec3& a = sv[i];
+      const glm::vec3& b = sv[(i + 1) % sv.size()];
+      minX = std::min(minX, a.x); maxX = std::max(maxX, a.x);
+      minZ = std::min(minZ, a.z); maxZ = std::max(maxZ, a.z);
+      area += a.x * b.z - a.z * b.x;
+    }
+    const float sign = area >= 0.0f ? 1.0f : -1.0f;
+    for (size_t i = 0; i + 2 < groundPointCount; i += 3) {
+      const glm::vec3& p0 = points[i];
+      const glm::vec3& p1 = points[i + 1];
+      const glm::vec3& p2 = points[i + 2];
+      if (std::max({p0.x, p1.x, p2.x}) < minX || std::min({p0.x, p1.x, p2.x}) > maxX ||
+          std::max({p0.z, p1.z, p2.z}) < minZ || std::min({p0.z, p1.z, p2.z}) > maxZ) {
+        continue;
+      }
+      std::vector<glm::vec2> poly = {{p0.x, p0.z}, {p1.x, p1.z}, {p2.x, p2.z}};
+      for (size_t e = 0; e < sv.size() && !poly.empty(); ++e) {
+        const glm::vec3& a = sv[e];
+        const glm::vec3& b = sv[(e + 1) % sv.size()];
+        const auto side = [&](const glm::vec2& v) {
+          return sign * ((b.x - a.x) * (v.y - a.z) - (b.z - a.z) * (v.x - a.x));
+        };
+        std::vector<glm::vec2> out;
+        for (size_t v = 0; v < poly.size(); ++v) {
+          const glm::vec2& cur = poly[v];
+          const glm::vec2& prev = poly[(v + poly.size() - 1) % poly.size()];
+          const float sc = side(cur), sp = side(prev);
+          if ((sc >= 0.0f) != (sp >= 0.0f)) out.push_back(prev + (cur - prev) * (sp / (sp - sc)));
+          if (sc >= 0.0f) out.push_back(cur);
+        }
+        poly = std::move(out);
+      }
+      const auto top = [&](const glm::vec2& v) {
+        const float h = terrain.Empty() ? sv.front().y : terrain.MeshHeightAt(v.x, v.y) + 0.12f;
+        return glm::vec3(v.x, h + kGroundOffset, v.y);
+      };
+      for (size_t v = 1; v + 1 < poly.size(); ++v) {
+        points.push_back(top(poly[0]));
+        points.push_back(top(poly[v]));
+        points.push_back(top(poly[v + 1]));
       }
     }
   }
@@ -3524,6 +3586,7 @@ bool SceneRenderer::Init() {
   streetPropDepthMesh_.Init();
   for (LitTriangleMesh& mesh : streetPropMeshes_) mesh.Init();
   fovSceneMesh_.Init();
+  fovPavementMesh_.Init();
   treeMesh_.Init();
   massingMesh_.Init();
   facadeMesh_.Init();
@@ -3605,6 +3668,7 @@ void SceneRenderer::Destroy() {
   streetFurnitureKey_.clear();
   streetPropKey_.clear();
   fovSceneMesh_.Destroy();
+  fovPavementMesh_.Destroy();
   treeMesh_.Destroy();
   treeKey_.clear();
   fovSceneKey_ = 0;
@@ -3896,6 +3960,10 @@ void SceneRenderer::DrawFovMasks(const std::vector<FovMask>& masks, const glm::v
       cubeMesh_.Draw();
     }
     if (fovSceneMesh_.HasGeometry()) drawReceiver(fovSceneMesh_);
+    // Pavement is tinted like everything else but casts nothing: its 0.12
+    // curbs in the depth maps combed the mask edge along every sidewalk and
+    // striped the pavement with self-shadow acne (issue #319).
+    if (fovPavementMesh_.HasGeometry()) drawReceiver(fovPavementMesh_);
     if (debrisFovHasGeometry_) drawReceiver(debrisFovMesh_);
     // Facade pane extrusions receive the tint like the walls they sit on: the
     // extruded frames stand proud of the wall and need their own coverage.
@@ -4274,6 +4342,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     const unsigned long long sceneKey = FovSceneFingerprint(game.GetScene());
     if (sceneKey != fovSceneKey_) {
       BuildFovSceneMesh(game.GetScene(), &fovSceneMesh_);
+      BuildFovPavementMesh(game.GetScene(), &fovPavementMesh_);
       fovSceneKey_ = sceneKey;
       ++fovMapGeneration_;
     }

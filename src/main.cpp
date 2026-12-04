@@ -1036,6 +1036,8 @@ int main() {
   std::string deviceToken;
   std::string lastGameId;
   bool gamesSocketOpen = false;  // Web build only.
+  bool gamesAttempted = false;   // One fetch per visit to My games (no reconnect loop).
+  Uint32 gamesOpenedAt = 0;
   tactics::ui::GamesMenu gamesMenu;
 #ifdef __EMSCRIPTEN__
   {
@@ -1460,11 +1462,15 @@ int main() {
     // My games: a short-lived socket fetches this device's stored matches.
     if (!onlineServerUrl.empty() && !remoteMode) {
       const bool wantGamesSocket = screen == tbgwaf_flow::State::MyGames;
-      if (wantGamesSocket && !gamesSocketOpen && !sceneSocketOpen && !squadSocketOpen) {
+      if (!wantGamesSocket) gamesAttempted = false;
+      if (wantGamesSocket && !gamesSocketOpen && !gamesAttempted && !sceneSocketOpen &&
+          !squadSocketOpen) {
+        gamesAttempted = true;
         gamesMenu.loaded = false;
         gamesMenu.status.clear();
         tbgwaf_ws_open(onlineServerUrl.c_str());
         gamesSocketOpen = true;
+        gamesOpenedAt = SDL_GetTicks();
       }
       while (gamesSocketOpen) {
         char* raw = tbgwaf_ws_next();
@@ -1490,6 +1496,13 @@ int main() {
             gamesMenu.status = "Server: " + gamesClient.lastError();
           }
         }
+      }
+      if (wantGamesSocket && gamesSocketOpen && !gamesMenu.loaded &&
+          SDL_GetTicks() - gamesOpenedAt > 8000) {
+        tbgwaf_ws_close();
+        gamesClient.OnClose();
+        gamesSocketOpen = false;
+        gamesMenu.status = "Could not reach the server.";
       }
       if (!wantGamesSocket && gamesSocketOpen) {
         tbgwaf_ws_close();
@@ -2405,6 +2418,7 @@ int main() {
           if (hud.move) game.ChooseMove();
           if (hud.shoot) game.ChooseShoot();
           if (hud.pass) game.ChoosePass();
+          if (hud.peek) game.ChoosePeek(*hud.peek);
           if (hud.cancel) game.CancelAction();
           if (hud.playbook) game.SetPlaybook(paneTeam(pane), *hud.playbook);
           if (hud.done) game.FinishMovePlan();

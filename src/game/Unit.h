@@ -15,7 +15,14 @@ namespace tactics {
 // figure *will* do -- nothing executes until the whole round is committed
 // (see GameLogic::CommitRound), at which point every plan on both teams
 // plays out together.
-enum class PlannedActionType { None, Move, Shoot, Pass };
+// Peek (issue #291): only plannable while the figure stands on a *tactical*
+// cover tile (an open corner to lean around, see game/Cover.h). The round's
+// whole action: the figure stays planted on its tile, turns its torso toward
+// the wall and leans its head out past the corner, holds there exposed
+// (seeing -- and being seen/shot -- around the wall; whether it opens fire
+// on what it sights is its squad playbook's stationary row, so a peek is
+// recon or attack by configuration), and pulls back automatically.
+enum class PlannedActionType { None, Move, Shoot, Pass, Peek };
 
 // A traverse step inside a move path: the segment path[segment] ->
 // path[segment + 1] is a ride on scene.ziplines[zipline] rather than a walk.
@@ -48,6 +55,11 @@ struct PlannedAction {
   // wherever a plan is recorded or imported. Default 1 keeps every
   // pre-burst scenario/golden unchanged.
   int shots = 1;
+  // For type == Peek (issue #291): which open corner side to step around,
+  // 0 = left of the figure facing its wall, 1 = right (see Cover.h's
+  // PeekOption). The peek spot itself is re-derived from the live geometry
+  // when the round commits; a side no longer open degrades to a Pass.
+  int peekSide = 0;
 };
 
 // What a figure does, on its own, on a tick where at least one living enemy
@@ -81,6 +93,15 @@ struct SquadPlaybook {
   // (not mid-move) and only reacts to ones moving into view.
   bool ignoreIdle = false;
 
+  // Take cover on return fire (issue #291): when true, a figure a burst
+  // opens fire on (targeted, not merely hit -- a hit already knocks it
+  // down) scrambles mid-round to the nearest cover tile it can still reach
+  // in the round's remaining window, or just stops if it is already on one.
+  // Shots already due on the triggering tick still resolve against the
+  // tick-start snapshot; the dive begins on the next tick. At most one dive
+  // per figure per round. Cover is enemy-agnostic (any wall).
+  bool takeCoverOnFire = false;
+
   // All-neutral table (never shoots or stops); for tests/scenarios that
   // aren't about reactions.
   static SquadPlaybook Passive() {
@@ -98,7 +119,7 @@ struct SquadPlaybook {
     for (int m = 0; m < 2; ++m)
       for (int s = 0; s < 2; ++s)
         if (table[m][s] != o.table[m][s]) return false;
-    return ignoreIdle == o.ignoreIdle;
+    return ignoreIdle == o.ignoreIdle && takeCoverOnFire == o.takeCoverOnFire;
   }
   bool operator!=(const SquadPlaybook& o) const { return !(*this == o); }
 };
@@ -155,6 +176,24 @@ struct Unit {
   float coverYaw = 0.0f;
   float coverBlend = 0.0f;
   glm::vec3 coverFrom{1e9f};
+  // Peek beat (issue #291, reworked in PR #371): seconds into an executing
+  // peek (<0 = not peeking), the world yaw of the lean from the tile past
+  // the corner, how far the head travels at full extension, the world yaw
+  // the legs keep while the torso turns (the figure's facing at commit),
+  // and the world yaw toward the wall being peeked around (the facing the
+  // sim turns to; kept here because the sim restores the facing at the
+  // hold's end while the rig still needs the wall through the pull-back to
+  // keep the drawn swing on the corner's side). The figure's sim *position
+  // never moves*: PeekLeanOffset() below shifts the eye/sight/aim points
+  // past the corner on the fixed out/hold/return clock, which is the sim's
+  // whole exposure -- the rig draws the matching step-and-lean from the
+  // same state. All five are mirrored in snapshots so followers and
+  // replays see the identical beat.
+  float peekElapsed = -1.0f;
+  float peekYaw = 0.0f;
+  float peekLean = 0.0f;
+  float peekLegYaw = 0.0f;
+  float peekWallYaw = 0.0f;
   // Visual-only quick-draw beat: seconds since this figure's shot resolved
   // (<0 = idle) and the world yaw toward the target it fired at, so the gun
   // arm can swing onto the target even when it sits off-center in the FOV.
@@ -187,12 +226,40 @@ struct Unit {
   // PlannedAction::queuedLegs).
   float MoveBudget() const { return runSpeed * constants::kRoundDuration; }
 
+  // 0..1 how far out an executing peek's lean is right now: eases out over
+  // kPeekOutSeconds, holds at 1, eases back over kPeekReturnSeconds. The
+  // same smoothstep schedule on both ends, so simulator, followers and the
+  // drawn rig always agree on the exposure.
+  float PeekLeanBlend() const {
+    if (!alive || peekElapsed < 0.0f || peekLean <= 0.0f) return 0.0f;
+    const auto smooth = [](float t) {
+      t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
+      return t * t * (3.0f - 2.0f * t);
+    };
+    const float t = peekElapsed;
+    if (t < constants::kPeekOutSeconds) return smooth(t / constants::kPeekOutSeconds);
+    if (t < constants::kPeekOutSeconds + constants::kPeekHoldSeconds) return 1.0f;
+    return 1.0f - smooth((t - constants::kPeekOutSeconds - constants::kPeekHoldSeconds) /
+                         constants::kPeekReturnSeconds);
+  }
+
+  // Lateral world offset of the leaning upper body during a peek (zero
+  // otherwise): along peekYaw, up to peekLean at the hold. Added to the
+  // eye/sight/aim points below, it *is* the peek's exposure -- the feet
+  // (position) never move.
+  glm::vec3 PeekLeanOffset() const {
+    const float s = PeekLeanBlend();
+    if (s <= 0.0f) return glm::vec3(0.0f);
+    return glm::vec3(std::cos(peekYaw), 0.0f, std::sin(peekYaw)) * (peekLean * s);
+  }
+
   // The figure's own viewpoint: always standing eye height. A crouched
   // figure still peeks over its blocker, so its outgoing sight (FOV, LOS,
   // the stand-up-when-flanked re-check) never shrinks with the pose --
   // only how others see and hit it does (SightPosition/TorsoAimPosition).
+  // A peek leans the eye past the corner (PeekLeanOffset).
   glm::vec3 EyePosition() const {
-    return position + glm::vec3(0.0f, constants::kEyeHeight, 0.0f);
+    return position + PeekLeanOffset() + glm::vec3(0.0f, constants::kEyeHeight, 0.0f);
   }
 
   // 0..1 how deep into the crouch pose the body is right now. The lean
@@ -202,9 +269,11 @@ struct Unit {
   }
 
   // Where this figure is *sighted and locked onto* by others: the head,
-  // sinking from standing eye to crouched head as the pose blends in.
+  // sinking from standing eye to crouched head as the pose blends in --
+  // and leaning past the corner during a peek, so the peeking head really
+  // is spottable (and the lock really is breakable by pulling back).
   glm::vec3 SightPosition() const {
-    return position +
+    return position + PeekLeanOffset() +
            glm::vec3(0.0f,
                      glm::mix(constants::kEyeHeight, constants::kCrouchEyeHeight, CrouchAmount()),
                      0.0f);
@@ -215,7 +284,7 @@ struct Unit {
   // the same chest height GameLogic::CoverExposedToSightedEnemy judges, so
   // a pose held because it protects really does block the shots.
   glm::vec3 TorsoAimPosition() const {
-    return position +
+    return position + PeekLeanOffset() +
            glm::vec3(0.0f,
                      glm::mix(constants::kTorsoAimHeight, constants::kCrouchChestHeight,
                               CrouchAmount()),
@@ -223,10 +292,13 @@ struct Unit {
   }
 
   // World position of the gun tip when aiming (see constants::kMuzzle*).
+  // Rides the peek lean with the rest of the upper body, so a reaction shot
+  // taken mid-peek leaves from past the corner, not from inside the wall.
   glm::vec3 MuzzlePosition() const {
     const glm::vec3 fwd = FacingDirection();
     const glm::vec3 right(-fwd.z, 0.0f, fwd.x);
-    return position + fwd * constants::kMuzzleForward + right * constants::kMuzzleSide +
+    return position + PeekLeanOffset() + fwd * constants::kMuzzleForward +
+           right * constants::kMuzzleSide +
            glm::vec3(0.0f, constants::kMuzzleHeight, 0.0f);
   }
 
@@ -265,6 +337,17 @@ struct Unit {
     glm::vec3 top = glm::vec3(position.x, base.y, position.z) + halfExtents +
                     glm::vec3(0.0f, height, 0.0f);
     return AABB{base, top};
+  }
+
+  // The upper body a peek leans past the corner, as its own hit box: chest
+  // to head around the leaned points, so bullet/aim rays (which trace
+  // Bounds(), still parked on the tile) can also strike what the peek
+  // actually exposes. With no lean it sits inside Bounds() and adds nothing.
+  AABB PeekLeanBounds() const {
+    const glm::vec3 halfExtents(constants::kUnitHalfWidth, 0.0f, constants::kUnitHalfWidth);
+    const glm::vec3 chest = position + PeekLeanOffset();
+    return AABB{chest - halfExtents + glm::vec3(0.0f, constants::kTorsoAimHeight * 0.75f, 0.0f),
+                chest + halfExtents + glm::vec3(0.0f, constants::kUnitHeight, 0.0f)};
   }
 };
 

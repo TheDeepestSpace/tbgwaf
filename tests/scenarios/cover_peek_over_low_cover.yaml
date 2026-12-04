@@ -1,0 +1,54 @@
+name: cover_peek_over_low_cover
+description: >
+  Peek over low cover (issue #291, PR #371). Blue 0 crouches behind a chest-high wall,
+  back to it, and Red 1 waits on the far side facing the wall -- the crouch hides Blue
+  from Red and vice versa. Blue spends its round's action on a peek over the top: it
+  stands up, turns about to face the wall, holds there with head and shoulders clear of
+  the blocker (recon -- both sides sight each other and remember the glimpse), then turns
+  back and drops into the crouch again before the round ends. It never leaves its tile.
+  Red, out in the open, has no cover to peek over, so the same action is refused for it.
+  Nobody fires: both playbooks are passive.
+
+playbook:
+  blue: {stationary_seen: do_nothing, stationary_unseen: do_nothing}
+  red: {stationary_seen: do_nothing, stationary_unseen: do_nothing}
+
+map:
+  obstacles:
+    - {center: [-3, 4], half_extent: [3, 0.4], height: 1.2, climbable: false}
+
+units:
+  - {id: 0, team: blue, position: [-3, 0, 3.1], facing_degrees: 270}
+  - {id: 1, team: red, position: [-3, 0, 10], facing_degrees: 270}
+
+camera:
+  target: [-3, 5]
+  zoom: -1
+
+script:
+  - action: wait
+    seconds: 1.5
+    comment: Let Blue's crouch pose settle
+  - assert: {unit: 0, cover_pose: crouch, comment: Crouched behind the low wall, back to it}
+  - assert: {unit: 1, visible_to: blue, visible: false, comment: Blue faces away; Red is out of view}
+  - action: peek
+    description: No cover in the open; the peek is refused and nothing is planned.
+    actor: 1
+    side: over
+    expect_noop: true
+  - action: peek
+    description: Blue stands, turns to the wall and peeks over it, then crouches back down.
+    actor: 0
+    side: over
+  - action: pass
+    actor: 1
+  - action: commit
+
+  - assert: {unit: 0, position: [-3, 0, 3.1], comment: Never left its tile}
+  - assert: {unit: 0, facing_degrees: 270, comment: Back to the wall again}
+  - assert: {unit: 0, cover_pose: crouch, comment: Ducked back into the crouch}
+  - assert: {unit: 1, remembered_by: blue, remembered: true, comment: The recon paid out}
+  - assert: {unit: 0, remembered_by: red, remembered: true, comment: Exposure cut both ways}
+  - assert: {unit: 0, alive: true}
+  - assert: {unit: 1, alive: true}
+  - assert: {round: 2}

@@ -102,7 +102,11 @@ GameSession::Result GameSession::ApplyBotPlan(Team team, const ai::JevRequest* r
   if (request) {
     GameLogic scratch = game_;
     if (!ai::ApplyJevChoice(&scratch, *request, choices)) {
-      return {false, "Jev's plan is no longer legal"};
+      // Master's recovery: a failed attempt may leave the scratch half-applied.
+      scratch = game_;
+      if (!ai::ApplyJevChoice(&scratch, *request, ai::DeterministicFallbackChoice(*request))) {
+        return {false, "Jev's plan is no longer legal"};
+      }
     }
     orders = OrdersOf(scratch, team);
   }

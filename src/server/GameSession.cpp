@@ -93,7 +93,8 @@ GameSession::Result GameSession::ApplyBotPlan(Team team, const ai::JevRequest* r
                                                const std::vector<std::string>& choices) {
   if (!PlanningOpen()) return {false, "planning is closed"};
   if (ready_[static_cast<int>(team)]) return {false, "team is already committed"};
-  if (request && !ai::ApplyJevChoice(&game_, *request, choices)) {
+  if (request && !ai::ApplyJevChoice(&game_, *request, choices) &&
+      !ai::ApplyJevChoice(&game_, *request, ai::DeterministicFallbackChoice(*request))) {
     return {false, "Jev's plan is no longer legal"};
   }
   net::Action commit;

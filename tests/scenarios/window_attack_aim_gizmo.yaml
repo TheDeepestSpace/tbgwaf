@@ -1,0 +1,34 @@
+name: window_attack_aim_gizmo
+description: >
+  Issue #370: planning a move onto a window attack position shows the
+  two-axis aim gizmo -- the left/right facing arc and the up/down pitch arc
+  crossing at the planned aim point, floating just outside the window frame
+  in front of the leaning ghost. Blue plans a short move from the street to
+  the ground-floor window of the seed-7 building, aimed left of the window
+  normal and pitched down over the sill; the turn-01 goldens capture the
+  mid-planning state (amber arcs with the handle diamond off both arc
+  centres, green ghost leaning out). After commit the figure holds the same
+  pitched lean at the sill.
+
+map:
+  generate: {seed: 7, type: urban, elevated: false, features: {terrain: off}}
+
+units:
+  - {id: 0, team: blue, position: [-26.0, 0, -9.5], facing_degrees: 90}
+  - {id: 1, team: red, position: [40, 0, -30], facing_degrees: 180}
+
+camera:
+  target: [-26.0, -6.0]
+  zoom: -152
+
+script:
+  - action: move
+    actor: 0
+    destination: [-26.0, 0, -6.5]
+    final_facing_degrees: 60
+    final_pitch_degrees: -20
+  - action: pass
+    actor: 1
+  - action: commit
+  - assert: {unit: 0, position: [-26.0, 0, -6.5], tolerance: 0.1}
+  - assert: {round: 2}

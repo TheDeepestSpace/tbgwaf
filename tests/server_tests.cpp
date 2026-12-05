@@ -1078,7 +1078,8 @@ void TestWorldChangeSentInRoundOnce() {
   // 5: fracture-cell pieces on FloorHole / MassingCut, debris rest yaw + solid.
   // 6: OpeningRemoved; 7: debris pose tracks and rubble bodies.
   // 8: round frame rows carry the in-place peek beat (PR #371).
-  CHECK(net::kProtocolVersion == 8);
+  // 9: ZiplineRemoved + delayed `at` stamps (collapse, issue #351).
+  CHECK(net::kProtocolVersion == 9);
 }
 
 // Thin full-height wall between the two figures, for bomb tests.

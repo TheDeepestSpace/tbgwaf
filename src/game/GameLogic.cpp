@@ -6,6 +6,7 @@
 #include <limits>
 #include <sstream>
 
+#include "game/Collapse.h"
 #include "game/Geometry.h"
 #include "game/Raycast.h"
 
@@ -177,6 +178,7 @@ void GameLogic::Reset(Scene scene) {
   navMesh_ = NavMesh();
   navMeshUnitId_ = -1;
   worldLog_.clear();  // A new match starts from the seeded map.
+  pendingWorld_.clear();
   pristine_.reset();
   debugBomb_.reset();
   debugGrenades_.clear();
@@ -549,11 +551,48 @@ void GameLogic::RefreshRubbleState() {
   movePreviewValid_ = false;
 }
 
+double GameLogic::ExecutionClock() const {
+  return static_cast<double>(roundNumber_ - 1) * constants::kRoundDuration +
+         (mode_ == InputMode::Executing ? executionElapsed_ : 0.0f);
+}
+
 bool GameLogic::ApplyWorldChange(WorldChange change) {
+  FlushPendingWorld();
+  return ApplyWorldChangeNow(std::move(change));
+}
+
+void GameLogic::FlushPendingWorld() {
+  // Swapped out first: applying must never re-enter the queue.
+  std::vector<PendingWorldChange> pending;
+  pending.swap(pendingWorld_);
+  for (PendingWorldChange& p : pending) ApplyWorldChangeNow(std::move(p.change));
+}
+
+void GameLogic::ApplyDueWorldChanges() {
+  if (pendingWorld_.empty()) return;
+  const double now = ExecutionClock() + 1e-6;
+  size_t due = 0;
+  while (due < pendingWorld_.size() && pendingWorld_[due].due <= now) ++due;
+  if (due == 0) return;
+  std::vector<PendingWorldChange> ready(std::make_move_iterator(pendingWorld_.begin()),
+                                        std::make_move_iterator(pendingWorld_.begin() + due));
+  pendingWorld_.erase(pendingWorld_.begin(), pendingWorld_.begin() + due);
+  for (PendingWorldChange& p : ready) ApplyWorldChangeNow(std::move(p.change));
+}
+
+bool GameLogic::ApplyWorldChangeNow(WorldChange change) {
   if (!pristine_) pristine_ = scene_;
   change.id = static_cast<int>(worldLog_.size());
   change.round = roundNumber_;
-  change.at = mode_ == InputMode::Executing ? executionElapsed_ : 0.0f;
+  // A change may carry a relative delay in `at` (seconds after this moment).
+  // A destruction plan's delays are honoured for real -- DebugDetonateBomb
+  // queues those changes until the round clock gets there -- so what reaches
+  // here with a delay is only a plan applied outside a round, or a direct
+  // caller: the scene takes it now and the stamp carries the delay.
+  const float delay = std::max(0.0f, change.at);
+  change.at = mode_ == InputMode::Executing
+                  ? std::min(executionElapsed_ + delay, constants::kRoundDuration)
+                  : 0.0f;
   // Captured before the apply kills the surface: who was standing on it.
   std::vector<int> standing;
   if ((change.kind == WorldChangeKind::FloorHole ||
@@ -575,6 +614,8 @@ bool GameLogic::ApplyWorldChange(WorldChange change) {
     return false;
   }
   if (!standing.empty()) DropFiguresThroughHole(change, standing);
+  if (change.kind == WorldChangeKind::ZiplineRemoved) DropZiplineRiders(change.target);
+  if (mode_ == InputMode::Executing) worldChangedThisTick_ = true;
   worldLog_.push_back(std::move(change));
   OnWorldChanged();
   return true;
@@ -624,6 +665,12 @@ bool GameLogic::DebugDetonateBomb() {
   spec.radius = debugBomb_->radius;
   spec.impulse = debugBomb_->impulse;
   spec.seed = ExplosionSeed(matchSeed_, roundNumber_, bombsDetonated_);
+  // An earlier blast's follow-ons still waiting for their moment happen now:
+  // this plan's indices are computed against the scene as it stands.
+  FlushPendingWorld();
+  const bool executing = mode_ == InputMode::Executing;
+  spec.round = roundNumber_;
+  spec.at = executing ? executionElapsed_ : 0.0f;
   debugBomb_.reset();
   ++bombsDetonated_;
   if (recorder_.ptr) {
@@ -636,11 +683,104 @@ bool GameLogic::DebugDetonateBomb() {
   }
   bool any = false;
   // The plan was validated against this very scene state; applying in order
-  // reproduces its chained piece indices.
-  for (const WorldChange& change : PlanExplosion(scene_, spec)) {
-    any |= ApplyWorldChange(change);
+  // reproduces its chained piece indices. PlanDestruction = the blast plus
+  // whatever structural collapse, chain reactions and rubble follow from it
+  // (issue #351).
+  // The blast itself (delay 0) applies now. Inside a round everything the
+  // plan stamps later -- stamps never decrease along a plan -- waits for the
+  // round clock (ApplyDueWorldChanges); outside one there is no clock to wait
+  // on and the whole plan applies at once.
+  const double now = ExecutionClock();
+  for (WorldChange& change : PlanDestruction(scene_, spec)) {
+    const float delay = std::max(0.0f, change.at);
+    if (executing && (delay > 0.0f || !pendingWorld_.empty())) {
+      change.at = 0.0f;
+      pendingWorld_.push_back({std::move(change), now + delay});
+      any = true;
+      continue;
+    }
+    any |= ApplyWorldChangeNow(std::move(change));
   }
   return any;
+}
+
+void GameLogic::DropZiplineRiders(int zipline) {
+  for (ActiveMove& move : activeMoves_) {
+    if (move.ridingZipline != zipline) continue;
+    Unit* rider = FindUnit(move.unitId);
+    move.segment = move.path.size();  // The move ends here either way.
+    move.ridingZipline = -1;
+    if (!rider || !rider->alive) continue;
+    const float ground = scene_.ground.HeightAt(rider->position.x, rider->position.z);
+    KnockDown(*rider, rider->FacingDirection());
+    rider->knockdownDrop = std::max(0.0f, rider->position.y - ground);
+    rider->rideTravel = -1.0f;
+  }
+}
+
+bool GameLogic::PointSupported(const glm::vec3& p) const {
+  if (std::fabs(scene_.ground.HeightAt(p.x, p.z) - p.y) <= 0.6f) return true;
+  for (const WalkSurface& s : scene_.walkSurfaces) {
+    if (s.dead || s.vertices.size() < 3 || !SurfaceContainsXZ(s, p.x, p.z)) continue;
+    if (std::fabs(SurfaceHeightAt(s, p.x, p.z) - p.y) <= 0.6f) return true;
+  }
+  return false;
+}
+
+void GameLogic::RecheckActiveMoves() {
+  for (ActiveMove& move : activeMoves_) {
+    Unit* mover = FindUnit(move.unitId);
+    if (!mover || !mover->alive || move.path.size() < 2) continue;
+    if (move.ridingZipline >= 0) continue;  // Mid-ride: DropZiplineRiders owns that case.
+    if (move.segment + 1 >= move.path.size()) continue;
+    // First waypoint ahead whose footing is gone (its floor fell, its roof
+    // collapsed). Fresh rubble is deliberately not a reason to stop: a path
+    // planned through a landing spot is the player's own gamble.
+    size_t bad = move.path.size();
+    for (size_t i = move.segment + 1; i < move.path.size(); ++i) {
+      if (!PointSupported(move.path[i])) {
+        bad = i;
+        break;
+      }
+    }
+    if (bad == move.path.size()) continue;
+    // Reroute to the original destination with what is left of the round's
+    // budget; otherwise the move simply ends where the footing does.
+    const glm::vec3 dest = move.path.back();
+    bool rerouted = false;
+    if (PointSupported(dest)) {
+      EnsureNavMeshFor(*mover, mover->position);
+      std::vector<glm::vec3> path;
+      if (navMesh_.FindPath(mover->position, dest, &path) && path.size() >= 2) {
+        float cost = 0.0f;
+        for (size_t i = 0; i + 1 < path.size(); ++i) cost += glm::distance(path[i], path[i + 1]);
+        const float budget =
+            (constants::kRoundDuration - executionElapsed_) * mover->runSpeed;
+        if (cost <= budget) {
+          move.path = std::move(path);
+          move.segment = 0;
+          move.rides.clear();
+          move.ridingZipline = -1;
+          rerouted = true;
+        }
+      }
+    }
+    if (!rerouted) {
+      move.path.resize(bad);
+      move.rides.erase(std::remove_if(move.rides.begin(), move.rides.end(),
+                                      [&](const PathRide& ride) {
+                                        return ride.segment + 1 >= static_cast<int>(bad);
+                                      }),
+                       move.rides.end());
+      if (move.path.size() < 2) move.segment = move.path.size();
+    }
+    if (recorder_.ptr) {
+      char buf[128];
+      std::snprintf(buf, sizeof buf, "move recheck unit=%d %s exec=%.4f round=%d", move.unitId,
+                    rerouted ? "rerouted" : "cut", executionElapsed_, roundNumber_);
+      LogSim(buf);
+    }
+  }
 }
 
 void GameLogic::DropFiguresThroughHole(const WorldChange& c, const std::vector<int>& wasOn) {
@@ -700,6 +840,7 @@ bool GameLogic::SyncWorld(const std::vector<WorldChange>& log) {
     ++common;
   }
   if (common < worldLog_.size()) {  // Diverged or shorter: start over.
+    pendingWorld_.clear();  // Planned against the log that is being dropped.
     if (pristine_) {
       scene_.obstacles = pristine_->obstacles;
       scene_.buildings = pristine_->buildings;
@@ -707,6 +848,8 @@ bool GameLogic::SyncWorld(const std::vector<WorldChange>& log) {
       scene_.facadeOpenings = pristine_->facadeOpenings;
       scene_.walkSurfaces = pristine_->walkSurfaces;
       scene_.ground = pristine_->ground;
+      scene_.ziplines = pristine_->ziplines;
+      scene_.litter = pristine_->litter;
     }
     worldLog_.clear();
     common = 0;
@@ -1592,6 +1735,7 @@ void GameLogic::AdvanceExecutingRound(float dtSeconds) {
   // An armed debug bomb goes off the first tick the round clock passes its
   // time; the resulting world changes carry that stamp, so replays and
   // remote playback apply them at the same moment.
+  ApplyDueWorldChanges();
   if (debugBomb_ && debugBomb_->detonateAt >= 0.0f &&
       executionElapsed_ >= debugBomb_->detonateAt) {
     DebugDetonateBomb();
@@ -1626,6 +1770,14 @@ void GameLogic::AdvanceExecutingRound(float dtSeconds) {
       const glm::vec3& segStart = move.path[move.segment];
       const glm::vec3& segEnd = move.path[move.segment + 1];
       const PathRide* ride = RideAtSegment(move.rides, move.segment);
+      if (ride && (ride->zipline < 0 ||
+                   ride->zipline >= static_cast<int>(scene_.ziplines.size()) ||
+                   scene_.ziplines[ride->zipline].dead)) {
+        // The line came down (collapse) before this leg: the ride is lost,
+        // the figure stops at the anchor.
+        move.segment = move.path.size();
+        break;
+      }
       if (ride && move.ridingZipline != ride->zipline) {
         // One rider at a time: wait at the anchor until the line is free.
         const bool occupied = std::any_of(
@@ -1709,6 +1861,14 @@ void GameLogic::AdvanceExecutingRound(float dtSeconds) {
   // re-check their LOS this tick.
   CrushFiguresUnderDebris();
   RefreshRubbleState();
+
+  // A world change this tick may have removed the ground under a planned
+  // path (a floor hole, a collapsed storey) or a line it was to ride: the
+  // move is re-checked and rerouted or cut short where its footing ends.
+  if (worldChangedThisTick_) {
+    worldChangedThisTick_ = false;
+    RecheckActiveMoves();
+  }
 
   ApplyPlaybookReactions();
 
@@ -1848,12 +2008,24 @@ void GameLogic::CrushFiguresUnderDebris() {
     const float roundStartAge = DebrisRoundAge(c, roundNumber_, true, 0.0f);
     for (size_t i = 0; i < c.flights.size(); ++i) {
       const DebrisFlight& flight = c.flights[i];
-      if (!flight.solid || flight.keys.size() < 2) continue;
+      if (flight.keys.size() < 2) continue;
       const float duration = flight.Duration();
       if (duration <= roundStartAge) continue;
       DebrisShape shape;
       if (!DebrisPieceShape(c.pieces[i], &shape)) continue;
       const float t = std::min(age, duration);
+      if (!flight.solid) {
+        // Litter: cosmetic at rest and no obstacle ever, but a big chunk --
+        // a collapsing slab demoted so its rest pose cannot entomb anyone --
+        // is just as lethal as a solid one while it is moving fast enough.
+        if (PolygonArea(shape.outline) < 0.1f) continue;  // Shards and dust.
+        if (age >= duration) continue;
+        const size_t k = std::min(static_cast<size_t>(t / kDebrisKeyDt),
+                                  flight.keys.size() - 2);
+        const float speed = glm::distance(flight.keys[k + 1].position,
+                                          flight.keys[k].position) / kDebrisKeyDt;
+        if (speed < 2.0f) continue;  // Sliding to a stop dents nothing.
+      }
       const glm::mat4 track = DebrisPose(flight, t);
       const glm::vec3 centre(track * glm::vec4(flight.keys.front().position, 1.0f));
       // Broad phase: the chunk's bounding sphere about its centre of mass.
@@ -2179,6 +2351,7 @@ void GameLogic::BuildZiplineFrontiers(const Unit& mover, const glm::vec3& origin
   const float half = scene_.mapHalfExtent;
   for (size_t i = 0; i < scene_.ziplines.size(); ++i) {
     const Zipline& line = scene_.ziplines[i];
+    if (line.dead) continue;  // Came down with its roof (ZiplineRemoved).
     const float rideCost = ZiplineRideCost(line);
     for (int end = 0; end < 2; ++end) {
       const glm::vec3 entry = end == 0 ? line.a : line.b;

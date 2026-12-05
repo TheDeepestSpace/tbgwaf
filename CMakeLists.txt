@@ -74,6 +74,8 @@ set(GAME_LOGIC_SOURCES
   src/game/WorldChange.cpp
   src/game/Destruction.cpp
   src/game/DebrisPhysics.cpp
+  src/game/Support.cpp
+  src/game/Collapse.cpp
   src/game/Geometry.cpp
   src/game/MapGenerator.cpp
   src/game/NavMesh.cpp

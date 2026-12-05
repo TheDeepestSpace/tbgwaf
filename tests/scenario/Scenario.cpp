@@ -122,6 +122,7 @@ net::Json ParseSceneSpec(const YAML::Node& root) {
   if (root["map"]) spec.Set("map", YamlToJson(root["map"]));
   if (root["units"]) spec.Set("units", YamlToJson(root["units"]));
   if (root["flag"]) spec.Set("flag", YamlToJson(root["flag"]));
+  if (root["artifacts"]) spec.Set("artifacts", YamlToJson(root["artifacts"]));
   if (root["round_limit"]) spec.Set("round_limit", YamlToJson(root["round_limit"]));
   return spec;
 }
@@ -288,6 +289,16 @@ ScenarioAssertion ParseAssertion(const YAML::Node& node) {
       assertion.flagPosition = ParseVec3(pos, "assert.flag_position");
     }
   }
+  if (node["artifacts_carried"]) {
+    const YAML::Node n = node["artifacts_carried"];
+    assertion.artifactsCarried = std::make_pair(n["unit"].as<int>(), n["count"].as<int>());
+  }
+  if (node["artifact_score"]) {
+    const YAML::Node n = node["artifact_score"];
+    assertion.artifactScore = std::make_pair(
+        ParseTeam(n["team"].as<std::string>(), "assert.artifact_score.team"), n["count"].as<int>());
+  }
+  if (node["artifacts_loose"]) assertion.artifactsLoose = node["artifacts_loose"].as<int>();
   if (node["flag_visible_to"]) {
     assertion.flagVisibleTo =
         ParseTeam(node["flag_visible_to"].as<std::string>(), "assert.flag_visible_to");
@@ -794,6 +805,20 @@ void CheckAssertionImpl(const GameLogic& game, const ScenarioAssertion& a, int s
       Fail("expected flag_position " + ToString(*a.flagPosition) + " but was " + ToString(actual));
     }
   }
+  if (a.artifactsCarried && game.ArtifactsCarriedBy(a.artifactsCarried->first) != a.artifactsCarried->second) {
+    Fail("expected unit " + std::to_string(a.artifactsCarried->first) + " to carry " +
+         std::to_string(a.artifactsCarried->second) + " artifacts but carries " +
+         std::to_string(game.ArtifactsCarriedBy(a.artifactsCarried->first)));
+  }
+  if (a.artifactScore && game.ArtifactScore(a.artifactScore->first) != a.artifactScore->second) {
+    Fail("expected artifact_score " + std::to_string(a.artifactScore->second) + " for " +
+         ToString(a.artifactScore->first) + " but was " +
+         std::to_string(game.ArtifactScore(a.artifactScore->first)));
+  }
+  if (a.artifactsLoose && game.ArtifactsLoose() != *a.artifactsLoose) {
+    Fail("expected artifacts_loose " + std::to_string(*a.artifactsLoose) + " but was " +
+         std::to_string(game.ArtifactsLoose()));
+  }
   if (a.flagVisibleTo && !game.FlagVisibleTo(*a.flagVisibleTo)) {
     Fail("expected the flag to be visible to " + ToString(a.flagVisibleTo));
   }
@@ -977,6 +1002,15 @@ ScenarioResult RunScenario(const Scenario& scenario, const PlaybackHooks& caller
     } else {
       CheckAssertionImpl(Display(), *step.assertion, i, &timeline, &result);
       const ScenarioAssertion& as = *step.assertion;
+      if (as.artifactsCarried || as.artifactScore || as.artifactsLoose) {
+        ScenarioAssertion artOnly;
+        artOnly.artifactsCarried = as.artifactsCarried;
+        artOnly.artifactScore = as.artifactScore;
+        artOnly.artifactsLoose = as.artifactsLoose;
+        ScenarioResult followerResult;
+        CheckAssertionImpl(follower, artOnly, i, nullptr, &followerResult);
+        for (auto& f : followerResult.failures) result.failures.push_back("follower " + f);
+      }
       if (as.flagCarrier || as.flagState || as.flagPosition || as.flagVisibleTo) {
         // The follower mirrors the flag too (flag fields only; the rest of
         // the assertion is already checked on the simulator).

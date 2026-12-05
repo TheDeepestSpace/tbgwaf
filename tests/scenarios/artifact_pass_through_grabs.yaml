@@ -1,0 +1,22 @@
+name: artifact_pass_through_grabs
+description: >
+  Artifacts: a figure whose move passes straight through an artifact's spot grabs it on the
+  way, without stopping there.
+
+artifacts:
+  positions: [[0, 0]]
+
+units:
+  - {id: 0, team: blue, position: [-4, 0, 0], facing_degrees: 0}
+  - {id: 1, team: red, position: [8, 0, 8], facing_degrees: 180}
+
+script:
+  - action: move
+    actor: 0
+    destination: [4, 0, 0]
+  - action: pass
+    actor: 1
+  - action: commit
+  - assert: {unit: 0, position: [4, 0, 0], tolerance: 0.3}
+  - assert: {artifacts_carried: {unit: 0, count: 1}}
+  - assert: {artifacts_loose: 0}

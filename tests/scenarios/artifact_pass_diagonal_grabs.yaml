@@ -1,0 +1,21 @@
+name: artifact_pass_diagonal_grabs
+description: >
+  Artifacts: a diagonal move that passes within pickup reach of an artifact (not exactly over
+  it) still grabs it; one that passes well clear leaves it loose.
+
+artifacts:
+  positions: [[0, 0.3], [0, 6]]
+
+units:
+  - {id: 0, team: blue, position: [-4, 0, -4], facing_degrees: 0}
+  - {id: 1, team: red, position: [8, 0, -8], facing_degrees: 180}
+
+script:
+  - action: move
+    actor: 0
+    destination: [4, 0, 4]
+  - action: pass
+    actor: 1
+  - action: commit
+  - assert: {artifacts_carried: {unit: 0, count: 1}}
+  - assert: {artifacts_loose: 1}

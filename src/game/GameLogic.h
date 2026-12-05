@@ -126,6 +126,19 @@ struct FlagState {
   float dropElapsed = -1.0f;  // Seconds since dropped (<0 = never dropped / at rest).
 };
 
+// One artifact (regular-mode collectible green ball). Carried (carrierId >= 0:
+// it rides in that figure's backpack) or loose (a ball obeying simple physics
+// until it rests). `building` is the Scene::buildings index it lies in (-1
+// outside); while carried it keeps the last loose value so the opposing team's
+// pulsing outline lead persists (see GameLogic::ArtifactPulseVisible).
+struct ArtifactState {
+  glm::vec3 position{0.0f};
+  glm::vec3 velocity{0.0f};
+  int carrierId = -1;
+  int building = -1;
+  bool settled = false;  // At rest (physics skipped); not serialized, recomputed on import.
+};
+
 struct GameSnapshot {
   struct UnitState {
     int id = -1;
@@ -186,6 +199,7 @@ struct GameSnapshot {
   float executionElapsed = 0.0f;
   int winner = -1;  // -1 = none, else static_cast<int>(Team).
   FlagState flag;
+  std::vector<ArtifactState> artifacts;
   // The full world-change log since match start (see game/WorldChange.h).
   // Importing it brings the receiver's geometry in line with the sender's.
   std::vector<WorldChange> world;
@@ -283,6 +297,37 @@ class GameLogic {
   // The flag is a neutral objective, so at rest or dropped it is visible to
   // both teams regardless of fog. A carried flag is visible with its carrier.
   bool FlagVisibleTo(Team team) const;
+
+  // --- Artifacts (regular mode). 4-5 per game (ArtifactConfig), each on a
+  // random indoor floor of a random enterable building, drawn from
+  // Scene::artifacts.seed (set by the map generators: same seed, same placement). A living
+  // figure walking over a loose one with a free backpack slot (capacity
+  // constants::kBackpackCapacity) picks it up -- free, with the flag's reach
+  // beat, shooting unaffected. A dead carrier's artifacts drop as loose balls
+  // that fall/roll under simple physics (and may leave the building). Win
+  // condition is unchanged; ArtifactScore() is what a team carries. ---
+  const std::vector<ArtifactState>& Artifacts() const { return artifacts_; }
+  int ArtifactsCarriedBy(int unitId) const;
+  // Artifacts carried by living figures of `team` (counted at game end).
+  int ArtifactScore(Team team) const;
+  // Loose artifacts still lying on the map.
+  int ArtifactsLoose() const;
+  // Pulsing green outline rule for building `building`: some artifact lies
+  // (or last lay) there and is loose (both teams see it), or is carried (only
+  // the team that did NOT pick it up keeps seeing it). Outside: never.
+  bool ArtifactPulseVisible(Team viewer, int building) const;
+  // The ball itself follows normal FOV: a loose one is drawn when it is in
+  // `team`'s sight (own figures' FOV); a carried one never (it is stowed).
+  bool ArtifactVisibleTo(Team team, size_t index) const;
+  // Once `team` has seen a loose artifact it stays known (at the spot last
+  // seen) until picked up by anyone: true + `position` while it is. Such an
+  // artifact no longer pulses its building (we know where it is).
+  // Updated by UpdateSightingMemory; not serialized.
+  bool ArtifactGhost(Team team, size_t index, glm::vec3* position) const;
+  // Re-draws the placement from the match seed (a no-op when disabled).
+  void PlaceArtifacts();
+  // Test seam: put an artifact at `position` (building derived).
+  void AddArtifactForTest(const glm::vec3& position);
 
   // True once every living figure on *both* teams has a non-None plan,
   // i.e. CommitRound() is ready to be called.
@@ -811,6 +856,16 @@ class GameLogic {
   void CollectStationaryFlagTouches(float arrival, std::vector<FlagTouch>* touches) const;
   void GrabFlagFrom(const std::vector<FlagTouch>& touches);
 
+  // Artifact helpers. SyncArtifacts drops a dead carrier's balls and refreshes
+  // each unit's backpack; StepArtifacts runs the loose-ball physics;
+  // PickUpArtifacts resolves who reached which ball this tick (`starts` are the
+  // movers' positions before the tick; absent = stationary).
+  void SyncArtifacts();
+  void StepArtifacts(float dtSeconds);
+  void PickUpArtifacts(const std::vector<std::pair<int, glm::vec3>>& starts);
+  float ArtifactSupportY(const glm::vec3& at) const;
+  int BuildingAt(const glm::vec3& point) const;
+
   // The Executing-mode body of Update(): advances every in-flight move,
   // re-checks held shots, and finishes the round once nothing is in flight.
   void AdvanceExecutingRound(float dtSeconds);
@@ -928,6 +983,7 @@ class GameLogic {
   std::optional<int> selectedUnitId_;
   std::optional<Team> winner_;
   FlagState flag_;
+  std::vector<ArtifactState> artifacts_;
   std::optional<Team> flagWinner_;  // Set by a win-on-grab pickup until FinishRound.
 
   std::vector<glm::vec3> movePreviewPath_;
@@ -987,6 +1043,11 @@ class GameLogic {
 
   // Sighting memory, indexed [viewing team][target unit id].
   std::vector<std::vector<EnemySighting>> sightings_[2];
+  struct ArtifactMemory {
+    bool known = false;
+    glm::vec3 position{0.0f};
+  };
+  std::vector<ArtifactMemory> artifactMemory_[2];  // [team][artifact index].
   std::vector<Tracer> tracers_;
   void RecordTracer(const Unit& shooter, const glm::vec3& from, const glm::vec3& to,
                     float age = 0.0f);

@@ -96,6 +96,16 @@ GameLogic OracleFromDump(const Scenario& scenario, const Json& dump) {
     snap.flag.dropElapsed = f["dropped"].AsBool() ? 0.0f : -1.0f;
     net::DecodeVec3(f["pos"], &snap.flag.position);
   }
+  if (dump["artifacts"].IsArray()) {
+    snap.artifacts.clear();
+    for (const Json& e : dump["artifacts"].AsArray()) {
+      ArtifactState art;
+      art.carrierId = static_cast<int>(e["carrier"].AsNumber(-1));
+      art.building = static_cast<int>(e["building"].AsNumber(-1));
+      net::DecodeVec3(e["pos"], &art.position);
+      snap.artifacts.push_back(art);
+    }
+  }
   oracle.ImportState(snap);
   return oracle;
 }

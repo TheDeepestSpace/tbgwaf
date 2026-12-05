@@ -215,6 +215,10 @@ HudActions DrawHud(const GameLogic& game, Team team, bool planning, const PaneRe
       // the same instant.
       ImGui::Text("Mutual annihilation -- draw!");
     }
+    if (!game.Artifacts().empty()) {
+      ImGui::Text("Artifacts carried -- Blue: %d  Red: %d", game.ArtifactScore(Team::Blue),
+                  game.ArtifactScore(Team::Red));
+    }
     if (Button("New Match")) actions.newMatch = true;
     ImGui::End();
   } else {
@@ -231,6 +235,19 @@ HudActions DrawHud(const GameLogic& game, Team team, bool planning, const PaneRe
                  ImGuiWindowFlags_NoResize | ImGuiWindowFlags_AlwaysAutoResize |
                      ImGuiWindowFlags_NoMove);
     ImGui::Text("Round %d", game.RoundNumber());
+    if (!game.Artifacts().empty()) {
+      // Own backpack contents plus the team's carried score; loose ones remain.
+      int carriedByTeam = 0, capacity = 0;
+      for (const Unit& unit : game.GetScene().units) {
+        if (unit.team != team || !unit.alive) continue;
+        carriedByTeam += unit.backpack;
+        capacity += tactics::constants::kBackpackCapacity;
+      }
+      ImGui::TextColored(ImVec4(0.45f, 0.95f, 0.5f, 1.0f), "Artifacts carried: %d (backpacks %d/%d)",
+                         game.ArtifactScore(team), carriedByTeam, capacity);
+      ImGui::Text("Of %zu placed (foe carries %d)", game.Artifacts().size(),
+                  game.ArtifactScore(team == Team::Blue ? Team::Red : Team::Blue));
+    }
     if (planning) {
       ImGui::Text("Both teams plan every figure, then commit the round.");
       for (int t = 0; t < 2; ++t) {

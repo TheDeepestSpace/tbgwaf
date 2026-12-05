@@ -231,6 +231,10 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
   gfx::RenderDebugOptions renderDebug;
   // Decorative trees are covered separately; keep gameplay goldens unchanged.
   renderDebug.disableTrees = true;
+  // Same for artifact balls/outlines, except in the artifact_* scenarios,
+  // which exist to show them.
+  renderDebug.artifactPulseSeconds = 0.5f;
+  renderDebug.disableArtifacts = scenario.name.rfind("artifact_", 0) != 0;
   // Cover styling is hidden in goldens, matching the live default (outline-only).
   renderDebug.coverView = false;
   // Every scenario renders in the AO view, like the live app default.

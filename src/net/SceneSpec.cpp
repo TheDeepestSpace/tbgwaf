@@ -195,6 +195,26 @@ bool SceneFromSpec(const Json& spec, tactics::Scene* out, std::string* error) {
     }
     if (flag.Has("win_on_grab")) scene.flag.winOnGrab = flag["win_on_grab"].AsBool();
   }
+  const Json& artifacts = spec["artifacts"];
+  if (artifacts.IsObject()) {
+    if (artifacts.Has("enabled")) scene.artifacts.enabled = artifacts["enabled"].AsBool();
+    if (artifacts["count"].IsNumber()) scene.artifacts.count = static_cast<int>(artifacts["count"].AsNumber());
+    if (artifacts["seed"].IsNumber()) scene.artifacts.seed = static_cast<uint32_t>(artifacts["seed"].AsNumber());
+    if (artifacts["positions"].IsArray()) {
+      if (!artifacts.Has("count")) scene.artifacts.count = 0;  // Explicit layout: no random extras.
+      for (const Json& pos : artifacts["positions"].AsArray()) {
+        glm::vec2 xz;
+        glm::vec3 xyz;
+        if (pos.IsArray() && pos.AsArray().size() == 2 && DecodeVec2(pos, &xz)) {
+          scene.artifacts.positions.emplace_back(xz.x, 0.0f, xz.y);
+        } else if (DecodeVec3(pos, &xyz)) {
+          scene.artifacts.positions.push_back(xyz);
+        } else {
+          return Fail(error, "artifacts.positions[] must be 2- or 3-element lists");
+        }
+      }
+    }
+  }
   if (spec["round_limit"].IsNumber()) scene.roundLimit = static_cast<int>(spec["round_limit"].AsNumber());
 
   const Json& units = spec["units"];

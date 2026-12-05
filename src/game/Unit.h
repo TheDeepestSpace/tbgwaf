@@ -209,6 +209,9 @@ struct Unit {
   // back; derived from GameLogic's flag state), and seconds since it picked
   // the flag up (<0 = none) for the visual reach beat.
   bool carryingFlag = false;
+  // Artifacts in this figure's backpack (derived from GameLogic's artifact
+  // state; at most constants::kBackpackCapacity).
+  int backpack = 0;
   float grabElapsed = -1.0f;
   float runSpeed = constants::kMoveSpeed;  // World units per second while moving.
   // Loadout (issue #126): the model in the figure's hands and the carry/aim

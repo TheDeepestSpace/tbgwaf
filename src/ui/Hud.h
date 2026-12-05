@@ -57,6 +57,7 @@ struct HudActions {
   bool move = false;
   bool shoot = false;
   bool pass = false;
+  bool throwGrenade = false;  // Throw: enter throw targeting.
   bool cancel = false;
   bool done = false;
   // Free-aim (issue #129): Fire confirms the placed aim point.
@@ -161,6 +162,15 @@ struct BombPanelState {
   bool requestGround = false;
   bool requestDetonate = false;
   bool requestArm = false;
+  // Grenade blast tuning (grenades destroy buildings like the bomb does).
+  float grenadeRadius = 4.0f;
+  float grenadeImpulse = 1.0f;
+  bool grenadeEdited = false;
+  // Debug grenade: one-frame request to launch a grenade from the camera at
+  // the next commit; `queued` mirrors how many are waiting (local games).
+  bool requestCameraGrenade = false;  // Button: toggle aiming.
+  bool aimingCameraGrenade = false;   // Set by main: waiting for a map click.
+  int queuedCameraGrenades = 0;
 };
 
 void DrawDebugPanel(bool& disableFov, bool& coverView, bool& disableShadows, bool& thermal, bool& thermalBlackHot,

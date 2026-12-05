@@ -15,6 +15,7 @@
 #include "game/Destruction.h"
 #include "game/NavMesh.h"
 #include "game/Scene.h"
+#include "game/Throw.h"
 #include "game/Types.h"
 #include "game/WorldChange.h"
 #include "game/Unit.h"
@@ -39,6 +40,10 @@ struct InputEvent {
     ChooseMove,
     ChooseShoot,
     ChoosePass,
+    ChooseThrow,
+    ClickThrowRay,    // point = origin, direction, team
+    PlaceThrowPoint,  // point, team
+    ConfirmThrow,     // team
     ChoosePeek,       // count = corner side (0 left, 1 right)
     CancelAction,
     SetMoveFacing,    // unit, value = yaw, team
@@ -85,6 +90,7 @@ enum class InputMode {
   ActionMenu,             // A figure is selected; waiting for Move/Shoot/Pass to plan its action.
   AwaitingMoveDestination,  // Waiting for a ground click to plan a move to.
   AwaitingShootTarget,    // Waiting for a click on an enemy figure to plan a shot at.
+  AwaitingThrowTarget,    // Waiting for an aim point (within throw range) to plan a grenade throw at.
   Executing,              // A committed round is playing out; planning input is inert.
   GameOver,
 };
@@ -111,6 +117,20 @@ struct Tracer {
   float at = 0.0f;
   // Seconds since the bullet was fired (only ticks while the game updates);
   // the renderer flashes fresh tracers so each shot of a burst reads on its own.
+  float age = 0.0f;
+};
+
+// One grenade detonation of the current/last round (issue #349). Kept like
+// tracers: cleared when the next round starts executing, mirrored in
+// snapshots so followers and replays show the same blasts.
+struct Explosion {
+  Team team = Team::Blue;    // The thrower's team.
+  glm::vec3 position{0.0f};  // Blast centre (where the grenade sat).
+  float radius = constants::kGrenadeBlastRadius;
+  float at = 0.0f;           // Seconds into the round's execution (the fixed fuse).
+  uint32_t seed = 0;         // Deterministic visual-effect seed (round, thrower).
+  // Seconds since detonation (only ticks while the game updates); drives the
+  // flash/ring visual, which fades out within kExplosionVisualSeconds.
   float age = 0.0f;
 };
 
@@ -159,6 +179,7 @@ struct GameSnapshot {
     float rideLength = 0.0f;
     float rideSlope = 0.0f;
     float grabElapsed = -1.0f;  // Flag pickup reach beat (see Unit).
+    float throwElapsed = -1.0f;  // Grenade throw beat (see Unit).
     // Peek beat (issue #291, reworked in PR #371), mirrored like the
     // walk/ride state so a follower computes the same lean offsets (which
     // are sim-visible: see Unit::PeekLeanOffset) and draws the same
@@ -169,6 +190,9 @@ struct GameSnapshot {
     float peekLegYaw = 0.0f;
     float peekWallYaw = 0.0f;
     bool moving = false;  // Has an in-flight move in the executing round.
+    // Grenade supply (issue #349). Serialized only while it differs from the
+    // starting supply, so pre-grenade snapshots keep their text and hashes.
+    int grenades = constants::kStartingGrenades;
     // Cover pose (issues #290/#292), mirrored so a follower replaying a
     // round from snapshots shows the crouch/lean the moment the simulator's
     // figure takes it (a follower skips Update() -- where the pose blends --
@@ -178,8 +202,18 @@ struct GameSnapshot {
     float coverYaw = 0.0f;
     float coverBlend = 0.0f;
   };
+  // One in-flight grenade right now (issue #349): enough for a mirroring
+  // follower (or a timeline replay) to draw it; the flight itself lives only
+  // on the simulating instance.
+  struct Grenade {
+    int thrower = -1;
+    Team team = Team::Blue;
+    glm::vec3 position{0.0f};
+  };
   std::vector<UnitState> units;
   std::vector<Tracer> tracers;
+  std::vector<Grenade> grenades;      // In-flight grenades of the executing round.
+  std::vector<Explosion> explosions;  // This round's detonations.
   SquadPlaybook playbooks[2];  // Indexed by Team.
   InputMode mode = InputMode::AwaitingSelection;
   int roundNumber = 1;
@@ -502,6 +536,39 @@ class GameLogic {
   // (ConfirmAim) commits it with the chosen shot count.
   const std::optional<int>& GetLockPreview() const { return lockPreviewId_; }
 
+  // --- Throw planning (grenades). While AwaitingThrowTarget the player
+  // places a landing point within kThrowRange of the thrower; like free-aim
+  // it is tap-to-place then confirm. Points out of range, or any throw
+  // without grenade supply, are rejected (no-ops), mirroring how move legs
+  // beyond the budget are ignored. The thrower's plan becomes type Throw
+  // with the landing in plan.aimPoint. ---
+  // Camera-ray form: resolves the nearest surface (no LOS gate -- a grenade
+  // may land out of sight) and places the marker if in range.
+  void ClickThrowRay(const glm::vec3& origin, const glm::vec3& direction, Team byTeam);
+  void PlaceThrowPoint(const glm::vec3& point, Team byTeam);
+  void ConfirmThrow(Team byTeam);
+  // Predicted arc/landing/blast for the selected thrower to `point` (nullopt
+  // if no thrower is selected or the point is not throwable).
+  std::optional<ThrowPreview> PreviewThrow(const glm::vec3& point) const;
+  // Scene-aware flight prediction for an arbitrary thrower: SimulateThrow
+  // against the live geometry -- the exact flight a committed throw runs, so
+  // planned-throw overlays draw what will happen.
+  ThrowPreview PredictThrowFor(const Unit& thrower, const glm::vec3& point) const;
+
+  // --- Grenade execution (issue #349). Committing a round turns each Throw
+  // plan into a simulated flight (spending one grenade): the grenade follows
+  // its 30 Hz arc, bounces off geometry, and detonates at the fixed fuse
+  // within the round. The blast kills every figure whose torso is inside the
+  // blast radius unless geometry blocks the line from the blast centre;
+  // with friendly fire off the thrower's own team is spared. ---
+  // In-flight grenades right now (mirrored from snapshots on a follower).
+  const std::vector<GameSnapshot::Grenade>& Grenades() const { return grenadeViews_; }
+  // This round's detonations (cleared when the next round starts executing).
+  const std::vector<Explosion>& Explosions() const { return explosions_; }
+  // Fog rule for grenades: an enemy grenade is shown/sent to a team only
+  // while the grenade itself is inside that team's FOV.
+  bool GrenadePointVisibleTo(Team team, const glm::vec3& position) const;
+
   // Friendly fire config flag: when off, same-team figures are transparent
   // to the free-aim ballistic trace. On by default.
   bool FriendlyFireEnabled() const { return friendlyFire_; }
@@ -557,6 +624,8 @@ class GameLogic {
   void ChooseMove();
   void ChooseShoot();
   void ChoosePass();
+  // Enters throw targeting; stays in the menu if the figure has no grenades.
+  void ChooseThrow();
   // Tactical peek (issue #291): records a Peek plan around the open corner
   // on `side` (0 left / 1 right of the figure facing its wall). A no-op
   // unless the selected figure's tile offers that side (PeekOptionsForSelected).
@@ -620,7 +689,7 @@ class GameLogic {
   // --- Debug bomb (issue #350): a debug explosive the player moves around
   // the map and detonates, either immediately between rounds or at an armed
   // time into the executing round. It emits the same explosion record a
-  // grenade will later (position, radius, seed = hash(match seed, round,
+  // grenade does (position, radius, seed = hash(match seed, round,
   // bomb id)) and applies the fracture plan (see game/Destruction.h) through
   // the world log, so clients, replay scrubbing and reconnects all rebuild
   // the same holes. Planning-local debug state: never serialized. ---
@@ -640,6 +709,24 @@ class GameLogic {
   // Detonates the placed bomb now. False without a placed bomb or when the
   // blast touches nothing destructible.
   bool DebugDetonateBomb();
+  // Grenade blast tuning (debug menu): the radius a thrown grenade's blast
+  // reaches (kills and fracture alike) and the debris launch-velocity scale
+  // of the fracture it causes. Planning-local debug state like the bomb:
+  // never serialized, survives Reset, applies to flights predicted from now.
+  void SetGrenadeBlast(float radius, float impulse);
+  float GrenadeBlastRadius() const { return grenadeBlastRadius_; }
+  float GrenadeImpulse() const { return grenadeImpulse_; }
+  // Debug grenade (debug menu): queues a grenade to launch from `origin`
+  // along `direction` (the camera's view) when the next round is committed --
+  // like every other action it only exists in simulated time, so it obeys the
+  // between-rounds physics freeze. It flies the real grenade physics (see
+  // SimulateDebugGrenade), unrestricted by range, and detonates on first
+  // contact with anything; the blast kills every team (no friendly-fire
+  // spare) and fractures like a thrown grenade's. Planning-local debug state
+  // like the bomb: never serialized, cleared by Reset and by the commit that
+  // launches it. False for a non-finite origin or zero direction.
+  bool DebugQueueGrenade(const glm::vec3& origin, const glm::vec3& direction);
+  size_t DebugQueuedGrenades() const { return debugGrenades_.size(); }
   // Seed half of the explosion record; set by whoever generated the map
   // (defaults to 0 for hand-authored scenes). Survives Reset like playbooks.
   void SetMatchSeed(uint32_t seed) { matchSeed_ = seed; }
@@ -787,7 +874,7 @@ class GameLogic {
   // Shoot beat start/re-trigger; `sinceShot` is how long ago the bullet left.
   static void PlayShootBeat(Unit& shooter, float aimYaw, float sinceShot = 0.0f);
   static bool IsFalling(const Unit& unit);  // Downed and still mid-fall.
-  void KnockDown(Unit& target, const glm::vec3& dir);
+  void KnockDown(Unit& target, const glm::vec3& dir, bool blast = false);
 
   // Gate check only, no side effects (ShotHitChance > 0): "can this shooter
   // take the shot at all". Split out so a tick's simultaneous shots can all
@@ -957,7 +1044,12 @@ class GameLogic {
   // Debug bomb (issue #350): placement/arming state, blast counter for the
   // deterministic explosion seed, and the generator seed it is hashed with.
   std::optional<DebugBomb> debugBomb_;
+  float grenadeBlastRadius_ = constants::kGrenadeBlastRadius;
+  float grenadeImpulse_ = kDefaultBombImpulse;
   int bombsDetonated_ = 0;
+  // Plans and applies a blast's full destruction (collapse, chains, rubble);
+  // later-stamped changes wait for the round clock. Shared by bomb and grenade.
+  bool ApplyDestructionPlan(const BombSpec& spec);
   uint32_t matchSeed_ = 0;
   // A figure left without footing by a floor hole or a removed surface (ids
   // `wasOn` stood on the target before the change) falls: knocked down
@@ -990,12 +1082,36 @@ class GameLogic {
   glm::vec3 ziplineOrigin_{0.0f};
   std::vector<PathRide> movePreviewRides_;
 
+  // One committed throw's grenade (simulator side): the whole flight is
+  // fixed at commit (SimulateThrow), execution just follows it by time.
+  struct ActiveGrenade {
+    int throwerId = -1;
+    Team team = Team::Blue;
+    ThrowPreview flight;
+    bool exploded = false;
+    bool debug = false;  // Debug-menu grenade: throwerId < 0, spares nobody.
+  };
+  struct DebugGrenadeLaunch {
+    glm::vec3 origin{0.0f};
+    glm::vec3 direction{0.0f, 0.0f, 1.0f};
+  };
+  std::vector<DebugGrenadeLaunch> debugGrenades_;  // Queued, launch at the next commit.
+  // Detonates `grenade` where its flight ends: records the Explosion and
+  // applies the blast kills at this tick's figure positions.
+  void DetonateGrenade(const ActiveGrenade& grenade);
+  // Rebuilds grenadeViews_ (the renderable in-flight positions) from
+  // activeGrenades_ at the current execution clock.
+  void RefreshGrenadeViews();
+
   // Every figure's in-flight planned move / not-yet-fired planned shot for
   // the executing round, valid only while mode_ == Executing; empty once
   // the round finishes.
   std::vector<ActiveMove> activeMoves_;
   std::vector<ActivePeek> activePeeks_;
   std::vector<PendingShot> pendingShots_;
+  std::vector<ActiveGrenade> activeGrenades_;  // Simulator only; empty on a follower.
+  std::vector<GameSnapshot::Grenade> grenadeViews_;  // What Grenades() returns.
+  std::vector<Explosion> explosions_;
   // Unit ids a burst opened fire on this tick (take-cover trigger queue)
   // and the ids already diverted this round (one dive per figure per round).
   std::vector<int> underFireThisTick_;

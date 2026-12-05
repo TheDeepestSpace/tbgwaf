@@ -178,6 +178,7 @@ void GameLogic::Reset(Scene scene) {
   navMesh_ = NavMesh();
   navMeshUnitId_ = -1;
   worldLog_.clear();  // A new match starts from the seeded map.
+  pendingWorld_.clear();
   pristine_.reset();
   debugBomb_.reset();
   bombsDetonated_ = 0;
@@ -542,14 +543,44 @@ void GameLogic::RefreshRubbleState() {
   movePreviewValid_ = false;
 }
 
+double GameLogic::ExecutionClock() const {
+  return static_cast<double>(roundNumber_ - 1) * constants::kRoundDuration +
+         (mode_ == InputMode::Executing ? executionElapsed_ : 0.0f);
+}
+
 bool GameLogic::ApplyWorldChange(WorldChange change) {
+  FlushPendingWorld();
+  return ApplyWorldChangeNow(std::move(change));
+}
+
+void GameLogic::FlushPendingWorld() {
+  // Swapped out first: applying must never re-enter the queue.
+  std::vector<PendingWorldChange> pending;
+  pending.swap(pendingWorld_);
+  for (PendingWorldChange& p : pending) ApplyWorldChangeNow(std::move(p.change));
+}
+
+void GameLogic::ApplyDueWorldChanges() {
+  if (pendingWorld_.empty()) return;
+  const double now = ExecutionClock() + 1e-6;
+  size_t due = 0;
+  while (due < pendingWorld_.size() && pendingWorld_[due].due <= now) ++due;
+  if (due == 0) return;
+  std::vector<PendingWorldChange> ready(std::make_move_iterator(pendingWorld_.begin()),
+                                        std::make_move_iterator(pendingWorld_.begin() + due));
+  pendingWorld_.erase(pendingWorld_.begin(), pendingWorld_.begin() + due);
+  for (PendingWorldChange& p : ready) ApplyWorldChangeNow(std::move(p.change));
+}
+
+bool GameLogic::ApplyWorldChangeNow(WorldChange change) {
   if (!pristine_) pristine_ = scene_;
   change.id = static_cast<int>(worldLog_.size());
   change.round = roundNumber_;
-  // A planned change may carry a relative delay in `at` (seconds after this
-  // moment -- collapse chain reactions land when the toppling chunk does).
-  // The scene applies it now either way (the authority's gameplay is
-  // conservative); the stamp is when clients show it and rubble lands.
+  // A change may carry a relative delay in `at` (seconds after this moment).
+  // A destruction plan's delays are honoured for real -- DebugDetonateBomb
+  // queues those changes until the round clock gets there -- so what reaches
+  // here with a delay is only a plan applied outside a round, or a direct
+  // caller: the scene takes it now and the stamp carries the delay.
   const float delay = std::max(0.0f, change.at);
   change.at = mode_ == InputMode::Executing
                   ? std::min(executionElapsed_ + delay, constants::kRoundDuration)
@@ -611,6 +642,12 @@ bool GameLogic::DebugDetonateBomb() {
   spec.radius = debugBomb_->radius;
   spec.impulse = debugBomb_->impulse;
   spec.seed = ExplosionSeed(matchSeed_, roundNumber_, bombsDetonated_);
+  // An earlier blast's follow-ons still waiting for their moment happen now:
+  // this plan's indices are computed against the scene as it stands.
+  FlushPendingWorld();
+  const bool executing = mode_ == InputMode::Executing;
+  spec.round = roundNumber_;
+  spec.at = executing ? executionElapsed_ : 0.0f;
   debugBomb_.reset();
   ++bombsDetonated_;
   if (recorder_.ptr) {
@@ -626,8 +663,20 @@ bool GameLogic::DebugDetonateBomb() {
   // reproduces its chained piece indices. PlanDestruction = the blast plus
   // whatever structural collapse, chain reactions and rubble follow from it
   // (issue #351).
-  for (const WorldChange& change : PlanDestruction(scene_, spec)) {
-    any |= ApplyWorldChange(change);
+  // The blast itself (delay 0) applies now. Inside a round everything the
+  // plan stamps later -- stamps never decrease along a plan -- waits for the
+  // round clock (ApplyDueWorldChanges); outside one there is no clock to wait
+  // on and the whole plan applies at once.
+  const double now = ExecutionClock();
+  for (WorldChange& change : PlanDestruction(scene_, spec)) {
+    const float delay = std::max(0.0f, change.at);
+    if (executing && (delay > 0.0f || !pendingWorld_.empty())) {
+      change.at = 0.0f;
+      pendingWorld_.push_back({std::move(change), now + delay});
+      any = true;
+      continue;
+    }
+    any |= ApplyWorldChangeNow(std::move(change));
   }
   return any;
 }
@@ -768,6 +817,7 @@ bool GameLogic::SyncWorld(const std::vector<WorldChange>& log) {
     ++common;
   }
   if (common < worldLog_.size()) {  // Diverged or shorter: start over.
+    pendingWorld_.clear();  // Planned against the log that is being dropped.
     if (pristine_) {
       scene_.obstacles = pristine_->obstacles;
       scene_.buildings = pristine_->buildings;
@@ -1568,6 +1618,7 @@ void GameLogic::AdvanceExecutingRound(float dtSeconds) {
   // An armed debug bomb goes off the first tick the round clock passes its
   // time; the resulting world changes carry that stamp, so replays and
   // remote playback apply them at the same moment.
+  ApplyDueWorldChanges();
   if (debugBomb_ && debugBomb_->detonateAt >= 0.0f &&
       executionElapsed_ >= debugBomb_->detonateAt) {
     DebugDetonateBomb();

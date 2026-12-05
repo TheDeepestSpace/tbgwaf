@@ -5991,6 +5991,228 @@ void TestDestructionPlanRunsForwardInTime() {
   }
 }
 
+// A chunk is only ever picked up from where it lies once it actually lies
+// there. The scene holds every chunk at its rest pose from the moment its
+// Debris change applies, while its flight is still playing out on the round
+// clock: a later wave (or a chain-reaction spark) picking it up "from rest"
+// before it landed would snap it out of the air to its landing spot and start
+// it again from there -- the chunk jumping ahead of its own flight.
+void TestDestructionNeverPicksUpDebrisInFlight() {
+  Scene scene;
+  scene.mapHalfExtent = 24.0f;
+  AddFlatGround(&scene);
+  AppendTestBuilding(&scene, {0.0f, 0.0f}, 3.0f, 3);
+  AppendTestBuilding(&scene, {7.2f, 0.0f}, 2.0f, 1);
+  AddFarUnits(&scene);
+  BombSpec bomb;
+  bomb.position = glm::vec3(0.0f, 1.2f, 0.0f);
+  bomb.radius = 5.0f;
+  bomb.seed = ExplosionSeed(5u, 1, 0);
+  const std::vector<WorldChange> plan = PlanDestruction(scene, bomb);
+  CHECK(!plan.empty());
+  Scene s = scene;
+  // When each rubble obstacle / litter chunk of this plan comes to rest,
+  // seconds after the detonation (0: it lay there before the blast).
+  std::vector<float> rubbleRest(s.obstacles.size(), 0.0f), litterRest(s.litter.size(), 0.0f);
+  int early = 0, afterLanding = 0;
+  for (const WorldChange& c : plan) {
+    float rest = -1.0f;
+    if (c.kind == WorldChangeKind::ObstacleRemoved && c.target >= 0 &&
+        c.target < static_cast<int>(s.obstacles.size()) &&
+        s.obstacles[c.target].kind == ObstacleKind::Rubble) {
+      rest = rubbleRest[c.target];
+    } else if (c.kind == WorldChangeKind::LitterRemoved && c.target >= 0 &&
+               c.target < static_cast<int>(litterRest.size())) {
+      rest = litterRest[c.target];
+    }
+    if (rest > 0.0f) {
+      if (rest > c.at + 0.06f) ++early;  // One pose sample of slack.
+      else ++afterLanding;
+    }
+    CHECK(ApplyWorldChange(&s, c));
+    if (c.kind == WorldChangeKind::Debris) {
+      for (const DebrisFlight& f : c.flights) {
+        (f.solid ? rubbleRest : litterRest).push_back(c.at + f.Duration());
+      }
+    }
+    rubbleRest.resize(s.obstacles.size(), 0.0f);
+    litterRest.resize(s.litter.size(), 0.0f);
+  }
+  CHECK(early == 0);
+  // The scenario does exercise it: chunks of this very plan are picked up
+  // (the collapse and the spark at the shed), each after it landed.
+  CHECK(afterLanding > 0);
+}
+
+// Inside a round a collapse's follow-on changes happen when the round clock
+// reaches them, on the authority too: until the toppling chunk arrives the
+// neighbour stands untouched in the authority's own scene (what the builder,
+// a hot-seat game and the timeline replay draw), exactly as on a mirror
+// applying the log by its stamps. Nothing is in the log before its moment.
+void TestCollapseFollowOnsWaitForRoundClock() {
+  Scene scene;
+  scene.mapHalfExtent = 24.0f;
+  AddFlatGround(&scene);
+  AppendTestBuilding(&scene, {0.0f, 0.0f}, 3.0f, 3);
+  const TestBuilding shed = AppendTestBuilding(&scene, {7.2f, 0.0f}, 2.0f, 1);
+  AddFarUnits(&scene);
+  std::vector<int> shedPieces = shed.walls[0];
+  shedPieces.push_back(shed.roof);
+  const auto shedIntact = [&](const GameLogic& g) {
+    for (const int i : shedPieces) {
+      if (g.GetScene().obstacles[i].dead) return false;
+    }
+    return true;
+  };
+  GameLogic game(scene);
+  game.SetMatchSeed(5u);
+  game.ClickUnit(0, Team::Blue);
+  game.ChoosePass();
+  game.ClickUnit(1, Team::Red);
+  game.ChoosePass();
+  game.DebugPlaceBomb(glm::vec3(0.0f, 1.2f, 0.0f), 5.0f);
+  CHECK(game.DebugArmBomb(0.5f));
+  CHECK(game.CanCommitRound());
+  game.CommitRound();
+  GameLogic mirror(scene);  // Follows frame by frame, like a web follower.
+  bool sawBlast = false, sawPendingWithShedIntact = false, mirrorInStep = true;
+  float hitAt = -1.0f;
+  int hitRound = 0;
+  int guard = 0;
+  // Two rounds: the tower's fall can outlast the first.
+  for (int round = 0; round < 2; ++round) {
+    if (round > 0) {
+      if (game.Mode() == InputMode::GameOver) break;
+      game.ClickUnit(0, Team::Blue);
+      game.ChoosePass();
+      game.ClickUnit(1, Team::Red);
+      game.ChoosePass();
+      if (!game.CanCommitRound()) break;
+      game.CommitRound();
+    }
+    while (game.Mode() == InputMode::Executing && ++guard < 4000) {
+      game.Update(1.0f / 60.0f);
+      mirrorInStep &= mirror.ImportState(game.ExportState());
+      mirrorInStep &= mirror.StateHash() == game.StateHash();
+      if (game.WorldLog().empty()) continue;
+      if (!sawBlast) {
+        sawBlast = true;
+        // The tick it goes off: the blast and the tower's own collapse are
+        // in, everything later is waiting, the shed has not been touched.
+        CHECK(game.PendingWorldChanges() > 0);
+        CHECK(shedIntact(game));
+      }
+      sawPendingWithShedIntact |= game.PendingWorldChanges() > 0 && shedIntact(game);
+      if (hitAt < 0.0f && !shedIntact(game)) {
+        hitAt = game.ExecutionElapsed();
+        hitRound = game.RoundNumber();
+      }
+      // Every entry is in the log no earlier than its own stamp.
+      const WorldChange& last = game.WorldLog().back();
+      CHECK(last.round < game.RoundNumber() || last.at <= game.ExecutionElapsed() + 1e-4f);
+    }
+  }
+  CHECK(sawBlast);
+  CHECK(sawPendingWithShedIntact);
+  CHECK(mirrorInStep);
+  CHECK(hitAt > 0.0f);  // The chunk did arrive and break the shed...
+  // ...well after the blast, at the moment the plan gave the impact.
+  CHECK(hitRound > 1 || hitAt > 0.5f + 0.5f);
+  CHECK(game.PendingWorldChanges() == 0);  // Everything has happened by now.
+  // Stamps run forward in the log, round by round.
+  for (size_t i = 1; i < game.WorldLog().size(); ++i) {
+    const WorldChange& a = game.WorldLog()[i - 1];
+    const WorldChange& b = game.WorldLog()[i];
+    CHECK(b.round > a.round || (b.round == a.round && b.at >= a.at));
+  }
+  // A second blast never plans against a scene with changes still pending:
+  // they are applied first, so its indices hold.
+  GameLogic early(scene);
+  early.SetMatchSeed(5u);
+  early.ClickUnit(0, Team::Blue);
+  early.ChoosePass();
+  early.ClickUnit(1, Team::Red);
+  early.ChoosePass();
+  early.DebugPlaceBomb(glm::vec3(0.0f, 1.2f, 0.0f), 5.0f);
+  CHECK(early.DebugArmBomb(0.5f));
+  early.CommitRound();
+  guard = 0;
+  while (early.WorldLog().empty() && ++guard < 200) early.Update(1.0f / 60.0f);
+  CHECK(early.PendingWorldChanges() > 0);
+  early.DebugPlaceBomb(glm::vec3(7.2f, 1.2f, 0.0f), 3.0f);
+  early.DebugDetonateBomb();
+  // The first plan's follow-ons went in ahead of the second blast's changes.
+  CHECK(!shedIntact(early));
+  GameLogic replay(scene);
+  CHECK(replay.ImportState(early.ExportState()));
+  CHECK(replay.StateHash() == early.StateHash());
+}
+
+// Window frames never blink out of a facade. A collapse that takes the prism
+// the frames are indexed on (every window of a generated enterable building
+// hangs off its roof slab) leaves the frames on the walls that still stand,
+// and each frame that does go -- no wall left around it -- goes by its own
+// OpeningRemoved, shedding its bars as falling chunks at that moment.
+void TestCollapseDropsOrphanedFramesAsBars() {
+  int collapses = 0;
+  for (uint32_t seed = 0; seed < 3; ++seed) {
+    Scene scene;
+    scene.mapHalfExtent = 30.0f;
+    AddFlatGround(&scene);
+    GeneratedBuildingSpec spec;
+    spec.seed = seed;
+    spec.hx = spec.hz = 3.0f;
+    CHECK(AppendGeneratedBuilding(&scene, spec));
+    AddFarUnits(&scene);
+    BombSpec bomb;
+    bomb.position = glm::vec3(0.0f, 4.0f, 1.5f);  // Second storey, off-centre.
+    bomb.radius = 5.0f;
+    bomb.seed = ExplosionSeed(5u, 1, 0);
+    const std::vector<WorldChange> plan = PlanDestruction(scene, bomb);
+    CHECK(!plan.empty());
+    Scene s = scene;
+    const auto liveFrames = [](const Scene& sc) {
+      int n = 0;
+      for (const FacadeOpening& f : sc.facadeOpenings) {
+        n += !f.dead && f.kind != FacadeOpening::Kind::Breach;
+      }
+      return n;
+    };
+    bool collapsed = false;
+    for (size_t i = 0; i < plan.size(); ++i) {
+      const WorldChange& c = plan[i];
+      const int before = liveFrames(s);
+      CHECK(ApplyWorldChange(&s, c));
+      const int after = liveFrames(s);
+      if (c.kind == WorldChangeKind::OpeningRemoved) {
+        CHECK(after == before - 1);
+      } else {
+        CHECK(after == before);  // Nothing else may take a frame with it.
+      }
+      collapsed |= c.kind == WorldChangeKind::SurfaceRemoved;
+    }
+    collapses += collapsed;
+    // Frames removed after the blast's own (at the same stamp, behind the
+    // collapse's removals) shed bars: thin wall-plane chunks, kFrameBar deep.
+    bool collapseStarted = false;
+    int orphaned = 0, bars = 0;
+    for (const WorldChange& c : plan) {
+      collapseStarted |= c.kind == WorldChangeKind::SurfaceRemoved ||
+                         c.kind == WorldChangeKind::ZiplineRemoved;
+      if (!collapseStarted) continue;
+      orphaned += c.kind == WorldChangeKind::OpeningRemoved;
+      if (c.kind != WorldChangeKind::Debris) continue;
+      for (const Obstacle& p : c.pieces) {
+        DebrisShape shape;
+        bars += DebrisPieceShape(p, &shape) && std::fabs(shape.thickness - 0.08f) < 1e-3f &&
+                p.profile.size() == 4;
+      }
+    }
+    if (orphaned > 0) CHECK(bars >= orphaned);
+  }
+  CHECK(collapses > 0);  // The probe does bring something down.
+}
+
 // Debris left lying on a storey that later comes down falls with it: a
 // litter chunk and a solid rubble chunk resting on the roof, out of the
 // blast's own reach, are picked up by the collapse (LitterRemoved /
@@ -6293,6 +6515,9 @@ int main() {
   TestCollapseConservesMaterial();
   TestCollapseChainDamagesNeighbour();
   TestDestructionPlanRunsForwardInTime();
+  TestDestructionNeverPicksUpDebrisInFlight();
+  TestCollapseFollowOnsWaitForRoundClock();
+  TestCollapseDropsOrphanedFramesAsBars();
   TestCollapsePicksUpRestingDebris();
   TestZiplineRemovedChangeAndCodec();
   TestLitterRemovedChangeAndCodec();

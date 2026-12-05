@@ -45,6 +45,13 @@ constexpr size_t kMaxCoverRubble = 5;
 constexpr float kMoundOuter = 0.18f;      // Ground rise of the mound's skirt...
 constexpr float kMoundInner = 0.22f;      // ...plus this much over its core.
 constexpr size_t kMaxWokenLitter = 160;   // Litter chunks a collapse picks up at most.
+// A chunk within this of landing counts as landed (one pose sample).
+constexpr float kAirborneSlack = 0.05f;
+// Chunks that lose their landing spot while still in flight are carried on
+// in groups landing within this of each other.
+constexpr float kCarryBucket = 0.25f;
+constexpr float kFrameBar = 0.08f;        // Window-frame bar width / depth (as the blast's).
+constexpr size_t kMaxFrameBars = 240;     // Bars one wave's orphaned frames shed at most.
 
 using Poly = std::vector<glm::vec2>;
 
@@ -143,6 +150,33 @@ Obstacle BoxChunk(Poly footprint, float y0, float y1) {
   return piece;
 }
 
+// A chunk cut in a wall's plane: silhouette `shape` in (u, y), u running
+// along `d` from `a`, extruded through `tv` (the wall's thickness).
+Obstacle WallPlaneChunk(glm::vec2 a, glm::vec2 d, glm::vec2 tv, const Poly& shape) {
+  glm::vec2 lo = shape.front(), hi = shape.front();
+  for (const glm::vec2& p : shape) {
+    lo = glm::min(lo, p);
+    hi = glm::max(hi, p);
+  }
+  const glm::vec2 s0 = a + d * lo.x, s1 = a + d * hi.x;
+  Obstacle piece = BoxChunk({s0, s1, s1 + tv, s0 + tv}, lo.y, hi.y);
+  // Footprint edge 0 is the profile's u axis, whatever BoxChunk made of the
+  // winding.
+  piece.footprint = {s0, s1, s1 + tv, s0 + tv};
+  for (const glm::vec2& p : shape) piece.profile.emplace_back(p.x - lo.x, p.y);
+  return piece;
+}
+
+// A settled-looking chunk that is in fact still in flight when the collapse
+// takes away the spot it was going to land on: it cannot be picked up yet
+// (that would snap it out of the air to its landing spot). It is carried on
+// from `at` -- seconds after the detonation, the moment it lands -- instead.
+struct Deferred {
+  bool litter = false;
+  int index = -1;   // Scene::litter / Scene::obstacles.
+  float at = 0.0f;
+};
+
 struct Impact {
   glm::vec3 position{0.0f};
   float time = 0.0f;   // Seconds after the detonation.
@@ -236,11 +270,12 @@ float BuildingTop(const Scene& scene, int building) {
 // the detonation that sparked this collapse: chunks inside its radius are
 // thrown like blast debris, not just dropped.
 void CollapseCluster(Scene* scratch, const SupportCluster& cluster, uint32_t seed, float delay,
-                     bool wantImpacts, const BombSpec* blast, std::vector<WorldChange>* plan,
-                     std::vector<Impact>* impacts, std::vector<WorldChange>* mounds) {
+                     bool wantImpacts, const BombSpec& bomb, const BombSpec* blast,
+                     std::vector<WorldChange>* plan, std::vector<Impact>* impacts,
+                     std::vector<WorldChange>* mounds, std::vector<Deferred>* deferred) {
   const auto planChange = [&](WorldChange change) {
     change.at = delay;
-    if (!ApplyWorldChange(scratch, change)) return false;
+    if (!ApplyPlannedChange(scratch, change, bomb, delay)) return false;
     plan->push_back(std::move(change));
     return true;
   };
@@ -304,6 +339,18 @@ void CollapseCluster(Scene* scratch, const SupportCluster& cluster, uint32_t see
     WorldChange gone;
     gone.kind = WorldChangeKind::ObstacleRemoved;
     gone.target = cluster.obstacles[i];
+    // Frames laid out on this prism must not blink out with it: a plain
+    // removal kills them all on the spot, wherever they hang (every window of
+    // an enterable building is indexed on its roof slab). Replaced by nothing
+    // instead, the prism goes and its frames stay, detached; the ones left
+    // with no wall around them drop as bars (RemoveOrphanOpenings).
+    for (const FacadeOpening& f : scratch->facadeOpenings) {
+      if (!f.dead && !f.detached && f.obstacle == gone.target &&
+          f.kind != FacadeOpening::Kind::Breach) {
+        gone.kind = WorldChangeKind::ObstacleReplaced;
+        break;
+      }
+    }
     prisms[i].removed = planChange(std::move(gone));
   }
 
@@ -355,8 +402,17 @@ void CollapseCluster(Scene* scratch, const SupportCluster& cluster, uint32_t see
           return false;
         },
         kMaxWokenLitter);
+    // Only what has landed by now can fall with the cluster. A chunk still
+    // in the air keeps flying and is carried on when it arrives.
+    const auto inFlight = [&](const Obstacle& o, bool litter, int index) {
+      const float wait = DebrisRestDelay(o, bomb.round, bomb.at + delay);
+      if (wait <= kAirborneSlack) return false;
+      deferred->push_back({litter, index, delay + wait});
+      return true;
+    };
     for (const int i : resting.rubble) {
       const Obstacle piece = scratch->obstacles[i];
+      if (inFlight(piece, false, i)) continue;
       WorldChange pick;
       pick.kind = WorldChangeKind::ObstacleRemoved;
       pick.target = i;
@@ -364,6 +420,7 @@ void CollapseCluster(Scene* scratch, const SupportCluster& cluster, uint32_t see
     }
     for (const int i : resting.litter) {
       const Obstacle piece = scratch->litter[i];
+      if (inFlight(piece, true, i)) continue;
       WorldChange pick;
       pick.kind = WorldChangeKind::LitterRemoved;
       pick.target = i;
@@ -576,18 +633,7 @@ void CollapseCluster(Scene* scratch, const SupportCluster& cluster, uint32_t see
         if (PolygonSignedArea(shape) < 0.0f) std::reverse(shape.begin(), shape.end());
         const float face = PolygonArea(shape);
         if (face < kMinChunkArea) continue;
-        glm::vec2 lo = shape.front(), hi = shape.front();
-        for (const glm::vec2& p : shape) {
-          lo = glm::min(lo, p);
-          hi = glm::max(hi, p);
-        }
-        const glm::vec2 s0 = w.a + w.d * lo.x, s1 = w.a + w.d * hi.x;
-        Obstacle piece = BoxChunk({s0, s1, s1 + w.tv, s0 + w.tv}, lo.y, hi.y);
-        // Footprint edge 0 is the profile's u axis, whatever BoxChunk made
-        // of the winding.
-        piece.footprint = {s0, s1, s1 + w.tv, s0 + w.tv};
-        for (const glm::vec2& p : shape) piece.profile.emplace_back(p.x - lo.x, p.y);
-        chunks.push_back({std::move(piece), face * thickness});
+        chunks.push_back({WallPlaneChunk(w.a, w.d, w.tv, shape), face * thickness});
       }
     }
     for (const FlatSolid& f : flatSolids) {
@@ -788,11 +834,16 @@ void CollapseCluster(Scene* scratch, const SupportCluster& cluster, uint32_t see
 
 // A window frame or door leaf is laid out on the wall around it. Once no wall
 // piece stands near it any more (everything it hung from was blasted away or
-// came down with a collapse) it would float in the air: it goes too.
-void RemoveOrphanOpenings(Scene* scratch, float delay, std::vector<WorldChange>* plan) {
+// came down with a collapse) it would float in the air: it goes too -- its
+// bars (or the door leaf) drop as chunks from where the frame hung, like the
+// frames a blast blows off, so nothing just blinks out of the facade while
+// the wall around it is still on its way down.
+void RemoveOrphanOpenings(Scene* scratch, float delay, const BombSpec& bomb, uint32_t seed,
+                          std::vector<WorldChange>* plan) {
   constexpr float kMargin = 0.35f;
+  std::vector<Obstacle> bars;
   for (size_t i = 0; i < scratch->facadeOpenings.size(); ++i) {
-    const FacadeOpening& o = scratch->facadeOpenings[i];
+    const FacadeOpening o = scratch->facadeOpenings[i];
     if (o.dead || o.kind == FacadeOpening::Kind::Breach) continue;
     glm::vec2 a, b;
     if (!FacadeOpeningEdge(*scratch, o, &a, &b)) continue;
@@ -818,7 +869,147 @@ void RemoveOrphanOpenings(Scene* scratch, float delay, std::vector<WorldChange>*
     gone.kind = WorldChangeKind::OpeningRemoved;
     gone.target = static_cast<int>(i);
     gone.at = delay;
-    if (ApplyWorldChange(scratch, gone)) plan->push_back(std::move(gone));
+    if (!ApplyPlannedChange(scratch, gone, bomb, delay)) continue;
+    plan->push_back(std::move(gone));
+    // An enterable building's doorway is a real gap: no leaf to drop.
+    const bool realGap = o.kind == FacadeOpening::Kind::Door && o.building >= 0 &&
+                         o.building < static_cast<int>(scratch->buildings.size()) &&
+                         scratch->buildings[o.building].enterable;
+    if (realGap || !(o.u1 > o.u0) || !(o.y1 > o.y0)) continue;
+    // Proud of the facade (which faces -n), like the blast's frame bars.
+    const glm::vec2 origin = a - n * kFrameBar;
+    const auto bar = [&](float u0, float u1, float y0, float y1) {
+      if (u1 - u0 < 1e-3f || y1 - y0 < 1e-3f || bars.size() >= kMaxFrameBars) return;
+      bars.push_back(
+          WallPlaneChunk(origin, d, n * kFrameBar, {{u0, y0}, {u1, y0}, {u1, y1}, {u0, y1}}));
+    };
+    const float w = std::min({kFrameBar, 0.25f * (o.u1 - o.u0), 0.25f * (o.y1 - o.y0)});
+    if (o.kind == FacadeOpening::Kind::Door) {
+      bar(o.u0, o.u1, o.y0, o.y1);  // The leaf.
+    } else {
+      bar(o.u0, o.u1, o.y0, o.y0 + w);
+      bar(o.u0, o.u1, o.y1 - w, o.y1);
+      bar(o.u0, o.u0 + w, o.y0 + w, o.y1 - w);
+      bar(o.u1 - w, o.u1, o.y0 + w, o.y1 - w);
+    }
+  }
+  if (bars.empty()) return;
+  Rng rng(Mix(seed, 0x7f4a7c15u));
+  std::vector<DebrisBodyDesc> bodies;
+  std::vector<Obstacle> pieces;
+  glm::vec2 centre(0.0f);
+  for (Obstacle& piece : bars) {
+    DebrisBodyDesc body;
+    if (!DebrisPieceShape(piece, &body.shape)) continue;
+    body.light = PolygonArea(body.shape.outline) < kSolidChunkArea;
+    body.velocity = glm::vec3(rng.Float(-0.1f, 0.1f), -kDropSpeed, rng.Float(-0.1f, 0.1f));
+    body.angularVelocity =
+        glm::vec3(rng.Float(-0.6f, 0.6f), rng.Float(-0.3f, 0.3f), rng.Float(-0.6f, 0.6f));
+    centre += glm::vec2(body.shape.pose[3].x, body.shape.pose[3].z);
+    bodies.push_back(std::move(body));
+    pieces.push_back(std::move(piece));
+  }
+  if (bodies.empty()) return;
+  centre /= static_cast<float>(bodies.size());
+  const DebrisWorldDesc world = DescribeDebrisWorld(*scratch, centre, 45.0f, /*figurePosts=*/false);
+  const std::vector<DebrisTrack> tracks = SimulateDebris(world, bodies, kCollapseSimSeconds);
+  WorldChange debris;
+  debris.kind = WorldChangeKind::Debris;
+  debris.target = -1;
+  debris.at = delay;
+  const auto flush = [&]() {
+    if (debris.pieces.empty()) return;
+    if (ApplyPlannedChange(scratch, debris, bomb, delay)) plan->push_back(debris);
+    debris.pieces.clear();
+    debris.flights.clear();
+  };
+  for (size_t i = 0; i < pieces.size(); ++i) {
+    DebrisFlight flight;
+    flight.keys = tracks[i].keys;
+    if (flight.keys.size() > kMaxCollapseKeys) flight.keys.resize(kMaxCollapseKeys);
+    if (flight.keys.size() < 2) continue;
+    bool solid = tracks[i].settled && !bodies[i].light;
+    if (solid) solid = !DebrisRestPinsFigure(*scratch, pieces[i], flight);
+    flight.solid = solid;
+    debris.pieces.push_back(pieces[i]);
+    debris.flights.push_back(std::move(flight));
+    if (debris.pieces.size() >= 120) flush();
+  }
+  flush();
+}
+
+// Carries on the chunks that were still in flight when a collapse took their
+// landing spot away (Deferred): each lands where its recorded flight ends --
+// on a roof or floor that is no longer there -- and falls on from rest at
+// that very moment, so its motion is one continuous track on every clock.
+// Groups landing close together fall in one simulation. Appends the changes
+// (already applied to `scratch`) to `tail`.
+void CarryDeferred(Scene* scratch, std::vector<Deferred> deferred, const BombSpec& bomb,
+                   std::vector<WorldChange>* tail) {
+  std::stable_sort(deferred.begin(), deferred.end(),
+                   [](const Deferred& a, const Deferred& b) { return a.at < b.at; });
+  size_t begin = 0;
+  while (begin < deferred.size()) {
+    size_t end = begin + 1;
+    while (end < deferred.size() && deferred[end].at <= deferred[begin].at + kCarryBucket &&
+           end - begin < 120) {
+      ++end;
+    }
+    const float at = deferred[end - 1].at;  // Once the group's last has landed.
+    struct Carried {
+      Obstacle piece;
+      bool litter = false;
+    };
+    std::vector<Carried> carried;
+    for (size_t k = begin; k < end; ++k) {
+      const Deferred& item = deferred[k];
+      const std::vector<Obstacle>& from = item.litter ? scratch->litter : scratch->obstacles;
+      if (item.index < 0 || item.index >= static_cast<int>(from.size())) continue;
+      Obstacle piece = from[item.index];
+      if (piece.dead) continue;  // Listed twice, or a later wave took it.
+      WorldChange pick;
+      pick.kind = item.litter ? WorldChangeKind::LitterRemoved : WorldChangeKind::ObstacleRemoved;
+      pick.target = item.index;
+      pick.at = at;
+      if (!ApplyPlannedChange(scratch, pick, bomb, at)) continue;
+      tail->push_back(std::move(pick));
+      piece.dead = false;
+      carried.push_back({std::move(piece), item.litter});
+    }
+    begin = end;
+    std::vector<DebrisBodyDesc> bodies;
+    std::vector<Carried> shaped;
+    glm::vec2 centre(0.0f);
+    for (Carried& c : carried) {
+      DebrisBodyDesc body;
+      if (!DebrisPieceShape(c.piece, &body.shape)) continue;
+      body.light = PolygonArea(body.shape.outline) < kSolidChunkArea;
+      centre += glm::vec2(body.shape.pose[3].x, body.shape.pose[3].z);
+      bodies.push_back(std::move(body));  // From rest: gravity alone takes it on.
+      shaped.push_back(std::move(c));
+    }
+    if (bodies.empty()) continue;
+    centre /= static_cast<float>(bodies.size());
+    const DebrisWorldDesc world =
+        DescribeDebrisWorld(*scratch, centre, 45.0f, /*figurePosts=*/false);
+    const std::vector<DebrisTrack> tracks = SimulateDebris(world, bodies, kCollapseSimSeconds);
+    WorldChange debris;
+    debris.kind = WorldChangeKind::Debris;
+    debris.target = -1;
+    debris.at = at;
+    for (size_t i = 0; i < shaped.size(); ++i) {
+      DebrisFlight flight;
+      flight.keys = tracks[i].keys;
+      if (flight.keys.size() > kMaxCollapseKeys) flight.keys.resize(kMaxCollapseKeys);
+      if (flight.keys.empty()) continue;
+      if (flight.keys.size() < 2) flight.keys.push_back(flight.keys.front());  // Stays put.
+      bool solid = !shaped[i].litter && tracks[i].settled && !bodies[i].light;
+      if (solid) solid = !DebrisRestPinsFigure(*scratch, shaped[i].piece, flight);
+      flight.solid = solid;
+      debris.pieces.push_back(shaped[i].piece);
+      debris.flights.push_back(std::move(flight));
+    }
+    if (ApplyPlannedChange(scratch, debris, bomb, at)) tail->push_back(std::move(debris));
   }
 }
 
@@ -866,12 +1057,13 @@ std::vector<WorldChange> PlanDestruction(const Scene& scene, const BombSpec& bom
   };
   for (const WorldChange& c : plan) {
     touchChange(&touched, c);
-    ApplyWorldChange(&scratch, c);
+    ApplyPlannedChange(&scratch, c, bomb, 0.0f);
   }
 
   float waveDelay = 0.0f;
   int depth = 0;
   std::vector<WorldChange> mounds;  // Rise when their pile settles: planned last.
+  std::vector<Deferred> deferred;   // Chunks in flight whose landing spot went.
   for (int wave = 0; wave < kMaxCollapseWaves && !touched.empty(); ++wave) {
     std::sort(touched.begin(), touched.end());
     // Building tops before this wave's collapse, for the ziplines anchored
@@ -895,8 +1087,8 @@ std::vector<WorldChange> PlanDestruction(const Scene& scene, const BombSpec& bom
     for (size_t i = 0; i < clusters.size(); ++i) {
       const uint32_t seed = Mix(Mix(bomb.seed, 0x51ed270bu + static_cast<uint32_t>(wave)),
                                 static_cast<uint32_t>(i) * 2654435761u);
-      CollapseCluster(&scratch, clusters[i], seed, waveDelay, depth < kMaxCascadeDepth,
-                      wave == 0 ? &bomb : nullptr, &plan, &impacts, &mounds);
+      CollapseCluster(&scratch, clusters[i], seed, waveDelay, depth < kMaxCascadeDepth, bomb,
+                      wave == 0 ? &bomb : nullptr, &plan, &impacts, &mounds, &deferred);
     }
 
     // Ziplines whose roof anchor no longer exists come down with it.
@@ -914,13 +1106,14 @@ std::vector<WorldChange> PlanDestruction(const Scene& scene, const BombSpec& bom
         gone.kind = WorldChangeKind::ZiplineRemoved;
         gone.target = static_cast<int>(zi);
         gone.at = waveDelay;
-        if (ApplyWorldChange(&scratch, gone)) plan.push_back(std::move(gone));
+        if (ApplyPlannedChange(&scratch, gone, bomb, waveDelay)) plan.push_back(std::move(gone));
         break;
       }
     }
 
     // Frames left on nothing by this wave go with it.
-    RemoveOrphanOpenings(&scratch, waveDelay, &plan);
+    RemoveOrphanOpenings(&scratch, waveDelay, bomb,
+                         Mix(Mix(bomb.seed, 0x1b873593u), static_cast<uint32_t>(wave)), &plan);
 
     if (impacts.empty() || depth >= kMaxCascadeDepth) break;
     // The strongest hit per struck building, hardest first, capped.
@@ -949,10 +1142,14 @@ std::vector<WorldChange> PlanDestruction(const Scene& scene, const BombSpec& bom
       spark.impulse = kImpactImpulse;
       spark.seed = Mix(Mix(bomb.seed, 0x94d049bbu), static_cast<uint32_t>(i) * 40503u +
                                                         static_cast<uint32_t>(hit.building));
+      // The spark's own clock: what is still flying when the chunk strikes
+      // (its fellows, the striking chunk itself) flies on.
+      spark.round = bomb.round;
+      spark.at = std::max(bomb.at, 0.0f) + hit.time;
       for (WorldChange c : PlanExplosion(scratch, spark)) {
         touchChange(&next, c);
         c.at = hit.time;
-        if (ApplyWorldChange(&scratch, c)) plan.push_back(std::move(c));
+        if (ApplyPlannedChange(&scratch, c, bomb, hit.time)) plan.push_back(std::move(c));
       }
       nextDelay = std::max(nextDelay, hit.time);
     }
@@ -963,12 +1160,18 @@ std::vector<WorldChange> PlanDestruction(const Scene& scene, const BombSpec& bom
   // Every stamp so far is at or before the end of the cascade.
   float end = 0.0f;
   for (const WorldChange& c : plan) end = std::max(end, c.at);
-  RemoveOrphanOpenings(&scratch, end, &plan);
-  std::stable_sort(mounds.begin(), mounds.end(),
-                   [](const WorldChange& a, const WorldChange& b) { return a.at < b.at; });
+  RemoveOrphanOpenings(&scratch, end, bomb, Mix(bomb.seed, 0xcc9e2d51u), &plan);
+  // The tail, in time order: chunks carried on from where they land, and the
+  // mounds. (A height patch touches no obstacle or litter index, so the two
+  // interleave freely.)
+  std::vector<WorldChange> tail;
+  CarryDeferred(&scratch, std::move(deferred), bomb, &tail);
   for (WorldChange& rise : mounds) {
-    if (ApplyWorldChange(&scratch, rise)) plan.push_back(std::move(rise));
+    if (ApplyWorldChange(&scratch, rise)) tail.push_back(std::move(rise));
   }
+  std::stable_sort(tail.begin(), tail.end(),
+                   [](const WorldChange& a, const WorldChange& b) { return a.at < b.at; });
+  for (WorldChange& c : tail) plan.push_back(std::move(c));
   // Clients apply the log strictly in order, holding at the first entry
   // whose stamp is still ahead of the round clock (RemoteClient,
   // replay history): a stamp that ran backwards would hold everything

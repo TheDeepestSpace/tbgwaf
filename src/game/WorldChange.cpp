@@ -576,14 +576,11 @@ bool ApplyDebris(Scene* scene, const WorldChange& c) {
   // then the obstacle is dormant (RubbleAtRest) -- planning routes through
   // the landing spot, at the player's own risk.
   for (size_t i = 0; i < c.pieces.size(); ++i) {
-    if (!c.flights[i].solid) {
-      Obstacle l = DebrisRestObstacle(c.pieces[i], c.flights[i]);
-      l.dead = false;
-      scene->litter.push_back(std::move(l));
-      continue;
-    }
     Obstacle p = DebrisRestObstacle(c.pieces[i], c.flights[i]);
     p.dead = false;
+    // Litter carries the same landing stamp: it never blocks anything, but a
+    // later blast or collapse must know whether the chunk has landed yet
+    // before it picks it up from where it "lies" (DebrisRestDelay).
     if (c.at > 0.0f) {
       const float spill = c.flights[i].Duration() - (constants::kRoundDuration - c.at);
       if (spill <= 0.0f) {
@@ -594,6 +591,10 @@ bool ApplyDebris(Scene* scene, const WorldChange& c) {
         p.rubble.landRound = c.round + 1 + whole;
         p.rubble.landAt = spill - static_cast<float>(whole) * constants::kRoundDuration;
       }
+    }
+    if (!c.flights[i].solid) {
+      scene->litter.push_back(std::move(p));
+      continue;
     }
     scene->obstacles.push_back(std::move(p));
   }
@@ -745,17 +746,19 @@ bool ApplyWorldChange(Scene* scene, const WorldChange& c) {
     case WorldChangeKind::ObstacleReplaced: {
       if (!ValidObstacle(*scene, c.target) || scene->obstacles[c.target].dead) return false;
       if (c.pieces.size() > kMaxPieces) return false;
-      if (!c.pieces.empty()) {
-        // What was laid out on the prism (window frames, doors) stays on the
-        // pieces left standing: it only dies by its own OpeningRemoved.
-        for (FacadeOpening& f : scene->facadeOpenings) {
-          if (f.dead || f.detached || f.obstacle != c.target) continue;
-          glm::vec2 a, b;
-          if (!FacadeOpeningEdge(*scene, f, &a, &b)) continue;
-          f.detached = true;
-          f.edgeA = a;
-          f.edgeB = b;
-        }
+      // What was laid out on the prism (window frames, doors) stays where it
+      // is, detached onto its own edge: it only dies by its own
+      // OpeningRemoved. That holds with no pieces left too -- the prism a
+      // frame is indexed on (the roof slab of an enterable building) can go
+      // entirely while the wall the frame actually hangs on still stands;
+      // the planner removes the frames nothing holds any more.
+      for (FacadeOpening& f : scene->facadeOpenings) {
+        if (f.dead || f.detached || f.obstacle != c.target) continue;
+        glm::vec2 a, b;
+        if (!FacadeOpeningEdge(*scene, f, &a, &b)) continue;
+        f.detached = true;
+        f.edgeA = a;
+        f.edgeB = b;
       }
       KillObstacle(scene, c.target);
       for (const Obstacle& piece : c.pieces) {

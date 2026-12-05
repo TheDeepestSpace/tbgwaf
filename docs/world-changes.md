@@ -181,21 +181,46 @@ same log to the same seeded map, so drawn == simulated geometry.
   on a roof the collapse took are a `ZiplineRemoved` (the line gets
   `dead = true`; a figure mid-ride is dropped and knocked down).
   **Timing:** the planner stamps every follow-on change with a *relative*
-  delay (seconds after detonation); `ApplyWorldChange` turns it into an
-  absolute round stamp, so clients see a neighbour's wall burst when the
-  toppling chunk arrives, replays agree, and rubble dormancy
-  (`landRound`/`landAt`) keys off the same stamp. Stamps never decrease
-  along a plan: clients (`RemoteClient`, replay history) apply the log
-  strictly in order and hold at the first entry still ahead of the round
-  clock, so a late entry logged early would hold everything behind it --
-  impact cuts are planned in the order they land and the mounds go last.
+  delay (seconds after detonation), never decreasing along the plan (impact
+  cuts in the order they land, mounds and carried-on chunks last). Inside a
+  round the authority honours the delays for real: the blast itself applies
+  at once, everything later waits in `GameLogic`'s pending queue
+  (`PendingWorldChanges`) until the round clock reaches its moment, and only
+  then is applied and logged, stamped with that moment (`ApplyDueWorldChanges`;
+  the queue carries across turns, since the clock only runs while a round
+  executes). So there is one timeline: the authority's own scene (what the
+  builder, a hot-seat game and the timeline replay draw), a networked mirror
+  applying the round's log by its stamps, a spectator and a snapshot follower
+  all show the neighbour's wall burst when the toppling chunk arrives, and
+  nothing is in the log before it happened. A new detonation (or any direct
+  `ApplyWorldChange`) first applies whatever is still pending
+  (`FlushPendingWorld`) -- its indices are planned against the scene as it
+  stands. Outside a round there is no clock to wait on: the whole plan
+  applies at once (`at` = 0). The queue is authority-local, not part of the
+  snapshot.
+  **Frames:** a collapse never takes a window frame or door with a prism. A
+  cluster prism that frames are indexed on (every window of an enterable
+  building hangs off its roof slab) leaves as an `ObstacleReplaced` with no
+  pieces, which detaches its frames instead of killing them; after each wave
+  the frames with no wall piece left around them go by their own
+  `OpeningRemoved`, and their bars (or the door leaf) drop from where the
+  frame hung as debris chunks of that wave.
   **Settled debris loses its support too:** litter is kept in
   `Scene::litter` (rest envelopes, never obstacles). A blast wakes the rubble
   and litter near it, a collapse whatever lay on the cluster it brings down,
   and both whatever lies on a woken piece (`WakeRestingDebris`): rubble is
   removed (`ObstacleRemoved`), litter picked up (`LitterRemoved`, kind 11;
   its old flight is no longer drawn), and the plan's own Debris flight
-  carries each on from rest -- litter stays litter. When a change lands
+  carries each on from rest -- litter stays litter. **Only what has landed
+  is picked up.** The scene holds a chunk at its rest pose from the moment
+  its Debris change applies, while its flight is still playing on the round
+  clock (`landRound`/`landAt`, kept for litter too; `DebrisRestDelay`, with
+  the detonation's clock in `BombSpec::round`/`at`); picking it up "from
+  rest" early would snap it out of the air to its landing spot. So a blast
+  (and a chain-reaction spark) leaves chunks still in flight alone, and a
+  chunk whose landing spot a collapse took away is carried on from the
+  moment it lands (`CarryDeferred`: removal + a from-rest flight stamped at
+  its landing time), one continuous track. When a change lands
   mid-round, active moves are re-checked (`RecheckActiveMoves`): a figure
   whose remaining path lost its footing (a floor or stair that died under a
   later waypoint) is re-routed within its remaining time budget or stopped;

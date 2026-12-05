@@ -34,8 +34,12 @@
 //     to a roof that no longer exists are removed (ZiplineRemoved).
 //
 // Every change's `at` field holds a *relative* delay in seconds after the
-// detonation (0 = at the blast); GameLogic::ApplyWorldChange turns it into
-// an absolute round stamp. The plan is a pure function of (scene, spec).
+// detonation (0 = at the blast), never decreasing along the plan. Inside a
+// round GameLogic applies each change when the round clock gets there
+// (DebugDetonateBomb queues them), so the log's stamps are the moments things
+// really happened on every peer. The plan is a pure function of (scene,
+// spec); the spec's round clock only decides which settled-looking debris is
+// still in flight (never picked up before it lands).
 
 #include <vector>
 

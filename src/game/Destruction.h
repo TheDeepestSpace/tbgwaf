@@ -51,6 +51,13 @@ struct BombSpec {
   uint32_t seed = 0;
   // Scales every chunk's launch velocity (1 = the stock blast).
   float impulse = 1.0f;
+  // The round clock at the detonation: `at` seconds into round `round`'s
+  // execution (0 between rounds). Never part of the fracture itself -- it
+  // only tells the planner which settled-looking debris is in fact still in
+  // flight at that moment (DebrisRestDelay), so nothing is picked up from a
+  // spot it has not reached yet.
+  int round = 1;
+  float at = 0.0f;
 };
 
 constexpr float kDefaultBombRadius = 3.5f;
@@ -128,8 +135,25 @@ struct RestingDebris {
   std::vector<int> rubble;
   std::vector<int> litter;
 };
+// `ignore` (optional) leaves pieces out altogether -- neither picked nor a
+// support for others: the blast uses it for chunks still in flight.
 RestingDebris WakeRestingDebris(const Scene& scene,
                                 const std::function<bool(const Obstacle&)>& seed,
-                                size_t maxLitter);
+                                size_t maxLitter,
+                                const std::function<bool(const Obstacle&)>& ignore = nullptr);
+
+// Seconds from the round-clock moment (`round`, `at` seconds into its
+// execution) until the settled chunk `o` (a rubble obstacle or a litter
+// entry) really lies where the scene has it: the scene holds every chunk at
+// its rest pose from the moment its Debris change applies, while its flight
+// is still playing out on the round clock. <= 0 once it has landed.
+float DebrisRestDelay(const Obstacle& o, int round, float at);
+
+// Applies a planner's `change` to its scratch scene stamped as it will be
+// logged -- `delay` seconds after the bomb's moment on the round clock -- so
+// the scratch scene's debris carries the landing times DebrisRestDelay reads.
+// The change itself is left untouched (plans carry relative delays).
+bool ApplyPlannedChange(Scene* scratch, const WorldChange& change, const BombSpec& bomb,
+                        float delay);
 
 }  // namespace tactics

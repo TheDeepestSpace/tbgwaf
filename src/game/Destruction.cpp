@@ -33,6 +33,8 @@ constexpr float kSolidChunkArea = 0.1f;   // Chunks at least this big are rubble
 // a chunk of an overpass deck, ramp or stair flight is made of.
 constexpr float kSurfaceThickness = 0.45f;
 constexpr float kFrameBar = 0.08f;        // Window-frame bar width / depth.
+// A chunk within this of landing counts as landed (one pose sample).
+constexpr float kAirborneSlack = 0.05f;
 constexpr float kUnitClearance = 0.45f;   // A figure's body radius, for chunks coming to rest.
 constexpr float kUnitBodyHeight = 1.9f;
 constexpr float kMaxDebrisSeconds = 12.0f;
@@ -689,9 +691,27 @@ Obstacle DebrisRestObstacle(const Obstacle& piece, const DebrisFlight& flight) {
   return out;
 }
 
+float DebrisRestDelay(const Obstacle& o, int round, float at) {
+  if (o.rubble.landRound <= 0) return 0.0f;  // At rest from birth.
+  return static_cast<float>(o.rubble.landRound - round) * constants::kRoundDuration +
+         o.rubble.landAt - at;
+}
+
+bool ApplyPlannedChange(Scene* scratch, const WorldChange& change, const BombSpec& bomb,
+                        float delay) {
+  if (change.kind != WorldChangeKind::Debris) return ApplyWorldChange(scratch, change);
+  // Only Debris reads its stamp (landing times). A stamp past the turn's end
+  // is fine here: the landing arithmetic spills it into the rounds after.
+  WorldChange stamped = change;
+  stamped.round = bomb.round;
+  stamped.at = std::max(bomb.at, 0.0f) + std::max(delay, 0.0f) + 1e-4f;
+  return ApplyWorldChange(scratch, stamped);
+}
+
 RestingDebris WakeRestingDebris(const Scene& scene,
                                 const std::function<bool(const Obstacle&)>& seed,
-                                size_t maxLitter) {
+                                size_t maxLitter,
+                                const std::function<bool(const Obstacle&)>& ignore) {
   // One list over both kinds: litter can lie on rubble (and on litter of its
   // own flight), rubble on rubble.
   struct Entry {
@@ -702,13 +722,16 @@ RestingDebris WakeRestingDebris(const Scene& scene,
   std::vector<Entry> all;
   for (size_t i = 0; i < scene.obstacles.size(); ++i) {
     const Obstacle& o = scene.obstacles[i];
-    if (!o.dead && o.kind == ObstacleKind::Rubble && o.rubble.outline.size() >= 3) {
+    if (!o.dead && o.kind == ObstacleKind::Rubble && o.rubble.outline.size() >= 3 &&
+        !(ignore && ignore(o))) {
       all.push_back({&o, static_cast<int>(i), false});
     }
   }
   for (size_t i = 0; i < scene.litter.size(); ++i) {
     const Obstacle& o = scene.litter[i];
-    if (!o.dead && o.rubble.outline.size() >= 3) all.push_back({&o, static_cast<int>(i), true});
+    if (!o.dead && o.rubble.outline.size() >= 3 && !(ignore && ignore(o))) {
+      all.push_back({&o, static_cast<int>(i), true});
+    }
   }
   std::vector<char> woken(all.size(), 0);
   std::vector<size_t> work;
@@ -758,7 +781,7 @@ std::vector<WorldChange> PlanExplosion(const Scene& scene, const BombSpec& bomb)
   size_t cuts = 0;
   const auto planChange = [&](WorldChange change) {
     if (cuts >= kMaxPlanCuts) return false;
-    if (!ApplyWorldChange(&scratch, change)) return false;
+    if (!ApplyPlannedChange(&scratch, change, bomb, 0.0f)) return false;
     plan.push_back(std::move(change));
     ++cuts;
     return true;
@@ -851,15 +874,23 @@ std::vector<WorldChange> PlanExplosion(const Scene& scene, const BombSpec& bomb)
   // is woken too and resettles from rest -- so a pile never hangs in the air
   // after what held it up is gone.
   const size_t baseObstacles = scene.obstacles.size();
+  // A chunk still in flight on the round clock (an earlier blast's, or an
+  // earlier wave's of this very collapse) is not lying anywhere yet: the scene
+  // holds it at its rest pose, but throwing it "from there" would snap it out
+  // of the air to where it was going to land. It flies on untouched.
+  const auto airborne = [&](const Obstacle& o) {
+    return DebrisRestDelay(o, bomb.round, bomb.at) > kAirborneSlack;
+  };
   const RestingDebris resting = WakeRestingDebris(
       scene,
       [&](const Obstacle& o) { return DistanceToPrism(bomb.position, o) < bomb.radius + kShakeMargin; },
-      kMaxWokenLitter);
+      kMaxWokenLitter, airborne);
   std::vector<char> woken(baseObstacles, 0);
   for (const int i : resting.rubble) woken[i] = 1;
   for (size_t i = 0; i < baseObstacles; ++i) {
     const Obstacle& o = scene.obstacles[i];
     if (o.dead || !(IsStreetFixture(o.kind) || o.kind == ObstacleKind::Rubble)) continue;
+    if (o.kind == ObstacleKind::Rubble && airborne(o)) continue;
     const bool inBlast = DistanceToPrism(bomb.position, o) < bomb.radius;
     if (!inBlast && !woken[i]) continue;
     WorldChange remove;
@@ -1366,7 +1397,7 @@ std::vector<WorldChange> PlanExplosion(const Scene& scene, const BombSpec& bomb)
     debris.target = -1;
     const auto flush = [&]() {
       if (debris.pieces.empty()) return;
-      if (ApplyWorldChange(&scratch, debris)) plan.push_back(debris);
+      if (ApplyPlannedChange(&scratch, debris, bomb, 0.0f)) plan.push_back(debris);
       debris.pieces.clear();
       debris.flights.clear();
     };

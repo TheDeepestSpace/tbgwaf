@@ -118,6 +118,7 @@ add_library(tactics_net STATIC
   src/net/SceneSpec.cpp
   src/net/BuilderSceneSync.cpp
   src/net/GamesClient.cpp
+  src/net/SquadCodec.cpp
 )
 target_include_directories(tactics_net PUBLIC src)
 target_link_libraries(tactics_net PUBLIC tactics_logic glm::glm)

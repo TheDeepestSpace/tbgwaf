@@ -87,6 +87,11 @@ GameStore::GameStore(const std::string& path) : path_(path) {
            " game_id TEXT NOT NULL REFERENCES games(id), round INTEGER NOT NULL,"
            " blue TEXT NOT NULL, red TEXT NOT NULL, spectator TEXT NOT NULL,"
            " state_hash TEXT NOT NULL, PRIMARY KEY (game_id, round))") &&
+      Exec("CREATE TABLE IF NOT EXISTS squads ("
+           " token TEXT PRIMARY KEY, json TEXT NOT NULL, updated_ms INTEGER NOT NULL)") &&
+      Exec("CREATE TABLE IF NOT EXISTS game_squads ("
+           " game_id TEXT NOT NULL REFERENCES games(id), team INTEGER NOT NULL,"
+           " json TEXT NOT NULL, PRIMARY KEY (game_id, team))") &&
       Exec(("PRAGMA user_version=" + std::to_string(kSchemaVersion)).c_str());
   if (!created) Close();
 }
@@ -135,6 +140,51 @@ bool GameStore::CreateGame(const Game& game, const std::string& blueToken,
   if (!ok) error_ = sqlite3_errmsg(db_);
   if (!Exec(ok ? "COMMIT" : "ROLLBACK")) ok = false;
   return ok;
+}
+
+bool GameStore::PutSquad(const std::string& token, const std::string& json) {
+  if (!db_) return false;
+  Stmt s(db_, "INSERT OR REPLACE INTO squads (token, json, updated_ms) VALUES (?1, ?2, ?3)");
+  s.Text(1, token).Text(2, json).Int(3, NowMs());
+  if (s.Run()) return true;
+  error_ = sqlite3_errmsg(db_);
+  return false;
+}
+
+std::optional<std::string> GameStore::FindSquad(const std::string& token) const {
+  if (!db_) return std::nullopt;
+  Stmt s(db_, "SELECT json FROM squads WHERE token = ?1");
+  s.Text(1, token);
+  if (!s.Step()) return std::nullopt;
+  return s.Col(0);
+}
+
+bool GameStore::PutGameSquads(const std::string& gameId, const std::string& blueJson,
+                              const std::string& redJson) {
+  if (!db_ || !Exec("BEGIN")) return false;
+  Stmt s(db_, "INSERT OR REPLACE INTO game_squads (game_id, team, json) VALUES (?1, ?2, ?3)");
+  bool ok = true;
+  for (int team = 0; ok && team < 2; ++team) {
+    sqlite3_reset(s.s);
+    s.Text(1, gameId).Int(2, team).Text(3, team == 0 ? blueJson : redJson);
+    ok = s.Run();
+  }
+  if (!ok) error_ = sqlite3_errmsg(db_);
+  if (!Exec(ok ? "COMMIT" : "ROLLBACK")) return false;
+  return ok;
+}
+
+bool GameStore::GameSquads(const std::string& gameId, std::string* blueJson,
+                           std::string* redJson) const {
+  if (!db_) return false;
+  Stmt s(db_, "SELECT team, json FROM game_squads WHERE game_id = ?1");
+  s.Text(1, gameId);
+  int found = 0;
+  while (s.Step()) {
+    (s.I(0) == 0 ? *blueJson : *redJson) = s.Col(1);
+    ++found;
+  }
+  return found == 2;
 }
 
 bool GameStore::PutOrders(const std::string& gameId, int round, int team, const std::string& json) {

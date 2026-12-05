@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "AppFlow.h"
+#include "game/Squad.h"
 
 namespace tactics::ui {
 
@@ -49,6 +50,20 @@ struct GamesMenu {
   int openIndex = -1;        // Output: row opened (fires OpenGame); reset every frame.
 };
 
+// The Squad screen: the squad being edited, the preview of it (a GL texture
+// the app renders each frame: three green figures turning on a flat plane,
+// each holding its gun; 0 draws a placeholder) and what the user changed.
+struct SquadMenu {
+  Squad squad;
+  bool loaded = false;         // The saved squad arrived (or was edited locally).
+  bool saved = true;           // Every change reached the server.
+  std::string status;          // Load/save error.
+  unsigned int previewTexture = 0;
+  // Output, reset every frame: figure whose gun was switched (-1 = none).
+  int changedFigure = -1;
+  WeaponType changedWeapon = WeaponType::AssaultRifle;
+};
+
 // State of the Room screen's join-by-code field. `code` is the normalized
 // (upper-case) code once JoinRoom fires; `error` is shown under the field
 // (set by the menu for a malformed code, by the host for a refused join).
@@ -59,6 +74,7 @@ struct RoomForm {
 
 // Draws the Splash / Game Mode / Map Select / Opponent / Builder / Room /
 // My games screen for `state` (call between ImGui::NewFrame() and Render()).
+// The Squad screen shows `squad`'s preview and a gun selector per figure.
 // Returns the flow event the user fired this frame, if any. The Splash has New
 // Game plus, when `onlineAvailable` (a game server is configured), Continue
 // (when `games->canContinue`) and My games. Game Mode offers Regular / CTF /
@@ -75,6 +91,6 @@ std::optional<tbgwaf_flow::Event> DrawMenu(tbgwaf_flow::State state, int windowW
                                            int windowHeight, uint32_t* mapSeed,
                                            bool onlineAvailable = false, RoomForm* room = nullptr,
                                            BuilderMenu* builder = nullptr,
-                                           GamesMenu* games = nullptr);
+                                           GamesMenu* games = nullptr, SquadMenu* squad = nullptr);
 
 }  // namespace tactics::ui

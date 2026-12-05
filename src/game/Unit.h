@@ -216,6 +216,9 @@ struct Unit {
   // one shooting action's burst (see WeaponStats). Creation sites assign
   // DefaultWeaponForUnit(id) once the id is known.
   WeaponType weapon = WeaponType::AssaultRifle;
+  // Presentation only: when alpha > 0 the figure's body is drawn in this
+  // color instead of its team's (the squad menu's green figures).
+  glm::vec4 bodyColorOverride{0.0f};
   PlannedAction plan;  // This figure's plan for the current/upcoming round commit.
 
   // How far this figure can move in one round's fixed execution window --

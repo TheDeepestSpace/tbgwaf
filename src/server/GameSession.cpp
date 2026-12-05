@@ -25,21 +25,26 @@ constexpr int kSpectatorSlot = 2;
 
 namespace {
 // Seed-generated matches spawn at the map-suggested opposite corners (#226).
-Scene GenerateMatchScene(uint32_t seed, const std::string& kind, bool ctf, int roundLimit) {
+Scene GenerateMatchScene(uint32_t seed, const std::string& kind, bool ctf, int roundLimit,
+                         const std::array<Squad, 2>& squads) {
   Scene scene = GenerateMapByKind(seed, kind);
   ApplySpawnHints(&scene);
   scene.flag.enabled = ctf;
   scene.roundLimit = roundLimit;
+  ApplySquad(&scene, Team::Blue, squads[0]);
+  ApplySquad(&scene, Team::Red, squads[1]);
   return scene;
 }
 }  // namespace
 
-GameSession::GameSession(uint32_t seed, std::string mapKind, bool ctf, int roundLimit)
+GameSession::GameSession(uint32_t seed, std::string mapKind, bool ctf, int roundLimit,
+                         std::array<Squad, 2> squads)
     : seed_(seed),
       mapKind_(std::move(mapKind)),
       ctf_(ctf),
       roundLimit_(roundLimit),
-      game_(GenerateMatchScene(seed, mapKind_, ctf_, roundLimit_)) {
+      squads_(squads),
+      game_(GenerateMatchScene(seed, mapKind_, ctf_, roundLimit_, squads_)) {
   game_.SetMatchSeed(seed_);  // Explosion seeds hash it (issue #350).
 }
 
@@ -72,7 +77,10 @@ GameSession::Result GameSession::Apply(Team team, const net::Action& action, uin
   if (action.kind == net::ActionKind::NewMatch) {
     if (game_.Mode() != InputMode::GameOver) return {false, "match is still running"};
     seed_ = newSeed;
-    game_.Reset(fixedScene_ ? *fixedScene_ : GenerateMatchScene(seed_, mapKind_, ctf_, roundLimit_));
+    for (int t = 0; t < 2; ++t) {
+      if (jev_[t]) squads_[t] = PickJevSquad(seed_, t);
+    }
+    game_.Reset(fixedScene_ ? *fixedScene_ : GenerateMatchScene(seed_, mapKind_, ctf_, roundLimit_, squads_));
     ready_ = {false, false};
     history_.clear();
     worldSent_ = 0;

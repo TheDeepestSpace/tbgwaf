@@ -63,6 +63,17 @@ class GameStore {
   bool wasReset() const { return wasReset_; }
 
   bool CreateGame(const Game& game, const std::string& blueToken, const std::string& redToken);
+  // Squads (guns per figure) as JSON text, owned by net/SquadCodec. A token's
+  // saved squad is what its next match uses; each match also keeps the two
+  // squads it was started with, so a replay rebuilds the same figures. These
+  // tables are additive (CREATE IF NOT EXISTS), so no schema bump.
+  bool PutSquad(const std::string& token, const std::string& json);
+  std::optional<std::string> FindSquad(const std::string& token) const;
+  bool PutGameSquads(const std::string& gameId, const std::string& blueJson,
+                     const std::string& redJson);
+  // False for a game stored before squads existed (default loadout).
+  bool GameSquads(const std::string& gameId, std::string* blueJson, std::string* redJson) const;
+
   bool PutOrders(const std::string& gameId, int round, int team, const std::string& json);
   // Stores a resolved turn and advances the game's round (or finishes it).
   bool PutTurn(const std::string& gameId, const Turn& turn, bool finished,

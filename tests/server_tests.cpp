@@ -26,6 +26,7 @@
 #include "net/BuilderSceneSync.h"
 #include "net/RemoteClient.h"
 #include "net/SceneSpec.h"
+#include "net/SquadCodec.h"
 #include <sqlite3.h>
 
 #include "server/GameSession.h"
@@ -2001,6 +2002,256 @@ void TestJevMatchPersistsAndResumes() {
   for (const char* suffix : {"", "-wal", "-shm"}) std::remove((path + suffix).c_str());
 }
 
+
+// ---- Squads (per-figure guns) ----
+
+Squad SquadOf(WeaponType a, WeaponType b, WeaponType c) {
+  Squad squad;
+  squad.figures = {FigureLoadout{a}, FigureLoadout{b}, FigureLoadout{c}};
+  return squad;
+}
+
+std::string SquadPutMsg(const char* token, const Squad& squad) {
+  Json m;
+  m.Set("t", "squad_put");
+  m.Set("token", token);
+  m.Set("squad", net::EncodeSquad(squad));
+  return m.Dump();
+}
+
+std::string SquadGetMsg(const char* token) {
+  return std::string(R"({"t":"squad_get","token":")") + token + R"("})";
+}
+
+Squad ParsedSquad(const Json& json) {
+  Squad squad;
+  std::string error;
+  CHECK(net::ParseSquad(json, &squad, &error));
+  return squad;
+}
+
+// Wire form, strict parsing, scene arming and Jev's deterministic pick.
+void TestSquadCodecAndJevPick() {
+  const Squad squad = SquadOf(WeaponType::DesertEagle, WeaponType::DesertEagle, WeaponType::SniperRifle);
+  Squad back;
+  std::string error;
+  CHECK(net::ParseSquad(net::EncodeSquad(squad), &back, &error) && back == squad);
+  Json json;
+  CHECK(Json::Parse(R"([{"weapon":"assault_rifle"},{"weapon":"sniper_rifle"}])", &json));
+  CHECK(!net::ParseSquad(json, &back, &error) && back == squad);  // Too few figures; untouched.
+  CHECK(Json::Parse(R"([{"weapon":"assault_rifle"},{"weapon":"bazooka"},{"weapon":"sniper_rifle"}])", &json));
+  CHECK(!net::ParseSquad(json, &back, &error) && error.find("figure 2") != std::string::npos);
+  CHECK(Json::Parse(R"([{"weapon":"assault_rifle"},{},{"weapon":"sniper_rifle"}])", &json));
+  CHECK(!net::ParseSquad(json, &back, &error));
+
+  // The default squad is the pre-squad loadout of a generated match, so it changes nothing.
+  Scene generated = GenerateMapByKind(7, "urban");
+  const Scene untouched = generated;
+  ApplySquad(&generated, Team::Blue, DefaultSquad());
+  ApplySquad(&generated, Team::Red, DefaultSquad());
+  for (size_t i = 0; i < generated.units.size(); ++i) {
+    CHECK(generated.units[i].weapon == untouched.units[i].weapon);
+  }
+  // ApplySquad arms only the named team, in unit order.
+  Scene scene = GenerateMapByKind(7, "urban");
+  const Scene before = scene;
+  ApplySquad(&scene, Team::Red, squad);
+  int red = 0;
+  for (size_t i = 0; i < scene.units.size(); ++i) {
+    const Unit& u = scene.units[i];
+    if (u.team == Team::Red) {
+      CHECK(u.weapon == squad.figures[red++].weapon);
+    } else {
+      CHECK(u.weapon == before.units[i].weapon);
+    }
+  }
+  CHECK(red == kSquadSize);
+
+  // Jev's pick: a pure function of (seed, team), only selectable guns, varied.
+  bool seedVaries = false, teamsDiffer = false;
+  bool seen[3] = {false, false, false};
+  for (uint32_t seed = 0; seed < 200; ++seed) {
+    CHECK(PickJevSquad(seed, 1) == PickJevSquad(seed, 1));
+    seedVaries = seedVaries || !(PickJevSquad(seed, 1) == PickJevSquad(seed + 1, 1));
+    teamsDiffer = teamsDiffer || !(PickJevSquad(seed, 0) == PickJevSquad(seed, 1));
+    for (const FigureLoadout& f : PickJevSquad(seed, 1).figures) {
+      CHECK(ParseWeaponId(WeaponId(f.weapon)).has_value());
+      seen[static_cast<int>(f.weapon)] = true;
+    }
+  }
+  CHECK(seedVaries && teamsDiffer && seen[0] && seen[1] && seen[2]);
+}
+
+// squad_get / squad_put: autosave per token, validated, survives a restart.
+void TestSquadPersistence() {
+  const std::string path = TempDbPath("squad");
+  const Squad mine = SquadOf(WeaponType::SniperRifle, WeaponType::SniperRifle, WeaponType::AssaultRifle);
+  {
+    server::GameStore store(path);
+    CHECK(!store.FindSquad("tokenA").has_value());
+    Wire w;
+    w.lobby.SetGameStore(&store);
+    w.Send(1, SquadGetMsg(kBlueToken));
+    auto reply = w.Drain(1);
+    CHECK(reply.size() == 1 && reply[0]["t"].AsString() == "squad" && !reply[0]["saved"].AsBool());
+    CHECK(ParsedSquad(reply[0]["squad"]) == DefaultSquad());  // Never saved: the default.
+    w.Send(1, SquadPutMsg(kBlueToken, mine));
+    reply = w.Drain(1);
+    CHECK(reply.size() == 1 && reply[0]["saved"].AsBool() && ParsedSquad(reply[0]["squad"]) == mine);
+    // Another token is unaffected; a bad put is refused and changes nothing.
+    w.Send(1, SquadGetMsg(kRedToken));
+    CHECK(ParsedSquad(w.Drain(1)[0]["squad"]) == DefaultSquad());
+    w.Send(1, R"({"t":"squad_put","token":"blue-device-token-0001","squad":[{"weapon":"x"}]})");
+    CHECK(w.Drain(1)[0]["t"].AsString() == "error");
+    w.Send(1, SquadGetMsg(kBlueToken));
+    CHECK(ParsedSquad(w.Drain(1)[0]["squad"]) == mine);
+    w.Send(1, R"({"t":"squad_get"})");  // No token.
+    CHECK(w.Drain(1)[0]["t"].AsString() == "error");
+  }
+  {  // Restart: the squad is still there.
+    server::GameStore store(path);
+    Wire w;
+    w.lobby.SetGameStore(&store);
+    w.Send(1, SquadGetMsg(kBlueToken));
+    CHECK(ParsedSquad(w.Drain(1)[0]["squad"]) == mine);
+  }
+  {  // No store: refused, not silently dropped.
+    Wire w;
+    w.Send(1, SquadPutMsg(kBlueToken, mine));
+    CHECK(w.Drain(1)[0]["t"].AsString() == "error");
+  }
+  for (const char* suffix : {"", "-wal", "-shm"}) std::remove((path + suffix).c_str());
+}
+
+// A human match arms each team from its owner's saved squad, tells both
+// clients, stores the squads with the game, and a resume keeps them even after
+// the owner changed their saved squad.
+void TestMatchUsesSavedSquads() {
+  const std::string path = TempDbPath("squadmatch");
+  const Squad blue = SquadOf(WeaponType::DesertEagle, WeaponType::DesertEagle, WeaponType::DesertEagle);
+  const Squad red = SquadOf(WeaponType::SniperRifle, WeaponType::AssaultRifle, WeaponType::SniperRifle);
+  std::string gameId;
+  {
+    server::GameStore store(path);
+    Wire w;
+    w.lobby.SetGameStore(&store);
+    w.Send(1, SquadPutMsg(kBlueToken, blue));
+    w.Send(2, SquadPutMsg(kRedToken, red));
+    w.Drain(1);
+    w.Drain(2);
+    w.Send(1, JoinMsg("sq", kBlueToken));
+    w.Send(2, JoinMsg("sq", kRedToken));
+    for (int conn : {1, 2}) {
+      const auto msgs = w.Drain(conn);
+      const Json* start = Find(msgs, "start");
+      CHECK(start != nullptr);
+      CHECK(ParsedSquad((*start)["squads"]["blue"]) == blue);
+      CHECK(ParsedSquad((*start)["squads"]["red"]) == red);
+      gameId = (*start)["game"].AsString();
+    }
+    // A match between devices that never saved one uses the default loadout.
+    w.Send(3, JoinMsg("plain", "carol-device-token-0003"));
+    w.Send(4, JoinMsg("plain", "dave-device-token-00004"));
+    w.Drain(3);
+    const auto plainMsgs = w.Drain(4);
+    const Json* plain = Find(plainMsgs, "start");
+    CHECK(plain && ParsedSquad((*plain)["squads"]["blue"]) == DefaultSquad() &&
+          ParsedSquad((*plain)["squads"]["red"]) == DefaultSquad());
+    // Played for real: the figures fire from their chosen guns (state carries them).
+    PassAndCommit(w, 1, 0);
+    PassAndCommit(w, 2, 3);
+    CHECK(Has(w.Drain(1), "round"));
+    // The owner edits their saved squad mid-match: this match is unaffected.
+    w.Send(1, SquadPutMsg(kBlueToken, DefaultSquad()));
+    w.Drain(1);
+  }
+  {
+    server::GameStore store(path);
+    Wire w;
+    CHECK(w.lobby.SetGameStore(&store) == 2);
+    w.Send(1, std::string(R"({"t":"join","game":")") + gameId + R"(","token":")" + kBlueToken + R"("})");
+    const auto msgs = w.Drain(1);
+    const Json* start = Find(msgs, "start");
+    CHECK(start && ParsedSquad((*start)["squads"]["blue"]) == blue &&
+          ParsedSquad((*start)["squads"]["red"]) == red);
+  }
+  for (const char* suffix : {"", "-wal", "-shm"}) std::remove((path + suffix).c_str());
+}
+
+// Jev picks its own squad when it plays: against a human (Red) and against
+// itself (both seats), from the match seed, and again after a restart.
+void TestJevPicksItsSquad() {
+  const std::string path = TempDbPath("jevsquad");
+  const Squad mine = SquadOf(WeaponType::SniperRifle, WeaponType::SniperRifle, WeaponType::SniperRifle);
+  std::string gameId;
+  {
+    server::GameStore store(path);
+    BotWire w(FirstOptionPoster);
+    w.lobby.SetGameStore(&store);
+    w.Send(1, SquadPutMsg(kBlueToken, mine));
+    w.Drain(1);
+    w.Send(1, std::string(R"({"t":"join","room":"jp","mode":"player-v-ai","seed":4242,"token":")") +
+                  kBlueToken + R"("})");
+    const auto msgs = w.Drain(1);
+    const Json* start = Find(msgs, "start");
+    CHECK(start != nullptr);
+    CHECK(ParsedSquad((*start)["squads"]["blue"]) == mine);  // The human's own.
+    CHECK(ParsedSquad((*start)["squads"]["red"]) == PickJevSquad(4242, 1));
+    gameId = (*start)["game"].AsString();
+    // The same seed, a different human: Jev's squad does not depend on them.
+    w.Send(2, R"({"t":"join","room":"jp2","mode":"player-v-ai","seed":4242})");
+    const auto otherMsgs = w.Drain(2);
+    const Json* other = Find(otherMsgs, "start");
+    CHECK(other && ParsedSquad((*other)["squads"]["blue"]) == DefaultSquad() &&
+          ParsedSquad((*other)["squads"]["red"]) == PickJevSquad(4242, 1));
+    // Jev vs Jev: both seats picked, and the spectator is told.
+    w.Send(9, R"({"t":"join","room":"jj","spectate":true,"mode":"ai-v-ai","seed":99})");
+    const auto watchMsgs = w.Drain(9);
+    const Json* watch = Find(watchMsgs, "start");
+    CHECK(watch && ParsedSquad((*watch)["squads"]["blue"]) == PickJevSquad(99, 0) &&
+          ParsedSquad((*watch)["squads"]["red"]) == PickJevSquad(99, 1));
+  }
+  {  // After a restart the stored match still has Jev's picked squad.
+    server::GameStore store(path);
+    BotWire w(FirstOptionPoster);
+    CHECK(w.lobby.SetGameStore(&store) == 1);
+    w.Send(1, std::string(R"({"t":"join","game":")") + gameId + R"(","token":")" + kBlueToken + R"("})");
+    const auto msgs = w.Drain(1);
+    const Json* start = Find(msgs, "start");
+    CHECK(start && ParsedSquad((*start)["squads"]["blue"]) == mine &&
+          ParsedSquad((*start)["squads"]["red"]) == PickJevSquad(4242, 1));
+  }
+  for (const char* suffix : {"", "-wal", "-shm"}) std::remove((path + suffix).c_str());
+}
+
+// A session built with squads fields them, and a rematch against Jev re-picks
+// Jev's squad from the new seed while the human keeps theirs.
+void TestSessionSquadsAndRematch() {
+  const Squad mine = SquadOf(WeaponType::DesertEagle, WeaponType::AssaultRifle, WeaponType::DesertEagle);
+  server::GameSession session(11, "urban", false, /*roundLimit=*/1, {mine, PickJevSquad(11, 1)});
+  session.SetJevSeats(false, true);
+  int blue = 0, red = 0;
+  for (const Unit& u : session.game().GetScene().units) {
+    if (u.team == Team::Blue) CHECK(u.weapon == mine.figures[blue++].weapon);
+    else CHECK(u.weapon == PickJevSquad(11, 1).figures[red++].weapon);
+  }
+  CHECK(blue == 3 && red == 3);
+  // One round ends the match as a draw; the rematch (seed 12) re-picks Jev's
+  // squad and keeps the human's.
+  PlanEveryone(session, Team::Blue);
+  PlanEveryone(session, Team::Red);
+  CHECK(session.Apply(Team::Blue, net::Action{ActionKind::Commit}).ok);
+  CHECK(session.Apply(Team::Red, net::Action{ActionKind::Commit}).ok);
+  session.RunRound();
+  CHECK(session.game().Mode() == InputMode::GameOver);
+  CHECK(session.Apply(Team::Blue, net::Action{ActionKind::NewMatch}, 12).ok);
+  CHECK(session.squads()[0] == mine && session.squads()[1] == PickJevSquad(12, 1));
+  int fielded = 0;
+  for (const Unit& u : session.game().GetScene().units) {
+    if (u.team == Team::Red) CHECK(u.weapon == PickJevSquad(12, 1).figures[fielded++].weapon);
+  }
+}
+
 // A dropped player's seat is held; the opponent keeps the room and the round
 // waits for the returning player.
 void TestDisconnectHoldsSeat() {
@@ -2225,6 +2476,11 @@ int main(int argc, char** argv) {
       TBG_TEST(TestGameStoreBasics),
       TBG_TEST(TestPersistedMatchSurvivesRestart),
       TBG_TEST(TestJevMatchPersistsAndResumes),
+      TBG_TEST(TestSquadCodecAndJevPick),
+      TBG_TEST(TestSquadPersistence),
+      TBG_TEST(TestMatchUsesSavedSquads),
+      TBG_TEST(TestJevPicksItsSquad),
+      TBG_TEST(TestSessionSquadsAndRematch),
       TBG_TEST(TestDisconnectHoldsSeat),
       TBG_TEST(TestMyGamesListsOnlyOwn),
       TBG_TEST(TestFinishedGameReplay),

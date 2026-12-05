@@ -5688,7 +5688,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     glEnable(GL_STENCIL_TEST);
     glStencilMask(0xFF);
     glClear(GL_STENCIL_BUFFER_BIT);
-    DrawFovMasks(ghostFovMasks, glm::vec4(ghostFovColor, 0.22f), viewProj, drawTerrain,
+    DrawFovMasks(ghostFovMasks, glm::vec4(ghostFovColor, 0.11f), viewProj, drawTerrain,
                  mapHalfExtent, !debug.disableTrees);
     colorShader_.Use();
   }

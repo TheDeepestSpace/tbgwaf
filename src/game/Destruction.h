@@ -34,6 +34,7 @@
 // rubble.
 
 #include <cstdint>
+#include <functional>
 #include <vector>
 
 #include <glm/glm.hpp>
@@ -50,6 +51,13 @@ struct BombSpec {
   uint32_t seed = 0;
   // Scales every chunk's launch velocity (1 = the stock blast).
   float impulse = 1.0f;
+  // The round clock at the detonation: `at` seconds into round `round`'s
+  // execution (0 between rounds). Never part of the fracture itself -- it
+  // only tells the planner which settled-looking debris is in fact still in
+  // flight at that moment (DebrisRestDelay), so nothing is picked up from a
+  // spot it has not reached yet.
+  int round = 1;
+  float at = 0.0f;
 };
 
 constexpr float kDefaultBombRadius = 3.5f;
@@ -66,6 +74,15 @@ uint32_t ExplosionSeed(uint32_t matchSeed, int round, int bombId);
 // intact, never cut without their chunks); empty when nothing destructible
 // is in range.
 std::vector<WorldChange> PlanExplosion(const Scene& scene, const BombSpec& spec);
+
+// Breaks convex `solid` (any 2D pattern space: a wall's (along, height)
+// plane, a slab's XZ) into the convex Voronoi cells of a jittered grid of
+// sites `cell` apart. The sites are a pure function of (seed, grid square),
+// so solids cut in the same pattern space crack along the same lines. The
+// cells keep the solid's winding and tile it exactly. Collapse uses it so
+// what breaks off a building comes down as torn chunks, not whole panels.
+std::vector<std::vector<glm::vec2>> ShatterConvex(const std::vector<glm::vec2>& solid,
+                                                 uint32_t seed, float cell);
 
 // The prism of a Debris change's `piece` at launch (in the wall or slab it
 // was cut from), or of a rubble obstacle where it lies. False when `piece`
@@ -90,5 +107,53 @@ float DebrisRoundAge(const WorldChange& change, int round, bool executing, float
 // footprint / bounds of its vertical envelope. Used by both the planner and
 // every client applying the change, so they agree to the bit.
 Obstacle DebrisRestObstacle(const Obstacle& piece, const DebrisFlight& flight);
+
+// Everything debris collides with in `scene` within `range` of `center`
+// (XZ): the standing prisms and massing, floors / roofs / ramps, the ground,
+// the map edge and -- with `figurePosts` -- the live figures (immovable
+// posts a chunk deflects off; collapse omits them so a falling building
+// sweeps through whoever is inside and the crush check decides who dies).
+// Deck pointers borrow from the scene: keep it alive and unmoved while the
+// simulation runs.
+DebrisWorldDesc DescribeDebrisWorld(const Scene& scene, glm::vec2 center, float range,
+                                    bool figurePosts = true);
+
+// True when the chunk's rest pose would entomb a live figure or pin it where
+// it stands (the navmesh pads every blocking footprint by kAgentRadius, so
+// rubble that close would swallow its start node). Such a chunk must stay
+// litter, never a rubble obstacle.
+bool DebrisRestPinsFigure(const Scene& scene, const Obstacle& piece, const DebrisFlight& flight);
+
+// Settled debris that may have lost what held it up: every live rubble
+// obstacle (Scene::obstacles index) and litter chunk (Scene::litter index)
+// `seed` picks, plus -- transitively -- whatever lies on top of a picked
+// piece. At most `maxLitter` litter chunks (lowest indices first). A blast
+// wakes what lies near it, a collapse what lay on the cluster it brought
+// down; the woken pieces are carried on by the planner's own Debris flights
+// (from rest) so nothing is left hanging in the air.
+struct RestingDebris {
+  std::vector<int> rubble;
+  std::vector<int> litter;
+};
+// `ignore` (optional) leaves pieces out altogether -- neither picked nor a
+// support for others: the blast uses it for chunks still in flight.
+RestingDebris WakeRestingDebris(const Scene& scene,
+                                const std::function<bool(const Obstacle&)>& seed,
+                                size_t maxLitter,
+                                const std::function<bool(const Obstacle&)>& ignore = nullptr);
+
+// Seconds from the round-clock moment (`round`, `at` seconds into its
+// execution) until the settled chunk `o` (a rubble obstacle or a litter
+// entry) really lies where the scene has it: the scene holds every chunk at
+// its rest pose from the moment its Debris change applies, while its flight
+// is still playing out on the round clock. <= 0 once it has landed.
+float DebrisRestDelay(const Obstacle& o, int round, float at);
+
+// Applies a planner's `change` to its scratch scene stamped as it will be
+// logged -- `delay` seconds after the bomb's moment on the round clock -- so
+// the scratch scene's debris carries the landing times DebrisRestDelay reads.
+// The change itself is left untouched (plans carry relative delays).
+bool ApplyPlannedChange(Scene* scratch, const WorldChange& change, const BombSpec& bomb,
+                        float delay);
 
 }  // namespace tactics

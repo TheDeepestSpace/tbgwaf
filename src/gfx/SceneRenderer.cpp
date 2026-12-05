@@ -4003,8 +4003,15 @@ void SceneRenderer::UpdateDebris(const tactics::GameLogic& game) {
   for (const tactics::Obstacle& o : game.GetScene().obstacles) {
     if (!o.dead && o.kind == tactics::ObstacleKind::Rubble) liveRubble.insert(rubbleKey(o));
   }
+  // Litter a later blast or collapse picked up (LitterRemoved) is carried on
+  // by that plan's own Debris flight: its old flight is no longer drawn.
+  std::unordered_set<unsigned long long> liveLitter;
+  for (const tactics::Obstacle& o : game.GetScene().litter) {
+    if (!o.dead) liveLitter.insert(rubbleKey(o));
+  }
   bool moving = false;
-  unsigned long long key = log.size() * 1099511628211ull + liveRubble.size();
+  unsigned long long key =
+      (log.size() * 1099511628211ull + liveRubble.size()) * 31ull + liveLitter.size();
   // Every debris change with the age of its flight.
   std::vector<std::pair<const tactics::WorldChange*, float>> falls;
   for (const tactics::WorldChange& c : log) {
@@ -4037,8 +4044,8 @@ void SceneRenderer::UpdateDebris(const tactics::GameLogic& game) {
       const tactics::DebrisFlight& flight = c.flights[i];
       tactics::DebrisShape shape;
       if (!tactics::DebrisPieceShape(piece, &shape)) continue;
-      if (flight.solid &&
-          !liveRubble.count(rubbleKey(tactics::DebrisRestObstacle(piece, flight)))) {
+      if (!(flight.solid ? liveRubble : liveLitter)
+               .count(rubbleKey(tactics::DebrisRestObstacle(piece, flight)))) {
         continue;
       }
       // The chunk's launch prism, carried along its recorded track.
@@ -4951,6 +4958,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   // Zipline anchor posts (the cable itself is drawn with the line overlays).
   thermalMaterial(ThermalMaterial::Metal);
   for (const tactics::Zipline& line : game.GetScene().ziplines) {
+    if (line.dead) continue;
     for (const glm::vec3& foot : {line.a, line.b}) {
       constexpr float kPostHalf = 0.12f;
       DrawBoxLit(litShader_, cubeMesh_, viewProj, lightSpaceMatrix_,
@@ -5789,6 +5797,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   unlitShader_.SetMat4("uMVP", viewProj);
   unlitShader_.SetVec4("uColor", glm::vec4(0.12f, 0.12f, 0.12f, 1.0f));
   for (const tactics::Zipline& line : game.GetScene().ziplines) {
+    if (line.dead) continue;
     pathLine_.SetPoints(cablePoints(line));
     pathLine_.Draw();
   }

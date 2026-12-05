@@ -197,8 +197,37 @@ bool SceneFromSpec(const Json& spec, tactics::Scene* out, std::string* error) {
   }
   if (spec["round_limit"].IsNumber()) scene.roundLimit = static_cast<int>(spec["round_limit"].AsNumber());
 
+  // `buildings: [{seed: N, center: [x, z], half_extent: [hx, hz]}]`: one
+  // generated building per entry (MapGenerator's AppendGeneratedBuilding:
+  // hollow enterable shell with floors and stairs when the parcel fits,
+  // windows, stoops and roof massing included), appended once the units are
+  // in place so its stoops keep clear of them.
+  const auto appendBuildings = [&](std::string* err) {
+    for (const Json& b : map["buildings"].AsArray()) {
+      GeneratedBuildingSpec building;
+      glm::vec2 center, half(5.0f, 5.0f);
+      if (!b["seed"].IsNumber() || !DecodeVec2(b["center"], &center)) {
+        return Fail(err, "map.buildings[] requires 'seed' and a 2-element 'center' [x, z]");
+      }
+      if (b.Has("half_extent") && !DecodeVec2(b["half_extent"], &half)) {
+        return Fail(err, "map.buildings[].half_extent must be a 2-element [hx, hz] list");
+      }
+      building.seed = static_cast<uint32_t>(b["seed"].AsNumber());
+      building.cx = center.x;
+      building.cz = center.y;
+      building.hx = half.x;
+      building.hz = half.y;
+      if (!AppendGeneratedBuilding(&scene, building)) {
+        return Fail(err, "map.buildings[]: parcel too small (half extents must be >= " +
+                             std::to_string(kGeneratedBuildingMinHalfExtent) + ")");
+      }
+    }
+    return true;
+  };
+
   const Json& units = spec["units"];
   if (generated && !units.IsArray()) {
+    if (!appendBuildings(error)) return false;
     *out = std::move(scene);
     return true;
   }
@@ -229,6 +258,7 @@ bool SceneFromSpec(const Json& spec, tactics::Scene* out, std::string* error) {
     unit.weapon = DefaultWeaponForUnit(unit.id);
     scene.units.push_back(unit);
   }
+  if (!appendBuildings(error)) return false;
   *out = std::move(scene);
   return true;
 }

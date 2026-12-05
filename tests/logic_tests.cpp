@@ -11,9 +11,12 @@
 #include <vector>
 
 #include "game/BuilderScene.h"
+#include "game/Collapse.h"
 #include "game/Destruction.h"
+#include "game/Support.h"
 #include "game/GameLogic.h"
 #include "game/Geometry.h"
+#include "game/MapGenerator.h"
 #include "game/NavMesh.h"
 #include "game/Raycast.h"
 #include "game/Scene.h"
@@ -4792,11 +4795,15 @@ float StandingVolume(const Scene& scene) {
   return volume;
 }
 
-float DebrisVolume(const std::vector<WorldChange>& plan, int* pieces = nullptr) {
+// `carried`: also count settled debris a plan picks up and carries on (a
+// piece that is a body at rest -- rubble.outline set -- not new material).
+float DebrisVolume(const std::vector<WorldChange>& plan, int* pieces = nullptr,
+                   bool carried = true) {
   float volume = 0.0f;
   for (const WorldChange& c : plan) {
     if (c.kind != WorldChangeKind::Debris) continue;
     for (const Obstacle& piece : c.pieces) {
+      if (!carried && !piece.rubble.outline.empty()) continue;
       DebrisShape shape;
       if (DebrisPieceShape(piece, &shape)) volume += PolygonArea(shape.outline) * shape.thickness;
       if (pieces) ++*pieces;
@@ -5587,6 +5594,766 @@ void TestFallingChunkCrushesFigureInItsPath() {
   CHECK(game.GetScene().units[1].alive);
 }
 
+// ---------------------------------------------------------------------------
+// Destruction II (issue #351): support solve, structural collapse, rubble.
+
+// Hand-built enterable building for the support solve: one wall piece per
+// footprint edge per 3 m storey (thickness 0.3), a ceiling slab under every
+// upper floor plus the floor surface itself, and a roof slab.
+struct TestBuilding {
+  int building = -1;
+  std::vector<std::vector<int>> walls;  // walls[storey][edge] obstacle index.
+  std::vector<int> ceilings;            // Ceiling slab per upper floor.
+  std::vector<int> floorSurfaces;       // Walk surface per upper floor.
+  int roof = -1;
+};
+
+TestBuilding AppendTestBuilding(Scene* scene, glm::vec2 c, float half, int storeys) {
+  TestBuilding out;
+  out.building = static_cast<int>(scene->buildings.size());
+  Building b;
+  b.enterable = true;
+  b.floorCount = storeys;
+  b.groundFloorHeight = 3.0f;
+  b.floorHeight = 3.0f;
+  b.baseY = 0.0f;
+  for (int f = 0; f < storeys; ++f) b.floors.push_back({3.0f * f, 3.0f * (f + 1)});
+  const glm::vec2 fp[4] = {{c.x - half, c.y - half},
+                           {c.x + half, c.y - half},
+                           {c.x + half, c.y + half},
+                           {c.x - half, c.y + half}};
+  const auto fitBounds = [](Obstacle* o, float y0, float y1) {
+    o->bounds.min = glm::vec3(1e30f, y0, 1e30f);
+    o->bounds.max = glm::vec3(-1e30f, y1, -1e30f);
+    for (const glm::vec2& v : o->footprint) {
+      o->bounds.min.x = std::min(o->bounds.min.x, v.x);
+      o->bounds.max.x = std::max(o->bounds.max.x, v.x);
+      o->bounds.min.z = std::min(o->bounds.min.z, v.y);
+      o->bounds.max.z = std::max(o->bounds.max.z, v.y);
+    }
+  };
+  constexpr float kT = 0.3f;  // Wall thickness.
+  out.walls.resize(storeys);
+  for (int f = 0; f < storeys; ++f) {
+    for (int e = 0; e < 4; ++e) {
+      const glm::vec2 a = fp[e], q = fp[(e + 1) % 4];
+      const glm::vec2 d = glm::normalize(q - a);
+      const glm::vec2 in(-d.y, d.x);
+      Obstacle wall;
+      wall.kind = ObstacleKind::Wall;
+      wall.building = out.building;
+      wall.footprint = {a, q, q + in * kT, a + in * kT};
+      fitBounds(&wall, 3.0f * f, 3.0f * (f + 1));
+      scene->obstacles.push_back(std::move(wall));
+      out.walls[f].push_back(static_cast<int>(scene->obstacles.size()) - 1);
+    }
+  }
+  for (int f = 1; f < storeys; ++f) {
+    const float y = 3.0f * f;
+    Obstacle slab;
+    slab.building = out.building;
+    slab.footprint = {fp[0], fp[1], fp[2], fp[3]};
+    fitBounds(&slab, y - 0.5f, y - 0.01f);
+    scene->obstacles.push_back(std::move(slab));
+    out.ceilings.push_back(static_cast<int>(scene->obstacles.size()) - 1);
+    const float inset = 0.55f;
+    WalkSurface floor;
+    floor.building = out.building;
+    floor.vertices = {{c.x - half + inset, y, c.y - half + inset},
+                      {c.x + half - inset, y, c.y - half + inset},
+                      {c.x + half - inset, y, c.y + half - inset},
+                      {c.x - half + inset, y, c.y + half - inset}};
+    scene->walkSurfaces.push_back(std::move(floor));
+    const int surface = static_cast<int>(scene->walkSurfaces.size()) - 1;
+    out.floorSurfaces.push_back(surface);
+    b.floorSurfaces.push_back(surface);
+  }
+  Obstacle roof;
+  roof.building = out.building;
+  roof.footprint = {fp[0], fp[1], fp[2], fp[3]};
+  fitBounds(&roof, 3.0f * storeys - 0.3f, 3.0f * storeys);
+  scene->obstacles.push_back(std::move(roof));
+  out.roof = static_cast<int>(scene->obstacles.size()) - 1;
+  b.obstacle = out.roof;
+  scene->buildings.push_back(std::move(b));
+  return out;
+}
+
+// All-zero heightfield over the playable square, so collapse can mound
+// rubble into the ground.
+void AddFlatGround(Scene* scene) {
+  HeightField& g = scene->ground;
+  g.minX = g.minZ = -scene->mapHalfExtent;
+  g.step = 1.0f;
+  g.nx = g.nz = static_cast<int>(2.0f * scene->mapHalfExtent) + 1;
+  g.heights.assign(static_cast<size_t>(g.nx) * g.nz, 0.0f);
+}
+
+void AddFarUnits(Scene* scene) {
+  Unit blue;
+  blue.id = 0;
+  blue.team = Team::Blue;
+  blue.position = glm::vec3(-14.0f, 0.0f, -14.0f);
+  scene->units.push_back(blue);
+  Unit red;
+  red.id = 1;
+  red.team = Team::Red;
+  red.position = glm::vec3(14.0f, 0.0f, 14.0f);
+  scene->units.push_back(red);
+}
+
+template <typename T>
+bool Contains(const std::vector<T>& v, const T& value) {
+  return std::find(v.begin(), v.end(), value) != v.end();
+}
+
+// The building is one material with no load-bearing members: it stands as
+// long as columns remain around what they hold, and what is left hanging off
+// one wall breaks off. One missing ground wall changes nothing, nor do two
+// opposite ones (the floors still span between the two standing); with three
+// gone the upper storey overhangs the only wall left and comes off -- all of
+// it but the upper wall that still stands on that one.
+void TestSupportSolveDetachesExpectedCluster() {
+  Scene scene;
+  scene.mapHalfExtent = 20.0f;
+  const TestBuilding tb = AppendTestBuilding(&scene, {0.0f, 0.0f}, 3.0f, 2);
+  AddFarUnits(&scene);
+  CHECK(SolveSupport(scene).empty());
+
+  WorldChange gone;
+  gone.kind = WorldChangeKind::ObstacleRemoved;
+  gone.target = tb.walls[0][0];
+  CHECK(ApplyWorldChange(&scene, gone));
+  // One of four ground walls gone: the wall above the gap hangs between its
+  // side neighbours.
+  CHECK(SolveSupport(scene).empty());
+
+  gone.target = tb.walls[0][2];
+  CHECK(ApplyWorldChange(&scene, gone));
+  // The opposite one too: everything above still spans the two left.
+  CHECK(SolveSupport(scene).empty());
+
+  gone.target = tb.walls[0][1];
+  CHECK(ApplyWorldChange(&scene, gone));
+  // Three gone: the upper storey hangs off the one wall left (edge 3, the
+  // x = -3 face) and breaks off.
+  const std::vector<SupportCluster> clusters = SolveSupport(scene);
+  CHECK(clusters.size() == 1);
+  if (clusters.size() != 1) return;
+  const SupportCluster& cluster = clusters[0];
+  CHECK(cluster.building == tb.building);
+  CHECK(cluster.obstacles.size() == 5);  // 3 upper walls + ceiling + roof.
+  for (const int e : {0, 1, 2}) CHECK(Contains(cluster.obstacles, tb.walls[1][e]));
+  CHECK(Contains(cluster.obstacles, tb.ceilings[0]));
+  CHECK(Contains(cluster.obstacles, tb.roof));
+  CHECK(cluster.surfaces == std::vector<int>{tb.floorSurfaces[0]});
+  CHECK(cluster.mass > 5.0f);
+  CHECK(std::fabs(cluster.center.x) < 0.8f && std::fabs(cluster.center.z) < 0.8f);
+  CHECK(cluster.center.y > 2.0f && cluster.center.y < 6.5f);
+  // The hinge runs along the surviving wall.
+  CHECK(glm::distance(cluster.hingeA, cluster.hingeB) > 3.0f);
+  CHECK(std::fabs(cluster.hingeA.x + 2.85f) < 0.2f);
+  CHECK(std::fabs(cluster.hingeB.x + 2.85f) < 0.2f);
+  // That wall and the upper wall standing on it stay put.
+  CHECK(!Contains(cluster.obstacles, tb.walls[0][3]));
+  CHECK(!Contains(cluster.obstacles, tb.walls[1][3]));
+}
+
+// An undamaged building never sheds anything: every generated building of a
+// whole city map -- on flat lots and at the lip of terrain slopes alike --
+// solves to no unsupported cluster.
+void TestSupportSolveHoldsIntactCity() {
+  const Scene scene = GenerateUrbanMap(1);
+  CHECK(scene.buildings.size() > 50);
+  CHECK(SolveSupport(scene).empty());
+}
+
+// What breaks off comes down as torn chunks, never as the clean panels it
+// was built from: the cluster above (three intact walls and two intact
+// slabs) sheds many convex cells, none of them a whole wall or slab.
+void TestCollapseShattersIntactPanels() {
+  Scene scene;
+  scene.mapHalfExtent = 20.0f;
+  AddFlatGround(&scene);
+  const TestBuilding tb = AppendTestBuilding(&scene, {0.0f, 0.0f}, 3.0f, 2);
+  AddFarUnits(&scene);
+  BombSpec bomb;
+  bomb.position = glm::vec3(0.0f, 1.2f, 0.0f);
+  bomb.radius = 5.5f;
+  bomb.seed = ExplosionSeed(11u, 1, 0);
+  const std::vector<WorldChange> plan = PlanDestruction(scene, bomb);
+  Scene after = scene;
+  for (const WorldChange& c : plan) CHECK(ApplyWorldChange(&after, c));
+  CHECK(after.obstacles[tb.roof].dead);
+  size_t pieces = 0;
+  float biggest = 0.0f;
+  for (const WorldChange& c : plan) {
+    if (c.kind != WorldChangeKind::Debris) continue;
+    for (const Obstacle& piece : c.pieces) {
+      DebrisShape shape;
+      if (!DebrisPieceShape(piece, &shape)) continue;
+      ++pieces;
+      biggest = std::max(biggest, PolygonArea(shape.outline));
+    }
+  }
+  CHECK(pieces > 60);
+  // A whole wall is 18 m^2 and a slab 36 m^2; no chunk is even half a wall.
+  if (biggest >= 9.0f) std::printf("biggest chunk %.2f of %zu\n", biggest, pieces);
+  CHECK(biggest < 9.0f);
+}
+
+// Blasting out the ground floor brings the upper storeys down: floors leave
+// navigation, a figure standing on one falls with it, and a follower
+// importing the state agrees bit for bit.
+void TestCollapseKillsFigureOnUpperFloor() {
+  Scene scene;
+  scene.mapHalfExtent = 20.0f;
+  AddFlatGround(&scene);
+  const TestBuilding tb = AppendTestBuilding(&scene, {0.0f, 0.0f}, 3.0f, 2);
+  AddFarUnits(&scene);
+  scene.units[0].position = glm::vec3(1.2f, 3.0f, 1.2f);  // On the upper floor.
+  GameLogic game(scene);
+  game.SetMatchSeed(11u);
+  game.DebugPlaceBomb(glm::vec3(0.0f, 1.2f, 0.0f), 5.5f);
+  CHECK(game.DebugDetonateBomb());
+  const Scene& after = game.GetScene();
+  CHECK(!after.units[0].alive);  // Its floor fell: the figure fell with it.
+  CHECK(after.units[1].alive);
+  for (const int s : tb.floorSurfaces) CHECK(after.walkSurfaces[s].dead);
+  CHECK(after.obstacles[tb.roof].dead);
+  bool sawDebris = false;
+  for (const WorldChange& c : game.WorldLog()) {
+    sawDebris |= c.kind == WorldChangeKind::Debris && !c.pieces.empty();
+  }
+  CHECK(sawDebris);
+  GameLogic follower(scene);
+  CHECK(follower.ImportState(game.ExportState()));
+  CHECK(follower.StateHash() == game.StateHash());
+}
+
+// With no one in the way, the pile becomes a low walkable mound plus a few
+// cover prisms, and the zipline that ended on the lost roof is removed.
+void TestCollapseLeavesMoundCoverAndTakesZipline() {
+  Scene scene;
+  scene.mapHalfExtent = 20.0f;
+  AddFlatGround(&scene);
+  const TestBuilding tb = AppendTestBuilding(&scene, {0.0f, 0.0f}, 3.0f, 3);
+  AddFarUnits(&scene);
+  scene.ziplines.push_back(Zipline{glm::vec3(8.0f, 0.0f, 8.0f), glm::vec3(0.0f, 9.05f, 0.0f)});
+  GameLogic game(scene);
+  game.SetMatchSeed(11u);
+  game.DebugPlaceBomb(glm::vec3(0.0f, 1.2f, 0.0f), 5.5f);
+  CHECK(game.DebugDetonateBomb());
+  const Scene& after = game.GetScene();
+  CHECK(after.obstacles[tb.roof].dead);
+  bool sawDebris = false, sawMound = false, sawZipline = false;
+  for (const WorldChange& c : game.WorldLog()) {
+    sawDebris |= c.kind == WorldChangeKind::Debris && !c.pieces.empty();
+    sawMound |= c.kind == WorldChangeKind::HeightPatch && c.delta > 0.0f;
+    sawZipline |= c.kind == WorldChangeKind::ZiplineRemoved && c.target == 0;
+  }
+  CHECK(sawDebris);
+  CHECK(sawMound);
+  CHECK(sawZipline);
+  CHECK(after.ziplines[0].dead);
+  CHECK(after.ground.HeightAt(0.0f, 0.0f) > 0.1f);  // The mound where it stood.
+  size_t cover = 0;
+  for (const Obstacle& o : after.obstacles) {
+    cover += !o.dead && o.kind == ObstacleKind::Rubble;
+  }
+  CHECK(cover > 0);  // A few chunks stay standing cover.
+  CHECK(StandingVolume(after) < 0.55f * StandingVolume(scene));
+  // Replays rebuild the same world: the plan is a pure function of the scene.
+  GameLogic again(scene);
+  again.SetMatchSeed(11u);
+  again.DebugPlaceBomb(glm::vec3(0.0f, 1.2f, 0.0f), 5.5f);
+  CHECK(again.DebugDetonateBomb());
+  CHECK(again.WorldLog().size() == game.WorldLog().size());
+  for (size_t i = 0; i < std::min(again.WorldLog().size(), game.WorldLog().size()); ++i) {
+    CHECK(again.WorldLog()[i] == game.WorldLog()[i]);
+  }
+  CHECK(again.StateHash() == game.StateHash());
+}
+
+// Collapse conserves material: fracture pieces come down as exactly the torn
+// shapes they stood as and merged panel runs never bridge a blown-out gap
+// (whose cells already left as blast debris), so the whole destruction
+// plan's debris never exceeds the concrete that actually left the scene.
+void TestCollapseConservesMaterial() {
+  Scene scene;
+  scene.mapHalfExtent = 20.0f;
+  AddFlatGround(&scene);
+  AppendTestBuilding(&scene, {0.0f, 0.0f}, 3.0f, 3);
+  AddFarUnits(&scene);
+  BombSpec bomb;
+  // Mid second storey: the failed storey's half-broken panels and the
+  // fractured ceiling all ride the collapse, the worst case for minting.
+  bomb.position = glm::vec3(0.0f, 3.0f, 0.0f);
+  bomb.radius = 5.5f;
+  bomb.seed = ExplosionSeed(11u, 1, 0);
+  const float before = StandingVolume(scene);
+  const std::vector<WorldChange> plan = PlanDestruction(scene, bomb);
+  CHECK(!plan.empty());
+  Scene after = scene;
+  for (const WorldChange& c : plan) CHECK(ApplyWorldChange(&after, c));
+  const float lost = before - StandingVolume(after);
+  // Blast chunks that landed on a storey that then fails ride it down too;
+  // that is the same concrete carried on, not new material.
+  const float debris = DebrisVolume(plan, nullptr, /*carried=*/false);
+  CHECK(lost > 1.0f);
+  // Never more debris than material lost...
+  CHECK(debris <= 1.03f * lost);
+  // ...and nearly all of what fell is accounted for in the chunks (only
+  // slivers under kMinChunkArea may go to dust).
+  CHECK(debris >= 0.9f * lost);
+}
+
+// A collapsing tower damages the shed beside it: some chunk slams into the
+// neighbour hard enough to cut its wall, stamped at the moment of impact.
+void TestCollapseChainDamagesNeighbour() {
+  Scene scene;
+  scene.mapHalfExtent = 24.0f;
+  AddFlatGround(&scene);
+  const TestBuilding tower = AppendTestBuilding(&scene, {0.0f, 0.0f}, 3.0f, 3);
+  // Just out of the blast's own reach (nearest wall 5.2 m from the bomb), so
+  // only a chunk of the falling tower can cut it.
+  const TestBuilding shed = AppendTestBuilding(&scene, {7.2f, 0.0f}, 2.0f, 1);
+  AddFarUnits(&scene);
+  BombSpec bomb;
+  bomb.position = glm::vec3(0.0f, 1.2f, 0.0f);
+  bomb.radius = 5.0f;
+  bomb.seed = ExplosionSeed(5u, 1, 0);
+  const std::vector<WorldChange> plan = PlanDestruction(scene, bomb);
+  CHECK(!plan.empty());
+  const std::vector<WorldChange> replay = PlanDestruction(scene, bomb);
+  CHECK(plan.size() == replay.size());
+  for (size_t i = 0; i < std::min(plan.size(), replay.size()); ++i) {
+    CHECK(plan[i] == replay[i]);
+  }
+  std::vector<int> shedPieces = shed.walls[0];
+  shedPieces.push_back(shed.roof);
+  bool hitShed = false;
+  float hitAt = 0.0f;
+  for (const WorldChange& c : plan) {
+    if (c.kind != WorldChangeKind::ObstacleRemoved &&
+        c.kind != WorldChangeKind::ObstacleReplaced && c.kind != WorldChangeKind::WallHole) {
+      continue;
+    }
+    if (!Contains(shedPieces, c.target)) continue;
+    hitShed = true;
+    hitAt = std::max(hitAt, c.at);
+  }
+  CHECK(hitShed);
+  CHECK(hitAt > 0.0f);  // Chain damage lands when the chunk does, not at the blast.
+}
+
+// Clients apply the world log strictly in order and hold at the first entry
+// still ahead of the round clock, so a destruction plan's stamps must never
+// run backwards: the neighbour's wall breaks when the chunk hits it, not when
+// the turn ends because the toppled tower's later-settling mound was logged
+// first. The mound rises last, after every impact cut.
+void TestDestructionPlanRunsForwardInTime() {
+  Scene scene;
+  scene.mapHalfExtent = 24.0f;
+  AddFlatGround(&scene);
+  AppendTestBuilding(&scene, {0.0f, 0.0f}, 3.0f, 3);
+  const TestBuilding shed = AppendTestBuilding(&scene, {7.2f, 0.0f}, 2.0f, 1);
+  AddFarUnits(&scene);
+  BombSpec bomb;
+  bomb.position = glm::vec3(0.0f, 1.2f, 0.0f);
+  bomb.radius = 5.0f;
+  bomb.seed = ExplosionSeed(5u, 1, 0);
+  const std::vector<WorldChange> plan = PlanDestruction(scene, bomb);
+  CHECK(!plan.empty());
+  float last = 0.0f, firstHit = -1.0f, firstMound = -1.0f;
+  std::vector<int> shedPieces = shed.walls[0];
+  shedPieces.push_back(shed.roof);
+  for (const WorldChange& c : plan) {
+    CHECK(c.at >= last);
+    last = std::max(last, c.at);
+    if (c.kind == WorldChangeKind::HeightPatch && firstMound < 0.0f) firstMound = c.at;
+    if ((c.kind == WorldChangeKind::ObstacleReplaced || c.kind == WorldChangeKind::ObstacleRemoved ||
+         c.kind == WorldChangeKind::WallHole) &&
+        Contains(shedPieces, c.target) && firstHit < 0.0f) {
+      firstHit = c.at;
+    }
+  }
+  CHECK(firstHit > 0.0f);
+  CHECK(firstMound >= firstHit);
+  // Inside a round the stamps stay ordered after GameLogic makes them
+  // absolute (and clamps them to the turn's end).
+  GameLogic game(scene);
+  game.SetMatchSeed(5u);
+  game.DebugPlaceBomb(bomb.position, bomb.radius);
+  CHECK(game.DebugDetonateBomb());
+  for (size_t i = 1; i < game.WorldLog().size(); ++i) {
+    CHECK(game.WorldLog()[i].at >= game.WorldLog()[i - 1].at);
+  }
+}
+
+// A chunk is only ever picked up from where it lies once it actually lies
+// there. The scene holds every chunk at its rest pose from the moment its
+// Debris change applies, while its flight is still playing out on the round
+// clock: a later wave (or a chain-reaction spark) picking it up "from rest"
+// before it landed would snap it out of the air to its landing spot and start
+// it again from there -- the chunk jumping ahead of its own flight.
+void TestDestructionNeverPicksUpDebrisInFlight() {
+  Scene scene;
+  scene.mapHalfExtent = 24.0f;
+  AddFlatGround(&scene);
+  AppendTestBuilding(&scene, {0.0f, 0.0f}, 3.0f, 3);
+  AppendTestBuilding(&scene, {7.2f, 0.0f}, 2.0f, 1);
+  AddFarUnits(&scene);
+  BombSpec bomb;
+  bomb.position = glm::vec3(0.0f, 1.2f, 0.0f);
+  bomb.radius = 5.0f;
+  bomb.seed = ExplosionSeed(5u, 1, 0);
+  const std::vector<WorldChange> plan = PlanDestruction(scene, bomb);
+  CHECK(!plan.empty());
+  Scene s = scene;
+  // When each rubble obstacle / litter chunk of this plan comes to rest,
+  // seconds after the detonation (0: it lay there before the blast).
+  std::vector<float> rubbleRest(s.obstacles.size(), 0.0f), litterRest(s.litter.size(), 0.0f);
+  int early = 0, afterLanding = 0;
+  for (const WorldChange& c : plan) {
+    float rest = -1.0f;
+    if (c.kind == WorldChangeKind::ObstacleRemoved && c.target >= 0 &&
+        c.target < static_cast<int>(s.obstacles.size()) &&
+        s.obstacles[c.target].kind == ObstacleKind::Rubble) {
+      rest = rubbleRest[c.target];
+    } else if (c.kind == WorldChangeKind::LitterRemoved && c.target >= 0 &&
+               c.target < static_cast<int>(litterRest.size())) {
+      rest = litterRest[c.target];
+    }
+    if (rest > 0.0f) {
+      if (rest > c.at + 0.06f) ++early;  // One pose sample of slack.
+      else ++afterLanding;
+    }
+    CHECK(ApplyWorldChange(&s, c));
+    if (c.kind == WorldChangeKind::Debris) {
+      for (const DebrisFlight& f : c.flights) {
+        (f.solid ? rubbleRest : litterRest).push_back(c.at + f.Duration());
+      }
+    }
+    rubbleRest.resize(s.obstacles.size(), 0.0f);
+    litterRest.resize(s.litter.size(), 0.0f);
+  }
+  CHECK(early == 0);
+  // The scenario does exercise it: chunks of this very plan are picked up
+  // (the collapse and the spark at the shed), each after it landed.
+  CHECK(afterLanding > 0);
+}
+
+// Inside a round a collapse's follow-on changes happen when the round clock
+// reaches them, on the authority too: until the toppling chunk arrives the
+// neighbour stands untouched in the authority's own scene (what the builder,
+// a hot-seat game and the timeline replay draw), exactly as on a mirror
+// applying the log by its stamps. Nothing is in the log before its moment.
+void TestCollapseFollowOnsWaitForRoundClock() {
+  Scene scene;
+  scene.mapHalfExtent = 24.0f;
+  AddFlatGround(&scene);
+  AppendTestBuilding(&scene, {0.0f, 0.0f}, 3.0f, 3);
+  const TestBuilding shed = AppendTestBuilding(&scene, {7.2f, 0.0f}, 2.0f, 1);
+  AddFarUnits(&scene);
+  std::vector<int> shedPieces = shed.walls[0];
+  shedPieces.push_back(shed.roof);
+  const auto shedIntact = [&](const GameLogic& g) {
+    for (const int i : shedPieces) {
+      if (g.GetScene().obstacles[i].dead) return false;
+    }
+    return true;
+  };
+  GameLogic game(scene);
+  game.SetMatchSeed(5u);
+  game.ClickUnit(0, Team::Blue);
+  game.ChoosePass();
+  game.ClickUnit(1, Team::Red);
+  game.ChoosePass();
+  game.DebugPlaceBomb(glm::vec3(0.0f, 1.2f, 0.0f), 5.0f);
+  CHECK(game.DebugArmBomb(0.5f));
+  CHECK(game.CanCommitRound());
+  game.CommitRound();
+  GameLogic mirror(scene);  // Follows frame by frame, like a web follower.
+  bool sawBlast = false, sawPendingWithShedIntact = false, mirrorInStep = true;
+  float hitAt = -1.0f;
+  int hitRound = 0;
+  int guard = 0;
+  // Two rounds: the tower's fall can outlast the first.
+  for (int round = 0; round < 2; ++round) {
+    if (round > 0) {
+      if (game.Mode() == InputMode::GameOver) break;
+      game.ClickUnit(0, Team::Blue);
+      game.ChoosePass();
+      game.ClickUnit(1, Team::Red);
+      game.ChoosePass();
+      if (!game.CanCommitRound()) break;
+      game.CommitRound();
+    }
+    while (game.Mode() == InputMode::Executing && ++guard < 4000) {
+      game.Update(1.0f / 60.0f);
+      mirrorInStep &= mirror.ImportState(game.ExportState());
+      mirrorInStep &= mirror.StateHash() == game.StateHash();
+      if (game.WorldLog().empty()) continue;
+      if (!sawBlast) {
+        sawBlast = true;
+        // The tick it goes off: the blast and the tower's own collapse are
+        // in, everything later is waiting, the shed has not been touched.
+        CHECK(game.PendingWorldChanges() > 0);
+        CHECK(shedIntact(game));
+      }
+      sawPendingWithShedIntact |= game.PendingWorldChanges() > 0 && shedIntact(game);
+      if (hitAt < 0.0f && !shedIntact(game)) {
+        hitAt = game.ExecutionElapsed();
+        hitRound = game.RoundNumber();
+      }
+      // Every entry is in the log no earlier than its own stamp.
+      const WorldChange& last = game.WorldLog().back();
+      CHECK(last.round < game.RoundNumber() || last.at <= game.ExecutionElapsed() + 1e-4f);
+    }
+  }
+  CHECK(sawBlast);
+  CHECK(sawPendingWithShedIntact);
+  CHECK(mirrorInStep);
+  CHECK(hitAt > 0.0f);  // The chunk did arrive and break the shed...
+  // ...well after the blast, at the moment the plan gave the impact.
+  CHECK(hitRound > 1 || hitAt > 0.5f + 0.5f);
+  CHECK(game.PendingWorldChanges() == 0);  // Everything has happened by now.
+  // Stamps run forward in the log, round by round.
+  for (size_t i = 1; i < game.WorldLog().size(); ++i) {
+    const WorldChange& a = game.WorldLog()[i - 1];
+    const WorldChange& b = game.WorldLog()[i];
+    CHECK(b.round > a.round || (b.round == a.round && b.at >= a.at));
+  }
+  // A second blast never plans against a scene with changes still pending:
+  // they are applied first, so its indices hold.
+  GameLogic early(scene);
+  early.SetMatchSeed(5u);
+  early.ClickUnit(0, Team::Blue);
+  early.ChoosePass();
+  early.ClickUnit(1, Team::Red);
+  early.ChoosePass();
+  early.DebugPlaceBomb(glm::vec3(0.0f, 1.2f, 0.0f), 5.0f);
+  CHECK(early.DebugArmBomb(0.5f));
+  early.CommitRound();
+  guard = 0;
+  while (early.WorldLog().empty() && ++guard < 200) early.Update(1.0f / 60.0f);
+  CHECK(early.PendingWorldChanges() > 0);
+  early.DebugPlaceBomb(glm::vec3(7.2f, 1.2f, 0.0f), 3.0f);
+  early.DebugDetonateBomb();
+  // The first plan's follow-ons went in ahead of the second blast's changes.
+  CHECK(!shedIntact(early));
+  GameLogic replay(scene);
+  CHECK(replay.ImportState(early.ExportState()));
+  CHECK(replay.StateHash() == early.StateHash());
+}
+
+// Window frames never blink out of a facade. A collapse that takes the prism
+// the frames are indexed on (every window of a generated enterable building
+// hangs off its roof slab) leaves the frames on the walls that still stand,
+// and each frame that does go -- no wall left around it -- goes by its own
+// OpeningRemoved, shedding its bars as falling chunks at that moment.
+void TestCollapseDropsOrphanedFramesAsBars() {
+  int collapses = 0;
+  for (uint32_t seed = 0; seed < 3; ++seed) {
+    Scene scene;
+    scene.mapHalfExtent = 30.0f;
+    AddFlatGround(&scene);
+    GeneratedBuildingSpec spec;
+    spec.seed = seed;
+    spec.hx = spec.hz = 3.0f;
+    CHECK(AppendGeneratedBuilding(&scene, spec));
+    AddFarUnits(&scene);
+    BombSpec bomb;
+    bomb.position = glm::vec3(0.0f, 4.0f, 1.5f);  // Second storey, off-centre.
+    bomb.radius = 5.0f;
+    bomb.seed = ExplosionSeed(5u, 1, 0);
+    const std::vector<WorldChange> plan = PlanDestruction(scene, bomb);
+    CHECK(!plan.empty());
+    Scene s = scene;
+    const auto liveFrames = [](const Scene& sc) {
+      int n = 0;
+      for (const FacadeOpening& f : sc.facadeOpenings) {
+        n += !f.dead && f.kind != FacadeOpening::Kind::Breach;
+      }
+      return n;
+    };
+    bool collapsed = false;
+    for (size_t i = 0; i < plan.size(); ++i) {
+      const WorldChange& c = plan[i];
+      const int before = liveFrames(s);
+      CHECK(ApplyWorldChange(&s, c));
+      const int after = liveFrames(s);
+      if (c.kind == WorldChangeKind::OpeningRemoved) {
+        CHECK(after == before - 1);
+      } else {
+        CHECK(after == before);  // Nothing else may take a frame with it.
+      }
+      collapsed |= c.kind == WorldChangeKind::SurfaceRemoved;
+    }
+    collapses += collapsed;
+    // Frames removed after the blast's own (at the same stamp, behind the
+    // collapse's removals) shed bars: thin wall-plane chunks, kFrameBar deep.
+    bool collapseStarted = false;
+    int orphaned = 0, bars = 0;
+    for (const WorldChange& c : plan) {
+      collapseStarted |= c.kind == WorldChangeKind::SurfaceRemoved ||
+                         c.kind == WorldChangeKind::ZiplineRemoved;
+      if (!collapseStarted) continue;
+      orphaned += c.kind == WorldChangeKind::OpeningRemoved;
+      if (c.kind != WorldChangeKind::Debris) continue;
+      for (const Obstacle& p : c.pieces) {
+        DebrisShape shape;
+        bars += DebrisPieceShape(p, &shape) && std::fabs(shape.thickness - 0.08f) < 1e-3f &&
+                p.profile.size() == 4;
+      }
+    }
+    if (orphaned > 0) CHECK(bars >= orphaned);
+  }
+  CHECK(collapses > 0);  // The probe does bring something down.
+}
+
+// Debris left lying on a storey that later comes down falls with it: a
+// litter chunk and a solid rubble chunk resting on the roof, out of the
+// blast's own reach, are picked up by the collapse (LitterRemoved /
+// ObstacleRemoved) and land low, instead of hanging where the roof was.
+void TestCollapsePicksUpRestingDebris() {
+  Scene scene;
+  scene.mapHalfExtent = 20.0f;
+  AddFlatGround(&scene);
+  const TestBuilding tb = AppendTestBuilding(&scene, {0.0f, 0.0f}, 3.0f, 3);
+  AddFarUnits(&scene);
+  const float roofTop = scene.obstacles[tb.roof].bounds.max.y;
+  const auto restingBox = [&](glm::vec2 c, float half, float h) {
+    Obstacle piece;
+    piece.kind = ObstacleKind::Rubble;
+    piece.building = -1;
+    piece.footprint = {{c.x - half, c.y - half}, {c.x + half, c.y - half},
+                       {c.x + half, c.y + half}, {c.x - half, c.y + half}};
+    piece.bounds = AABB{glm::vec3(c.x - half, roofTop, c.y - half),
+                        glm::vec3(c.x + half, roofTop + h, c.y + half)};
+    return piece;
+  };
+  WorldChange lying;
+  lying.kind = WorldChangeKind::Debris;
+  lying.target = -1;
+  lying.pieces = {restingBox({1.8f, 1.8f}, 0.12f, 0.08f), restingBox({-1.6f, 1.6f}, 0.35f, 0.25f)};
+  for (const Obstacle& piece : lying.pieces) {
+    DebrisShape shape;
+    CHECK(DebrisPieceShape(piece, &shape));
+    DebrisKey key;
+    key.position = glm::vec3(shape.pose[3]);
+    DebrisFlight flight;
+    flight.keys = {key, key};  // Already at rest.
+    lying.flights.push_back(flight);
+  }
+  lying.flights[0].solid = false;
+  lying.flights[1].solid = true;
+  CHECK(ApplyWorldChange(&scene, lying));
+  CHECK(scene.litter.size() == 1);
+  const int rubbleIndex = static_cast<int>(scene.obstacles.size()) - 1;
+  CHECK(scene.obstacles[rubbleIndex].kind == ObstacleKind::Rubble);
+
+  BombSpec bomb;
+  bomb.position = glm::vec3(0.0f, 1.2f, 0.0f);
+  bomb.radius = 5.0f;
+  bomb.seed = ExplosionSeed(11u, 1, 0);
+  // Both pieces lie beyond the blast's own wake margin: only the collapse
+  // can pick them up.
+  CHECK(glm::distance(bomb.position, scene.obstacles[rubbleIndex].bounds.Center()) > 8.0f);
+  const std::vector<WorldChange> plan = PlanDestruction(scene, bomb);
+  Scene after = scene;
+  for (const WorldChange& c : plan) CHECK(ApplyWorldChange(&after, c));
+  CHECK(after.obstacles[tb.roof].dead);  // The roof came down...
+  CHECK(after.litter[0].dead);           // ...and took what lay on it along.
+  CHECK(after.obstacles[rubbleIndex].dead);
+  bool pickedLitter = false;
+  for (const WorldChange& c : plan) {
+    pickedLitter |= c.kind == WorldChangeKind::LitterRemoved && c.target == 0;
+  }
+  CHECK(pickedLitter);
+  // Nothing (litter or rubble) is left anywhere near the old roof height.
+  for (const Obstacle& o : after.litter) {
+    if (!o.dead) CHECK(o.bounds.min.y < roofTop - 1.0f);
+  }
+  for (const Obstacle& o : after.obstacles) {
+    if (!o.dead && o.kind == ObstacleKind::Rubble) CHECK(o.bounds.min.y < roofTop - 1.0f);
+  }
+  // A blast next to settled litter wakes it too (and it stays litter).
+  Scene near = after;
+  BombSpec poke;
+  poke.radius = 2.0f;
+  poke.seed = 7u;
+  int target = -1;
+  for (size_t i = 0; i < near.litter.size() && target < 0; ++i) {
+    if (!near.litter[i].dead) target = static_cast<int>(i);
+  }
+  CHECK(target >= 0);
+  if (target < 0) return;
+  poke.position = near.litter[target].bounds.Center() + glm::vec3(0.0f, 0.3f, 0.0f);
+  const size_t litterBefore = near.litter.size();
+  bool woke = false;
+  for (const WorldChange& c : PlanExplosion(near, poke)) {
+    woke |= c.kind == WorldChangeKind::LitterRemoved && c.target == target;
+    CHECK(ApplyWorldChange(&near, c));
+  }
+  CHECK(woke);
+  CHECK(near.litter[target].dead);
+  CHECK(near.litter.size() > litterBefore);  // Carried on as litter.
+}
+
+// The ZiplineRemoved change kind: applies once, rejects dead/bad targets,
+// and round-trips the text codec.
+void TestZiplineRemovedChangeAndCodec() {
+  Scene scene;
+  scene.ziplines.push_back(Zipline{glm::vec3(0.0f), glm::vec3(5.0f, 3.0f, 5.0f)});
+  WorldChange gone;
+  gone.kind = WorldChangeKind::ZiplineRemoved;
+  gone.target = 0;
+  CHECK(ApplyWorldChange(&scene, gone));
+  CHECK(scene.ziplines[0].dead);
+  CHECK(!ApplyWorldChange(&scene, gone));  // Already dead: rejected.
+  WorldChange bad = gone;
+  bad.target = 1;
+  CHECK(!ApplyWorldChange(&scene, bad));  // No such line.
+  gone.id = 7;
+  gone.round = 3;
+  gone.at = 1.25f;
+  std::stringstream stream;
+  WriteWorldChange(stream, gone);
+  WorldChange back;
+  CHECK(ReadWorldChange(stream, &back));
+  CHECK(back == gone);
+}
+
+// LitterRemoved: applies once to a live litter chunk, rejects dead/bad
+// targets, and round-trips the text codec.
+void TestLitterRemovedChangeAndCodec() {
+  Scene scene;
+  Obstacle chunk;
+  chunk.kind = ObstacleKind::Rubble;
+  chunk.rubble.outline = {{-0.1f, -0.1f}, {0.1f, -0.1f}, {0.1f, 0.1f}};
+  chunk.rubble.thickness = 0.05f;
+  scene.litter.push_back(chunk);
+  WorldChange gone;
+  gone.kind = WorldChangeKind::LitterRemoved;
+  gone.target = 0;
+  CHECK(ApplyWorldChange(&scene, gone));
+  CHECK(scene.litter[0].dead);
+  CHECK(!ApplyWorldChange(&scene, gone));
+  WorldChange bad = gone;
+  bad.target = 1;
+  CHECK(!ApplyWorldChange(&scene, bad));
+  gone.id = 4;
+  gone.round = 2;
+  gone.at = 0.5f;
+  std::stringstream stream;
+  WriteWorldChange(stream, gone);
+  WorldChange back;
+  CHECK(ReadWorldChange(stream, &back));
+  CHECK(back == gone);
+}
+
 int main() {
   TestDebrisFollowsRoundClock();
   TestAirborneDebrisNeitherBlocksNorPreviews();
@@ -5740,6 +6507,20 @@ int main() {
   TestRubbleBandFootprintClipsBody();
   TestFigureBesideBlastKeepsMoves();
   TestMassingCutKeepsSlopedTop();
+  TestSupportSolveDetachesExpectedCluster();
+  TestSupportSolveHoldsIntactCity();
+  TestCollapseShattersIntactPanels();
+  TestCollapseKillsFigureOnUpperFloor();
+  TestCollapseLeavesMoundCoverAndTakesZipline();
+  TestCollapseConservesMaterial();
+  TestCollapseChainDamagesNeighbour();
+  TestDestructionPlanRunsForwardInTime();
+  TestDestructionNeverPicksUpDebrisInFlight();
+  TestCollapseFollowOnsWaitForRoundClock();
+  TestCollapseDropsOrphanedFramesAsBars();
+  TestCollapsePicksUpRestingDebris();
+  TestZiplineRemovedChangeAndCodec();
+  TestLitterRemovedChangeAndCodec();
 
   if (g_failures == 0) {
     std::printf("All logic tests passed.\n");

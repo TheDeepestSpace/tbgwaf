@@ -326,6 +326,9 @@ struct WalkSurface {
 struct Zipline {
   glm::vec3 a{0.0f};
   glm::vec3 b{0.0f};
+  // Removed by a world change (ZiplineRemoved: its roof anchor collapsed).
+  // Keeps its index; planning, execution and rendering all skip it.
+  bool dead = false;
 
   float Length() const { return glm::distance(a, b); }
 };

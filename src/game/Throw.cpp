@@ -210,6 +210,27 @@ ThrowPreview SimulateThrow(const Unit& unit, const glm::vec3& point,
   return out;
 }
 
+bool DebugGrenadeAimDirection(const glm::vec3& origin, const glm::vec3& target, glm::vec3* out) {
+  const glm::vec3 d = target - origin;
+  const float horiz = std::hypot(d.x, d.z);
+  if (!std::isfinite(horiz) || !std::isfinite(d.y) || glm::length(d) < 1e-4f) return false;
+  const float v2 = constants::kDebugGrenadeSpeed * constants::kDebugGrenadeSpeed;
+  const float g = constants::kThrowGravity;
+  float tanPitch;
+  if (horiz < 1e-4f) {
+    tanPitch = d.y >= 0.0f ? 1e4f : -1e4f;  // Straight up / down.
+  } else {
+    const float disc = v2 * v2 - g * (g * horiz * horiz + 2.0f * d.y * v2);
+    // Low arc; out of reach -> the max-range angle tan = v^2 / (g * horiz).
+    tanPitch = disc >= 0.0f ? (v2 - std::sqrt(disc)) / (g * horiz) : v2 / (g * horiz);
+  }
+  const float pitch = std::atan(tanPitch);
+  const float hx = horiz < 1e-4f ? 0.0f : d.x / horiz;
+  const float hz = horiz < 1e-4f ? 0.0f : d.z / horiz;
+  *out = glm::vec3(hx * std::cos(pitch), std::sin(pitch), hz * std::cos(pitch));
+  return true;
+}
+
 ThrowPreview SimulateDebugGrenade(const glm::vec3& origin, const glm::vec3& direction,
                                   const std::vector<Obstacle>& obstacles,
                                   const std::vector<WalkSurface>& walkSurfaces,

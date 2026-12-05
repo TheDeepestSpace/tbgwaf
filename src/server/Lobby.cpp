@@ -294,7 +294,8 @@ void Lobby::HandleAction(int conn, Member& member, const Json& message) {
   }
   if (message["t"].IsString() && (message["t"].AsString() == "place_bomb" ||
                                   message["t"].AsString() == "detonate_bomb" ||
-                                  message["t"].AsString() == "grenade_blast")) {
+                                  message["t"].AsString() == "grenade_blast" ||
+                                  message["t"].AsString() == "debug_grenade")) {
     // Debug bomb from a player's debug panel (issue #350): same effect as the
     // control tap, scoped to the sender's own room.
     if (member.spectator) {

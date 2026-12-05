@@ -601,11 +601,14 @@ void DrawDebugPanel(bool& disableFov, bool& coverView, bool& disableShadows, boo
   // committed (never earlier -- the world is frozen while planning), flies
   // unlimited range, explodes on first contact with anything.
   if (bomb && ImGui::CollapsingHeader("Debug grenade")) {
-    if (ImGui::Button("Launch from camera")) bomb->requestCameraGrenade = true;
-    if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip("Queues a grenade from the camera along its view.\n"
-                        "It launches on Commit and explodes on first contact.");
+    if (ImGui::Button(bomb->aimingCameraGrenade ? "Cancel aiming" : "Throw from camera...")) {
+      bomb->requestCameraGrenade = true;
     }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("Then click anywhere on the map to pick the landing point.\n"
+                        "Launches from the camera on Commit, explodes on first contact.");
+    }
+    if (bomb->aimingCameraGrenade) ImGui::TextUnformatted("Click the map to place it (Esc cancels)");
     if (bomb->queuedCameraGrenades > 0) {
       ImGui::Text("%d queued: launches on commit", bomb->queuedCameraGrenades);
     }

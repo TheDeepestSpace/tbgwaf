@@ -168,7 +168,8 @@ struct BombPanelState {
   bool grenadeEdited = false;
   // Debug grenade: one-frame request to launch a grenade from the camera at
   // the next commit; `queued` mirrors how many are waiting (local games).
-  bool requestCameraGrenade = false;
+  bool requestCameraGrenade = false;  // Button: toggle aiming.
+  bool aimingCameraGrenade = false;   // Set by main: waiting for a map click.
   int queuedCameraGrenades = 0;
 };
 

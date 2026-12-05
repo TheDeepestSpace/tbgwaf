@@ -4047,6 +4047,29 @@ void TestGrenadeBlastKillsCoverAndSupply() {
 // Debug grenade (debug menu): queued while planning, it does nothing until the
 // commit (the freeze), then flies the grenade physics and detonates on first
 // contact with the ground / a building, far past the normal throw range.
+void TestDebugGrenadeAimLandsOnTarget() {
+  // Aimed from high up at a far ground point: the flight comes down within a
+  // couple of units of it.
+  const glm::vec3 origin(0.0f, 20.0f, 0.0f);
+  const glm::vec3 target(40.0f, 0.0f, 25.0f);
+  glm::vec3 dir;
+  CHECK(DebugGrenadeAimDirection(origin, target, &dir));
+  CHECK(std::fabs(glm::length(dir) - 1.0f) < 1e-3f);
+  // Analytic check: integrate the same stepping and compare the y=0 crossing.
+  glm::vec3 v = dir * constants::kDebugGrenadeSpeed;
+  glm::vec3 p = origin;
+  const float dt = constants::kSimStepSeconds;
+  for (int i = 0; i < 2000 && p.y > 0.0f; ++i) {
+    v.y -= constants::kThrowGravity * dt;
+    p += v * dt;
+  }
+  CHECK(glm::length(glm::vec2(p.x - target.x, p.z - target.z)) < 1.5f);
+  CHECK(!DebugGrenadeAimDirection(origin, origin, &dir));
+  // Out of reach: still a finite upward lob toward the target.
+  CHECK(DebugGrenadeAimDirection(origin, glm::vec3(5000.0f, 0.0f, 0.0f), &dir));
+  CHECK(dir.y > 0.0f && dir.x > 0.0f);
+}
+
 void TestDebugGrenadeLaunchesOnCommitAndExplodesOnContact() {
   GameLogic game(GrenadeScene());
   game.SetPlaybook(Team::Blue, SquadPlaybook::Passive());
@@ -5865,6 +5888,7 @@ int main() {
   TestThrowPlanningRangeSupplyAndPreview();
   TestGrenadeBlastKillsCoverAndSupply();
   TestGrenadeBlastFriendlyFire();
+  TestDebugGrenadeAimLandsOnTarget();
   TestDebugGrenadeLaunchesOnCommitAndExplodesOnContact();
   TestGrenadeFlightBouncesOffWalls();
   TestDebrisFollowsRoundClock();

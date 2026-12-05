@@ -47,6 +47,12 @@ ThrowPreview SimulateThrow(const Unit& unit, const glm::vec3& point,
 // contact with an obstacle, walk surface or the terrain. The flight is
 // capped at the round window (kRoundDuration); one that touches nothing by
 // then yields an empty arc (no grenade).
+// Launch direction (unit) that makes a debug grenade flying at
+// kDebugGrenadeSpeed from `origin` land on `target` (the low arc). When the
+// target is beyond reach it falls back to the 45-degree max-range lob toward
+// it. False for non-finite input or a target on top of the origin.
+bool DebugGrenadeAimDirection(const glm::vec3& origin, const glm::vec3& target, glm::vec3* out);
+
 ThrowPreview SimulateDebugGrenade(const glm::vec3& origin, const glm::vec3& direction,
                                   const std::vector<Obstacle>& obstacles,
                                   const std::vector<WalkSurface>& walkSurfaces,

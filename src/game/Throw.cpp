@@ -210,4 +210,43 @@ ThrowPreview SimulateThrow(const Unit& unit, const glm::vec3& point,
   return out;
 }
 
+ThrowPreview SimulateDebugGrenade(const glm::vec3& origin, const glm::vec3& direction,
+                                  const std::vector<Obstacle>& obstacles,
+                                  const std::vector<WalkSurface>& walkSurfaces,
+                                  const HeightField& terrain) {
+  ThrowPreview out;
+  if (!std::isfinite(origin.x) || !std::isfinite(origin.y) || !std::isfinite(origin.z) ||
+      glm::length(direction) < 1e-6f || !std::isfinite(glm::length(direction))) {
+    return out;
+  }
+  constexpr float kSkin = 0.02f;
+  const float dt = constants::kSimStepSeconds;
+  const int steps = static_cast<int>(std::lround(constants::kRoundDuration / dt)) - 1;  // Detonates inside the window.
+  glm::vec3 velocity = glm::normalize(direction) * constants::kDebugGrenadeSpeed;
+  glm::vec3 pos = origin;
+  std::vector<glm::vec3> arc;
+  arc.reserve(static_cast<size_t>(steps) + 1);
+  arc.push_back(pos);
+  for (int i = 1; i <= steps; ++i) {
+    velocity.y -= constants::kThrowGravity * dt;
+    const glm::vec3 delta = velocity * dt;
+    const float length = glm::length(delta);
+    SegmentHit hit;
+    ConsiderObstacles(pos, delta, length, obstacles, &hit);
+    ConsiderWalkSurfaces(pos, delta, length, walkSurfaces, &hit);
+    ConsiderTerrain(pos, delta, terrain, &hit);
+    if (hit.hit) {
+      arc.push_back(hit.point + hit.normal * kSkin);
+      out.arc = std::move(arc);
+      out.landing = out.arc.back();
+      out.fuse = static_cast<float>(out.arc.size() - 1) * dt;
+      out.bounces.push_back(hit.point);
+      return out;
+    }
+    pos += delta;
+    arc.push_back(pos);
+  }
+  return out;  // Nothing touched within the round: no grenade.
+}
+
 }  // namespace tactics

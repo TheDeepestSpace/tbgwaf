@@ -2383,6 +2383,22 @@ int main() {
       }
       bombPanel.grenadeEdited = false;
     }
+    if (bombPanel.requestCameraGrenade) {
+      // From the first pane's camera, along its view (eye -> orbit focus).
+      const gfx::OrbitCamera& cam = cameraForPane(0);
+      const glm::vec3 eye = cam.Position();
+      const glm::vec3 view = cam.target - eye;
+      if (remoteMode) {
+        if (!remote->spectating() &&
+            remote->status() == tactics::net::RemoteClient::Status::Playing) {
+          remote->SendDebugGrenade(eye, view);
+        }
+      } else {
+        game.DebugQueueGrenade(eye, view);
+      }
+    }
+    bombPanel.queuedCameraGrenades = remoteMode ? 0 : static_cast<int>(game.DebugQueuedGrenades());
+    bombPanel.requestCameraGrenade = false;
     bombPanel.requestPlace = bombPanel.requestGround = false;
     bombPanel.requestDetonate = bombPanel.requestArm = false;
     const bool bombShown = remoteMode ? remoteBombPlaced : game.GetDebugBomb().has_value();

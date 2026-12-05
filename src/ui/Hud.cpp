@@ -597,6 +597,19 @@ void DrawDebugPanel(bool& disableFov, bool& coverView, bool& disableShadows, boo
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Scales debris launch velocity (1 = stock)");
     if (edited) bomb->grenadeEdited = true;
   }
+  // Debug grenade: launched from the camera along its view when the round is
+  // committed (never earlier -- the world is frozen while planning), flies
+  // unlimited range, explodes on first contact with anything.
+  if (bomb && ImGui::CollapsingHeader("Debug grenade")) {
+    if (ImGui::Button("Launch from camera")) bomb->requestCameraGrenade = true;
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("Queues a grenade from the camera along its view.\n"
+                        "It launches on Commit and explodes on first contact.");
+    }
+    if (bomb->queuedCameraGrenades > 0) {
+      ImGui::Text("%d queued: launches on commit", bomb->queuedCameraGrenades);
+    }
+  }
   ImGui::Checkbox("Disable occlusion fade", &disableOcclusionFade);
   ImGui::Checkbox("Rotation dome", &showRotationDome);
   ImGui::Checkbox("Show FPS", &showFps);

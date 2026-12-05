@@ -81,6 +81,11 @@ class GameSession {
   }
   // Debug menu: radius / debris impulse of thrown grenades' blasts.
   void SetGrenadeBlast(float radius, float impulse) { game_.SetGrenadeBlast(radius, impulse); }
+  // Debug menu: queue a grenade from the camera; it launches with the next
+  // commit (the physics freeze applies) and explodes on first contact.
+  bool DebugQueueGrenade(const glm::vec3& origin, const glm::vec3& direction) {
+    return game_.DebugQueueGrenade(origin, direction);
+  }
   bool DebugArmBomb(float atSeconds) { return game_.DebugArmBomb(atSeconds); }
   bool DebugDetonateBomb() { return game_.DebugDetonateBomb(); }
   // Unsent world changes (empty array when none); marks them sent.

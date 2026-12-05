@@ -611,6 +611,8 @@ constexpr float kGrenadeRestitution = 0.4f;
 constexpr float kGrenadeFriction = 0.3f;
 constexpr float kGrenadeRestSpeed = 2.0f;
 constexpr float kGrenadeBlastLift = 0.3f;
+// Debug-menu grenade launch speed (camera -> along its view direction).
+constexpr float kDebugGrenadeSpeed = 60.0f;
 // How long the explosion visual (flash + expanding ring) stays on screen.
 constexpr float kExplosionVisualSeconds = 0.9f;
 // Neutral flag objective (CTF part 1). A living figure whose path touches

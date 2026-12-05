@@ -166,6 +166,10 @@ struct BombPanelState {
   float grenadeRadius = 4.0f;
   float grenadeImpulse = 1.0f;
   bool grenadeEdited = false;
+  // Debug grenade: one-frame request to launch a grenade from the camera at
+  // the next commit; `queued` mirrors how many are waiting (local games).
+  bool requestCameraGrenade = false;
+  int queuedCameraGrenades = 0;
 };
 
 void DrawDebugPanel(bool& disableFov, bool& coverView, bool& disableShadows, bool& thermal, bool& thermalBlackHot,

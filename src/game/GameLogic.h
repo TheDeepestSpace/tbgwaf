@@ -704,6 +704,17 @@ class GameLogic {
   void SetGrenadeBlast(float radius, float impulse);
   float GrenadeBlastRadius() const { return grenadeBlastRadius_; }
   float GrenadeImpulse() const { return grenadeImpulse_; }
+  // Debug grenade (debug menu): queues a grenade to launch from `origin`
+  // along `direction` (the camera's view) when the next round is committed --
+  // like every other action it only exists in simulated time, so it obeys the
+  // between-rounds physics freeze. It flies the real grenade physics (see
+  // SimulateDebugGrenade), unrestricted by range, and detonates on first
+  // contact with anything; the blast kills every team (no friendly-fire
+  // spare) and fractures like a thrown grenade's. Planning-local debug state
+  // like the bomb: never serialized, cleared by Reset and by the commit that
+  // launches it. False for a non-finite origin or zero direction.
+  bool DebugQueueGrenade(const glm::vec3& origin, const glm::vec3& direction);
+  size_t DebugQueuedGrenades() const { return debugGrenades_.size(); }
   // Seed half of the explosion record; set by whoever generated the map
   // (defaults to 0 for hand-authored scenes). Survives Reset like playbooks.
   void SetMatchSeed(uint32_t seed) { matchSeed_ = seed; }
@@ -1035,7 +1046,13 @@ class GameLogic {
     Team team = Team::Blue;
     ThrowPreview flight;
     bool exploded = false;
+    bool debug = false;  // Debug-menu grenade: throwerId < 0, spares nobody.
   };
+  struct DebugGrenadeLaunch {
+    glm::vec3 origin{0.0f};
+    glm::vec3 direction{0.0f, 0.0f, 1.0f};
+  };
+  std::vector<DebugGrenadeLaunch> debugGrenades_;  // Queued, launch at the next commit.
   // Detonates `grenade` where its flight ends: records the Explosion and
   // applies the blast kills at this tick's figure positions.
   void DetonateGrenade(const ActiveGrenade& grenade);

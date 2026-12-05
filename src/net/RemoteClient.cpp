@@ -680,6 +680,13 @@ void RemoteClient::SendGrenadeBlast(float radius, float impulse) {
                           {"impulse", Json(double(impulse))}}));
 }
 
+void RemoteClient::SendDebugGrenade(const glm::vec3& pos, const glm::vec3& dir) {
+  auto vec = [](const glm::vec3& v) {
+    return Json(Json::Array{Json(double(v.x)), Json(double(v.y)), Json(double(v.z))});
+  };
+  Queue(Json(Json::Object{{"t", Json("debug_grenade")}, {"pos", vec(pos)}, {"dir", vec(dir)}}));
+}
+
 void RemoteClient::SendDetonateBomb(float at) {
   Json m(Json::Object{{"t", Json("detonate_bomb")}});
   if (at >= 0.0f) m.Set("at", Json(double(at)));

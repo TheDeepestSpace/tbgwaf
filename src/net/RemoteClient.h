@@ -97,6 +97,8 @@ class RemoteClient {
   // `at` >= 0 arms it for that time in the next round instead.
   void SendPlaceBomb(const glm::vec3& pos, float radius, float impulse = 1.0f);
   void SendDetonateBomb(float at = -1.0f);
+  // Debug menu: queue a grenade from `pos` along `dir`; launches at the next commit.
+  void SendDebugGrenade(const glm::vec3& pos, const glm::vec3& dir);
   // Debug menu: tunes thrown grenades' blast radius and debris impulse.
   void SendGrenadeBlast(float radius, float impulse);
   // The server sent a world change this mirror could not apply: its map is

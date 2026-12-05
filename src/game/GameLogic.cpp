@@ -179,6 +179,7 @@ void GameLogic::Reset(Scene scene) {
   worldLog_.clear();  // A new match starts from the seeded map.
   pristine_.reset();
   debugBomb_.reset();
+  debugGrenades_.clear();
   bombsDetonated_ = 0;
   roundNumber_ = 1;
 
@@ -598,6 +599,16 @@ void GameLogic::DebugPlaceBomb(const glm::vec3& position, float radius, float im
 void GameLogic::SetGrenadeBlast(float radius, float impulse) {
   grenadeBlastRadius_ = std::clamp(radius, 0.5f, 10.0f);
   grenadeImpulse_ = std::clamp(impulse, 0.0f, kMaxBombImpulse);
+}
+
+bool GameLogic::DebugQueueGrenade(const glm::vec3& origin, const glm::vec3& direction) {
+  const float len = glm::length(direction);
+  if (!std::isfinite(origin.x) || !std::isfinite(origin.y) || !std::isfinite(origin.z) ||
+      !std::isfinite(len) || len < 1e-6f) {
+    return false;
+  }
+  debugGrenades_.push_back({origin, direction / len});
+  return true;
 }
 
 bool GameLogic::DebugArmBomb(float atSeconds) {
@@ -2458,7 +2469,7 @@ void GameLogic::DetonateGrenade(const ActiveGrenade& grenade) {
       explosion.position + glm::vec3(0.0f, constants::kGrenadeBlastLift, 0.0f);
   for (Unit& unit : scene_.units) {
     if (!unit.alive) continue;
-    if (!friendlyFire_ && unit.team == grenade.team) continue;
+    if (!grenade.debug && !friendlyFire_ && unit.team == grenade.team) continue;
     const glm::vec3 torso = unit.position + glm::vec3(0.0f, constants::kTorsoAimHeight, 0.0f);
     if (glm::distance(torso, explosion.position) > explosion.radius) continue;
     if (!LineOfSightClear(centre, torso, sightObstacles_, scene_.walkSurfaces, scene_.ground)) {
@@ -2466,7 +2477,7 @@ void GameLogic::DetonateGrenade(const ActiveGrenade& grenade) {
     }
     // Like a connecting blind shot, a blast kill reveals the victim to the
     // thrower's side (recorded before the kill so the ghost survives it).
-    if (unit.team != grenade.team) RecordFirstSight(grenade.team, unit);
+    if (!grenade.debug && unit.team != grenade.team) RecordFirstSight(grenade.team, unit);
     glm::vec3 dir = unit.position - explosion.position;
     dir.y = 0.0f;
     if (glm::length(dir) < 1e-4f) {
@@ -3442,6 +3453,29 @@ void GameLogic::CommitRound() {
       }
     }
   }
+  // Debug grenades queued from the menu launch with the commit, at t = 0, and
+  // fly by the same clock as everything else (never during the freeze).
+  int debugGrenadeId = 0;
+  for (const DebugGrenadeLaunch& launch : debugGrenades_) {
+    ActiveGrenade grenade;
+    grenade.throwerId = -2 - debugGrenadeId++;  // Distinct, never a unit id.
+    grenade.debug = true;
+    grenade.flight = SimulateDebugGrenade(launch.origin, launch.direction, scene_.obstacles,
+                                          scene_.walkSurfaces, scene_.ground);
+    grenade.flight.blastRadius = grenadeBlastRadius_;
+    if (recorder_.ptr) {
+      char buf[192];
+      std::snprintf(buf, sizeof buf,
+                    "debug_grenade origin=(%.4f,%.4f,%.4f) dir=(%.4f,%.4f,%.4f) fuse=%.4f round=%d",
+                    launch.origin.x, launch.origin.y, launch.origin.z, launch.direction.x,
+                    launch.direction.y, launch.direction.z,
+                    grenade.flight.arc.empty() ? -1.0f : grenade.flight.fuse, roundNumber_);
+      LogSim(buf);
+    }
+    if (grenade.flight.arc.empty()) continue;  // Touched nothing within the round.
+    activeGrenades_.push_back(std::move(grenade));
+  }
+  debugGrenades_.clear();
   aimPreview_.reset();
   lockPreviewId_.reset();
 

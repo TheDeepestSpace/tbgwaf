@@ -4044,6 +4044,47 @@ void TestGrenadeBlastKillsCoverAndSupply() {
   CHECK(std::fabs(decoded.explosions[0].at - blast.at) < 1e-5f);
 }
 
+// Debug grenade (debug menu): queued while planning, it does nothing until the
+// commit (the freeze), then flies the grenade physics and detonates on first
+// contact with the ground / a building, far past the normal throw range.
+void TestDebugGrenadeLaunchesOnCommitAndExplodesOnContact() {
+  GameLogic game(GrenadeScene());
+  game.SetPlaybook(Team::Blue, SquadPlaybook::Passive());
+  game.SetPlaybook(Team::Red, SquadPlaybook::Passive());
+  CHECK(!game.DebugQueueGrenade(glm::vec3(0.0f, 5.0f, 0.0f), glm::vec3(0.0f)));
+  // One into the ground far beyond kThrowRange; one flat along z=1.8 into the wall face (x = 17.5).
+  CHECK(game.DebugQueueGrenade(glm::vec3(-35.0f, 4.0f, -30.0f), glm::vec3(0.0f, -1.0f, 0.0f)));
+  CHECK(game.DebugQueueGrenade(glm::vec3(0.0f, 2.0f, 1.8f), glm::vec3(1.0f, 0.0f, 0.0f)));
+  CHECK(game.DebugQueuedGrenades() == 2);
+
+  // Planning: frozen -- nothing in flight, nothing exploded, however long we wait.
+  game.Update(1.0f);
+  CHECK(game.Grenades().empty());
+  CHECK(game.Explosions().empty());
+
+  PlanPass(game, 0, Team::Blue);
+  PlanPass(game, 3, Team::Blue);
+  PlanPass(game, 1, Team::Red);
+  PlanPass(game, 2, Team::Red);
+  game.CommitRound();
+  CHECK(game.DebugQueuedGrenades() == 0);
+  CHECK(game.Grenades().size() == 2);
+  for (const auto& g : game.Grenades()) CHECK(g.thrower < 0);
+  RunRoundToEnd(game);
+  CHECK(game.Grenades().empty());
+  CHECK(game.Explosions().size() == 2);
+  for (const Explosion& e : game.Explosions()) {
+    CHECK(e.at > 0.0f && e.at < constants::kRoundDuration);
+  }
+  bool ground = false, wall = false;
+  for (const Explosion& e : game.Explosions()) {
+    if (std::fabs(e.position.x + 35.0f) < 0.5f && e.position.y < 0.5f) ground = true;
+    if (std::fabs(e.position.x - 17.5f) < 0.5f) wall = true;
+  }
+  CHECK(ground);
+  CHECK(wall);
+}
+
 // With friendly fire on (the default), the same blast kills the teammate too.
 void TestGrenadeBlastFriendlyFire() {
   GameLogic game(GrenadeScene());
@@ -5824,6 +5865,7 @@ int main() {
   TestThrowPlanningRangeSupplyAndPreview();
   TestGrenadeBlastKillsCoverAndSupply();
   TestGrenadeBlastFriendlyFire();
+  TestDebugGrenadeLaunchesOnCommitAndExplodesOnContact();
   TestGrenadeFlightBouncesOffWalls();
   TestDebrisFollowsRoundClock();
   TestAirborneDebrisNeitherBlocksNorPreviews();

@@ -40,6 +40,18 @@ ThrowPreview SimulateThrow(const Unit& unit, const glm::vec3& point,
                            const std::vector<WalkSurface>& walkSurfaces,
                            const HeightField& terrain);
 
+// Debug grenade (debug menu): a grenade launched from an arbitrary point
+// (the camera) along `direction` at kDebugGrenadeSpeed, under the same
+// gravity and against the same geometry as a thrown grenade, with no range
+// limit. It does not bounce or wait for a fuse: it detonates on its first
+// contact with an obstacle, walk surface or the terrain. The flight is
+// capped at the round window (kRoundDuration); one that touches nothing by
+// then yields an empty arc (no grenade).
+ThrowPreview SimulateDebugGrenade(const glm::vec3& origin, const glm::vec3& direction,
+                                  const std::vector<Obstacle>& obstacles,
+                                  const std::vector<WalkSurface>& walkSurfaces,
+                                  const HeightField& terrain);
+
 // Flight position `t` seconds after release (clamped to [0, fuse]),
 // interpolated between the 30 Hz samples.
 glm::vec3 ThrowPositionAt(const ThrowPreview& flight, float t);

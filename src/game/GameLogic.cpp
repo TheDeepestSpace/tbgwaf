@@ -681,6 +681,11 @@ bool GameLogic::DebugDetonateBomb() {
                   executionElapsed_, roundNumber_);
     LogSim(buf);
   }
+  return ApplyDestructionPlan(spec);
+}
+
+bool GameLogic::ApplyDestructionPlan(const BombSpec& spec) {
+  const bool executing = mode_ == InputMode::Executing;
   bool any = false;
   // The plan was validated against this very scene state; applying in order
   // reproduces its chained piece indices. PlanDestruction = the blast plus
@@ -2675,7 +2680,10 @@ void GameLogic::DetonateGrenade(const ActiveGrenade& grenade) {
   spec.radius = explosion.radius;
   spec.impulse = grenadeImpulse_;
   spec.seed = ExplosionSeed(matchSeed_, roundNumber_, kGrenadeBombIdBase + grenade.throwerId);
-  for (const WorldChange& change : PlanExplosion(scene_, spec)) ApplyWorldChange(change);
+  spec.round = roundNumber_;
+  spec.at = executionElapsed_;
+  FlushPendingWorld();
+  ApplyDestructionPlan(spec);
 }
 
 void GameLogic::PlaceThrowPoint(const glm::vec3& point, Team byTeam) {

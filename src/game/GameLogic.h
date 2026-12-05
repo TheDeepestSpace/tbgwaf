@@ -1047,6 +1047,9 @@ class GameLogic {
   float grenadeBlastRadius_ = constants::kGrenadeBlastRadius;
   float grenadeImpulse_ = kDefaultBombImpulse;
   int bombsDetonated_ = 0;
+  // Plans and applies a blast's full destruction (collapse, chains, rubble);
+  // later-stamped changes wait for the round clock. Shared by bomb and grenade.
+  bool ApplyDestructionPlan(const BombSpec& spec);
   uint32_t matchSeed_ = 0;
   // A figure left without footing by a floor hole or a removed surface (ids
   // `wasOn` stood on the target before the change) falls: knocked down

@@ -6347,9 +6347,9 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   glDepthMask(GL_TRUE);
   glDisable(GL_BLEND);
 
-  // Enemy ghosts: 50% see-through figures shown during the turn, fading after it.
+  // Enemy ghosts: 25% opaque figures shown during the turn, fading after it.
   if (fogActive) {
-    constexpr float kSightingMaxAlpha = 0.5f;
+    constexpr float kSightingMaxAlpha = 0.25f;
     unlitShader_.Use();
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -6537,7 +6537,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
         DrawGhostFigure(unlitShader_, cubeMesh_, sphereMesh_, viewProj, ghost,
-                        glm::vec4(ghostGreen, 0.5f));
+                        glm::vec4(ghostGreen, 0.25f));
         glDepthMask(GL_TRUE);
         glDisable(GL_BLEND);
         // Attack position: the two-axis aim gizmo floats in front of the
@@ -6595,7 +6595,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
           drawMovePath({unit.position, option.spot}, kNoPeekRides, glm::vec4(pathGreen, 1.0f));
           DrawGhostFigure(unlitShader_, cubeMesh_, sphereMesh_, viewProj, ghost,
                           glm::vec4(debug.thermal ? thermalGreen : glm::vec3(0.3f, 0.9f, 0.4f),
-                                    0.5f));
+                                    0.25f));
           glDepthMask(GL_TRUE);
           glDisable(GL_BLEND);
         }

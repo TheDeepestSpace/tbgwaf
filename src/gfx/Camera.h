@@ -28,7 +28,7 @@ class OrbitCamera {
   // Keeps the view near a map of the given half-extent so the surroundings
   // (hazy neighbor maps) can never be reached: Update() eases a panned-away
   // target back inside kPanMargin * halfExtent, and zoom stops at
-  // kZoomMargin * halfExtent. 0 (the default) removes the limits.
+  // kZoomMargin * halfExtent (far enough to see the nearest neighbors). 0 (the default) removes the limits.
   void SetMapBounds(float halfExtent);
   float MaxDistance() const { return maxDistance_; }
   float Yaw() const { return yaw_; }
@@ -69,7 +69,8 @@ class OrbitCamera {
   static constexpr float kMinDistance = 3.0f;
   static constexpr float kMaxDistance = 260.0f;
   static constexpr float kPanMargin = 1.15f;   // Of the map half-extent.
-  static constexpr float kZoomMargin = 3.0f;   // Of the map half-extent.
+  static constexpr float kZoomMargin = 80.0f;  // Of the map half-extent: ring 1 (~22x out) fits.
+  static constexpr float kBoundedMaxDistance = 4000.0f;  // Absolute ceiling with map bounds.
   static constexpr float kZoomDampingRate = 24.0f;  // 1/s; higher = snappier.
 };
 

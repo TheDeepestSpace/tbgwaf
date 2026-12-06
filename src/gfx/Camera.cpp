@@ -45,7 +45,7 @@ void OrbitCamera::SetMapBounds(float halfExtent) {
     return;
   }
   panLimit_ = halfExtent * kPanMargin;
-  maxDistance_ = std::clamp(halfExtent * kZoomMargin, kMinDistance, kMaxDistance);
+  maxDistance_ = std::clamp(halfExtent * kZoomMargin, kMinDistance, kBoundedMaxDistance);
   targetDistance_ = std::min(targetDistance_, maxDistance_);
   distance_ = std::min(distance_, maxDistance_);
 }

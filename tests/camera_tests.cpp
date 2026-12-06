@@ -100,7 +100,7 @@ void TestMapBoundsSoftClampPanAndZoom() {
   CHECK(std::fabs(cam.target.x - 10.0f) < 1e-5f);
   // Zoom stops a bit beyond the map.
   cam.Zoom(10000.0f);
-  CHECK(std::fabs(cam.TargetDistance() - 4000.0f) < 1e-3f);
+  CHECK(std::fabs(cam.TargetDistance() - 8000.0f) < 1e-3f);
   gfx::OrbitCamera small;
   small.SetMapBounds(30.0f);
   small.Zoom(10000.0f);

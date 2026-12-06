@@ -56,12 +56,12 @@ std::vector<NeighborPlacement> BuildNeighborLayout(float mapHalfExtent, uint32_t
 
 float NeighborFog(int ring) {
   const float t = std::clamp(static_cast<float>(ring) / kNeighborRings, 0.0f, 1.0f);
-  return 0.30f + 0.55f * t * t;  // 0.36, 0.55, 0.85 for rings 1..3.
+  return 0.08f + 0.30f * t * t;  // 0.11, 0.21, 0.38 for rings 1..3.
 }
 
 float NeighborDim(int ring) {
   const float t = std::clamp(static_cast<float>(ring) / kNeighborRings, 0.0f, 1.0f);
-  return 0.85f - 0.25f * t;  // Slightly darker further out.
+  return 1.25f - 0.25f * t;  // Brighter than the map base so they read against the void.
 }
 
 uint32_t NeighborSeed(const tactics::Scene& scene) {

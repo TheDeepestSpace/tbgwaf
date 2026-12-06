@@ -69,15 +69,19 @@ uint32_t NeighborSeed(const tactics::Scene& scene) {
   uint32_t bits = 0;
   std::memcpy(&bits, &scene.mapHalfExtent, sizeof(bits));
   h = Mix(h ^ bits);
-  h = Mix(h ^ static_cast<uint32_t>(scene.obstacles.size()));
-  h = Mix(h ^ static_cast<uint32_t>(scene.buildings.size()));
-  const size_t n = std::min<size_t>(scene.obstacles.size(), 8);
-  for (size_t i = 0; i < n; ++i) {
-    const glm::vec3& p = scene.obstacles[i].bounds.min;
-    std::memcpy(&bits, &p.x, sizeof(bits));
-    h = Mix(h ^ bits);
-    std::memcpy(&bits, &p.z, sizeof(bits));
-    h = Mix(h ^ bits);
+  // Hash only geometry that never changes in play. Obstacles and buildings
+  // do (explosions add rubble and remove walls); seeding from them used to
+  // re-generate every neighbor terrain (~0.2 s each) on each blast.
+  h = Mix(h ^ static_cast<uint32_t>(scene.roads.size()));
+  size_t hashed = 0;
+  for (const tactics::RoadSurface& road : scene.roads) {
+    for (const glm::vec3& p : road.vertices) {
+      std::memcpy(&bits, &p.x, sizeof(bits));
+      h = Mix(h ^ bits);
+      std::memcpy(&bits, &p.z, sizeof(bits));
+      h = Mix(h ^ bits);
+      if (++hashed >= 16) return h;
+    }
   }
   return h;
 }

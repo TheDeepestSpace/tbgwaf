@@ -96,6 +96,16 @@ void TestSimplifiedScene() {
   for (uint32_t i : m.indices) CHECK(i < m.vertices.size());
   CHECK(gfx::NeighborSeed(scene) == gfx::NeighborSeed(scene));
   CHECK(gfx::NeighborSeed(scene) != gfx::NeighborSeed(other));
+  // Explosions add rubble and remove buildings/obstacles; the neighbors (which
+  // cost ~0.2 s each to regenerate) must not re-seed when that happens.
+  tactics::Scene blasted = scene;
+  if (!blasted.obstacles.empty()) {
+    blasted.obstacles.push_back(blasted.obstacles.front());
+    blasted.obstacles.front().bounds.min.x += 3.0f;
+    blasted.obstacles.front().dead = true;
+  }
+  if (!blasted.buildings.empty()) blasted.buildings.pop_back();
+  CHECK(gfx::NeighborSeed(scene) == gfx::NeighborSeed(blasted));
   std::printf("simplified: %zu verts, %zu tris (%zu obstacles)\n", m.vertices.size(),
               m.indices.size() / 3, scene.obstacles.size());
 }

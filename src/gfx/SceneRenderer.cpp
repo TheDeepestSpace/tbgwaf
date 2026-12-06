@@ -4874,7 +4874,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
                : std::function<bool(int)>();
   if (surroundings) {
     // Neighbor maps first, in their own far-reaching projection (they sit
-    // 10+ map widths out), then a depth clear so our map draws over them
+    // 5+ map widths out), then a depth clear so our map draws over them
     // with its usual near/far precision. They draw in every view style --
     // the shipped app plays in the thermal/NPR AO view (main.cpp), which
     // used to skip them entirely. The haze is applied in the shader

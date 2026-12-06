@@ -87,7 +87,7 @@ void TestMapBoundsSoftClampPanAndZoom() {
   gfx::OrbitCamera cam;
   cam.SetMapBounds(100.0f);
   cam.FitToExtent(100.0f);
-  CHECK(cam.TargetDistance() <= 300.0f + 1e-3f);
+  CHECK(cam.TargetDistance() <= 260.0f + 1e-3f);
   // A drag may overshoot, but the glide pulls the target back inside.
   cam.target = glm::vec3(500.0f, 0.0f, -500.0f);
   cam.Update(1.0f / 60.0f);
@@ -99,13 +99,13 @@ void TestMapBoundsSoftClampPanAndZoom() {
   cam.target = glm::vec3(10.0f, 0.0f, 20.0f);
   Settle(cam);
   CHECK(std::fabs(cam.target.x - 10.0f) < 1e-5f);
-  // Zoom stops a bit beyond the map.
+  // Zoom-out limit is the original one.
   cam.Zoom(10000.0f);
-  CHECK(std::fabs(cam.TargetDistance() - 8000.0f) < 1e-3f);
+  CHECK(std::fabs(cam.TargetDistance() - 260.0f) < 1e-3f);
   gfx::OrbitCamera small;
   small.SetMapBounds(30.0f);
   small.Zoom(10000.0f);
-  CHECK(std::fabs(small.TargetDistance() - 2400.0f) < 1e-3f);
+  CHECK(std::fabs(small.TargetDistance() - 260.0f) < 1e-3f);
   // Zero removes the limits again.
   small.SetMapBounds(0.0f);
   small.Zoom(10000.0f);

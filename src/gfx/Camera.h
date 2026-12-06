@@ -27,8 +27,8 @@ class OrbitCamera {
   void FocusOn(const glm::vec3& focusPoint, float halfExtent);
   // Keeps the view near a map of the given half-extent so the surroundings
   // (hazy neighbor maps) can never be reached: Update() eases a panned-away
-  // target back inside kPanMargin * halfExtent, and zoom stops at
-  // kZoomMargin * halfExtent (far enough to see the nearest neighbors). 0 (the default) removes the limits.
+  // target back inside kPanMargin * halfExtent. Zoom-out stays at kMaxDistance.
+  // 0 (the default) removes the pan limit.
   void SetMapBounds(float halfExtent);
   float MaxDistance() const { return maxDistance_; }
   float Yaw() const { return yaw_; }
@@ -69,8 +69,6 @@ class OrbitCamera {
   static constexpr float kMinDistance = 3.0f;
   static constexpr float kMaxDistance = 260.0f;
   static constexpr float kPanMargin = 1.15f;   // Of the map half-extent.
-  static constexpr float kZoomMargin = 80.0f;  // Of the map half-extent: ring 1 (~22x out) fits.
-  static constexpr float kBoundedMaxDistance = 8000.0f;  // Absolute ceiling with map bounds.
   static constexpr float kNearPlane = 0.5f;   // Minimum near plane.
   static constexpr float kFarPlane = 400.0f;  // Minimum far plane.
   static constexpr float kZoomDampingRate = 24.0f;  // 1/s; higher = snappier.

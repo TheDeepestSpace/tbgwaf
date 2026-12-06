@@ -45,6 +45,7 @@ enum class AnimKind {
   PeekLeft,
   PeekRight,
   FlagGrab,
+  AttackLean,
 };
 
 struct GalleryItem {

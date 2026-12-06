@@ -320,7 +320,7 @@ RemoteClient::Playback RemoteClient::ParseRound(const Json& m) const {
       s.moving = a[6].AsNumber() != 0;
       if (a.size() >= 10) {
         const int kind = static_cast<int>(a[7].AsNumber());
-        s.coverKind = kind >= 0 && kind <= 2 ? static_cast<uint8_t>(kind) : 0;
+        s.coverKind = kind >= 0 && kind <= 3 ? static_cast<uint8_t>(kind) : 0;
         s.coverBlend = glm::clamp(static_cast<float>(a[8].AsNumber()), 0.0f, 1.0f);
         s.coverYaw = static_cast<float>(a[9].AsNumber());
       }
@@ -333,6 +333,7 @@ RemoteClient::Playback RemoteClient::ParseRound(const Json& m) const {
       if (a.size() >= 15) {
         s.peekWallYaw = static_cast<float>(a[14].AsNumber());
       }
+      if (a.size() >= 16) s.facingPitch = static_cast<float>(a[15].AsNumber());
       frame.units.push_back(s);
     }
     for (const Json& row : f["g"].AsArray()) {
@@ -441,6 +442,7 @@ void RemoteClient::PosePlayback(GameSnapshot* snapOut, const Playback& pb, float
       u.coverKind = 0;
       u.coverTileKind = 0;
       u.coverBlend = 0.0f;
+      u.facingPitch = 0.0f;
       u.peekElapsed = -1.0f;
       u.peekLean = 0.0f;
       continue;
@@ -461,6 +463,7 @@ void RemoteClient::PosePlayback(GameSnapshot* snapOut, const Playback& pb, float
     u.coverTileKind = sa->coverKind;
     u.coverYaw = sa->coverYaw;
     u.coverBlend = sb ? glm::mix(sa->coverBlend, sb->coverBlend, s) : sa->coverBlend;
+    u.facingPitch = sb ? glm::mix(sa->facingPitch, sb->facingPitch, s) : sa->facingPitch;
     if (u.alive && !sa->alive && IsHidden(before)) {
       // Died while out of our view and only now re-entered it: nobody saw the
       // fall, so show the settled pose instead of replaying the ragdoll.

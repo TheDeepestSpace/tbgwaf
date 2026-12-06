@@ -37,7 +37,8 @@
 //                                                  run=false/true pauses/starts Jev vs Jev; retry
 //                                                  re-asks after an error; fallback=true switches to
 //                                                  the explicit deterministic (non-Jev) planner
-//   {"t":"move","unit":3,"waypoints":[[x,y,z],...],"facing":yaw}
+//   {"t":"move","unit":3,"waypoints":[[x,y,z],...],"facing":yaw,"pitch":p}   pitch: up/down look at an
+//                                                  attack destination (issue #370), optional
 //   {"t":"shoot","unit":3,"target":4}
 //   {"t":"pass","unit":3}
 //   {"t":"throw","unit":3,"aim":[x,y,z]}              grenade at that point; nacked if out of
@@ -135,6 +136,8 @@ struct Action {
   int side = 0;
   std::vector<glm::vec3> waypoints;
   std::optional<float> facing;
+  // Move only: up/down look at an attack-position destination (issue #370).
+  std::optional<float> pitch;
   tactics::SquadPlaybook playbook;  // Reaction only.
   int seq = 0;
 };

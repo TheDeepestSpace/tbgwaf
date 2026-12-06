@@ -196,6 +196,9 @@ ScenarioAction ParseAction(const YAML::Node& node) {
     if (node["final_facing_degrees"]) {
       action.finalFacingDegrees = node["final_facing_degrees"].as<float>();
     }
+    if (node["final_pitch_degrees"]) {
+      action.finalPitchDegrees = node["final_pitch_degrees"].as<float>();
+    }
     action.expectUnreachable = node["expect_unreachable"] && node["expect_unreachable"].as<bool>();
   } else if (kind == "shoot" || kind == "aim") {
     action.kind = kind == "aim" ? ScenarioAction::Kind::Aim : ScenarioAction::Kind::Shoot;
@@ -555,6 +558,12 @@ bool ExecuteActionImpl(GameLogic& game, const Scene& scene, const ScenarioAction
         NotifyClick(actorTeam, action.destination +
                                    3.0f * glm::vec3(std::cos(yaw), 0.0f, std::sin(yaw)));
         game.SetPlannedMoveFacing(action.actor, yaw, actorTeam);
+      }
+      if (action.finalPitchDegrees) {
+        // The player drags the aim gizmo's intersection handle (main.cpp);
+        // the game clamps to the attack arc and forces level elsewhere.
+        game.SetPlannedMovePitch(action.actor,
+                                 *action.finalPitchDegrees * 3.14159265f / 180.0f, actorTeam);
       }
       return true;
     }

@@ -110,6 +110,7 @@ bool ApplyPlanAction(GameLogic& game, Team team, const Action& action, std::stri
       game.FinishMovePlan();
       if (game.Mode() != InputMode::AwaitingSelection) return Rollback("move was not accepted");
       if (action.facing) game.SetPlannedMoveFacing(unit->id, *action.facing, team);
+      if (action.pitch) game.SetPlannedMovePitch(unit->id, *action.pitch, team);
       return true;
     }
     default:
@@ -128,6 +129,7 @@ Action PlanToAction(const Unit& unit) {
         if (!leg.empty()) a.waypoints.push_back(leg.back());
       }
       a.facing = unit.plan.endFacingYaw;
+      a.pitch = unit.plan.endFacingPitch;
       if (a.waypoints.empty()) a.kind = ActionKind::Cancel;
       break;
     case PlannedActionType::Shoot:

@@ -104,6 +104,10 @@ struct Obstacle {
   // Blocks movement and LOS but is never drawn: the unseen wall along a
   // terrain cliff edge, whose face the terrain mesh itself renders.
   bool navOnly = false;
+  // Low edge a figure can rest its elbows on (issue #369): a window sill or a
+  // deck railing. Standing beside one (see ClassifyAttackPosition) is an
+  // attack position. Set by the generator / SightObstacles, never inferred.
+  bool leanable = false;
   StreetFixtureModel fixtureModel = StreetFixtureModel::None;
   float fixtureYaw = 0.0f;    // Local +X heading; local +Z points toward the block.
   float fixtureBaseY = 0.0f;  // Visible feet rest on the road/sidewalk above bounds.min.y.
@@ -471,6 +475,19 @@ constexpr float kTorsoAimHeight = 0.9f;
 // (GameLogic::CoverExposedToSightedEnemy) still sights approaching enemies.
 constexpr float kCrouchedHeight = 1.15f;   // Top of the crouched body.
 constexpr float kCrouchEyeHeight = 1.0f;   // Head/sight probe of the crouched pose.
+constexpr float kAttackLeanReach = 0.25f;  // Head/weapon reach over a sill or railing (issue #369).
+// Attack-position up/down look (issue #370): the facing pitch is held within
+// +-kAttackPitchArc. Pitching *down* (negative) leans the figure further out
+// over the edge -- kAttackLeanDownReach more forward reach and
+// kAttackLeanDownDip of eye dip at the full arc -- to see close under the
+// obstacle face. Pitching *up* crouches it behind the sill: the eye pulls
+// back by kAttackCrouchPull and drops by kAttackCrouchDrop, widening the
+// upward sightline through the opening. All blended by coverBlend.
+constexpr float kAttackPitchArc = 30.0f * 3.14159265358979f / 180.0f;
+constexpr float kAttackLeanDownReach = 0.20f;
+constexpr float kAttackLeanDownDip = 0.12f;
+constexpr float kAttackCrouchPull = 0.15f;
+constexpr float kAttackCrouchDrop = 0.35f;
 constexpr float kCrouchChestHeight = 0.7f; // Chest a shot at the crouched pose aims for.
 // Sighting range: effectively unlimited (exceeds any generated map's diagonal).
 // Visibility stays on this so capping the shot range doesn't shrink what a team sees.

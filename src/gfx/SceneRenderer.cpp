@@ -27,6 +27,7 @@
 #include "game/Cover.h"
 #include "game/Geometry.h"
 #include "game/WorldChange.h"
+#include "gfx/AimGizmo.h"
 
 using tactics::AABB;
 using tactics::GameLogic;
@@ -2055,71 +2056,165 @@ void DrawPlantedFlagDepth(const Shader& shader, const CubeMesh& cube, const Sphe
   }
 }
 
-// Wireframe unit cube transformed by `model` (same convention as BoxModel:
-// the unit cube [0,1]^3), drawn as one line strip that retraces a few edges
-// to cover all 12. Line strips rather than GL_LINE polygon mode, which
-// WebGL2/GLES don't have.
-void DrawWireBox(const Shader& shader, LineMesh& lines, const glm::mat4& viewProj,
-                 const glm::mat4& model, const glm::vec4& color) {
-  glm::vec3 b[4] = {{0, 0, 0}, {1, 0, 0}, {1, 0, 1}, {0, 0, 1}};
-  glm::vec3 t[4] = {{0, 1, 0}, {1, 1, 0}, {1, 1, 1}, {0, 1, 1}};
-  const std::vector<glm::vec3> local = {b[0], b[1], b[2], b[3], b[0], t[0], t[1], b[1],
-                                        t[1], t[2], b[2], t[2], t[3], b[3], t[3], t[0]};
-  std::vector<glm::vec3> points;
-  points.reserve(local.size());
-  for (const glm::vec3& p : local) points.push_back(glm::vec3(model * glm::vec4(p, 1.0f)));
-  lines.SetPoints(points);
-  shader.SetMat4("uMVP", viewProj);
-  shader.SetVec4("uColor", color);
-  lines.Draw();
+// Frozen stand-in for `unit` at the end of its planned move: the destination,
+// the planned final facing and the pose (cover crouch/lean, attack-position
+// lean) the figure will take on arrival. Drawn as the translucent ghost, and its
+// eye is where the preview FOV is cast from.
+// The planned peek's stand-in: the figure on its own tile, held at the fully
+// leaned-out aimed stance (so EyePosition() is the corner-peeking eye, and its
+// facing is the wall it peeks around). False if the plan's corner isn't open.
+bool BuildPeekGhost(const GameLogic& game, const Unit& unit, Unit* out,
+                    tactics::PeekOption* optionOut = nullptr) {
+  for (const tactics::PeekOption& option :
+       tactics::PeekOptions(game.SightObstacles(), unit.position)) {
+    if (option.side != unit.plan.peekSide) continue;
+    Unit ghost = unit;
+    ghost.facingYaw = option.wallYaw;
+    ghost.turnLag = 0.0f;
+    ghost.idleElapsed = 0.0f;
+    ghost.walkPhase = 0.0f;
+    ghost.walkBlend = 0.0f;
+    ghost.coverKind = 0;
+    ghost.coverBlend = 0.0f;
+    ghost.shootElapsed = -1.0f;
+    ghost.rideTravel = -1.0f;
+    ghost.grabElapsed = -1.0f;
+    // peekWallYaw drives the drawn swing (the rig sweeps it on the beat's
+    // envelope), so the ghost must carry the option's wall.
+    ghost.peekElapsed = tactics::constants::kPeekOutSeconds;
+    ghost.peekYaw = option.stepYaw;
+    ghost.peekLean = option.lean;
+    ghost.peekLegYaw = unit.facingYaw;
+    ghost.peekWallYaw = option.wallYaw;
+    *out = ghost;
+    if (optionOut) *optionOut = option;
+    return true;
+  }
+  return false;
 }
 
-// Three great circles form a compact wire cage for an ellipsoid. This keeps
-// plan ghosts and remembered sightings faithful to the rounded live figure
-// without needing polygon-line mode (which GLES/WebGL2 do not expose).
-void DrawWireRounded(const Shader& shader, LineMesh& lines, const glm::mat4& viewProj,
-                     const glm::mat4& model, const glm::vec4& color) {
-  constexpr int kSegments = 20;
-  constexpr float kTwoPi = 6.28318530717958647692f;
+Unit BuildMoveGhost(const GameLogic& game, const Unit& unit) {
+  Unit ghost = unit;
+  ghost.position = unit.plan.movePath.back();
+  ghost.facingYaw = unit.plan.endFacingYaw;
+  ghost.turnLag = 0.0f;
+  // Frozen stand-in: the copy would otherwise inherit the live figure's
+  // idle/walk clocks and cover pose (which belongs to its current tile).
+  ghost.idleElapsed = 0.0f;
+  ghost.walkPhase = 0.0f;
+  ghost.walkBlend = 0.0f;
+  ghost.facingPitch = 0.0f;
+  // The cover pose belongs to the destination, not the current tile:
+  // classify it so a ghost ending behind cover crouches (or leans) as
+  // the figure will on arrival.
+  {
+    float coverYaw = 0.0f;
+    const tactics::CoverTile tile =
+        tactics::ClassifyCover(game.SightObstacles(), ghost.position, &coverYaw);
+    ghost.coverKind = tile.kind == tactics::CoverKind::None ? 0 : (tile.crouch ? 2 : 1);
+    ghost.coverYaw = coverYaw;
+    // Attack position (issue #369): the ghost leans on the sill/railing
+    // at the chosen facing, which stays inside the position's arc. The
+    // planned up/down look (issue #370) deepens the lean or crouches it,
+    // so the preview (and its FOV eye) matches the arrival pose.
+    float normalYaw = 0.0f;
+    if (tactics::ClassifyAttackPosition(game.SightObstacles(), ghost.position,
+                                        &normalYaw)) {
+      ghost.coverKind = 3;
+      ghost.coverYaw = tactics::ClampAttackFacing(ghost.facingYaw, normalYaw);
+      ghost.facingPitch = tactics::ClampAttackPitch(unit.plan.endFacingPitch);
+    }
+    ghost.coverBlend = ghost.coverKind != 0 ? 1.0f : 0.0f;
+  }
+  ghost.shootElapsed = -1.0f;
+  ghost.rideTravel = -1.0f;
+  ghost.grabElapsed = -1.0f;
+  return ghost;
+}
+
+// Half-transparent solid stand-in for `unit`: the full figure in one flat
+// colour. A depth-only prepass first keeps just the nearest surface per pixel,
+// so overlapping limbs/torso blend once instead of stacking darker. Expects
+// blending on and depth writes off (the caller's ghost state); restores both.
+void DrawGhostFigure(const Shader& shader, const CubeMesh& cube, const SphereMesh& sphere,
+                     const glm::mat4& viewProj, const Unit& unit, const glm::vec4& color) {
+  const std::vector<FigurePart> parts = BuildFigure(unit);
+  shader.SetVec4("uColor", color);
+  const auto drawParts = [&]() {
+    for (const FigurePart& part : parts) {
+      shader.SetMat4("uMVP", viewProj * part.model);
+      if (part.primitive == FigurePrimitive::Rounded) {
+        sphere.Draw();
+      } else {
+        cube.Draw();
+      }
+    }
+  };
+  glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+  glDepthMask(GL_TRUE);
+  drawParts();
+  glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+  glDepthMask(GL_FALSE);
+  glDepthFunc(GL_LEQUAL);
+  drawParts();
+  glDepthFunc(GL_LESS);
+}
+
+// Aim gizmo for a planned attack position (issue #370): two angled slider
+// arcs floating just outside the window frame -- the left/right facing arc
+// swept at the current pitch, the up/down arc at the current yaw -- crossing
+// at the planned aim direction. End ticks mark each axis' stops; the diamond
+// at the intersection is the handle the player drags (main.cpp picks it via
+// the same AimGizmo math).
+void DrawAimGizmo(const Shader& shader, LineMesh& lines, const glm::mat4& viewProj,
+                  const glm::vec3& feet, float normalYaw, float yaw, float pitch,
+                  const glm::vec4& color) {
+  constexpr int kSegments = 24;
+  const glm::vec3 center = AimGizmoCenter(feet, normalYaw);
   shader.SetMat4("uMVP", viewProj);
   shader.SetVec4("uColor", color);
-  for (int plane = 0; plane < 3; ++plane) {
-    std::vector<glm::vec3> points;
-    points.reserve(kSegments + 1);
-    for (int i = 0; i <= kSegments; ++i) {
-      const float angle = kTwoPi * static_cast<float>(i) / kSegments;
-      const float c = std::cos(angle);
-      const float s = std::sin(angle);
-      const glm::vec3 local = plane == 0   ? glm::vec3(c, s, 0.0f)
-                              : plane == 1 ? glm::vec3(0.0f, c, s)
-                                           : glm::vec3(c, 0.0f, s);
-      points.push_back(glm::vec3(model * glm::vec4(local, 1.0f)));
-    }
+  const auto strip = [&](const std::vector<glm::vec3>& points) {
     lines.SetPoints(points);
     lines.Draw();
+  };
+  std::vector<glm::vec3> arc;
+  arc.reserve(kSegments + 1);
+  for (int i = 0; i <= kSegments; ++i) {  // Yaw slider, at the current pitch.
+    const float a = normalYaw + tactics::kAttackArc * (2.0f * i / kSegments - 1.0f);
+    arc.push_back(center + AimGizmoDirection(a, pitch) * kAimGizmoRadius);
   }
+  strip(arc);
+  arc.clear();
+  for (int i = 0; i <= kSegments; ++i) {  // Pitch slider, at the current yaw.
+    const float a = tactics::constants::kAttackPitchArc * (2.0f * i / kSegments - 1.0f);
+    arc.push_back(center + AimGizmoDirection(yaw, a) * kAimGizmoRadius);
+  }
+  strip(arc);
+  // Radial end ticks at the four stops.
+  const auto tick = [&](float tickYaw, float tickPitch) {
+    const glm::vec3 d = AimGizmoDirection(tickYaw, tickPitch);
+    strip({center + d * (kAimGizmoRadius - 0.1f), center + d * (kAimGizmoRadius + 0.1f)});
+  };
+  tick(normalYaw - tactics::kAttackArc, pitch);
+  tick(normalYaw + tactics::kAttackArc, pitch);
+  tick(yaw, -tactics::constants::kAttackPitchArc);
+  tick(yaw, tactics::constants::kAttackPitchArc);
+  // The handle: a small diamond in the sphere's tangent plane at the
+  // intersection, its corners along the two sliders' travel directions.
+  const glm::vec3 handle = AimGizmoHandle(center, yaw, pitch);
+  const glm::vec3 alongYaw(-std::sin(yaw), 0.0f, std::cos(yaw));
+  const glm::vec3 alongPitch(-std::sin(pitch) * std::cos(yaw), std::cos(pitch),
+                             -std::sin(pitch) * std::sin(yaw));
+  constexpr float kHandleSize = 0.12f;
+  strip({handle + alongYaw * kHandleSize, handle + alongPitch * kHandleSize,
+         handle - alongYaw * kHandleSize, handle - alongPitch * kHandleSize,
+         handle + alongYaw * kHandleSize});
 }
 
-void DrawFigureWirePart(const Shader& shader, LineMesh& lines, const glm::mat4& viewProj,
-                        const FigurePart& part, const glm::vec4& color) {
-  if (part.primitive == FigurePrimitive::Rounded) {
-    DrawWireRounded(shader, lines, viewProj, part.model, color);
-  } else {
-    DrawWireBox(shader, lines, viewProj, part.model, color);
-  }
-}
-
-void DrawUnitWireframe(const Shader& shader, LineMesh& lines, const glm::mat4& viewProj,
-                       const Unit& unit, const glm::vec4& color) {
-  for (const FigurePart& part : BuildFigureWireframe(unit)) {
-    DrawFigureWirePart(shader, lines, viewProj, part, color);
-  }
-}
-
-// Faded, team-colored wireframe of a remembered sighting plus a floor arrow
+// Faded, team-colored translucent figure of a remembered sighting plus a floor arrow
 // along its movement direction (if it was moving).
-void DrawSighting(const Shader& shader, LineMesh& lines, const glm::mat4& viewProj,
-                  const Unit& sighted, const GameLogic::EnemySighting& s,
+void DrawSighting(const Shader& shader, LineMesh& lines, const CubeMesh& cube,
+                  const SphereMesh& sphere, const glm::mat4& viewProj, const Unit& sighted, const GameLogic::EnemySighting& s,
                   const std::vector<AABB>& sidewalks, float alpha,
                   const tactics::HeightField& terrain) {
   const glm::vec4 base = sighted.team == Team::Blue ? glm::vec4(0.2f, 0.45f, 0.95f, 1.0f)
@@ -2181,9 +2276,7 @@ void DrawSighting(const Shader& shader, LineMesh& lines, const glm::mat4& viewPr
     shader.SetVec4("uColor", color);
     lines.Draw();
   }
-  for (const FigurePart& part : BuildFigureWireframe(ghost)) {
-    DrawFigureWirePart(shader, lines, viewProj, part, color);
-  }
+  DrawGhostFigure(shader, cube, sphere, viewProj, ghost, color);
 }
 
 void DrawUnitDepth(const Shader& shader, const CubeMesh& cube, const SphereMesh& sphere,
@@ -3910,8 +4003,15 @@ void SceneRenderer::UpdateDebris(const tactics::GameLogic& game) {
   for (const tactics::Obstacle& o : game.GetScene().obstacles) {
     if (!o.dead && o.kind == tactics::ObstacleKind::Rubble) liveRubble.insert(rubbleKey(o));
   }
+  // Litter a later blast or collapse picked up (LitterRemoved) is carried on
+  // by that plan's own Debris flight: its old flight is no longer drawn.
+  std::unordered_set<unsigned long long> liveLitter;
+  for (const tactics::Obstacle& o : game.GetScene().litter) {
+    if (!o.dead) liveLitter.insert(rubbleKey(o));
+  }
   bool moving = false;
-  unsigned long long key = log.size() * 1099511628211ull + liveRubble.size();
+  unsigned long long key =
+      (log.size() * 1099511628211ull + liveRubble.size()) * 31ull + liveLitter.size();
   // Every debris change with the age of its flight.
   std::vector<std::pair<const tactics::WorldChange*, float>> falls;
   for (const tactics::WorldChange& c : log) {
@@ -3944,8 +4044,8 @@ void SceneRenderer::UpdateDebris(const tactics::GameLogic& game) {
       const tactics::DebrisFlight& flight = c.flights[i];
       tactics::DebrisShape shape;
       if (!tactics::DebrisPieceShape(piece, &shape)) continue;
-      if (flight.solid &&
-          !liveRubble.count(rubbleKey(tactics::DebrisRestObstacle(piece, flight)))) {
+      if (!(flight.solid ? liveRubble : liveLitter)
+               .count(rubbleKey(tactics::DebrisRestObstacle(piece, flight)))) {
         continue;
       }
       // The chunk's launch prism, carried along its recorded track.
@@ -4236,13 +4336,15 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   // sweep's), re-rendered only where stale, all before the main pass so the
   // pane framebuffer is not switched away from once it is in use.
   ++fovMapClock_;
-  std::vector<FovMask> teamFovMasks, otherFovMasks, aimFovMasks;
+  std::vector<FovMask> teamFovMasks, otherFovMasks, aimFovMasks, ghostFovMasks;
+  const bool planningMoves =
+      game.Mode() != InputMode::GameOver && game.Mode() != InputMode::Executing;
   const bool shadowMapFov = fovOverlayMode_ == FovOverlayMode::ShadowMap && !debug.disableFov;
   const bool aimSweep = overlays.aimShooter && overlays.aimShooter->alive && !debug.disableFov;
   // Aim overlays: acid green normally, the thermal HUD green (dark in black-hot) otherwise.
   const glm::vec3 aimColor =
       !debug.thermal ? kAimColor : (debug.thermalBlackHot ? kThermalGreenDark : kThermalGreen);
-  if (shadowMapFov || aimSweep) {
+  if (shadowMapFov || aimSweep || (planningMoves && !debug.disableFov)) {
     // Static receivers/casters for the shadow-map mask, cached per scene.
     const unsigned long long sceneKey = FovSceneFingerprint(game.GetScene());
     if (sceneKey != fovSceneKey_) {
@@ -4269,6 +4371,31 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
         if (!masks) continue;
         masks->push_back({AcquireFovMaps(unit, -1, unit.VisualYaw(), drawTerrain, mapHalfExtent),
                           tactics::constants::kShootHalfFovDegrees});
+      }
+    }
+    // Planned moves' ghosts (sector 3): the FOV the figure will have at its
+    // destination and final facing, so rotating the ghost swings the cone.
+    if (planningMoves && !debug.disableFov) {
+      for (const Unit& unit : game.GetScene().units) {
+        if (!unit.alive || (!overlays.spectatorFov && unit.team != team)) continue;
+        // A planned peek previews the FOV from its furthest lean, facing the
+        // wall it peeks around.
+        if (unit.plan.type == tactics::PlannedActionType::Peek) {
+          Unit peekGhost;
+          if (BuildPeekGhost(game, unit, &peekGhost)) {
+            ghostFovMasks.push_back({AcquireFovMaps(peekGhost, 3, peekGhost.facingYaw,
+                                                    drawTerrain, mapHalfExtent),
+                                     tactics::constants::kShootHalfFovDegrees});
+          }
+          continue;
+        }
+        if (unit.plan.type != tactics::PlannedActionType::Move || unit.plan.movePath.size() < 2) {
+          continue;
+        }
+        const Unit ghost = BuildMoveGhost(game, unit);
+        ghostFovMasks.push_back({AcquireFovMaps(ghost, 3, ghost.facingYaw, drawTerrain,
+                                                mapHalfExtent),
+                                 tactics::constants::kShootHalfFovDegrees});
       }
     }
     // Free-aim (issue #129): three 120-degree sectors (each within the two
@@ -4831,6 +4958,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   // Zipline anchor posts (the cable itself is drawn with the line overlays).
   thermalMaterial(ThermalMaterial::Metal);
   for (const tactics::Zipline& line : game.GetScene().ziplines) {
+    if (line.dead) continue;
     for (const glm::vec3& foot : {line.a, line.b}) {
       constexpr float kPostHalf = 0.12f;
       DrawBoxLit(litShader_, cubeMesh_, viewProj, lightSpaceMatrix_,
@@ -5559,6 +5687,19 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
                  !debug.disableTrees);
     colorShader_.Use();
   }
+  // Planned-move ghosts' preview FOV, in the highlight green of the ghost
+  // wireframe. Own stencil pass so it layers over the team's FOV tint.
+  if (!ghostFovMasks.empty()) {
+    const glm::vec3 ghostFovColor =
+        !debug.thermal ? glm::vec3(0.3f, 0.9f, 0.4f)
+                       : (debug.thermalBlackHot ? kThermalGreenDark : kThermalGreen);
+    glEnable(GL_STENCIL_TEST);
+    glStencilMask(0xFF);
+    glClear(GL_STENCIL_BUFFER_BIT);
+    DrawFovMasks(ghostFovMasks, glm::vec4(ghostFovColor, 0.11f), viewProj, drawTerrain,
+                 mapHalfExtent, !debug.disableTrees);
+    colorShader_.Use();
+  }
   glDisable(GL_STENCIL_TEST);
   // Shot probability cones are setup feedback, drawn over the FOV overlay:
   // the selected figure gets one while choosing a target, and every planned
@@ -5656,6 +5797,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   unlitShader_.SetMat4("uMVP", viewProj);
   unlitShader_.SetVec4("uColor", glm::vec4(0.12f, 0.12f, 0.12f, 1.0f));
   for (const tactics::Zipline& line : game.GetScene().ziplines) {
+    if (line.dead) continue;
     pathLine_.SetPoints(cablePoints(line));
     pathLine_.Draw();
   }
@@ -6214,9 +6356,9 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   glDepthMask(GL_TRUE);
   glDisable(GL_BLEND);
 
-  // Enemy ghosts: faint wireframes shown during the turn, fading after it.
+  // Enemy ghosts: 50% see-through figures shown during the turn, fading after it.
   if (fogActive) {
-    constexpr float kSightingMaxAlpha = 0.35f;
+    constexpr float kSightingMaxAlpha = 0.5f;
     unlitShader_.Use();
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -6226,7 +6368,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       for (const auto& s : game.Sightings(team, unit.id)) {
         const float life = game.GhostAlpha(s.at);
         if (life <= 0.0f) continue;
-        DrawSighting(unlitShader_, pathLine_, viewProj, unit, s, game.GetScene().sidewalks,
+        DrawSighting(unlitShader_, pathLine_, cubeMesh_, sphereMesh_, viewProj, unit, s, game.GetScene().sidewalks,
                      life * kSightingMaxAlpha, terrain);
       }
     }
@@ -6396,35 +6538,27 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       if (unit.plan.type == tactics::PlannedActionType::Move && unit.plan.movePath.size() >= 2) {
         drawMovePath(unit.plan.movePath, unit.plan.moveRides,
                      glm::vec4(pathGreen, 1.0f));
-        // Wireframe stand-in at the destination, showing the planned final
-        // facing (persists until the turn is committed).
-        Unit ghost = unit;
-        ghost.position = unit.plan.movePath.back();
-        ghost.facingYaw = unit.plan.endFacingYaw;
-        ghost.turnLag = 0.0f;
-        // Frozen stand-in: the copy would otherwise inherit the live figure's
-        // idle/walk clocks and cover pose (which belongs to its current tile).
-        ghost.idleElapsed = 0.0f;
-        ghost.walkPhase = 0.0f;
-        ghost.walkBlend = 0.0f;
-        // The cover pose belongs to the destination, not the current tile:
-        // classify it so a ghost ending behind cover crouches (or leans) as
-        // the figure will on arrival.
-        {
-          float coverYaw = 0.0f;
-          const tactics::CoverTile tile =
-              tactics::ClassifyCover(game.SightObstacles(), ghost.position, &coverYaw);
-          ghost.coverKind = tile.kind == tactics::CoverKind::None ? 0 : (tile.crouch ? 2 : 1);
-          ghost.coverYaw = coverYaw;
-          ghost.coverBlend = ghost.coverKind != 0 ? 1.0f : 0.0f;
-        }
-        ghost.shootElapsed = -1.0f;
-        ghost.rideTravel = -1.0f;
-        ghost.grabElapsed = -1.0f;
+        // Half-transparent figure at the destination, showing the planned
+        // final facing (persists until the turn is committed).
+        const Unit ghost = BuildMoveGhost(game, unit);
         // Common highlight green for both teams (darker in the black-hot view).
-        DrawUnitWireframe(unlitShader_, pathLine_, viewProj, ghost,
-                          debug.thermal ? glm::vec4(thermalGreen, 1.0f)
-                                        : glm::vec4(0.3f, 0.9f, 0.4f, 1.0f));
+        const glm::vec3 ghostGreen = debug.thermal ? thermalGreen : glm::vec3(0.3f, 0.9f, 0.4f);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        DrawGhostFigure(unlitShader_, cubeMesh_, sphereMesh_, viewProj, ghost,
+                        glm::vec4(ghostGreen, 0.5f));
+        glDepthMask(GL_TRUE);
+        glDisable(GL_BLEND);
+        // Attack position: the two-axis aim gizmo floats in front of the
+        // ghost, outside the window frame (issue #370), in the same green
+        // as the ghost it steers.
+        float gizmoNormal = 0.0f;
+        if (ghost.coverKind == 3 &&
+            tactics::ClassifyAttackPosition(game.SightObstacles(), ghost.position, &gizmoNormal)) {
+          DrawAimGizmo(unlitShader_, pathLine_, viewProj, ghost.position, gizmoNormal,
+                       ghost.coverYaw, ghost.facingPitch,
+                       glm::vec4(ghostGreen, 1.0f));
+        }
         // Chained legs for later rounds: the same green at 50% alpha, with a
         // marker at each leg end so they read apart from the leg about to
         // execute (solid).
@@ -6456,42 +6590,23 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
         glDisable(GL_BLEND);
       }
       // Planned peek (issue #291, reworked in PR #371): a short line from
-      // the tile to the lean point past the corner plus a wireframe
+      // the tile to the lean point past the corner plus a translucent
       // stand-in *on the tile itself*, twisted into the leaned-out hold, so
       // the plan reads as "this figure will peek from here around that
       // corner" -- the feet never move.
       if (unit.plan.type == tactics::PlannedActionType::Peek) {
-        for (const tactics::PeekOption& option :
-             tactics::PeekOptions(game.SightObstacles(), unit.position)) {
-          if (option.side != unit.plan.peekSide) continue;
+        Unit ghost;
+        tactics::PeekOption option;
+        if (BuildPeekGhost(game, unit, &ghost, &option)) {
           glEnable(GL_BLEND);
           glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
           static const std::vector<tactics::PathRide> kNoPeekRides;
           drawMovePath({unit.position, option.spot}, kNoPeekRides, glm::vec4(pathGreen, 1.0f));
-          Unit ghost = unit;
-          ghost.facingYaw = option.wallYaw;
-          ghost.turnLag = 0.0f;
-          ghost.idleElapsed = 0.0f;
-          ghost.walkPhase = 0.0f;
-          ghost.walkBlend = 0.0f;
-          ghost.coverKind = 0;
-          ghost.coverBlend = 0.0f;
-          ghost.shootElapsed = -1.0f;
-          ghost.rideTravel = -1.0f;
-          ghost.grabElapsed = -1.0f;
-          // The stand-in holds the peek's fully leaned-out aimed stance.
-          // peekWallYaw drives the drawn swing (the rig sweeps it on the
-          // beat's envelope), so the ghost must carry the option's wall.
-          ghost.peekElapsed = tactics::constants::kPeekOutSeconds;
-          ghost.peekYaw = option.stepYaw;
-          ghost.peekLean = option.lean;
-          ghost.peekLegYaw = unit.facingYaw;
-          ghost.peekWallYaw = option.wallYaw;
-          DrawUnitWireframe(unlitShader_, pathLine_, viewProj, ghost,
-                            debug.thermal ? glm::vec4(thermalGreen, 1.0f)
-                                          : glm::vec4(0.3f, 0.9f, 0.4f, 1.0f));
+          DrawGhostFigure(unlitShader_, cubeMesh_, sphereMesh_, viewProj, ghost,
+                          glm::vec4(debug.thermal ? thermalGreen : glm::vec3(0.3f, 0.9f, 0.4f),
+                                    0.5f));
+          glDepthMask(GL_TRUE);
           glDisable(GL_BLEND);
-          break;
         }
       }
       // Planned locked shots draw no line here: the shot cone aimed at the

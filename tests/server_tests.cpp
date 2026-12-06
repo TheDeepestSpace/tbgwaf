@@ -215,12 +215,12 @@ void TestSessionReadyAndRound() {
       CHECK(text.find(banned) == std::string::npos);
     }
     // Every unit sample is [id,x,y,z,yaw,alive,moving,coverKind,coverBlend,
-    // coverYaw,peekElapsed,peekYaw,peekLean,peekLegYaw,peekWallYaw] and own
+    // coverYaw,peekElapsed,peekYaw,peekLean,peekLegYaw,peekWallYaw,pitch] and own
     // units always appear.
     for (const Json& f : round[ti]["frames"].AsArray()) {
       int own = 0;
       for (const Json& row : f["u"].AsArray()) {
-        CHECK(row.AsArray().size() == 15);
+        CHECK(row.AsArray().size() == 16);
         const int id = static_cast<int>(row.AsArray()[0].AsNumber());
         if ((id < 3) == (ti == 0)) ++own;
       }
@@ -1022,7 +1022,8 @@ void TestWorldChangeSentInRoundOnce() {
   // 5: fracture-cell pieces on FloorHole / MassingCut, debris rest yaw + solid.
   // 6: OpeningRemoved; 7: debris pose tracks and rubble bodies.
   // 8: round frame rows carry the in-place peek beat (PR #371).
-  CHECK(net::kProtocolVersion == 8);
+  // 9: ZiplineRemoved + delayed `at` stamps (collapse, issue #351).
+  CHECK(net::kProtocolVersion == 9);
 }
 
 // Thin full-height wall between the two figures, for bomb tests.

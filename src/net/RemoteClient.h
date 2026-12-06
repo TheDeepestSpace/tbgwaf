@@ -128,6 +128,7 @@ class RemoteClient {
     uint8_t coverKind = 0;
     float coverBlend = 0.0f;
     float coverYaw = 0.0f;
+    float facingPitch = 0.0f;  // Attack-position up/down look (issue #370).
     // Peek beat (issue #291, reworked in PR #371): an in-place lean, so the
     // figure's exposure (Unit::PeekLeanOffset) and drawn twist/lean come
     // from these, not from the position.

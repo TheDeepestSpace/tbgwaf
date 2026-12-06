@@ -6,6 +6,7 @@
 #include <limits>
 #include <sstream>
 
+#include "game/Collapse.h"
 #include "game/Geometry.h"
 #include "game/Raycast.h"
 
@@ -100,9 +101,17 @@ float FinalYaw(const std::vector<glm::vec3>& path, float fallback) {
 // Facing a figure ends a move with. On a cover tile (flat or tactical) it is
 // forced to put its back to the blocker; elsewhere it keeps the walk
 // direction. *forced reports whether cover decided it.
+// An attack position (issue #369) is not forced: the figure faces the
+// obstacle by default and the player may turn it within the arc
+// (SetPlannedMoveFacing clamps).
 float EndFacing(const std::vector<Obstacle>& obstacles, const std::vector<glm::vec3>& path,
                 float fallback, bool* forced = nullptr) {
   if (!path.empty()) {
+    float normal = 0.0f;
+    if (ClassifyAttackPosition(obstacles, path.back(), &normal)) {
+      if (forced) *forced = false;
+      return std::remainder(normal, 2.0f * 3.14159265358979f);
+    }
     float yaw = 0.0f;
     if (ClassifyCover(obstacles, path.back(), &yaw).kind != CoverKind::None) {
       if (forced) *forced = true;
@@ -177,6 +186,7 @@ void GameLogic::Reset(Scene scene) {
   navMesh_ = NavMesh();
   navMeshUnitId_ = -1;
   worldLog_.clear();  // A new match starts from the seeded map.
+  pendingWorld_.clear();
   pristine_.reset();
   debugBomb_.reset();
   bombsDetonated_ = 0;
@@ -453,6 +463,8 @@ GameSnapshot GameLogic::ExportState() const {
     u.planRides = unit.plan.moveRides;
     u.planQueuedLegRides = unit.plan.queuedLegRides;
     u.planEndFacingYaw = unit.plan.endFacingYaw;
+    u.planEndFacingPitch = unit.plan.endFacingPitch;
+    u.facingPitch = unit.facingPitch;
     u.knockdownAxis = unit.knockdownAxis;
     u.knockdownElapsed = unit.knockdownElapsed;
     u.knockdownImpacts = unit.knockdownImpacts;
@@ -541,11 +553,48 @@ void GameLogic::RefreshRubbleState() {
   movePreviewValid_ = false;
 }
 
+double GameLogic::ExecutionClock() const {
+  return static_cast<double>(roundNumber_ - 1) * constants::kRoundDuration +
+         (mode_ == InputMode::Executing ? executionElapsed_ : 0.0f);
+}
+
 bool GameLogic::ApplyWorldChange(WorldChange change) {
+  FlushPendingWorld();
+  return ApplyWorldChangeNow(std::move(change));
+}
+
+void GameLogic::FlushPendingWorld() {
+  // Swapped out first: applying must never re-enter the queue.
+  std::vector<PendingWorldChange> pending;
+  pending.swap(pendingWorld_);
+  for (PendingWorldChange& p : pending) ApplyWorldChangeNow(std::move(p.change));
+}
+
+void GameLogic::ApplyDueWorldChanges() {
+  if (pendingWorld_.empty()) return;
+  const double now = ExecutionClock() + 1e-6;
+  size_t due = 0;
+  while (due < pendingWorld_.size() && pendingWorld_[due].due <= now) ++due;
+  if (due == 0) return;
+  std::vector<PendingWorldChange> ready(std::make_move_iterator(pendingWorld_.begin()),
+                                        std::make_move_iterator(pendingWorld_.begin() + due));
+  pendingWorld_.erase(pendingWorld_.begin(), pendingWorld_.begin() + due);
+  for (PendingWorldChange& p : ready) ApplyWorldChangeNow(std::move(p.change));
+}
+
+bool GameLogic::ApplyWorldChangeNow(WorldChange change) {
   if (!pristine_) pristine_ = scene_;
   change.id = static_cast<int>(worldLog_.size());
   change.round = roundNumber_;
-  change.at = mode_ == InputMode::Executing ? executionElapsed_ : 0.0f;
+  // A change may carry a relative delay in `at` (seconds after this moment).
+  // A destruction plan's delays are honoured for real -- DebugDetonateBomb
+  // queues those changes until the round clock gets there -- so what reaches
+  // here with a delay is only a plan applied outside a round, or a direct
+  // caller: the scene takes it now and the stamp carries the delay.
+  const float delay = std::max(0.0f, change.at);
+  change.at = mode_ == InputMode::Executing
+                  ? std::min(executionElapsed_ + delay, constants::kRoundDuration)
+                  : 0.0f;
   // Captured before the apply kills the surface: who was standing on it.
   std::vector<int> standing;
   if ((change.kind == WorldChangeKind::FloorHole ||
@@ -567,6 +616,8 @@ bool GameLogic::ApplyWorldChange(WorldChange change) {
     return false;
   }
   if (!standing.empty()) DropFiguresThroughHole(change, standing);
+  if (change.kind == WorldChangeKind::ZiplineRemoved) DropZiplineRiders(change.target);
+  if (mode_ == InputMode::Executing) worldChangedThisTick_ = true;
   worldLog_.push_back(std::move(change));
   OnWorldChanged();
   return true;
@@ -601,6 +652,12 @@ bool GameLogic::DebugDetonateBomb() {
   spec.radius = debugBomb_->radius;
   spec.impulse = debugBomb_->impulse;
   spec.seed = ExplosionSeed(matchSeed_, roundNumber_, bombsDetonated_);
+  // An earlier blast's follow-ons still waiting for their moment happen now:
+  // this plan's indices are computed against the scene as it stands.
+  FlushPendingWorld();
+  const bool executing = mode_ == InputMode::Executing;
+  spec.round = roundNumber_;
+  spec.at = executing ? executionElapsed_ : 0.0f;
   debugBomb_.reset();
   ++bombsDetonated_;
   if (recorder_.ptr) {
@@ -613,11 +670,104 @@ bool GameLogic::DebugDetonateBomb() {
   }
   bool any = false;
   // The plan was validated against this very scene state; applying in order
-  // reproduces its chained piece indices.
-  for (const WorldChange& change : PlanExplosion(scene_, spec)) {
-    any |= ApplyWorldChange(change);
+  // reproduces its chained piece indices. PlanDestruction = the blast plus
+  // whatever structural collapse, chain reactions and rubble follow from it
+  // (issue #351).
+  // The blast itself (delay 0) applies now. Inside a round everything the
+  // plan stamps later -- stamps never decrease along a plan -- waits for the
+  // round clock (ApplyDueWorldChanges); outside one there is no clock to wait
+  // on and the whole plan applies at once.
+  const double now = ExecutionClock();
+  for (WorldChange& change : PlanDestruction(scene_, spec)) {
+    const float delay = std::max(0.0f, change.at);
+    if (executing && (delay > 0.0f || !pendingWorld_.empty())) {
+      change.at = 0.0f;
+      pendingWorld_.push_back({std::move(change), now + delay});
+      any = true;
+      continue;
+    }
+    any |= ApplyWorldChangeNow(std::move(change));
   }
   return any;
+}
+
+void GameLogic::DropZiplineRiders(int zipline) {
+  for (ActiveMove& move : activeMoves_) {
+    if (move.ridingZipline != zipline) continue;
+    Unit* rider = FindUnit(move.unitId);
+    move.segment = move.path.size();  // The move ends here either way.
+    move.ridingZipline = -1;
+    if (!rider || !rider->alive) continue;
+    const float ground = scene_.ground.HeightAt(rider->position.x, rider->position.z);
+    KnockDown(*rider, rider->FacingDirection());
+    rider->knockdownDrop = std::max(0.0f, rider->position.y - ground);
+    rider->rideTravel = -1.0f;
+  }
+}
+
+bool GameLogic::PointSupported(const glm::vec3& p) const {
+  if (std::fabs(scene_.ground.HeightAt(p.x, p.z) - p.y) <= 0.6f) return true;
+  for (const WalkSurface& s : scene_.walkSurfaces) {
+    if (s.dead || s.vertices.size() < 3 || !SurfaceContainsXZ(s, p.x, p.z)) continue;
+    if (std::fabs(SurfaceHeightAt(s, p.x, p.z) - p.y) <= 0.6f) return true;
+  }
+  return false;
+}
+
+void GameLogic::RecheckActiveMoves() {
+  for (ActiveMove& move : activeMoves_) {
+    Unit* mover = FindUnit(move.unitId);
+    if (!mover || !mover->alive || move.path.size() < 2) continue;
+    if (move.ridingZipline >= 0) continue;  // Mid-ride: DropZiplineRiders owns that case.
+    if (move.segment + 1 >= move.path.size()) continue;
+    // First waypoint ahead whose footing is gone (its floor fell, its roof
+    // collapsed). Fresh rubble is deliberately not a reason to stop: a path
+    // planned through a landing spot is the player's own gamble.
+    size_t bad = move.path.size();
+    for (size_t i = move.segment + 1; i < move.path.size(); ++i) {
+      if (!PointSupported(move.path[i])) {
+        bad = i;
+        break;
+      }
+    }
+    if (bad == move.path.size()) continue;
+    // Reroute to the original destination with what is left of the round's
+    // budget; otherwise the move simply ends where the footing does.
+    const glm::vec3 dest = move.path.back();
+    bool rerouted = false;
+    if (PointSupported(dest)) {
+      EnsureNavMeshFor(*mover, mover->position);
+      std::vector<glm::vec3> path;
+      if (navMesh_.FindPath(mover->position, dest, &path) && path.size() >= 2) {
+        float cost = 0.0f;
+        for (size_t i = 0; i + 1 < path.size(); ++i) cost += glm::distance(path[i], path[i + 1]);
+        const float budget =
+            (constants::kRoundDuration - executionElapsed_) * mover->runSpeed;
+        if (cost <= budget) {
+          move.path = std::move(path);
+          move.segment = 0;
+          move.rides.clear();
+          move.ridingZipline = -1;
+          rerouted = true;
+        }
+      }
+    }
+    if (!rerouted) {
+      move.path.resize(bad);
+      move.rides.erase(std::remove_if(move.rides.begin(), move.rides.end(),
+                                      [&](const PathRide& ride) {
+                                        return ride.segment + 1 >= static_cast<int>(bad);
+                                      }),
+                       move.rides.end());
+      if (move.path.size() < 2) move.segment = move.path.size();
+    }
+    if (recorder_.ptr) {
+      char buf[128];
+      std::snprintf(buf, sizeof buf, "move recheck unit=%d %s exec=%.4f round=%d", move.unitId,
+                    rerouted ? "rerouted" : "cut", executionElapsed_, roundNumber_);
+      LogSim(buf);
+    }
+  }
 }
 
 void GameLogic::DropFiguresThroughHole(const WorldChange& c, const std::vector<int>& wasOn) {
@@ -677,6 +827,7 @@ bool GameLogic::SyncWorld(const std::vector<WorldChange>& log) {
     ++common;
   }
   if (common < worldLog_.size()) {  // Diverged or shorter: start over.
+    pendingWorld_.clear();  // Planned against the log that is being dropped.
     if (pristine_) {
       scene_.obstacles = pristine_->obstacles;
       scene_.buildings = pristine_->buildings;
@@ -684,6 +835,8 @@ bool GameLogic::SyncWorld(const std::vector<WorldChange>& log) {
       scene_.facadeOpenings = pristine_->facadeOpenings;
       scene_.walkSurfaces = pristine_->walkSurfaces;
       scene_.ground = pristine_->ground;
+      scene_.ziplines = pristine_->ziplines;
+      scene_.litter = pristine_->litter;
     }
     worldLog_.clear();
     common = 0;
@@ -734,6 +887,9 @@ void ApplyPlan(const GameSnapshot::UnitState& u, Unit* unit) {
   unit->plan.moveRides = u.planRides;
   unit->plan.queuedLegRides = u.planQueuedLegRides;
   unit->plan.endFacingYaw = u.planEndFacingYaw;
+  // Re-clamped like the burst size: a peer can never ship a look outside
+  // the attack arc (issue #370).
+  unit->plan.endFacingPitch = ClampAttackPitch(u.planEndFacingPitch);
 }
 
 }  // namespace
@@ -794,6 +950,7 @@ bool GameLogic::ImportState(const GameSnapshot& snap) {
     unit->coverTileKind = u.coverTileKind;
     unit->coverYaw = u.coverYaw;
     unit->coverBlend = u.coverBlend;
+    unit->facingPitch = ClampAttackPitch(u.facingPitch);
     // Mark the imported pose as classified here so a planning-time
     // UpdateCoverPoses continues the blend instead of re-deriving from a
     // stale position (it still re-judges the exposure rule every tick).
@@ -876,7 +1033,8 @@ bool GameLogic::ImportTeamPlans(const GameSnapshot& snap, Team team) {
               before.movePath != after.movePath ||
               before.queuedLegs != after.queuedLegs || before.moveRides != after.moveRides ||
               before.queuedLegRides != after.queuedLegRides ||
-              before.endFacingYaw != after.endFacingYaw;
+              before.endFacingYaw != after.endFacingYaw ||
+              before.endFacingPitch != after.endFacingPitch;
   }
   // Imported plans move the blockers the frontier was computed against; a
   // player mid-move-planning sees the allowed range update (issue #267).
@@ -926,6 +1084,7 @@ std::string SerializeSnapshot(const GameSnapshot& snap) {
     out << ' ' << u.knockdownDrop;
     out << ' ' << static_cast<int>(u.coverKind) << ' ' << static_cast<int>(u.coverTileKind)
         << ' ' << u.coverYaw << ' ' << u.coverBlend;
+    out << ' ' << u.facingPitch << ' ' << u.planEndFacingPitch;
   }
   out << ' ' << snap.tracers.size();
   for (const Tracer& t : snap.tracers) {
@@ -1023,9 +1182,10 @@ bool DeserializeSnapshot(const std::string& text, GameSnapshot* outSnap) {
     if (!(in >> u.knockdownDrop)) return false;
     int coverKind = 0, coverTileKind = 0;
     if (!(in >> coverKind >> coverTileKind >> u.coverYaw >> u.coverBlend)) return false;
-    if (coverKind < 0 || coverKind > 2 || coverTileKind < 0 || coverTileKind > 2) return false;
+    if (coverKind < 0 || coverKind > 3 || coverTileKind < 0 || coverTileKind > 3) return false;
     u.coverKind = static_cast<uint8_t>(coverKind);
     u.coverTileKind = static_cast<uint8_t>(coverTileKind);
+    if (!(in >> u.facingPitch >> u.planEndFacingPitch)) return false;
   }
   size_t tracerCount = 0;
   if (!(in >> tracerCount) || tracerCount > kMaxEntries) return false;
@@ -1278,6 +1438,7 @@ void GameLogic::ClickGround(const glm::vec3& point, Team byTeam) {
     // direction (what the walk animation would leave the figure facing), so
     // an untouched ghost costs nothing extra.
     mover->plan.endFacingYaw = EndFacing(sightObstacles_, path, mover->facingYaw);
+    mover->plan.endFacingPitch = 0.0f;  // Level until the player tilts it (issue #370).
     // Plan only: nothing moves until this plan is executed by CommitRound();
     // the facing stays adjustable via SetPlannedMoveFacing() until then.
     mover->plan.type = PlannedActionType::Move;
@@ -1317,10 +1478,33 @@ void GameLogic::SetPlannedMoveFacing(int unitId, float yaw, Team byTeam) {
   if (!unit || !unit->alive || unit->team != byTeam) return;
   if (unit->plan.type != PlannedActionType::Move || unit->plan.movePath.empty()) return;
   // Cover destinations fix the facing (back to the wall); not adjustable.
+  // Attack positions allow it within the arc around the obstacle normal.
   bool forced = false;
   EndFacing(sightObstacles_, unit->plan.movePath, 0.0f, &forced);
   if (forced) return;
+  float normal = 0.0f;
+  if (ClassifyAttackPosition(sightObstacles_, unit->plan.movePath.back(), &normal)) {
+    yaw = ClampAttackFacing(yaw, normal);
+  }
   unit->plan.endFacingYaw = std::remainder(yaw, 2.0f * 3.14159265358979f);
+}
+
+void GameLogic::SetPlannedMovePitch(int unitId, float pitch, Team byTeam) {
+  InputEvent e{InputEvent::Op::SetMovePitch};
+  e.unit = unitId;
+  e.value = pitch;
+  e.team = byTeam;
+  RecordScope record(this, std::move(e));
+  if (mode_ == InputMode::Executing || mode_ == InputMode::GameOver) return;
+  Unit* unit = FindUnit(unitId);
+  if (!unit || !unit->alive || unit->team != byTeam) return;
+  if (unit->plan.type != PlannedActionType::Move || unit->plan.movePath.empty()) return;
+  // Only an attack position leans up/down (issue #370); anywhere else the
+  // look is level.
+  unit->plan.endFacingPitch =
+      ClassifyAttackPosition(sightObstacles_, unit->plan.movePath.back())
+          ? ClampAttackPitch(pitch)
+          : 0.0f;
 }
 
 bool GameLogic::HasActiveKnockdown() const {
@@ -1374,14 +1558,29 @@ void GameLogic::UpdateCoverPoses(float dtSeconds) {
       unit.coverFrom = unit.position;
       float yaw = 0.0f;
       const CoverTile tile = ClassifyCover(sightObstacles_, unit.position, &yaw);
-      // Pose: 0 none, 1 back against the wall (tall cover), 2 crouch (low cover).
+      // Pose: 0 none, 1 back against the wall (tall cover), 2 crouch (low
+      // cover), 3 leaning on a sill/railing (attack position, issue #369).
       unit.coverTileKind = tile.kind == CoverKind::None ? 0 : (tile.crouch ? 2 : 1);
       unit.coverYaw = yaw;
+      if (ClassifyAttackPosition(sightObstacles_, unit.position)) unit.coverTileKind = 3;
+      // The up/down look belongs to the attack position; off one it is level.
+      if (unit.coverTileKind != 3) unit.facingPitch = 0.0f;
     }
-    unit.coverKind = unit.coverTileKind != 0 &&
-                             CoverExposedToSightedEnemy(unit, unit.coverTileKind)
-                         ? 0
-                         : unit.coverTileKind;
+    if (unit.coverTileKind == 3) {
+      // The lean follows the facing within the arc around the obstacle
+      // normal; it is a firing pose, so it never defers to sighted enemies.
+      float normal = 0.0f;
+      if (ClassifyAttackPosition(sightObstacles_, unit.position, &normal)) {
+        unit.coverYaw = ClampAttackFacing(unit.facingYaw, normal);
+      }
+      unit.facingPitch = ClampAttackPitch(unit.facingPitch);
+      unit.coverKind = 3;
+    } else {
+      unit.coverKind = unit.coverTileKind != 0 &&
+                               CoverExposedToSightedEnemy(unit, unit.coverTileKind)
+                           ? 0
+                           : unit.coverTileKind;
+    }
     const float target = unit.coverKind != 0 ? 1.0f : 0.0f;
     const float step = dtSeconds * 3.0f;
     unit.coverBlend = unit.coverBlend < target ? std::min(target, unit.coverBlend + step)
@@ -1475,6 +1674,7 @@ void GameLogic::AdvanceExecutingRound(float dtSeconds) {
   // An armed debug bomb goes off the first tick the round clock passes its
   // time; the resulting world changes carry that stamp, so replays and
   // remote playback apply them at the same moment.
+  ApplyDueWorldChanges();
   if (debugBomb_ && debugBomb_->detonateAt >= 0.0f &&
       executionElapsed_ >= debugBomb_->detonateAt) {
     DebugDetonateBomb();
@@ -1509,6 +1709,14 @@ void GameLogic::AdvanceExecutingRound(float dtSeconds) {
       const glm::vec3& segStart = move.path[move.segment];
       const glm::vec3& segEnd = move.path[move.segment + 1];
       const PathRide* ride = RideAtSegment(move.rides, move.segment);
+      if (ride && (ride->zipline < 0 ||
+                   ride->zipline >= static_cast<int>(scene_.ziplines.size()) ||
+                   scene_.ziplines[ride->zipline].dead)) {
+        // The line came down (collapse) before this leg: the ride is lost,
+        // the figure stops at the anchor.
+        move.segment = move.path.size();
+        break;
+      }
       if (ride && move.ridingZipline != ride->zipline) {
         // One rider at a time: wait at the anchor until the line is free.
         const bool occupied = std::any_of(
@@ -1575,6 +1783,7 @@ void GameLogic::AdvanceExecutingRound(float dtSeconds) {
 
     if (mover->alive && move.segment + 1 >= move.path.size()) {
       mover->SetFacingYaw(move.endFacingYaw);
+      mover->facingPitch = move.endFacingPitch;
     }
   }
 
@@ -1592,6 +1801,14 @@ void GameLogic::AdvanceExecutingRound(float dtSeconds) {
   // re-check their LOS this tick.
   CrushFiguresUnderDebris();
   RefreshRubbleState();
+
+  // A world change this tick may have removed the ground under a planned
+  // path (a floor hole, a collapsed storey) or a line it was to ride: the
+  // move is re-checked and rerouted or cut short where its footing ends.
+  if (worldChangedThisTick_) {
+    worldChangedThisTick_ = false;
+    RecheckActiveMoves();
+  }
 
   ApplyPlaybookReactions();
 
@@ -1721,12 +1938,24 @@ void GameLogic::CrushFiguresUnderDebris() {
     const float roundStartAge = DebrisRoundAge(c, roundNumber_, true, 0.0f);
     for (size_t i = 0; i < c.flights.size(); ++i) {
       const DebrisFlight& flight = c.flights[i];
-      if (!flight.solid || flight.keys.size() < 2) continue;
+      if (flight.keys.size() < 2) continue;
       const float duration = flight.Duration();
       if (duration <= roundStartAge) continue;
       DebrisShape shape;
       if (!DebrisPieceShape(c.pieces[i], &shape)) continue;
       const float t = std::min(age, duration);
+      if (!flight.solid) {
+        // Litter: cosmetic at rest and no obstacle ever, but a big chunk --
+        // a collapsing slab demoted so its rest pose cannot entomb anyone --
+        // is just as lethal as a solid one while it is moving fast enough.
+        if (PolygonArea(shape.outline) < 0.1f) continue;  // Shards and dust.
+        if (age >= duration) continue;
+        const size_t k = std::min(static_cast<size_t>(t / kDebrisKeyDt),
+                                  flight.keys.size() - 2);
+        const float speed = glm::distance(flight.keys[k + 1].position,
+                                          flight.keys[k].position) / kDebrisKeyDt;
+        if (speed < 2.0f) continue;  // Sliding to a stop dents nothing.
+      }
       const glm::mat4 track = DebrisPose(flight, t);
       const glm::vec3 centre(track * glm::vec4(flight.keys.front().position, 1.0f));
       // Broad phase: the chunk's bounding sphere about its centre of mass.
@@ -1836,7 +2065,7 @@ bool GameLogic::DivertToNearestCover(Unit& unit, float budget) {
                                     [&](const ActiveMove& move) { return move.unitId == unit.id; }),
                      activeMoves_.end());
   if (unit.rideTravel >= 0.0f) unit.rideTravel = -1.0f;
-  activeMoves_.push_back(ActiveMove{unit.id, std::move(path), 0, facing, {}, -1});
+  activeMoves_.push_back(ActiveMove{unit.id, std::move(path), 0, facing, 0.0f, {}, -1});
   return true;
 }
 
@@ -2052,6 +2281,7 @@ void GameLogic::BuildZiplineFrontiers(const Unit& mover, const glm::vec3& origin
   const float half = scene_.mapHalfExtent;
   for (size_t i = 0; i < scene_.ziplines.size(); ++i) {
     const Zipline& line = scene_.ziplines[i];
+    if (line.dead) continue;  // Came down with its roof (ZiplineRemoved).
     const float rideCost = ZiplineRideCost(line);
     for (int end = 0; end < 2; ++end) {
       const glm::vec3 entry = end == 0 ? line.a : line.b;
@@ -2442,7 +2672,7 @@ void GameLogic::ApplyShot(Unit& shooter, Unit& target, bool hit) {
   PlayShootBeat(shooter, std::atan2(dir.z, dir.x));
   Unit aimed = shooter;
   aimed.facingYaw = shooter.shootAimYaw;
-  RecordTracer(shooter, aimed.MuzzlePosition(), target.SightPosition());
+  RecordTracer(shooter, ShotOrigin(aimed), target.SightPosition());
   if (recorder_.ptr) {
     char buf[160];
     std::snprintf(buf, sizeof buf, "shot shooter=%d target=%d hit=%d exec=%.4f round=%d",
@@ -2655,6 +2885,20 @@ void GameLogic::ConfirmAim(Team byTeam) {
   mode_ = InputMode::AwaitingSelection;
 }
 
+glm::vec3 GameLogic::ShotOrigin(const Unit& aimed) const {
+  // A figure leaning on a wall, deck edge or pier has its gun tip (0.85 ahead,
+  // 0.3 aside) poked into or through that blocker; the bullet must not then
+  // fight the very thing the figure leans on. If the tip is not reachable from
+  // the body, fire from the body's own gun-height point instead.
+  const glm::vec3 muzzle = aimed.MuzzlePosition();
+  const glm::vec3 body = aimed.position + aimed.PeekLeanOffset() +
+                         glm::vec3(0.0f, constants::kMuzzleHeight, 0.0f);
+  if (LineOfSightClear(body, muzzle, sightObstacles_, scene_.walkSurfaces, scene_.ground)) {
+    return muzzle;
+  }
+  return body;
+}
+
 Unit GameLogic::AimedAt(const Unit& shooter, const glm::vec3& point) {
   // The shot leaves the muzzle of the figure already turned to its aim
   // point.
@@ -2667,7 +2911,7 @@ Unit GameLogic::AimedAt(const Unit& shooter, const glm::vec3& point) {
 std::vector<GameLogic::AimTraceCandidate> GameLogic::AimTraceCandidates(
     const Unit& shooter, const glm::vec3& aimPoint) const {
   const Unit aimed = AimedAt(shooter, aimPoint);
-  const glm::vec3 muzzle = aimed.MuzzlePosition();
+  const glm::vec3 muzzle = ShotOrigin(aimed);
   glm::vec3 dir = aimPoint - muzzle;
   if (glm::length(dir) < 1e-4f) {
     dir = aimed.FacingDirection();
@@ -2813,7 +3057,7 @@ void GameLogic::ResolvePendingShots() {
       // a crouched target's torso is its in-cover chest.
       const glm::vec3 aimPoint = target->TorsoAimPosition();
       const Unit aimed = AimedAt(*shooter, aimPoint);
-      if (!LineOfSightClear(aimed.MuzzlePosition(), aimPoint, sightObstacles_,
+      if (!LineOfSightClear(ShotOrigin(aimed), aimPoint, sightObstacles_,
                             scene_.walkSurfaces, scene_.ground)) {
         continue;
       }
@@ -2896,7 +3140,7 @@ void GameLogic::ResolvePendingShots() {
       b.aimPoint = b.target ? b.target->TorsoAimPosition() : b.shot->aimPoint;
     }
     const Unit aimed = AimedAt(*b.shooter, b.aimPoint);
-    bullet.from = aimed.MuzzlePosition();
+    bullet.from = ShotOrigin(aimed);
     glm::vec3 base = b.aimPoint - bullet.from;
     base = glm::length(base) < 1e-4f ? aimed.FacingDirection() : glm::normalize(base);
     const float radius = std::sqrt(ScatterUnit(sid, roundNumber_, bullet.index, 1)) * scatter;
@@ -3117,8 +3361,8 @@ void GameLogic::CommitRound() {
     }
 
     if (plan.type == PlannedActionType::Move) {
-      activeMoves_.push_back(
-          ActiveMove{unit.id, plan.movePath, 0, plan.endFacingYaw, plan.moveRides, -1});
+      activeMoves_.push_back(ActiveMove{unit.id, plan.movePath, 0, plan.endFacingYaw,
+                                        plan.endFacingPitch, plan.moveRides, -1});
     } else if (plan.type == PlannedActionType::Shoot) {
       pendingShots_.push_back(
           PendingShot{unit.id, plan.shootTargetId, plan.hasAimPoint, plan.aimPoint, plan.shots});
@@ -3329,6 +3573,9 @@ void GameLogic::FinishRound() {
     unit.plan.queuedLegs.erase(unit.plan.queuedLegs.begin());
     unit.plan.queuedLegRides.erase(unit.plan.queuedLegRides.begin());
     unit.plan.endFacingYaw = EndFacing(sightObstacles_, unit.plan.movePath, unit.facingYaw);
+    // Like the facing, the armed leg's look resets to the default (level);
+    // the owner re-tilts it before committing if wanted (issue #370).
+    unit.plan.endFacingPitch = 0.0f;
     armedLegs.push_back(unit.id);
   }
   // Queued legs were planned rounds ago against other positions, so an armed

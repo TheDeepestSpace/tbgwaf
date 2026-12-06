@@ -20,7 +20,10 @@ struct ServerConfig {
   size_t maxConnections = 128;
   int handshakeTimeoutMs = 5000;
   int closeTimeoutMs = 10000;  // A closing connection that cannot flush is dropped after this.
-  size_t maxOutbufBytes = 4u << 20;  // A peer that lets this much pile up unread is dropped.
+  // A peer that lets this much pile up unread is dropped. Must clear a
+  // collapse round's message: its debris flight keys alone run to ~5 MB, and a
+  // 4 MB cap used to drop the player right after committing a bomb round.
+  size_t maxOutbufBytes = 64u << 20;
   int heartbeatMs = 30000;     // Period of the "stats" log line.
   int stallWarnMs = 3000;      // The watchdog logs when one loop pass takes longer than this.
   int idleTimeoutMs = 60000;   // Dropped if silent this long (clients are pinged at half).

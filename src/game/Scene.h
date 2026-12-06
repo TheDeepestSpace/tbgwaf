@@ -221,6 +221,12 @@ struct ReachField;
 // such an edge (issue #292).
 void FillLevelEdgeDistances(const Scene& scene, ReachField* field);
 
+// True when a figure standing at `position` (feet) stands on a stair-flight
+// WalkSurface (a building stair or roof flight; terrain stairs are ground,
+// not surfaces). Drives the visual climb gait (Unit::climbBlend): simulator,
+// followers and replays all derive it from the same scene + position.
+bool OnStairSurface(const Scene& scene, const glm::vec3& position);
+
 // For each entry of Scene::buildings: 1 when the building is enterable and at
 // least one of `points` lies inside it (within the footprint, from the floor
 // up to the underside of the roof slab; the roof top is outside). The camera

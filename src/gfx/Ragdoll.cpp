@@ -289,6 +289,7 @@ struct Trajectory {
 
 bool SameAnimation(const Unit& a, const Unit& b) {
   return a.walkPhase == b.walkPhase && a.walkBlend == b.walkBlend &&
+         a.climbBlend == b.climbBlend &&
          a.idleElapsed == b.idleElapsed && a.shootElapsed == b.shootElapsed &&
          a.shootAimYaw == b.shootAimYaw && a.grabElapsed == b.grabElapsed &&
          a.rideTravel == b.rideTravel && a.rideLength == b.rideLength &&

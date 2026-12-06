@@ -393,6 +393,27 @@ std::vector<Obstacle> SightObstacles(const Scene& scene) {
   return out;
 }
 
+bool OnStairSurface(const Scene& scene, const glm::vec3& position) {
+  for (const WalkSurface& surface : scene.walkSurfaces) {
+    if (!surface.stair || surface.dead || surface.vertices.size() < 3) continue;
+    // Cheap broad phase: a flight is small, so reject on its bounds first.
+    glm::vec3 lo = surface.vertices[0], hi = surface.vertices[0];
+    for (const glm::vec3& v : surface.vertices) {
+      lo = glm::min(lo, v);
+      hi = glm::max(hi, v);
+    }
+    if (position.x < lo.x - 0.05f || position.x > hi.x + 0.05f || position.z < lo.z - 0.05f ||
+        position.z > hi.z + 0.05f || position.y < lo.y - 0.5f || position.y > hi.y + 0.5f) {
+      continue;
+    }
+    if (!SurfaceContainsXZ(surface, position.x, position.z)) continue;
+    if (std::fabs(SurfaceHeightAt(surface, position.x, position.z) - position.y) <= 0.4f) {
+      return true;
+    }
+  }
+  return false;
+}
+
 std::vector<char> BuildingsContainingPoints(const Scene& scene,
                                             const std::vector<glm::vec3>& points) {
   std::vector<char> inside(scene.buildings.size(), 0);
@@ -403,16 +424,22 @@ std::vector<char> BuildingsContainingPoints(const Scene& scene,
       continue;
     }
     const Obstacle& roof = scene.obstacles[building.obstacle];
-    if (roof.footprint.size() < 3) continue;
+    // A roof-access building's `obstacle` is one piece of its split slab
+    // (issue #160); the full outline lives in Building::footprint.
+    const std::vector<glm::vec2>& outline =
+        building.footprint.size() >= 3 ? building.footprint : roof.footprint;
+    if (outline.size() < 3) continue;
+    glm::vec2 lo(outline[0]), hi(outline[0]);
+    for (const glm::vec2& v : outline) {
+      lo = glm::min(lo, v);
+      hi = glm::max(hi, v);
+    }
     const float floorY = building.baseY - 0.5f;
     const float ceilingY = roof.bounds.min.y;
     for (const glm::vec3& p : points) {
       if (p.y < floorY || p.y >= ceilingY) continue;
-      if (p.x < roof.bounds.min.x || p.x > roof.bounds.max.x || p.z < roof.bounds.min.z ||
-          p.z > roof.bounds.max.z) {
-        continue;
-      }
-      if (PointInConvexPolygon(glm::vec2(p.x, p.z), roof.footprint)) {
+      if (p.x < lo.x || p.x > hi.x || p.z < lo.y || p.z > hi.y) continue;
+      if (PointInConvexPolygon(glm::vec2(p.x, p.z), outline)) {
         inside[b] = 1;
         break;
       }

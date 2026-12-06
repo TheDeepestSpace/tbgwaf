@@ -34,6 +34,7 @@ namespace {
 //   0x21b1e5a7u   ziplines         roof/anchor selection
 //   0xa5c47e75u   archetypes       floors, facade variants, setbacks
 //   0x7d1f0b2du   enterable      which parcels are hollow
+//   0x61c88647u   roof access    free-vs-anchored roof stair, bulkhead, wall pick
 //   0x3a55196eu   massing          parapets, roof furniture, awnings
 //   0x51f0a3c9u   facades          door spots, stoops, rear platforms, window grids
 //   0x6c57f00du   furniture        feature presence, then curb-side item stations/kinds
@@ -2902,6 +2903,7 @@ std::vector<Parcel> PlanParcels(const CityPlan& city, const MapGeneratorConfig& 
 
 constexpr uint32_t kArchetypeStream = 0xa5c47e75u;  // Floors, variants, setbacks.
 constexpr uint32_t kEnterableStream = 0x7d1f0b2du;   // Which parcels are hollow.
+constexpr uint32_t kRoofStream = 0x61c88647u;        // Roof access draws (issue #160).
 constexpr uint32_t kMassingStream = 0x3a55196eu;    // Parapets, roof furniture, awnings.
 
 // Street-class-weighted kind table, Residential/MixedUse/Office/Commercial/
@@ -3302,11 +3304,14 @@ void PlaceZiplines(Scene* scene, const std::vector<UrbanBlock>& blocks, uint32_t
       glm::vec2 centre(0.0f);
       for (const glm::vec2& v : footprints[i]) centre += v;
       centre /= static_cast<float>(footprints[i].size());
-      // A base prism carrying a set-back top floor has no free roof.
+      // A base prism carrying a set-back top floor has no free roof. A
+      // roof-access building (issue #160) is reached up its own stair, never
+      // by cable: its split slab, bulkhead walls and cap all stay line-free.
       const int building = scene->obstacles[i].building;
       const bool covered = building >= 0 &&
-                           scene->buildings[building].upperObstacle >= 0 &&
-                           scene->buildings[building].obstacle == static_cast<int>(i);
+                           (!scene->buildings[building].roofSurfaces.empty() ||
+                            (scene->buildings[building].upperObstacle >= 0 &&
+                             scene->buildings[building].obstacle == static_cast<int>(i)));
       if (!covered && scene->obstacles[i].bounds.max.y >= kMinRoofHeight &&
           PointInConvexPolygon(centre, poly)) {
         roofs.push_back(i);
@@ -4634,6 +4639,17 @@ DoorSpec DoorSpecFor(BuildingKind kind) {
   return {1.2f, 2.2f, 0.3f, 0.5f};
 }
 
+// Per-building roof-access draws (issue #160), taken from their own seed
+// stream in EmitBuildings for every parcel whether or not it builds, so the
+// stream never depends on eligibility and toggling roof access never moves a
+// wall.
+struct RoofAccessDraw {
+  bool enabled = false;    // MapGeneratorConfig::roofAccess, gated per kind below.
+  bool preferFree = false; // Free-standing flight when one fits (else anchored).
+  bool bulkhead = false;   // Hatch under a bulkhead (vs open to the sky).
+  float edgePick = 0.0f;   // Picks among the free flight's candidate walls.
+};
+
 // Hollow building (issue #157): one thin wall Obstacle per footprint edge,
 // the frontage wall split around a doorway (like SplitRun's alleys) with the
 // lintel as a wall piece starting at kDoorHeight, plus a roof slab over the
@@ -4645,12 +4661,22 @@ DoorSpec DoorSpecFor(BuildingKind kind) {
 // straight stair: a steep flight WalkSurface per storey gap, all stacked in
 // one stairwell against an interior wall, each floor above the ground one
 // notched around the stairwell and decomposed back into convex pieces
-// (DecomposeToConvex) linked as neighbours. False (nothing emitted) when the
-// frontage is too short for a doorway, the footprint is not usable, or no
-// wall is long enough for the stair.
+// (DecomposeToConvex) linked as neighbours.
+//
+// Roof access (issue #160, roadmap 5.6/5.7): a multi-storey building also
+// gets one more flight from its top floor through a hatch in the roof slab
+// onto a walkable roof -- the slab is then emitted in pieces around the
+// hatch, the roof is walkable up to the interior inset (never the parapet
+// rim), and the hatch is either open or roofed by a 3-walled bulkhead with a
+// cap, its doorway at the high end of the climb. The flight either continues
+// the main stairwell (anchored) or stands on another interior wall (free, a
+// per-seed draw), which notches the top floor around its own well too.
+//
+// False (nothing emitted) when the frontage is too short for a doorway, the
+// footprint is not usable, or no wall is long enough for the stair.
 bool EmitHollowBuilding(Scene* scene, const Parcel& parcel, const std::vector<Parcel>& parcels,
                         float height, int index, const GroundY& groundY, bool halfClosed,
-                        bool rearOpen, Building* b) {
+                        bool rearOpen, const RoofAccessDraw& roofDraw, Building* b) {
   constexpr float kWallThickness = 0.3f;
   constexpr float kRoofThickness = 0.3f;
   constexpr float kCeilingThickness = 0.5f;  // Slab under an upper floor (the walk surface's 0.45 sits inside it).
@@ -4662,6 +4688,11 @@ bool EmitHollowBuilding(Scene* scene, const Parcel& parcel, const std::vector<Pa
   constexpr float kStairMinSlope = 0.75f;    // Gentlest flight (rise over run) when the wall allows.
   constexpr float kStairMaxSlope = 1.1f;     // Steepest; still under kMaxWalkSlope.
   constexpr float kStairPassage = 2.0f * constants::kAgentRadius + 0.6f;  // Floor left beside the flight.
+  constexpr float kRoofWalkLift = 0.05f;   // Roof walk pieces float over the slab (cf. zipline slabs).
+  constexpr float kRoofExitRoom = 0.8f;    // Clear roof wanted beyond a free flight's head.
+  constexpr float kBulkheadWall = 0.25f;   // Bulkhead wall thickness (issue #160).
+  constexpr float kBulkheadHeadroom = 2.05f;  // Cap underside over the roof walk level.
+  constexpr float kBulkheadCap = 0.2f;     // Cap slab thickness.
   std::vector<glm::vec2> fp = parcel.footprint;
   if (fp.size() < 3 || PolygonArea(fp) < kMinBuildingArea) return false;
   if (PolygonSignedArea(fp) < 0.0f) return false;  // Parcels are CCW; don't guess.
@@ -4820,9 +4851,17 @@ bool EmitHollowBuilding(Scene* scene, const Parcel& parcel, const std::vector<Pa
   // Upper floors and the stair (roadmap 5.4/5.5).
   b->floorSurfaces.clear();
   b->stairSurfaces.clear();
+  b->roofSurfaces.clear();
+  b->roofStair = -1;
+  b->roofStairEdge = -1;
+  b->roofU0 = b->roofU1 = 0.0f;
+  b->roofBulkhead = false;
   b->stairEdge = stairEdge;
   b->stairU0 = stairU0;
   b->stairU1 = stairU1;
+  // Roof slab pieces around the hatch (issue #160); empty keeps the one-piece
+  // slab over the whole footprint.
+  std::vector<std::vector<glm::vec2>> roofSlabPieces;
   if (storeys >= 2) {
     glm::vec2 d, in;
     frame(static_cast<size_t>(stairEdge), &d, &in);
@@ -4832,6 +4871,21 @@ bool EmitHollowBuilding(Scene* scene, const Parcel& parcel, const std::vector<Pa
     // floors and the flights, so the navmesh sees full seams).
     const glm::vec2 wellLo0 = at(stairU0, stairV), wellLo1 = at(stairU0, stairV + kStairWidth);
     const glm::vec2 wellHi0 = at(stairU1, stairV), wellHi1 = at(stairU1, stairV + kStairWidth);
+    // Appends the four corners of a well notch cut out of footprint edge
+    // `edge`: from the polygon's edge (at `edgeDepth` from the footprint
+    // line) in to `innerDepth`, spanning u0..u1 along it. The corners are the
+    // same `fp[edge] + d*u + in*v` values the flights use, bit for bit, so
+    // the navmesh sees full seams.
+    const auto wellNotch = [&](std::vector<glm::vec2>* out, size_t edge, float edgeDepth,
+                               float u0, float u1, float innerDepth) {
+      glm::vec2 ed, ein;
+      frame(edge, &ed, &ein);
+      const auto p = [&](float u, float v) { return fp[edge] + ed * u + ein * v; };
+      out->push_back(p(u0, edgeDepth));
+      out->push_back(p(u0, innerDepth));
+      out->push_back(p(u1, innerDepth));
+      out->push_back(p(u1, edgeDepth));
+    };
     // `polygon` with the stairwell notched out of edge `se` (the notch runs
     // from the polygon's edge in to the stairwell's inner side).
     const auto notched = [&](const std::vector<glm::vec2>& polygon, float edgeDepth) {
@@ -4839,10 +4893,7 @@ bool EmitHollowBuilding(Scene* scene, const Parcel& parcel, const std::vector<Pa
       for (size_t i = 0; i < n; ++i) {
         out.push_back(polygon[i]);
         if (i != se) continue;
-        out.push_back(at(stairU0, edgeDepth));
-        out.push_back(wellLo1);
-        out.push_back(wellHi1);
-        out.push_back(at(stairU1, edgeDepth));
+        wellNotch(&out, se, edgeDepth, stairU0, stairU1, stairV + kStairWidth);
       }
       return out;
     };
@@ -4883,15 +4934,177 @@ bool EmitHollowBuilding(Scene* scene, const Parcel& parcel, const std::vector<Pa
     std::vector<std::vector<int>> floorPieces(storeys);  // Per storey (ground: none).
     const ConvexDecomposition floorPlan = DecomposeToConvex(notched(interior, stairV));
     const ConvexDecomposition ceilingPlan = DecomposeToConvex(notched(fp, 0.0f));
+
+    // --- Roof access plan (issue #160), settled before the floors are laid
+    // so a free-standing roof flight can notch the top floor around its own
+    // well. The flight climbs from the top floor (low end at roofU0) through
+    // the hatch onto the roof (head at roofU1) along footprint edge roofEdge.
+    const float roofWalkY = b->baseY + height + kRoofWalkLift;
+    const float roofRise = roofWalkY - b->floors.back().y0;
+    const float wallMargin = roofDraw.bulkhead ? kBulkheadWall : 0.0f;
+    int roofEdge = -1;
+    float roofU0 = 0.0f, roofU1 = 0.0f, roofV = 0.0f;
+    bool roofFree = false;
+    // Walkable roof pieces around the hatch ([behind it, left of it (maybe),
+    // the exit at the flight's head]) and the exit's index among them.
+    std::vector<std::vector<glm::vec2>> roofWalkPieces;
+    int roofExit = -1;
+    if (roofDraw.enabled) {
+      const std::vector<glm::vec2> mainWell = {wellLo0, wellLo1, wellHi1, wellHi0};
+      // A free flight on wall `e`, biased toward the wall's start so the roof
+      // beyond its head keeps kRoofExitRoom of clear exit, with walking room
+      // past the hatch and (for a bulkhead) its wall strips inside the roof.
+      const auto planFree = [&](size_t e, float* u0, float* u1, float* v) {
+        if (e == door || static_cast<int>(e) == stairEdge) return false;
+        glm::vec2 ed, ein;
+        frame(e, &ed, &ein);
+        const float uA = glm::dot(interior[e] - fp[e], ed);
+        const float uB = glm::dot(interior[(e + 1) % n] - fp[e], ed);
+        const float depth = glm::dot(interior[e] - fp[e], ein);
+        const float avail = uB - uA - 2.0f * kStairEndMargin - kRoofExitRoom - wallMargin;
+        const float run = std::min(roofRise / kStairMinSlope, avail);
+        if (run < roofRise / kStairMaxSlope) return false;
+        *u0 = uA + kStairEndMargin + wallMargin;
+        *u1 = *u0 + run;
+        *v = depth;
+        const auto p = [&](float u, float dv) { return fp[e] + ed * u + ein * dv; };
+        const float inner = *v + kStairWidth + wallMargin + kStairPassage;
+        bool fits = true;
+        for (const glm::vec2& q : {p(*u0 - wallMargin, *v), p(*u1 + kRoofExitRoom, *v),
+                                   p(*u1 + kRoofExitRoom, inner), p(*u0 - wallMargin, inner)}) {
+          fits &= PointInConvexPolygon(q, interior, 1e-3f);
+        }
+        if (!fits) return false;
+        // The top floor is notched around this well and the main stairwell
+        // both; the two must stay apart.
+        const std::vector<glm::vec2> hole = {p(*u0 - 0.1f, *v - 0.1f), p(*u1 + 0.1f, *v - 0.1f),
+                                             p(*u1 + 0.1f, *v + kStairWidth + 0.1f),
+                                             p(*u0 - 0.1f, *v + kStairWidth + 0.1f)};
+        return !PolygonsOverlap(hole, mainWell);
+      };
+      std::vector<std::array<float, 4>> candidates;  // (edge, u0, u1, v).
+      for (size_t e = 0; e < n; ++e) {
+        float u0 = 0.0f, u1 = 0.0f, v = 0.0f;
+        if (planFree(e, &u0, &u1, &v)) candidates.push_back({static_cast<float>(e), u0, u1, v});
+      }
+      // Anchored: one more flight stacked in the main well, so its run must
+      // still climb the top storey plus the slab within the stair slope.
+      const bool anchoredOk = roofRise <= (stairU1 - stairU0) * kStairMaxSlope + 1e-3f;
+      const auto choose = [&](bool anchored) {
+        if (anchored) {
+          roofEdge = stairEdge;
+          roofU0 = stairU0;
+          roofU1 = stairU1;
+          roofV = stairV;
+          roofFree = false;
+        } else {
+          const auto& pick = candidates[std::min(
+              candidates.size() - 1, static_cast<size_t>(roofDraw.edgePick * candidates.size()))];
+          roofEdge = static_cast<int>(pick[0]);
+          roofU0 = pick[1];
+          roofU1 = pick[2];
+          roofV = pick[3];
+          roofFree = true;
+        }
+      };
+      if (roofDraw.preferFree && !candidates.empty()) choose(false);
+      else if (anchoredOk) choose(true);
+      else if (!candidates.empty()) choose(false);
+
+      // The walkable roof around the hatch, cut from the interior inset (the
+      // perimeter ring under the parapet is never walkable): the hatch hole
+      // spans the flight's well plus, under a bulkhead, the wall strips
+      // behind its foot and along its inner side. Every seam corner is
+      // welded to its exact value so flight <-> roof and piece <-> piece
+      // crossings are full funnel seams.
+      if (roofEdge >= 0) {
+        glm::vec2 rd, rin;
+        frame(static_cast<size_t>(roofEdge), &rd, &rin);
+        const auto rat = [&](float u, float v) { return fp[roofEdge] + rd * u + rin * v; };
+        const float holeU0 = roofU0 - wallMargin;
+        const float holeV1 = roofV + kStairWidth + wallMargin;
+        const float cu = glm::dot(rd, fp[static_cast<size_t>(roofEdge)]);
+        const float cv = glm::dot(rin, fp[static_cast<size_t>(roofEdge)]);
+        const glm::vec2 seamL = rat(holeU0, holeV1);
+        const glm::vec2 seamR = rat(roofU1, holeV1);
+        const glm::vec2 exit0 = rat(roofU1, roofV);
+        const glm::vec2 exit1 = rat(roofU1, roofV + kStairWidth);
+        const auto weld = [](std::vector<glm::vec2>* piece, glm::vec2 q) {
+          for (glm::vec2& p : *piece) {
+            if (glm::distance(p, q) < 1e-3f) {
+              p = q;
+              return;
+            }
+          }
+          for (size_t i = 0; i < piece->size(); ++i) {
+            const glm::vec2 a = (*piece)[i], c = (*piece)[(i + 1) % piece->size()];
+            const float len = glm::distance(a, c);
+            if (len < 1e-4f) continue;
+            const float t = glm::dot(q - a, (c - a) / len);
+            if (t < 1e-3f || t > len - 1e-3f) continue;
+            if (glm::distance(a + (c - a) * (t / len), q) >= 1e-3f) continue;
+            piece->insert(piece->begin() + static_cast<long>(i) + 1, q);
+            return;
+          }
+        };
+        std::vector<glm::vec2> behind = KeepSide(
+            KeepSide(KeepSide(interior, rd, cu + holeU0), -rd, -(cu + roofU1)), rin, cv + holeV1);
+        std::vector<glm::vec2> left = KeepSide(interior, -rd, -(cu + holeU0));
+        std::vector<glm::vec2> exit = KeepSide(interior, rd, cu + roofU1);
+        for (std::vector<glm::vec2>* piece : {&behind, &left, &exit}) {
+          for (const glm::vec2& q : {seamL, seamR, exit0, exit1}) weld(piece, q);
+        }
+        const auto usable = [](const std::vector<glm::vec2>& piece, float minArea) {
+          return piece.size() >= 3 && PolygonArea(piece) >= minArea;
+        };
+        if (usable(exit, 0.25f) && usable(behind, 0.25f)) {
+          roofWalkPieces.push_back(std::move(behind));
+          if (usable(left, 0.1f)) roofWalkPieces.push_back(std::move(left));
+          roofExit = static_cast<int>(roofWalkPieces.size());
+          roofWalkPieces.push_back(std::move(exit));
+          // The slab splits around the hatch; the strip between the hatch
+          // and the roof edge (over the perimeter wall and the floor inset)
+          // stays solid, so the hatch is exactly the flight's well.
+          std::vector<glm::vec2> slabOutline;
+          for (size_t i = 0; i < n; ++i) {
+            slabOutline.push_back(fp[i]);
+            if (i == static_cast<size_t>(roofEdge)) {
+              wellNotch(&slabOutline, i, 0.0f, roofU0, roofU1, roofV + kStairWidth);
+            }
+          }
+          roofSlabPieces = DecomposeToConvex(slabOutline).pieces;
+          roofSlabPieces.push_back(
+              {rat(roofU0, 0.0f), rat(roofU1, 0.0f), rat(roofU1, roofV), rat(roofU0, roofV)});
+        } else {
+          roofEdge = -1;  // No room to step off: the roof stays sealed.
+        }
+      }
+    }
+
+    // The top floor is additionally notched around a free roof flight's well.
+    ConvexDecomposition topPlan;
+    if (roofEdge >= 0 && roofFree) {
+      std::vector<glm::vec2> outline;
+      for (size_t i = 0; i < n; ++i) {
+        outline.push_back(interior[i]);
+        if (i == se) wellNotch(&outline, se, stairV, stairU0, stairU1, stairV + kStairWidth);
+        if (i == static_cast<size_t>(roofEdge)) {
+          wellNotch(&outline, i, roofV, roofU0, roofU1, roofV + kStairWidth);
+        }
+      }
+      topPlan = DecomposeToConvex(outline);
+    }
     for (int f = 1; f < storeys; ++f) {
+      const bool top = roofEdge >= 0 && roofFree && f + 1 == storeys;
+      const ConvexDecomposition& plan = top ? topPlan : floorPlan;
       const float y = b->floors[f].y0;
       const int first = static_cast<int>(scene->walkSurfaces.size());
-      for (const std::vector<glm::vec2>& piece : floorPlan.pieces) {
+      for (const std::vector<glm::vec2>& piece : plan.pieces) {
         std::vector<glm::vec3> vertices;
         for (const glm::vec2& p : piece) vertices.emplace_back(p.x, y, p.y);
         floorPieces[f].push_back(pushSurface(std::move(vertices), false, false));
       }
-      for (const auto& [p, q] : floorPlan.links) link(first + p, first + q);
+      for (const auto& [p, q] : plan.links) link(first + p, first + q);
       b->floorSurfaces.insert(b->floorSurfaces.end(), floorPieces[f].begin(),
                               floorPieces[f].end());
       for (const std::vector<glm::vec2>& piece : ceilingPlan.pieces) {
@@ -4912,10 +5125,77 @@ bool EmitHollowBuilding(Scene* scene, const Parcel& parcel, const std::vector<Pa
         if (below >= 0) link(flight, below);
       }
     }
+
+    // --- Roof access emission (issue #160): the flight through the hatch,
+    // the walkable roof pieces, and (under a bulkhead draw) the three walls
+    // and cap around the hatch, the doorway at the head of the climb.
+    if (roofEdge >= 0) {
+      glm::vec2 rd, rin;
+      frame(static_cast<size_t>(roofEdge), &rd, &rin);
+      const auto rat = [&](float u, float v) { return fp[roofEdge] + rd * u + rin * v; };
+      const glm::vec2 lo0 = rat(roofU0, roofV), lo1 = rat(roofU0, roofV + kStairWidth);
+      const glm::vec2 hi0 = rat(roofU1, roofV), hi1 = rat(roofU1, roofV + kStairWidth);
+      const float yLo = b->floors.back().y0;
+      const int flight = pushSurface({{lo0.x, yLo, lo0.y}, {hi0.x, roofWalkY, hi0.y},
+                                      {hi1.x, roofWalkY, hi1.y}, {lo1.x, yLo, lo1.y}},
+                                     /*connectsToGround=*/false, /*stair=*/true);
+      b->roofStair = flight;
+      b->roofStairEdge = roofEdge;
+      b->roofU0 = roofU0;
+      b->roofU1 = roofU1;
+      b->roofBulkhead = roofDraw.bulkhead;
+      const int below = pieceWithEdge(floorPieces[storeys - 1], lo0, lo1);
+      if (below >= 0) link(flight, below);
+      const int firstRoof = static_cast<int>(scene->walkSurfaces.size());
+      for (const std::vector<glm::vec2>& piece : roofWalkPieces) {
+        std::vector<glm::vec3> vertices;
+        for (const glm::vec2& p : piece) vertices.emplace_back(p.x, roofWalkY, p.y);
+        b->roofSurfaces.push_back(pushSurface(std::move(vertices), false, false));
+      }
+      link(flight, firstRoof + roofExit);
+      link(firstRoof, firstRoof + roofExit);                   // Behind <-> exit strip.
+      if (roofExit == 2) link(firstRoof, firstRoof + 1);       // Behind <-> left of the hatch.
+      if (roofDraw.bulkhead) {
+        const float holeU0 = roofU0 - kBulkheadWall;
+        const float innerV = roofV + kStairWidth;
+        const auto addRoofWall = [&](std::vector<glm::vec2> outline) {
+          const int piece = AddPolygonBuilding(scene, std::move(outline), height,
+                                               kBulkheadHeadroom + kRoofWalkLift, index, groundY,
+                                               kMinPiece);
+          if (piece >= 0) scene->obstacles[piece].kind = ObstacleKind::Wall;
+        };
+        // Outer side (over the slab strip at the roof edge), inner side (just
+        // past the hatch) and the back over the flight's foot; all stand on
+        // the slab. The u1 end stays open.
+        addRoofWall({rat(holeU0, roofV - kBulkheadWall), rat(roofU1, roofV - kBulkheadWall),
+                     rat(roofU1, roofV), rat(holeU0, roofV)});
+        addRoofWall({rat(holeU0, innerV), rat(roofU1, innerV),
+                     rat(roofU1, innerV + kBulkheadWall), rat(holeU0, innerV + kBulkheadWall)});
+        addRoofWall({rat(holeU0, roofV - kBulkheadWall), rat(holeU0, innerV + kBulkheadWall),
+                     rat(roofU0, innerV + kBulkheadWall), rat(roofU0, roofV - kBulkheadWall)});
+        AddPolygonBuilding(
+            scene,
+            {rat(holeU0, roofV - kBulkheadWall), rat(roofU1, roofV - kBulkheadWall),
+             rat(roofU1, innerV + kBulkheadWall), rat(holeU0, innerV + kBulkheadWall)},
+            height + kBulkheadHeadroom + kRoofWalkLift, kBulkheadCap, index, groundY, kMinPiece);
+      }
+    }
   }
   b->enterable = true;
   b->doorWidth = doorWidth;
   b->doorHeight = doorHeight;
+  b->footprint = fp;
+  if (!roofSlabPieces.empty()) {
+    // Roof access: the slab goes up in pieces around the hatch. `obstacle`
+    // names the first piece; Building::footprint keeps the whole outline.
+    b->obstacle = -1;
+    for (std::vector<glm::vec2>& piece : roofSlabPieces) {
+      const int idx = AddPolygonBuilding(scene, std::move(piece), height - kRoofThickness,
+                                         kRoofThickness, index, groundY, kMinPiece);
+      if (b->obstacle < 0) b->obstacle = idx;
+    }
+    return b->obstacle >= 0;
+  }
   b->obstacle = AddPolygonBuilding(scene, fp, height - kRoofThickness, kRoofThickness, index,
                                    groundY);
   return b->obstacle >= 0;
@@ -4928,6 +5208,7 @@ void EmitBuildings(Scene* scene, const CityPlan& city, const std::vector<Parcel>
                    std::vector<Building> buildings, const MapGeneratorConfig& c,
                    const GroundY& groundY, uint32_t seed) {
   Rng enterRng(seed ^ kEnterableStream);
+  Rng roofRng(seed ^ kRoofStream);
   for (const UrbanBlock& block : city.blocks) {
     // Sidewalk ring only: the parcel interior stays at grade. Each block
     // edge owns the convex strip of the block within `sidewalkWidth` of it;
@@ -5009,6 +5290,14 @@ void EmitBuildings(Scene* scene, const CityPlan& city, const std::vector<Parcel>
     const bool wantEnterable = enterRng.Chance(c.enterableChance);
     const bool halfClosed = enterRng.Chance(c.bayHalfClosedChance);
     const bool rearOpen = enterRng.Chance(c.rearDoorOpenChance);
+    // Roof access (issue #160): its own stream, drawn for every parcel, so
+    // toggling it (or a building failing the multi-storey stair) never
+    // reshuffles another building's roof.
+    RoofAccessDraw roofDraw;
+    roofDraw.preferFree = roofRng.Chance(c.roofStairFreeChance);
+    roofDraw.bulkhead = roofRng.Chance(c.roofBulkheadChance);
+    roofDraw.edgePick = roofRng.Unit01();
+    roofDraw.enabled = c.roofAccess;
     b.baseY = groundY(PolygonCenter(parcels[i].footprint).x, PolygonCenter(parcels[i].footprint).y);
     b.floors.clear();
     for (int f = 0; f < b.floorCount; ++f) {
@@ -5022,17 +5311,18 @@ void EmitBuildings(Scene* scene, const CityPlan& city, const std::vector<Parcel>
       // the stair retries as a single storey, and one that still cannot hold a
       // doorway is dropped rather than left as a solid, un-enterable prism.
       bool built = EmitHollowBuilding(scene, parcels[i], parcels, height, index, groundY,
-                                      halfClosed, rearOpen, &b);
+                                      halfClosed, rearOpen, roofDraw, &b);
       if (!built && b.floors.size() > 1) {
         b.floorCount = 1;
         b.floors.resize(1);
         b.floors[0].y1 = b.baseY + b.Height();
         built = EmitHollowBuilding(scene, parcels[i], parcels, b.Height(), index, groundY,
-                                   halfClosed, rearOpen, &b);
+                                   halfClosed, rearOpen, roofDraw, &b);
       }
       if (built) scene->buildings.push_back(b);
       continue;
     }
+    b.footprint = parcels[i].footprint;
     b.obstacle = AddPolygonBuilding(scene, parcels[i].footprint, 0.0f, baseHeight, index, groundY);
     if (!upper.empty()) {
       b.upperObstacle =
@@ -5063,7 +5353,10 @@ void EmitMassing(Scene* scene, const std::vector<Parcel>& parcels, uint32_t seed
     const Parcel& parcel = parcels[b.parcel];
     const Obstacle& roofPrism =
         scene->obstacles[b.upperObstacle >= 0 ? b.upperObstacle : b.obstacle];
-    const std::vector<glm::vec2>& roof = roofPrism.footprint;
+    // A roof-access building's `obstacle` is one piece of its split slab
+    // (issue #160): the parapet ring follows the full outline instead.
+    const std::vector<glm::vec2>& roof =
+        b.upperObstacle < 0 && !b.footprint.empty() ? b.footprint : roofPrism.footprint;
     const float roofTop = roofPrism.bounds.max.y;
     const glm::vec2 fa = parcel.footprint[parcel.frontageEdge];
     const glm::vec2 fb = parcel.footprint[(parcel.frontageEdge + 1) % parcel.footprint.size()];
@@ -5137,16 +5430,21 @@ void EmitMassing(Scene* scene, const std::vector<Parcel>& parcels, uint32_t seed
       }
 
       // Roof furniture: water tanks, AC units, stair bulkheads, placed inside
-      // the roof clear of the parapet and of one another.
+      // the roof clear of the parapet and of one another. A walkable
+      // roof-access roof (issue #160) gets none: figures cross it as several
+      // patches and multi-patch routes do not honour surface blockers; its
+      // real stair bulkhead comes from EmitHollowBuilding instead.
       int want = 0;
       std::vector<const Fixture*> menu;
-      switch (b.kind) {
-        case BuildingKind::Residential: want = rng.Int(1, 2); menu = {&kTank, &kAc}; break;
-        case BuildingKind::MixedUse: want = rng.Int(1, 2); menu = {&kTank, &kAc, &kBulkhead}; break;
-        case BuildingKind::Office: want = rng.Int(1, 3); menu = {&kAc, &kBulkhead}; break;
-        case BuildingKind::Commercial: want = rng.Int(2, 4); menu = {&kAc}; break;
-        case BuildingKind::Civic: want = 1; menu = {&kBulkhead}; break;
-        case BuildingKind::Garage: want = rng.Int(0, 1); menu = {&kBulkhead}; break;
+      if (b.roofSurfaces.empty()) {
+        switch (b.kind) {
+          case BuildingKind::Residential: want = rng.Int(1, 2); menu = {&kTank, &kAc}; break;
+          case BuildingKind::MixedUse: want = rng.Int(1, 2); menu = {&kTank, &kAc, &kBulkhead}; break;
+          case BuildingKind::Office: want = rng.Int(1, 3); menu = {&kAc, &kBulkhead}; break;
+          case BuildingKind::Commercial: want = rng.Int(2, 4); menu = {&kAc}; break;
+          case BuildingKind::Civic: want = 1; menu = {&kBulkhead}; break;
+          case BuildingKind::Garage: want = rng.Int(0, 1); menu = {&kBulkhead}; break;
+        }
       }
       std::vector<std::pair<glm::vec2, float>> placed;  // Centre, half-diagonal.
       for (int n = 0; n < want; ++n) {
@@ -5426,7 +5724,9 @@ void EmitFacades(Scene* scene, const CityPlan& city, const std::vector<Parcel>& 
     // platform) but still get window panes on their walls.
     const Parcel& parcel = parcels[b.parcel];
     const Obstacle& base = scene->obstacles[b.obstacle];
-    const std::vector<glm::vec2>& fp = base.footprint;
+    // A roof-access building's `obstacle` is one piece of its split slab
+    // (issue #160): the facade grid walks the full outline.
+    const std::vector<glm::vec2>& fp = b.footprint.size() >= 3 ? b.footprint : base.footprint;
     const size_t n = fp.size();
     // Enterable: `base` is the roof slab, so take the ground and top from the storeys.
     const float baseY = b.enterable ? b.baseY : base.bounds.min.y;
@@ -5738,9 +6038,21 @@ void EmitStreetFurniture(Scene* scene, const CityPlan& city, const MapGeneratorC
   if (!FurnitureEnabled(c)) return;
 
   // Copies, not pointers: appending furniture reallocates scene->obstacles.
+  // A generated building counts as its full outline (one entry per building):
+  // its pieces all lie within it, and a roof-access building's split slab
+  // (issue #160) must not open "not fronted" gaps at the hatch.
   std::vector<std::vector<glm::vec2>> buildings;
+  std::vector<char> outlined(scene->buildings.size(), 0);
   for (const Obstacle& o : scene->obstacles) {
-    if (!o.footprint.empty()) buildings.push_back(o.footprint);
+    if (o.footprint.empty()) continue;
+    if (o.building >= 0 && !scene->buildings[o.building].footprint.empty()) {
+      if (!outlined[o.building]) {
+        outlined[o.building] = 1;
+        buildings.push_back(scene->buildings[o.building].footprint);
+      }
+      continue;
+    }
+    buildings.push_back(o.footprint);
   }
 
   constexpr float kCornerMargin = 2.2f;  // Corners stay free for the signage pass.
@@ -6252,7 +6564,9 @@ void EmitCoverItems(Scene* scene, const CityPlan& city, const std::vector<Parcel
   std::vector<std::vector<glm::vec2>> doorBays;
   for (const Building& b : scene->buildings) {
     if (!b.enterable) continue;
-    const std::vector<glm::vec2>& fp = scene->obstacles[b.obstacle].footprint;
+    // Full outline (b.obstacle is one slab piece on a roof-access building).
+    const std::vector<glm::vec2>& fp =
+        b.footprint.size() >= 3 ? b.footprint : scene->obstacles[b.obstacle].footprint;
     const auto addBay = [&](int edge, float u0, float u1) {
       if (edge < 0 || fp.size() < 3) return;
       const size_t e = static_cast<size_t>(edge) % fp.size();
@@ -6275,9 +6589,20 @@ void EmitCoverItems(Scene* scene, const CityPlan& city, const std::vector<Parcel
     addBay(b.rearEdge, b.rearU0, b.rearU1);
   }
 
+  // One full outline per generated building (see EmitStreetFurniture: the
+  // split roof slab must not change the fronted/clearance probes).
   std::vector<std::vector<glm::vec2>> buildings;
+  std::vector<char> outlined(scene->buildings.size(), 0);
   for (const Obstacle& o : scene->obstacles) {
-    if (!o.footprint.empty()) buildings.push_back(o.footprint);
+    if (o.footprint.empty()) continue;
+    if (o.building >= 0 && !scene->buildings[o.building].footprint.empty()) {
+      if (!outlined[o.building]) {
+        outlined[o.building] = 1;
+        buildings.push_back(scene->buildings[o.building].footprint);
+      }
+      continue;
+    }
+    buildings.push_back(o.footprint);
   }
   const float half = scene->mapHalfExtent;
   constexpr float kCornerMargin = 4.8f;  // Past the crossing: clear of signals and a car's length.

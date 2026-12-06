@@ -42,6 +42,8 @@ void RefreshBuildingLiveness(Scene* scene, int building) {
   b.dead = true;
   for (const int s : b.floorSurfaces) KillWalkSurface(scene, s);
   for (const int s : b.stairSurfaces) KillWalkSurface(scene, s);
+  for (const int s : b.roofSurfaces) KillWalkSurface(scene, s);
+  KillWalkSurface(scene, b.roofStair);
   for (MassingDetail& d : scene->massing) {
     if (d.building != building) continue;
     d.dead = true;
@@ -687,6 +689,20 @@ bool FacadeOpeningEdge(const Scene& scene, const FacadeOpening& opening, glm::ve
     return glm::distance(*a, *b) > 1e-4f;
   }
   if (!ValidObstacle(scene, opening.obstacle)) return false;
+  // An enterable building's openings are laid out on its full outline but
+  // indexed on Building::obstacle, which for a roof-access building (issue
+  // #160) is only one piece of the split slab: read the edge off the
+  // building's own footprint whenever it carries one.
+  if (opening.building >= 0 && opening.building < static_cast<int>(scene.buildings.size())) {
+    const Building& building = scene.buildings[opening.building];
+    if (opening.obstacle == building.obstacle &&
+        static_cast<size_t>(opening.wallEdge) < building.footprint.size() &&
+        building.footprint.size() >= 3 && opening.wallEdge >= 0) {
+      *a = building.footprint[opening.wallEdge];
+      *b = building.footprint[(opening.wallEdge + 1) % building.footprint.size()];
+      return glm::distance(*a, *b) > 1e-4f;
+    }
+  }
   const std::vector<glm::vec2> f = ObstacleFootprint(scene.obstacles[opening.obstacle]);
   if (f.size() < 3 || opening.wallEdge < 0 || opening.wallEdge >= static_cast<int>(f.size())) {
     return false;

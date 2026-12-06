@@ -2074,6 +2074,7 @@ bool BuildPeekGhost(const GameLogic& game, const Unit& unit, Unit* out,
     ghost.idleElapsed = 0.0f;
     ghost.walkPhase = 0.0f;
     ghost.walkBlend = 0.0f;
+    ghost.climbBlend = 0.0f;
     ghost.coverKind = 0;
     ghost.coverBlend = 0.0f;
     ghost.shootElapsed = -1.0f;
@@ -2103,6 +2104,7 @@ Unit BuildMoveGhost(const GameLogic& game, const Unit& unit) {
   ghost.idleElapsed = 0.0f;
   ghost.walkPhase = 0.0f;
   ghost.walkBlend = 0.0f;
+  ghost.climbBlend = 0.0f;
   ghost.facingPitch = 0.0f;
   // The cover pose belongs to the destination, not the current tile:
   // classify it so a ghost ending behind cover crouches (or leans) as
@@ -2236,6 +2238,7 @@ void DrawSighting(const Shader& shader, LineMesh& lines, const CubeMesh& cube,
   ghost.turnLag = 0.0f;
   ghost.walkPhase = s.walkPhase;
   ghost.walkBlend = s.walkBlend;
+  ghost.climbBlend = s.climbBlend;
   ghost.idleElapsed = s.idleElapsed;
   ghost.alive = s.alive;
   ghost.knockdownElapsed = s.knockdownElapsed;

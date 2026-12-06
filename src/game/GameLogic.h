@@ -155,6 +155,7 @@ struct GameSnapshot {
     // than re-simulating, so its panes play the same walk/shoot beats.
     float walkPhase = 0.0f;
     float walkBlend = 0.0f;
+    float climbBlend = 0.0f;  // Stair-climb gait blend (issue #160).
     float idleElapsed = 0.0f;
     float shootElapsed = -1.0f;
     float shootAimYaw = 0.0f;
@@ -388,6 +389,7 @@ class GameLogic {
     // Animation state at sample time, so the ghost holds the captured pose.
     float walkPhase = 0.0f;
     float walkBlend = 0.0f;
+    float climbBlend = 0.0f;  // Stair-climb gait blend (issue #160).
     float idleElapsed = 0.0f;
     // Downed state at sample time: a corpse's ghost holds the fallen (ragdoll)
     // pose of that instant rather than the upright one.

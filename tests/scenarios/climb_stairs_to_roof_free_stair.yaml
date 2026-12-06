@@ -1,0 +1,45 @@
+name: climb_stairs_to_roof_free_stair
+description: >
+  Issue #160: companion to climb_stairs_to_roof covering the other roof
+  stair variant. This two-storey mixed-use building (seed 1) could not fit
+  the roof flight above its interior staircase cascade, so the stair stands
+  free along another wall of the top floor and the hatch is completely
+  open: no bulkhead, the figure simply emerges onto the roof. Blue walks in
+  through the door, crosses the top floor to the free stair's foot, climbs
+  it through the open hatch and finishes out on the roof slab. One leg
+  executes per commit; the asserts pin the doorway, the stair top and the
+  roof.
+
+map:
+  generate: {seed: 1, type: urban, elevated: false, features: {terrain: off}}
+
+units:
+  - {id: 0, team: blue, position: [56.99, 0, 26.46], facing_degrees: 0}
+  - {id: 1, team: red, position: [60, 0, 10], facing_degrees: 180}
+
+camera:
+  target: [49.9, 28.2]
+  zoom: -145
+
+script:
+  - action: move
+    actor: 0
+    waypoints:
+      - [53.63, 0, 27.01]
+      - [49.31, 4, 38.30]
+    destination: [49.21, 6.75, 27.98]
+  - action: pass
+    actor: 1
+  - action: commit
+  - assert: {unit: 0, position: [53.63, 0, 27.01], tolerance: 0.1}
+  - assert: {round: 2}
+  - action: pass
+    actor: 1
+  - action: commit
+  - assert: {unit: 0, position: [49.31, 4, 38.30], tolerance: 0.1}
+  - assert: {round: 3}
+  - action: pass
+    actor: 1
+  - action: commit
+  - assert: {unit: 0, position: [49.21, 6.75, 27.98], tolerance: 0.1}
+  - assert: {round: 4}

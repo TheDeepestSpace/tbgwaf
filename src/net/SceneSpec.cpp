@@ -88,6 +88,9 @@ bool SceneFromSpec(const Json& spec, tactics::Scene* out, std::string* error) {
           return Fail(error, "map.generate.elevated_branch must be ramp/off-map, got '" + end + "'");
         }
       }
+      // `roof_access: false` seals every roof (issue #160); omitted keeps the
+      // default roof stairs on multi-storey enterable buildings.
+      if (gen.Has("roof_access")) config.roofAccess = gen["roof_access"].AsBool(true);
       // `extra_arteries: 0-2` pins the additional arteries; omitted draws per seed.
       if (gen["extra_arteries"].IsNumber()) {
         config.extraArteries = static_cast<int>(gen["extra_arteries"].AsNumber());

@@ -260,6 +260,12 @@ uniform int uNpr;
 uniform int uFadedMark;
 uniform int uCelBands;
 uniform float uCelSoftness;
+// Distance haze for the neighbor maps: every view style (lit, NPR, thermal)
+// mixes its final surface colour toward the view's off-map void colour by
+// this fraction, after lighting, so the surroundings read as far away. 0
+// (the default) leaves regular scene geometry untouched.
+uniform float uNeighborFade;
+uniform vec3 uNeighborVoid;
 layout(location = 0) out vec4 FragColor;
 // Thermal G-buffer normal. Alpha 1 = grayscale heat surface; alpha 0 = a
 // surface drawn in its own color (figures), which the AO composite leaves
@@ -340,7 +346,8 @@ void main() {
     float gray = dot(uColor.rgb, vec3(0.299, 0.587, 0.114));
     // Lift toward mid-gray so the comic palette stays soft, not harsh.
     gray = mix(0.55, gray, 0.6);
-    FragColor = vec4(vec3(gray * (kAmbient + cel * 0.65)), uColor.a);
+    FragColor = vec4(mix(vec3(gray * (kAmbient + cel * 0.65)), uNeighborVoid, uNeighborFade),
+                     uColor.a);
     return;
   }
   if (uThermal != 0) {
@@ -384,12 +391,12 @@ void main() {
     }
     heat += (1.0 - max(dot(normal, viewDir), 0.0)) * 0.018;
     float gray = uThermalBlackHot != 0 ? 1.0 - heat : heat;
-    FragColor = vec4(vec3(clamp(gray, 0.0, 1.0)), uColor.a);
+    FragColor = vec4(mix(vec3(clamp(gray, 0.0, 1.0)), uNeighborVoid, uNeighborFade), uColor.a);
     return;
   }
   vec3 base = uColor.rgb;
   if (uMonochrome != 0) base = vec3(dot(base, vec3(0.299, 0.587, 0.114)));
-  FragColor = vec4(base * lit, uColor.a);
+  FragColor = vec4(mix(base * lit, uNeighborVoid, uNeighborFade), uColor.a);
 }
 )";
 
@@ -4745,18 +4752,28 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   const std::function<bool(int)> skipFadedRoofGroup =
       anyFaded ? std::function<bool(int)>([&](int i) { return i >= 0 && fadeSurface[i] != 0; })
                : std::function<bool(int)>();
-  if (surroundings && !debug.thermal && !thermalAo) {
+  if (surroundings) {
     // Neighbor maps first, in their own far-reaching projection (they sit
     // 10+ map widths out), then a depth clear so our map draws over them
-    // with its usual near/far precision. Each ring is dimmed and fogged
-    // toward the void colour; no ground below, so the slab edge is the only
-    // thing under them.
+    // with its usual near/far precision. They draw in every view style --
+    // the shipped app plays in the thermal/NPR AO view (main.cpp), which
+    // used to skip them entirely. The haze is applied in the shader
+    // (uNeighborFade) because the thermal style derives its grays from the
+    // material, not uColor: each ring fades toward the view's own off-map
+    // void colour. The post-AO composite leaves them untouched: the depth
+    // clear puts their pixels at far depth, which the composite passes
+    // through, so the distant maps get no contact shading or outlines.
     const float aspect = static_cast<float>(width) / static_cast<float>(height);
     const float nearZ = std::max(1.0f, mapHalfExtent);
     const glm::mat4 farProj = glm::perspective(glm::radians(45.0f), aspect, nearZ,
                                                mapHalfExtent * 260.0f);
     const glm::mat4 farViewProj = farProj * view;
-    const glm::vec3 voidColor(0.10f, 0.11f, 0.13f);
+    // The off-map background of the active view style (see the pane clear
+    // above and AmbientOcclusion::Begin).
+    const glm::vec3 voidColor =
+        debug.thermal ? glm::vec3(debug.thermalBlackHot ? 0.86f : 0.14f)
+                      : (thermalAo ? glm::vec3(0.10f) : glm::vec3(0.10f, 0.11f, 0.13f));
+    litShader_.SetVec3("uNeighborVoid", voidColor);
     thermalMaterial(ThermalMaterial::Concrete);
     for (const NeighborPlacement& n : neighborLayout_) {
       if (!neighborBuilt_[n.variant]) continue;
@@ -4766,14 +4783,14 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
           glm::translate(glm::mat4(1.0f), glm::vec3(n.center.x, 0.0f, n.center.y)) *
           glm::rotate(glm::mat4(1.0f), glm::half_pi<float>() * static_cast<float>(n.quarterTurns),
                       glm::vec3(0.0f, 1.0f, 0.0f));
-      const auto tint = [&](const glm::vec3& base) {
-        return glm::vec4(glm::mix(base * dim, voidColor, fog), 1.0f);
-      };
+      litShader_.SetFloat("uNeighborFade", fog);
       DrawLitModel(litShader_, neighborSlabMesh_, farViewProj, lightSpaceMatrix_, model,
-                   tint(kDeckColor * 0.8f));
+                   glm::vec4(kDeckColor * (0.8f * dim), 1.0f));
       DrawLitModel(litShader_, neighborMeshes_[n.variant], farViewProj, lightSpaceMatrix_, model,
-                   tint(kDeckColor));
+                   glm::vec4(kDeckColor * dim, 1.0f));
     }
+    // Uniforms persist on the program: switch the haze off for the scene.
+    litShader_.SetFloat("uNeighborFade", 0.0f);
     glClear(GL_DEPTH_BUFFER_BIT);
   }
   if (surroundings && undersideMesh_.HasGeometry()) {

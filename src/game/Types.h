@@ -261,7 +261,7 @@ struct Building {
 // hammerhead/crossbeam under the deck) and DeckRail (the overpass's raised
 // sides, issue #223) belong to the highway, not a building: building == -1.
 struct MassingDetail {
-  enum class Kind : uint8_t { Parapet, RoofFixture, Awning, PierCap, DeckRail };
+  enum class Kind : uint8_t { Parapet, RoofFixture, Awning, PierCap, DeckRail, Bulkhead };
   Kind kind = Kind::Parapet;
   std::vector<glm::vec2> footprint;  // Counter-clockwise.
   float y0 = 0.0f, y1 = 0.0f;

@@ -494,6 +494,16 @@ void TestMassingStaysOnItsBuilding() {
           }
           break;
         }
+        case MassingDetail::Kind::Bulkhead: {
+          // The cap over a roof-access hatch (issue #160): a thin slab at
+          // headroom above the roof, inside the building outline.
+          CHECK(b.roofBulkhead && b.roofStair >= 0);
+          CHECK(std::fabs(d.y0 - (b.baseY + b.Height() + 2.05f + 0.05f)) < kEps);
+          CHECK(d.y1 - d.y0 <= 0.3f);
+          const std::vector<glm::vec2> outline = ExpandConvexPolygon(b.footprint, 1e-3f);
+          for (const glm::vec2& v : d.footprint) CHECK(PointInConvexPolygon(v, outline));
+          break;
+        }
         case MassingDetail::Kind::Awning: {
           ++awnings;
           CHECK(b.kind == BuildingKind::MixedUse);  // Warehouse loading doors get none.
@@ -3623,13 +3633,15 @@ void TestRoofReachableByStairs() {
       for (const Obstacle& o : scene.obstacles) {
         if (o.building == static_cast<int>(bi) && o.bounds.min.y > roofY - 0.2f) ++aboveRoof;
       }
-      if (b.roofBulkhead) CHECK(aboveRoof == 4);  // 3 walls + the cap.
-      else CHECK(aboveRoof == 0);
+      CHECK(aboveRoof == (b.roofBulkhead ? 3 : 0));  // The bulkhead walls.
+      int caps = 0;
       for (const MassingDetail& d : scene.massing) {
         if (d.building == static_cast<int>(bi)) {
           CHECK(d.kind != MassingDetail::Kind::RoofFixture);
+          caps += d.kind == MassingDetail::Kind::Bulkhead ? 1 : 0;
         }
       }
+      CHECK(caps == (b.roofBulkhead ? 1 : 0));
       for (const Zipline& line : scene.ziplines) {
         for (const glm::vec3& foot : {line.a, line.b}) {
           const bool onThisRoof = std::fabs(foot.y - roofY) < 0.3f &&

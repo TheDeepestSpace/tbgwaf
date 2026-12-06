@@ -5173,11 +5173,24 @@ bool EmitHollowBuilding(Scene* scene, const Parcel& parcel, const std::vector<Pa
                      rat(roofU1, innerV + kBulkheadWall), rat(holeU0, innerV + kBulkheadWall)});
         addRoofWall({rat(holeU0, roofV - kBulkheadWall), rat(holeU0, innerV + kBulkheadWall),
                      rat(roofU0, innerV + kBulkheadWall), rat(roofU0, roofV - kBulkheadWall)});
-        AddPolygonBuilding(
-            scene,
-            {rat(holeU0, roofV - kBulkheadWall), rat(roofU1, roofV - kBulkheadWall),
-             rat(roofU1, innerV + kBulkheadWall), rat(holeU0, innerV + kBulkheadWall)},
-            height + kBulkheadHeadroom + kRoofWalkLift, kBulkheadCap, index, groundY, kMinPiece);
+        // The cap rides the three walls as a massing detail, like the roof
+        // furniture: the support solver carries obstacles only through
+        // column stacks from the ground, which the free-standing bulkhead
+        // walls are not part of, while massing rests on whatever it touches.
+        MassingDetail cap;
+        cap.kind = MassingDetail::Kind::Bulkhead;
+        cap.footprint = {rat(holeU0, roofV - kBulkheadWall), rat(roofU1, roofV - kBulkheadWall),
+                         rat(roofU1, innerV + kBulkheadWall), rat(holeU0, innerV + kBulkheadWall)};
+        if (PolygonSignedArea(cap.footprint) < 0.0f) {
+          std::reverse(cap.footprint.begin(), cap.footprint.end());
+        }
+        glm::vec2 capCenter(0.0f);
+        for (const glm::vec2& p : cap.footprint) capCenter += p;
+        capCenter /= static_cast<float>(cap.footprint.size());
+        cap.y0 = groundY(capCenter.x, capCenter.y) + height + kBulkheadHeadroom + kRoofWalkLift;
+        cap.y1 = cap.y0 + kBulkheadCap;
+        cap.building = index;
+        scene->massing.push_back(std::move(cap));
       }
     }
   }

@@ -655,17 +655,20 @@ void TestQueuedLegIntoFigureIsDroppedNotStalled() {
   Unit red;
   red.id = 1;
   red.team = Team::Red;
-  red.position = {0.0f, 0.0f, 6.0f};
+  red.position = {0.0f, 0.0f, 14.0f};
   scene.units.push_back(red);
   GameLogic game(scene);
   game.ClickUnit(0, Team::Blue);
   game.ChooseMove();
   game.ClickGround({-6.0f, 0.0f, 6.0f}, Team::Blue);
-  game.ClickGround({6.0f, 0.0f, 6.0f}, Team::Blue);  // Queued leg straight through red.
+  game.ClickGround({6.0f, 0.0f, 6.0f}, Team::Blue);  // Queued leg; red is clear of it for now.
   game.FinishMovePlan();
   CHECK(!game.FindUnit(0)->plan.queuedLegs.empty());
+  // Red then walks onto the queued leg's line, so the leg runs into it later.
   game.ClickUnit(1, Team::Red);
-  game.ChoosePass();
+  game.ChooseMove();
+  game.ClickGround({0.0f, 0.0f, 6.0f}, Team::Red);
+  game.FinishMovePlan();
   CHECK(game.CanCommitRound());
   game.CommitRound();
   game.Update(20.0f);

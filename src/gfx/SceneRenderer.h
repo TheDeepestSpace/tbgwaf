@@ -312,7 +312,7 @@ class SceneRenderer {
   // never switched away from mid-pass.
   struct FovMapSlot {
     int unitId = -1;
-    int sector = -1;  // -1: the figure's FOV cone; 0-2: a free-aim sector.
+    int sector = -1;  // -1: the figure's FOV cone; 0-2: a free-aim sector; 3: its planned-move ghost.
     glm::vec3 eye{0.0f};
     float yaw = 0.0f;
     bool drawTerrain = false;

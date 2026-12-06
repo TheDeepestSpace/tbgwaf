@@ -5,6 +5,7 @@
 #include <initializer_list>
 #include <cstdio>
 
+#include "gfx/AimGizmo.h"
 #include "gfx/Camera.h"
 #include "gfx/RotationDome.h"
 
@@ -126,12 +127,52 @@ void TestFarZoomKeepsMapInFrustum() {
   }
 }
 
+void TestAimGizmo() {
+  using tactics::constants::kAttackPitchArc;
+  using tactics::kAttackArc;
+  // Sphere centre: the level leaned eye, anchored to the obstacle normal.
+  const glm::vec3 feet(2.0f, 1.0f, -3.0f);
+  const float normalYaw = 0.0f;  // Facing +X into the sill.
+  const glm::vec3 center = gfx::AimGizmoCenter(feet, normalYaw);
+  CHECK(glm::length(center - (feet + glm::vec3(tactics::kAttackLeanForward,
+                                               tactics::constants::kEyeHeight, 0.0f))) < 1e-5f);
+  // The handle sits on the aim sphere, above centre height when pitched up.
+  const glm::vec3 handle = gfx::AimGizmoHandle(center, 0.3f, 0.2f);
+  CHECK(std::fabs(glm::length(handle - center) - gfx::kAimGizmoRadius) < 1e-5f);
+  CHECK(handle.y > center.y);
+  // Ray-to-point distance: perpendicular miss distance; behind the origin
+  // measures to the origin (so a handle behind the camera never grabs).
+  CHECK(std::fabs(gfx::RayPointDistance(glm::vec3(0.0f), glm::vec3(1.0f, 0.0f, 0.0f),
+                                        glm::vec3(5.0f, 2.0f, 0.0f)) - 2.0f) < 1e-5f);
+  CHECK(std::fabs(gfx::RayPointDistance(glm::vec3(0.0f), glm::vec3(1.0f, 0.0f, 0.0f),
+                                        glm::vec3(-3.0f, 4.0f, 0.0f)) - 5.0f) < 1e-5f);
+  // A ray shot straight at the handle recovers its (yaw, pitch).
+  float yaw = 0.0f, pitch = 0.0f;
+  const glm::vec3 eye = center + glm::vec3(8.0f, 2.0f, 5.0f);
+  CHECK(gfx::AimGizmoDrag(eye, glm::normalize(handle - eye), center, normalYaw, &yaw, &pitch));
+  CHECK(std::fabs(yaw - 0.3f) < 1e-3f);
+  CHECK(std::fabs(pitch - 0.2f) < 1e-3f);
+  // Both axes clamp to their arcs: aim far past the right/down stops.
+  const glm::vec3 wide = center + gfx::AimGizmoDirection(normalYaw + 1.2f, -1.0f) * 10.0f;
+  CHECK(gfx::AimGizmoDrag(eye, glm::normalize(wide - eye), center, normalYaw, &yaw, &pitch));
+  CHECK(yaw <= normalYaw + kAttackArc + 1e-4f);
+  CHECK(pitch >= -kAttackPitchArc - 1e-4f);
+  CHECK(std::fabs(pitch + kAttackPitchArc) < 0.2f);  // Pinned near the down stop.
+  // A ray missing the sphere maps to the nearest rim point instead of dying.
+  const glm::vec3 grazing = center + glm::vec3(0.0f, 3.0f * gfx::kAimGizmoRadius, 0.0f);
+  CHECK(gfx::AimGizmoDrag(eye, glm::normalize(grazing - eye), center, normalYaw, &yaw, &pitch));
+  CHECK(std::fabs(pitch - kAttackPitchArc) < 1e-4f);  // Clamped to straight-up stop.
+  // Sphere behind the ray: no drag.
+  CHECK(!gfx::AimGizmoDrag(eye, glm::normalize(eye - center), center, normalYaw, &yaw, &pitch));
+}
+
 }  // namespace
 
 int main() {
   TestMapBoundsSoftClampPanAndZoom();
   TestDomeProjection();
   TestFarZoomKeepsMapInFrustum();
+  TestAimGizmo();
   TestFocusOnEasesToPointAndZoom();
   TestPanCancelsFocusGlide();
   TestRotateCancelsFocusGlide();

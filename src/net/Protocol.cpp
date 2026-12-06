@@ -153,6 +153,10 @@ bool ParseAction(const Json& m, Action* out, std::string* error) {
         if (!m["facing"].IsNumber() || !std::isfinite(m["facing"].AsNumber())) return Fail("bad facing");
         a.facing = static_cast<float>(m["facing"].AsNumber());
       }
+      if (m.Has("pitch")) {
+        if (!m["pitch"].IsNumber() || !std::isfinite(m["pitch"].AsNumber())) return Fail("bad pitch");
+        a.pitch = static_cast<float>(m["pitch"].AsNumber());
+      }
       break;
     }
     case ActionKind::Peek: {
@@ -195,6 +199,7 @@ Json EncodeAction(const Action& a) {
     for (const auto& w : a.waypoints) pts.Push(EncodeVec3(w));
     j.Set("waypoints", std::move(pts));
     if (a.facing) j.Set("facing", static_cast<double>(*a.facing));
+    if (a.pitch) j.Set("pitch", static_cast<double>(*a.pitch));
   }
   if (a.kind == ActionKind::Peek) {
     j.Set("side", a.side == kPeekOver ? "over" : a.side == 0 ? "left" : "right");

@@ -3454,7 +3454,7 @@ void TestWindowsAreWallCutouts() {
       // heights are relative to the window's own floor.
       const float floorY = b.floors[static_cast<size_t>(o.floor)].y0;
       const float sill = o.y0 - floorY, head = o.y1 - floorY;
-      if (sill < 0.8f || head < 1.7f) continue;  // Needs a sill that hides the foot probe.
+      if (sill < 0.7f || head < 1.7f) continue;  // Needs a sill that hides the foot probe.
       const auto& fp = scene.obstacles[b.obstacle].footprint;
       const size_t e = static_cast<size_t>(o.wallEdge), n = fp.size();
       const glm::vec2 a = fp[e], d = glm::normalize(fp[(e + 1) % n] - a);

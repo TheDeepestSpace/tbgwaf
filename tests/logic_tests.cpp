@@ -1408,6 +1408,74 @@ void TestGameLogicMoveFacingAdjustableBeforeCommit() {
   CHECK(std::fabs(game.FindUnit(id)->facingYaw - 1.5f) < 1e-4f);
 }
 
+// Attack position (issue #369): a move ending beside a leanable railing faces
+// it by default and may be rotated only within +-kAttackArc of its normal.
+void TestGameLogicAttackPositionFacing() {
+  tactics::Scene scene = LegacyScene();
+  tactics::Obstacle rail;
+  rail.bounds = tactics::AABB{glm::vec3(-9.0f, 0.0f, 1.5f), glm::vec3(-7.0f, 1.0f, 1.9f)};
+  rail.leanable = true;
+  scene.obstacles.push_back(rail);
+  GameLogic game(std::move(scene));
+  const int id = 1;  // Starts at (-8, 0, 0).
+  game.ClickUnit(id, Team::Blue);
+  game.ChooseMove();
+  game.ClickGround(glm::vec3(-8.0f, 0.0f, 0.9f), Team::Blue);
+  game.FinishMovePlan();
+  const float toward = 1.57079633f;  // The railing lies toward +Z.
+  CHECK(game.FindUnit(id)->plan.type == PlannedActionType::Move);
+  CHECK(std::fabs(game.FindUnit(id)->plan.endFacingYaw - toward) < 1e-3f);
+  game.SetPlannedMoveFacing(id, toward - 0.2f, Team::Blue);  // Inside the arc.
+  CHECK(std::fabs(game.FindUnit(id)->plan.endFacingYaw - (toward - 0.2f)) < 1e-4f);
+  game.SetPlannedMoveFacing(id, 0.0f, Team::Blue);  // Far outside: clamped.
+  CHECK(std::fabs(game.FindUnit(id)->plan.endFacingYaw - (toward - tactics::kAttackArc)) < 1e-4f);
+  game.SetPlannedMoveFacing(id, 3.0f, Team::Blue);
+  CHECK(std::fabs(game.FindUnit(id)->plan.endFacingYaw - (toward + tactics::kAttackArc)) < 1e-4f);
+}
+
+// Up/down look at an attack position (issue #370): adjustable within
+// +-kAttackPitchArc at an attack destination (and held on arrival), forced
+// level everywhere else.
+void TestGameLogicAttackPositionPitch() {
+  tactics::Scene scene = LegacyScene();
+  tactics::Obstacle rail;
+  rail.bounds = tactics::AABB{glm::vec3(-9.0f, 0.0f, 1.5f), glm::vec3(-7.0f, 1.0f, 1.9f)};
+  rail.leanable = true;
+  scene.obstacles.push_back(rail);
+  GameLogic game(std::move(scene));
+  const float arc = tactics::constants::kAttackPitchArc;
+  const int id = 1;  // Starts at (-8, 0, 0).
+  game.ClickUnit(id, Team::Blue);
+  game.ChooseMove();
+  game.ClickGround(glm::vec3(-8.0f, 0.0f, 0.9f), Team::Blue);
+  game.FinishMovePlan();
+  CHECK(game.FindUnit(id)->plan.type == PlannedActionType::Move);
+  CHECK(std::fabs(game.FindUnit(id)->plan.endFacingPitch) < 1e-6f);  // Level by default.
+  game.SetPlannedMovePitch(id, -0.3f, Team::Blue);  // Inside the arc: peer down.
+  CHECK(std::fabs(game.FindUnit(id)->plan.endFacingPitch + 0.3f) < 1e-5f);
+  game.SetPlannedMovePitch(id, -2.0f, Team::Blue);  // Far outside: clamped.
+  CHECK(std::fabs(game.FindUnit(id)->plan.endFacingPitch + arc) < 1e-5f);
+  game.SetPlannedMovePitch(id, 2.0f, Team::Blue);
+  CHECK(std::fabs(game.FindUnit(id)->plan.endFacingPitch - arc) < 1e-5f);
+
+  // A plain destination takes no pitch: the look stays level.
+  game.ClickUnit(0, Team::Blue);
+  game.ChooseMove();
+  game.ClickGround(game.FindUnit(0)->position + glm::vec3(3.0f, 0.0f, 0.0f), Team::Blue);
+  game.FinishMovePlan();
+  game.SetPlannedMovePitch(0, -0.3f, Team::Blue);
+  CHECK(std::fabs(game.FindUnit(0)->plan.endFacingPitch) < 1e-6f);
+
+  // Committed and executed: the figure arrives holding the pitched look.
+  PassEveryoneElse(game, {0, id});
+  game.CommitRound();
+  game.SetPlannedMovePitch(id, -0.3f, Team::Blue);  // Ignored once committed.
+  game.Update(100.0f);
+  CHECK(game.Mode() == InputMode::AwaitingSelection);
+  CHECK(std::fabs(game.FindUnit(id)->facingPitch - arc) < 1e-4f);
+  CHECK(std::fabs(game.FindUnit(0)->facingPitch) < 1e-6f);
+}
+
 void TestGameLogicIgnoresInputWhileExecuting() {
   GameLogic game(LegacyScene());
   game.ClickUnit(0, Team::Blue);
@@ -5594,6 +5662,33 @@ void TestFallingChunkCrushesFigureInItsPath() {
   CHECK(game.GetScene().units[1].alive);
 }
 
+// A figure leaning on a thin wall (rail, deck edge) has its gun tip 0.3 aside
+// poked through it; the shot must still leave from the body side.
+void TestShotLeavesFromBodyWhenMuzzlePokesThroughLeanedWall() {
+  Scene scene;
+  scene.mapHalfExtent = 20.0f;
+  // Thin wall along X just right of the figure (+Z), 0.1 thick, 2 tall.
+  scene.obstacles.push_back(
+      Obstacle{AABB{glm::vec3(-5.0f, 0.0f, 0.15f), glm::vec3(15.0f, 2.0f, 0.25f)}});
+  Unit shooter;
+  shooter.id = 0;
+  shooter.team = Team::Blue;
+  shooter.position = glm::vec3(0.0f, 0.0f, 0.05f);
+  shooter.facingYaw = 0.0f;
+  Unit target;
+  target.id = 1;
+  target.team = Team::Red;
+  target.position = glm::vec3(10.0f, 0.0f, 0.05f);
+  scene.units = {shooter, target};
+  GameLogic game(scene);
+  const Unit* s = game.FindUnit(0);
+  const glm::vec3 aim = game.FindUnit(1)->TorsoAimPosition();
+  const Unit aimed = *s;  // Already facing the target (+X).
+  const glm::vec3 origin = game.ShotOrigin(aimed);
+  CHECK(!LineOfSightClear(aimed.MuzzlePosition(), aim, scene.obstacles));  // The old origin.
+  CHECK(LineOfSightClear(origin, aim, scene.obstacles));
+}
+
 // ---------------------------------------------------------------------------
 // Destruction II (issue #351): support solve, structural collapse, rubble.
 
@@ -6355,6 +6450,7 @@ void TestLitterRemovedChangeAndCodec() {
 }
 
 int main() {
+  TestShotLeavesFromBodyWhenMuzzlePokesThroughLeanedWall();
   TestDebrisFollowsRoundClock();
   TestAirborneDebrisNeitherBlocksNorPreviews();
   TestFallingChunkCrushesFigureInItsPath();
@@ -6397,6 +6493,8 @@ int main() {
   TestGameLogicMoveUpdatesPositionAndFacing();
   TestGameLogicMoveAnimatesProgressively();
   TestGameLogicMoveFacingAdjustableBeforeCommit();
+  TestGameLogicAttackPositionFacing();
+  TestGameLogicAttackPositionPitch();
   TestGameLogicIgnoresInputWhileExecuting();
   TestGameLogicMoveCanClimbOntoObstacle();
   TestGameLogicPlaybookShootsOnFovEntryAndPersistsAcrossRounds();

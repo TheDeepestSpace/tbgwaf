@@ -138,6 +138,7 @@ set(APP_GFX_SOURCES
   src/gfx/SceneRenderer.cpp
   src/gfx/StreetFixtureMesh.cpp
   src/gfx/Trees.cpp
+  src/gfx/NeighborMaps.cpp
 )
 
 if(EMSCRIPTEN)
@@ -204,6 +205,7 @@ if(EMSCRIPTEN)
     src/gfx/SceneRenderer.cpp
     src/gfx/StreetFixtureMesh.cpp
     src/gfx/Trees.cpp
+    src/gfx/NeighborMaps.cpp
     src/gfx/FrontierField.cpp
     src/gfx/FigureRig.cpp
     src/gfx/Ragdoll.cpp
@@ -279,6 +281,12 @@ else()
   target_include_directories(tactics_camera_tests PRIVATE src)
   target_link_libraries(tactics_camera_tests PRIVATE glm::glm)
   add_test(NAME camera_tests COMMAND tactics_camera_tests)
+
+  add_executable(tactics_neighbor_maps_tests tests/neighbor_maps_tests.cpp
+    src/gfx/NeighborMaps.cpp)
+  target_include_directories(tactics_neighbor_maps_tests PRIVATE src)
+  target_link_libraries(tactics_neighbor_maps_tests PRIVATE tactics_logic)
+  add_test(NAME neighbor_maps_tests COMMAND tactics_neighbor_maps_tests)
 
   add_executable(tactics_frontier_field_tests tests/frontier_field_tests.cpp
                  src/gfx/FrontierField.cpp src/game/Cover.cpp src/game/Geometry.cpp)
@@ -412,6 +420,7 @@ else()
       src/gfx/SceneRenderer.cpp
       src/gfx/StreetFixtureMesh.cpp
       src/gfx/Trees.cpp
+      src/gfx/NeighborMaps.cpp
       src/gfx/FrontierField.cpp
     )
     target_include_directories(tactics_gfx PUBLIC src)

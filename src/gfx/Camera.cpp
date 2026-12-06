@@ -14,12 +14,19 @@ void OrbitCamera::Rotate(float deltaYawRadians, float deltaPitchRadians) {
 }
 
 void OrbitCamera::Zoom(float deltaDistance) {
-  targetDistance_ = std::clamp(targetDistance_ + deltaDistance, kMinDistance, kMaxDistance);
+  targetDistance_ = std::clamp(targetDistance_ + deltaDistance, kMinDistance, maxDistance_);
 }
 
 void OrbitCamera::Update(float dt) {
   const float blend = std::min(1.0f, kZoomDampingRate * dt);
   distance_ += (targetDistance_ - distance_) * blend;
+  if (panLimit_ > 0.0f && !focusing_) {
+    // Soft clamp: a drag may overshoot the edge; the target glides back.
+    const float x = std::clamp(target.x, -panLimit_, panLimit_);
+    const float z = std::clamp(target.z, -panLimit_, panLimit_);
+    target.x += (x - target.x) * blend;
+    target.z += (z - target.z) * blend;
+  }
   if (focusing_) {
     target += (focusTarget_ - target) * blend;
     pitch_ += (focusPitch_ - pitch_) * blend;
@@ -31,17 +38,29 @@ void OrbitCamera::Update(float dt) {
   }
 }
 
+void OrbitCamera::SetMapBounds(float halfExtent) {
+  if (halfExtent <= 0.0f) {
+    panLimit_ = 0.0f;
+    maxDistance_ = kMaxDistance;
+    return;
+  }
+  panLimit_ = halfExtent * kPanMargin;
+  maxDistance_ = std::clamp(halfExtent * kZoomMargin, kMinDistance, kMaxDistance);
+  targetDistance_ = std::min(targetDistance_, maxDistance_);
+  distance_ = std::min(distance_, maxDistance_);
+}
+
 void OrbitCamera::FocusOn(const glm::vec3& focusPoint, float halfExtent) {
   focusing_ = true;
   focusTarget_ = glm::vec3(focusPoint.x, 0.0f, focusPoint.z);
   focusPitch_ = kMaxPitch;
   // Same margin as FitToExtent.
-  targetDistance_ = std::clamp(halfExtent * 2.4f, kMinDistance, kMaxDistance);
+  targetDistance_ = std::clamp(halfExtent * 2.4f, kMinDistance, maxDistance_);
 }
 
 void OrbitCamera::FitToExtent(float halfExtent) {
   // Margin covers the narrow half-width pane and the tilted view.
-  distance_ = targetDistance_ = std::clamp(halfExtent * 2.4f, kMinDistance, kMaxDistance);
+  distance_ = targetDistance_ = std::clamp(halfExtent * 2.4f, kMinDistance, maxDistance_);
 }
 
 void OrbitCamera::Pan(float deltaRight, float deltaForward) {

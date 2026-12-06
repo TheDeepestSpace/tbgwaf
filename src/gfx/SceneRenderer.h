@@ -17,6 +17,7 @@
 #include "gfx/AmbientOcclusion.h"
 #include "gfx/Camera.h"
 #include "gfx/Mesh.h"
+#include "gfx/NeighborMaps.h"
 #include "gfx/Shader.h"
 #include "gfx/Trees.h"
 
@@ -40,6 +41,9 @@ bool IsUnitVisibleForRender(const tactics::Unit& unit, tactics::Team viewingTeam
 struct RenderDebugOptions {
   // Existing golden suites pin the undecorated map; live rendering defaults on.
   bool disableTrees = false;
+  // Urban maps: skip the solid underside slab and the hazy neighbor maps.
+  // The goldens pin the bare map, so the visual runners turn this on.
+  bool disableSurroundings = false;
   bool disableFov = false;
   // Cover view (issue #292): style the movement frontier by cover kind (marks
   // at tactical/flat cover). Off: only the thin boundary outline is drawn.
@@ -268,6 +272,19 @@ class SceneRenderer {
   LitTriangleMesh treeMesh_;
   std::vector<tactics::TreeDecoration> treeKey_;
   tactics::HeightField terrainKey_;
+  // Urban surroundings (see NeighborMaps.h): the solid underside slab below
+  // our map, and the hazy neighbor maps -- a few shared simplified terrains
+  // (generated lazily, one per frame) drawn at every placement with a
+  // per-ring tint. Rebuilt only when the scene changes.
+  void UpdateSurroundings(const tactics::Scene& scene, bool terrainChanged);
+  LitTriangleMesh undersideMesh_;
+  LitTriangleMesh neighborSlabMesh_;
+  std::array<LitTriangleMesh, kNeighborVariants> neighborMeshes_;
+  std::array<bool, kNeighborVariants> neighborBuilt_{};
+  std::vector<NeighborPlacement> neighborLayout_;
+  uint32_t neighborSeed_ = 0;
+  float neighborHalfExtent_ = -1.0f;
+  float undersideHalfExtent_ = -1.0f;
   GLuint shadowFbo_ = 0;
   GLuint shadowDepthTex_ = 0;
   glm::vec3 lightDir_{0.0f, -1.0f, 0.0f};

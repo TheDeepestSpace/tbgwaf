@@ -3481,6 +3481,9 @@ bool SceneRenderer::Init() {
   shotConeMesh_.Init();
   aimOverlayMesh_.Init();
   terrainMesh_.Init();
+  undersideMesh_.Init();
+  neighborSlabMesh_.Init();
+  for (auto& m : neighborMeshes_) m.Init();
   terrainRaisedMesh_.Init();
   tunnelRoofMesh_.Init();
   terrainRoadMesh_.Init();
@@ -3557,6 +3560,9 @@ void SceneRenderer::Destroy() {
   fovKeySidewalks_.clear();
   fovKeyMapHalfExtent_ = 0.0f;
   terrainMesh_.Destroy();
+  undersideMesh_.Destroy();
+  neighborSlabMesh_.Destroy();
+  for (auto& m : neighborMeshes_) m.Destroy();
   terrainRaisedMesh_.Destroy();
   tunnelRoofMesh_.Destroy();
   terrainRoadMesh_.Destroy();
@@ -3996,6 +4002,44 @@ void SceneRenderer::UpdateDebris(const tactics::GameLogic& game) {
   debrisKey_ = key;
 }
 
+namespace {
+void UploadNeighborMesh(const NeighborMesh& src, LitTriangleMesh* dst) {
+  std::vector<LitTriangleMesh::Vertex> vertices;
+  vertices.reserve(src.vertices.size());
+  for (const NeighborVertex& v : src.vertices) vertices.push_back({v.pos, v.normal});
+  dst->SetMesh(vertices, std::vector<GLuint>(src.indices.begin(), src.indices.end()));
+}
+}  // namespace
+
+void SceneRenderer::UpdateSurroundings(const tactics::Scene& scene, bool terrainChanged) {
+  const float h = scene.mapHalfExtent;
+  if (terrainChanged || h != undersideHalfExtent_) {
+    UploadNeighborMesh(BuildUndersideMesh(h, scene.ground), &undersideMesh_);
+    undersideHalfExtent_ = h;
+  }
+  const uint32_t seed = NeighborSeed(scene);
+  if (seed != neighborSeed_ || h != neighborHalfExtent_) {
+    neighborSeed_ = seed;
+    neighborHalfExtent_ = h;
+    neighborBuilt_.fill(false);
+    neighborLayout_ = BuildNeighborLayout(h, seed);
+    UploadNeighborMesh(BuildNeighborSlabMesh(h), &neighborSlabMesh_);
+  }
+  // Generating a terrain costs ~0.2 s: build one variant per frame.
+  for (int v = 0; v < kNeighborVariants; ++v) {
+    if (neighborBuilt_[v]) continue;
+    const tactics::Scene other = tactics::GenerateUrbanMap(
+        seed + 7919u * static_cast<uint32_t>(v + 1), NeighborMapConfig());
+    NeighborMesh mesh = BuildSimplifiedSceneMesh(other);
+    // Fit to our map's width whatever size the generator produced.
+    const float scale = other.mapHalfExtent > 0.0f ? h / other.mapHalfExtent : 1.0f;
+    for (NeighborVertex& vert : mesh.vertices) vert.pos *= scale;
+    UploadNeighborMesh(mesh, &neighborMeshes_[v]);
+    neighborBuilt_[v] = true;
+    break;
+  }
+}
+
 void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
                                const TeamVisibility& visibility, const OrbitCamera& camera, int x,
                                int y, int width, int height, const PaneOverlays& overlays,
@@ -4072,6 +4116,9 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     fovKeyMapHalfExtent_ = mapHalfExtent;
   }
   const bool drawTerrain = !terrain.Empty() && terrainMesh_.HasGeometry();
+  // Urban maps float in a void: a solid slab below and hazy copies around.
+  const bool surroundings = !debug.disableSurroundings && !game.GetScene().roads.empty();
+  if (surroundings) UpdateSurroundings(game.GetScene(), terrainChanged);
 
   // Street fixtures are static and consist of hundreds of tiny cubes in a
   // typical city. Rebuild only when the scene changes, then submit one
@@ -4698,6 +4745,42 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   const std::function<bool(int)> skipFadedRoofGroup =
       anyFaded ? std::function<bool(int)>([&](int i) { return i >= 0 && fadeSurface[i] != 0; })
                : std::function<bool(int)>();
+  if (surroundings && !debug.thermal && !thermalAo) {
+    // Neighbor maps first, in their own far-reaching projection (they sit
+    // 10+ map widths out), then a depth clear so our map draws over them
+    // with its usual near/far precision. Each ring is dimmed and fogged
+    // toward the void colour; no ground below, so the slab edge is the only
+    // thing under them.
+    const float aspect = static_cast<float>(width) / static_cast<float>(height);
+    const float nearZ = std::max(1.0f, mapHalfExtent);
+    const glm::mat4 farProj = glm::perspective(glm::radians(45.0f), aspect, nearZ,
+                                               mapHalfExtent * 140.0f);
+    const glm::mat4 farViewProj = farProj * view;
+    const glm::vec3 voidColor(0.10f, 0.11f, 0.13f);
+    thermalMaterial(ThermalMaterial::Concrete);
+    for (const NeighborPlacement& n : neighborLayout_) {
+      if (!neighborBuilt_[n.variant]) continue;
+      const float fog = NeighborFog(n.ring);
+      const float dim = NeighborDim(n.ring);
+      const glm::mat4 model =
+          glm::translate(glm::mat4(1.0f), glm::vec3(n.center.x, 0.0f, n.center.y)) *
+          glm::rotate(glm::mat4(1.0f), glm::half_pi<float>() * static_cast<float>(n.quarterTurns),
+                      glm::vec3(0.0f, 1.0f, 0.0f));
+      const auto tint = [&](const glm::vec3& base) {
+        return glm::vec4(glm::mix(base * dim, voidColor, fog), 1.0f);
+      };
+      DrawLitModel(litShader_, neighborSlabMesh_, farViewProj, lightSpaceMatrix_, model,
+                   tint(kDeckColor * 0.8f));
+      DrawLitModel(litShader_, neighborMeshes_[n.variant], farViewProj, lightSpaceMatrix_, model,
+                   tint(kDeckColor));
+    }
+    glClear(GL_DEPTH_BUFFER_BIT);
+  }
+  if (surroundings && undersideMesh_.HasGeometry()) {
+    thermalMaterial(ThermalMaterial::Ground);
+    DrawLitModel(litShader_, undersideMesh_, viewProj, lightSpaceMatrix_, glm::mat4(1.0f),
+                 glm::vec4(0.20f, 0.17f, 0.14f, 1.0f));
+  }
   if (drawTerrain) {
     // Retaining-wall tops coincide with the high pad. Bias the terrain
     // behind the solid geometry to keep their shared edge free of z-fighting.

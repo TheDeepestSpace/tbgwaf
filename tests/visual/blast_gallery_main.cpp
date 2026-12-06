@@ -51,6 +51,7 @@ bool Run(gfx::SceneRenderer& renderer, const Case& c, const std::filesystem::pat
   camera.Rotate(c.yaw, c.pitch);
   camera.Update(1000.0f);
   gfx::RenderDebugOptions debug;
+  debug.disableSurroundings = true;  // Goldens pin the bare map.
   debug.disableFov = true;
   const auto render = [&] {
     renderer.RenderPane(game, tactics::Team::Blue, false, {}, camera, 0, 0, kW, kH, {}, 0,

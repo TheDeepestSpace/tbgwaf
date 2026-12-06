@@ -4747,14 +4747,14 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
                : std::function<bool(int)>();
   if (surroundings && !debug.thermal && !thermalAo) {
     // Neighbor maps first, in their own far-reaching projection (they sit
-    // 10+ map widths out), then a depth clear so our map draws over them
+    // ~1.6 map widths apart), then a depth clear so our map draws over them
     // with its usual near/far precision. Each ring is dimmed and fogged
     // toward the void colour; no ground below, so the slab edge is the only
     // thing under them.
     const float aspect = static_cast<float>(width) / static_cast<float>(height);
     const float nearZ = std::max(1.0f, mapHalfExtent);
     const glm::mat4 farProj = glm::perspective(glm::radians(45.0f), aspect, nearZ,
-                                               mapHalfExtent * 140.0f);
+                                               mapHalfExtent * 60.0f);
     const glm::mat4 farViewProj = farProj * view;
     const glm::vec3 voidColor(0.10f, 0.11f, 0.13f);
     thermalMaterial(ThermalMaterial::Concrete);

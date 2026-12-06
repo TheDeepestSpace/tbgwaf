@@ -26,7 +26,7 @@ struct NeighborMesh {
 };
 
 constexpr int kNeighborRings = 3;        // 7x7 grid minus ours = 48 neighbors.
-constexpr float kNeighborGapWidths = 10.0f;  // Void between maps, in map widths.
+constexpr float kNeighborGapWidths = 0.6f;   // Void between maps, in map widths.
 constexpr float kUndersideDepth = 3.5f;  // Slab thickness below y = 0.
 constexpr int kNeighborVariants = 4;     // Distinct terrains shared by instancing.
 

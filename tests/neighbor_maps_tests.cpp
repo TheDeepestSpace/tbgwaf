@@ -33,9 +33,9 @@ void TestLayout() {
     minDist = std::min(minDist, std::max(std::fabs(p.center.x), std::fabs(p.center.y)));
   }
   CHECK(ringCount[1] == 8 && ringCount[2] == 16 && ringCount[3] == 24);
-  // Nearest neighbor's edge is ~10 map widths from our edge.
+  // Nearest neighbor's edge is kNeighborGapWidths map widths from our edge.
   const float gap = minDist - 2.0f * h;
-  CHECK(std::fabs(gap - 10.0f * 2.0f * h) < 1e-3f);
+  CHECK(std::fabs(gap - gfx::kNeighborGapWidths * 2.0f * h) < 1e-3f);
   // Deterministic per seed, varies across seeds.
   const auto b = gfx::BuildNeighborLayout(h, 123);
   const auto c = gfx::BuildNeighborLayout(h, 124);

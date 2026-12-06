@@ -81,7 +81,12 @@ glm::mat4 OrbitCamera::ViewMatrix() const {
 }
 
 glm::mat4 OrbitCamera::ProjectionMatrix(float aspectRatio) const {
-  return glm::perspective(glm::radians(45.0f), aspectRatio, 0.5f, 400.0f);
+  // Far plane follows the zoom so the map never clips when zoomed far out
+  // (the old fixed 400 cut off the map beyond ~400 units). Near plane grows
+  // with it to keep depth precision; at normal play distances it stays 0.5.
+  const float nearZ = std::max(kNearPlane, distance_ * 0.01f);
+  const float farZ = std::max(kFarPlane, 2.0f * distance_ + 4.0f * panLimit_);
+  return glm::perspective(glm::radians(45.0f), aspectRatio, nearZ, farZ);
 }
 
 Ray OrbitCamera::ScreenPointToRay(float screenX, float screenY, float screenWidth,

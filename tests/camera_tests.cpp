@@ -2,6 +2,7 @@
 // SDL/GL dependency.
 
 #include <cmath>
+#include <initializer_list>
 #include <cstdio>
 
 #include "gfx/Camera.h"
@@ -110,11 +111,27 @@ void TestMapBoundsSoftClampPanAndZoom() {
   CHECK(small.TargetDistance() >= 259.0f);
 }
 
+// Fully zoomed out, the map (center and far corner) stays inside the frustum.
+void TestFarZoomKeepsMapInFrustum() {
+  gfx::OrbitCamera cam;
+  cam.SetMapBounds(100.0f);
+  cam.Zoom(10000.0f);
+  Settle(cam);
+  const glm::mat4 vp = cam.ProjectionMatrix(16.0f / 9.0f) * cam.ViewMatrix();
+  for (const glm::vec3& p : {glm::vec3(0.0f), glm::vec3(100.0f, 0.0f, 100.0f),
+                             glm::vec3(-100.0f, 0.0f, -100.0f)}) {
+    const glm::vec4 clip = vp * glm::vec4(p, 1.0f);
+    CHECK(clip.w > 0.0f);
+    CHECK(clip.z > -clip.w && clip.z < clip.w);
+  }
+}
+
 }  // namespace
 
 int main() {
   TestMapBoundsSoftClampPanAndZoom();
   TestDomeProjection();
+  TestFarZoomKeepsMapInFrustum();
   TestFocusOnEasesToPointAndZoom();
   TestPanCancelsFocusGlide();
   TestRotateCancelsFocusGlide();

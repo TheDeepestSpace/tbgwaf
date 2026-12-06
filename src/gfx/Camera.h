@@ -71,6 +71,8 @@ class OrbitCamera {
   static constexpr float kPanMargin = 1.15f;   // Of the map half-extent.
   static constexpr float kZoomMargin = 80.0f;  // Of the map half-extent: ring 1 (~22x out) fits.
   static constexpr float kBoundedMaxDistance = 4000.0f;  // Absolute ceiling with map bounds.
+  static constexpr float kNearPlane = 0.5f;   // Minimum near plane.
+  static constexpr float kFarPlane = 400.0f;  // Minimum far plane.
   static constexpr float kZoomDampingRate = 24.0f;  // 1/s; higher = snappier.
 };
 

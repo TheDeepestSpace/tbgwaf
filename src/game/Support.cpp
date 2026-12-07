@@ -140,7 +140,7 @@ std::vector<SupportCluster> SolveSupport(const Scene& scene,
     std::vector<Element> elems;
     for (int i = 0; i < static_cast<int>(scene.obstacles.size()); ++i) {
       const Obstacle& o = scene.obstacles[i];
-      const bool owned = o.building == b || building.obstacle == i || building.upperObstacle == i;
+      const bool owned = o.building == b || building.obstacle == i;
       if (!owned || o.dead || o.navOnly || o.kind == ObstacleKind::Rubble ||
           IsStreetFixture(o.kind)) {
         continue;

@@ -3144,7 +3144,6 @@ std::vector<Building> PlanBuildings(const std::vector<Parcel>& parcels,
     // under its ceiling slab, or a lobby so tall the stair flight no longer
     // fit an interior wall and the tower lost its upper floors.
     b.groundFloorHeight = b.floorHeight;
-    b.upperObstacle = -1;
     candidates.erase(candidates.begin() + chosen);
   }
   return buildings;

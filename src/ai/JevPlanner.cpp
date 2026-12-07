@@ -1040,8 +1040,14 @@ bool ApplyJevChoice(GameLogic* game, const JevRequest& request,
   std::stable_partition(picked.begin(), picked.end(), [](const JevCandidate* c) {
     return c->kind != JevActionKind::Move;
   });
+  // A mover boxed in by earlier-planned walkers (even holding is blocked)
+  // is planned first on a retry, so the others route around it instead.
   GameLogic validated = *game;
-  for (const JevCandidate* candidate : picked) {
+  for (size_t retry = 0;; ++retry) {
+  validated = *game;
+  bool restart = false;
+  for (size_t k = 0; k < picked.size(); ++k) {
+    const JevCandidate* candidate = picked[k];
     std::vector<JevCandidate> attempts{*candidate};
     if (candidate->kind == JevActionKind::Move) {
       // Squad-mates heading for the same spot: stop a little short of it.
@@ -1086,7 +1092,14 @@ bool ApplyJevChoice(GameLogic* game, const JevRequest& request,
       applied = true;
       break;
     }
-    if (!applied) return false;
+    if (!applied) {
+      if (k == 0 || retry >= picked.size()) return false;
+      std::rotate(picked.begin(), picked.begin() + k, picked.begin() + k + 1);
+      restart = true;
+      break;
+    }
+  }
+  if (!restart) break;
   }
   // Living figures that were offered nothing (so absent from the request)
   // hold in place; otherwise the commit would be refused forever.

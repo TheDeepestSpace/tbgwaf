@@ -2042,6 +2042,31 @@ void DrawPlantedFlag(const Shader& shader, const CubeMesh& cube, const SphereMes
   }
 }
 
+// Three great circles form a compact wire cage for an ellipsoid (no
+// polygon-line mode on GLES/WebGL2).
+void DrawWireRounded(const Shader& shader, LineMesh& lines, const glm::mat4& viewProj,
+                     const glm::mat4& model, const glm::vec4& color) {
+  constexpr int kSegments = 20;
+  constexpr float kTwoPi = 6.28318530717958647692f;
+  shader.SetMat4("uMVP", viewProj);
+  shader.SetVec4("uColor", color);
+  for (int plane = 0; plane < 3; ++plane) {
+    std::vector<glm::vec3> points;
+    points.reserve(kSegments + 1);
+    for (int i = 0; i <= kSegments; ++i) {
+      const float angle = kTwoPi * static_cast<float>(i) / kSegments;
+      const float c = std::cos(angle);
+      const float s = std::sin(angle);
+      const glm::vec3 local = plane == 0   ? glm::vec3(c, s, 0.0f)
+                              : plane == 1 ? glm::vec3(0.0f, c, s)
+                                           : glm::vec3(c, 0.0f, s);
+      points.push_back(glm::vec3(model * glm::vec4(local, 1.0f)));
+    }
+    lines.SetPoints(points);
+    lines.Draw();
+  }
+}
+
 // Artifacts: the green ball where this pane's team can see it. (The pulsing
 // building outline is DrawArtifactOutlines, thin lines in the overlay pass.)
 void DrawArtifacts(const Shader& shader, const SphereMesh& sphere,

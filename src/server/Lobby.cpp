@@ -5,6 +5,7 @@
 #include <cstdio>
 
 #include "net/SceneSpec.h"
+#include "net/SquadCodec.h"
 #include "server/Log.h"
 
 namespace tactics::server {
@@ -83,6 +84,11 @@ void Lobby::OnMessage(int conn, const std::string& text) {
     HandleMyGames(conn, message);
     return;
   }
+  if (message["t"].IsString() &&
+      (message["t"].AsString() == "squad_get" || message["t"].AsString() == "squad_put")) {
+    HandleSquad(conn, message, message["t"].AsString() == "squad_put");
+    return;
+  }
   auto it = members_.find(conn);
   if (it == members_.end()) {
     if (message["t"].IsString() && message["t"].AsString() == "join") {
@@ -158,7 +164,11 @@ void Lobby::SendSpectatorView(int conn, const Room& room) {
   start.Set("seed", static_cast<double>(room.session->seed()));
   if (!room.session->mapKind().empty()) start.Set("map", room.session->mapKind());
   if (room.session->ctf()) start.Set("ctf", Json(true));
-  if (room.scene) start.Set("scene", room.sceneSpec);
+  if (room.scene) {
+    start.Set("scene", room.sceneSpec);
+  } else {
+    start.Set("squads", net::EncodeSquads(room.session->squads()[0], room.session->squads()[1]));
+  }
   start.Set("protocol", net::kProtocolVersion);
   Send(conn, start);
   Send(conn, room.session->SpectatorPlansMessage());
@@ -285,9 +295,13 @@ void Lobby::Join(int conn, const Json& message) {
   room.conns[1] = conn;
   room.tokens[1] = token;
   members_[conn] = Member{name, Team::Red};
-  room.session = room.scene ? std::make_unique<GameSession>(*room.scene)
-                            : std::make_unique<GameSession>(room.mapSeed ? *room.mapSeed : seed_(),
-                                                        room.mapKind, room.ctf, roundLimit_);
+  if (room.scene) {
+    room.session = std::make_unique<GameSession>(*room.scene);
+  } else {
+    const uint32_t seed = room.mapSeed ? *room.mapSeed : seed_();
+    room.session = std::make_unique<GameSession>(seed, room.mapKind, room.ctf, roundLimit_,
+                                                 MatchSquads(room, seed, false, false));
+  }
   if (room.scene) room.session->ConfigureForTest(room.friendlyFire, room.figureOverlapCheck, room.shotRolls);
   room.name = name;
   PersistNewGame(room);
@@ -300,7 +314,11 @@ Json Lobby::StartMessage(const Room& room, Team team) const {
   start.Set("seed", static_cast<double>(room.session->seed()));
   if (!room.session->mapKind().empty()) start.Set("map", room.session->mapKind());
   if (room.session->ctf()) start.Set("ctf", Json(true));
-  if (room.scene) start.Set("scene", room.sceneSpec);
+  if (room.scene) {
+    start.Set("scene", room.sceneSpec);
+  } else {
+    start.Set("squads", net::EncodeSquads(room.session->squads()[0], room.session->squads()[1]));
+  }
   if (!room.gameId.empty()) start.Set("game", room.gameId);
   start.Set("protocol", net::kProtocolVersion);
   return start;
@@ -460,7 +478,15 @@ void Lobby::CreateBotRoom(int conn, const std::string& name, const std::string& 
   room.name = name;
   room.id = nextRoomId_++;
   room.botMode = mode;
-  room.session = std::make_unique<GameSession>(seed ? *seed : seed_(), mapKind, ctf);
+  {
+    // Jev picks its own squad(s) up front, from the seed.
+    const uint32_t matchSeed = seed ? *seed : seed_();
+    room.tokens[0] = mode == "player-v-ai" ? token : "";
+    const bool jevBlue = mode != "player-v-ai";
+    room.session = std::make_unique<GameSession>(matchSeed, mapKind, ctf, 0,
+                                                 MatchSquads(room, matchSeed, jevBlue, true));
+    room.session->SetJevSeats(jevBlue, true);
+  }
   if (mode == "player-v-ai") {
     // The human is Blue; Jev plays Red and starts thinking as the match opens.
     room.conns[0] = conn;
@@ -760,6 +786,54 @@ std::string Lobby::NewGameId() {
   }
 }
 
+Squad Lobby::SavedSquad(const std::string& token) const {
+  Squad squad = DefaultSquad();
+  if (!gameStore_ || token.empty()) return squad;
+  const std::optional<std::string> text = gameStore_->FindSquad(token);
+  Json json;
+  std::string ignored;
+  if (text && Json::Parse(*text, &json)) net::ParseSquad(json, &squad, &ignored);
+  return squad;  // Unchanged (default) if the stored text was unusable.
+}
+
+std::array<Squad, 2> Lobby::MatchSquads(const Room& room, uint32_t seed, bool jevBlue,
+                                        bool jevRed) const {
+  const bool jev[2] = {jevBlue, jevRed};
+  std::array<Squad, 2> squads;
+  for (int t = 0; t < 2; ++t) {
+    squads[t] = jev[t] ? PickJevSquad(seed, t) : SavedSquad(room.tokens[t]);
+  }
+  return squads;
+}
+
+void Lobby::HandleSquad(int conn, const Json& message, bool put) {
+  const std::string token = TokenOf(message);
+  if (token.empty()) {
+    SendError(conn, "a device token is required");
+    return;
+  }
+  if (!gameStore_ || !gameStore_->ok()) {
+    SendError(conn, "squad storage is not available");
+    return;
+  }
+  if (put) {
+    Squad squad;
+    std::string error;
+    if (!net::ParseSquad(message["squad"], &squad, &error)) {
+      SendError(conn, error);
+      return;
+    }
+    if (!gameStore_->PutSquad(token, net::EncodeSquad(squad).Dump())) {
+      SendError(conn, "could not save the squad");
+      return;
+    }
+  }
+  Json reply = Typed("squad");
+  reply.Set("squad", net::EncodeSquad(SavedSquad(token)));
+  if (put) reply.Set("saved", Json(true));
+  Send(conn, reply);
+}
+
 void Lobby::PersistNewGame(Room& room) {
   room.gameId.clear();
   room.turn = 1;
@@ -783,6 +857,11 @@ void Lobby::PersistNewGame(Room& room) {
     return;
   }
   room.gameId = game.id;
+  const auto& squads = room.session->squads();
+  if (!gameStore_->PutGameSquads(game.id, net::EncodeSquad(squads[0]).Dump(),
+                                 net::EncodeSquad(squads[1]).Dump())) {
+    std::fprintf(stderr, "tbgwaf_server: cannot store squads: %s\n", gameStore_->error().c_str());
+  }
 }
 
 void Lobby::PersistCommit(Room& room, Team team) {
@@ -812,7 +891,20 @@ void Lobby::PersistTurn(Room& room, const std::array<Json, 3>& reports) {
 
 std::unique_ptr<GameSession> Lobby::ReplayGame(const GameStore::Game& game, bool pending,
                                                int* nextTurn, std::string* error) {
-  auto session = std::make_unique<GameSession>(game.seed, game.mapKind, game.ctf, game.roundLimit);
+  // The squads the match started with (default for one stored before squads).
+  std::array<Squad, 2> squads{DefaultSquad(), DefaultSquad()};
+  std::string blueJson, redJson;
+  if (gameStore_->GameSquads(game.id, &blueJson, &redJson)) {
+    const std::string* texts[2] = {&blueJson, &redJson};
+    for (int t = 0; t < 2; ++t) {
+      Json json;
+      std::string ignored;
+      if (Json::Parse(*texts[t], &json)) net::ParseSquad(json, &squads[t], &ignored);
+    }
+  }
+  auto session = std::make_unique<GameSession>(game.seed, game.mapKind, game.ctf, game.roundLimit,
+                                               squads);
+  if (gameStore_->TeamOf(game.id, GameStore::kJevToken)) session->SetJevSeats(false, true);
   const std::vector<GameStore::Order> orders = gameStore_->Orders(game.id);
   const std::vector<GameStore::Turn> turns = gameStore_->Turns(game.id);
   auto ordersOf = [&](int round, int team) -> const GameStore::Order* {

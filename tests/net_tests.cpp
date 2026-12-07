@@ -10,6 +10,7 @@
 #include "net/Json.h"
 #include "net/Protocol.h"
 #include "net/RemoteClient.h"
+#include "net/SquadCodec.h"
 #include "test_util.h"
 
 using namespace tactics;
@@ -219,6 +220,85 @@ void TestPlansEchoKeepsActionMenuOpen() {
   }
 }
 
+// The squad menu's client: loads the saved squad, autosaves every change,
+// keeps unsaved edits over a late load, and re-sends them after a dropped socket.
+void TestSquadClientAutosave() {
+  net::SquadClient client("device-token-0123456789");
+  CHECK(!client.loaded() && client.squad() == DefaultSquad());
+  client.OnOpen();
+  auto out = client.TakeOutgoing();
+  CHECK(out.size() == 1 && out[0].find("squad_get") != std::string::npos &&
+        out[0].find("device-token-0123456789") != std::string::npos);
+  Squad saved;
+  saved.figures = {FigureLoadout{WeaponType::SniperRifle}, FigureLoadout{WeaponType::SniperRifle},
+                   FigureLoadout{WeaponType::DesertEagle}};
+  Json reply;
+  reply.Set("t", "squad").Set("squad", net::EncodeSquad(saved));
+  CHECK(client.OnMessage(reply.Dump()) && client.loaded() && client.squad() == saved);
+
+  // Each change is one put with the whole squad; saved() once acknowledged.
+  CHECK(client.SetWeapon(0, WeaponType::AssaultRifle));
+  CHECK(!client.saved());
+  out = client.TakeOutgoing();
+  CHECK(out.size() == 1 && out[0].find("squad_put") != std::string::npos);
+  Json put;
+  CHECK(Json::Parse(out[0], &put));
+  Squad sent;
+  std::string error;
+  CHECK(net::ParseSquad(put["squad"], &sent, &error) && sent == client.squad());
+  CHECK(sent.figures[0].weapon == WeaponType::AssaultRifle);
+  CHECK(client.SetWeapon(0, WeaponType::AssaultRifle) && client.TakeOutgoing().empty());  // No-op.
+  CHECK(!client.SetWeapon(3, WeaponType::AssaultRifle) && !client.SetWeapon(-1, WeaponType::AssaultRifle));
+  Json ack;
+  ack.Set("t", "squad").Set("saved", Json(true)).Set("squad", net::EncodeSquad(sent));
+  CHECK(client.OnMessage(ack.Dump()) && client.saved());
+
+  // A load reply that arrives after a local edit must not undo the edit.
+  net::SquadClient fresh("device-token-0123456789");
+  fresh.OnOpen();
+  fresh.TakeOutgoing();
+  CHECK(fresh.SetWeapon(2, WeaponType::SniperRifle));
+  fresh.TakeOutgoing();
+  CHECK(fresh.OnMessage(reply.Dump()));  // The stale load.
+  CHECK(fresh.squad().figures[2].weapon == WeaponType::SniperRifle && !fresh.saved());
+
+  // Edited while the socket was down: the next open sends the edit, not a load.
+  net::SquadClient offline("device-token-0123456789");
+  CHECK(offline.SetWeapon(1, WeaponType::DesertEagle) && offline.TakeOutgoing().empty());
+  offline.OnOpen();
+  out = offline.TakeOutgoing();
+  CHECK(out.size() == 1 && out[0].find("squad_put") != std::string::npos);
+  Json bad;
+  bad.Set("t", "error").Set("error", "nope");
+  CHECK(!offline.OnMessage(bad.Dump()) && offline.lastError() == "nope");
+}
+
+// The server's start message arms each team's figures; no squads = default loadout.
+void TestRemoteClientAppliesStartSquads() {
+  Squad blue, red;
+  blue.figures.fill(FigureLoadout{WeaponType::DesertEagle});
+  red.figures = {FigureLoadout{WeaponType::SniperRifle}, FigureLoadout{WeaponType::AssaultRifle},
+                 FigureLoadout{WeaponType::SniperRifle}};
+  for (bool withSquads : {true, false}) {
+    GameLogic game(BuildDefaultScene());
+    net::RemoteClient client(&game, "");
+    Json start;
+    start.Set("t", "start").Set("team", "red").Set("seed", 5);
+    if (withSquads) start.Set("squads", net::EncodeSquads(blue, red));
+    client.OnMessage(start.Dump());
+    CHECK(client.status() == net::RemoteClient::Status::Playing);
+    int b = 0, r = 0;
+    const Squad wantBlue = withSquads ? blue : DefaultSquad();
+    const Squad wantRed = withSquads ? red : DefaultSquad();
+    for (const Unit& u : game.GetScene().units) {
+      const WeaponType want = u.team == Team::Blue ? wantBlue.figures[b].weapon : wantRed.figures[r].weapon;
+      (u.team == Team::Blue ? b : r) += 1;
+      CHECK(u.weapon == want);
+    }
+    CHECK(b == 3 && r == 3);
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -228,6 +308,8 @@ int main() {
   TestActionEncodeParseRoundTrip();
   TestApplyPlanActionRules();
   TestPlansEchoKeepsActionMenuOpen();
+  TestSquadClientAutosave();
+  TestRemoteClientAppliesStartSquads();
   if (g_failures == 0) {
     std::printf("All net tests passed.\n");
     return 0;

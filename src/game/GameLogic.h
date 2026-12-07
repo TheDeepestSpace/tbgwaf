@@ -42,6 +42,7 @@ struct InputEvent {
     ChoosePeek,       // count = corner side (0 left, 1 right)
     CancelAction,
     SetMoveFacing,    // unit, value = yaw, team
+    SetMovePitch,     // unit, value = pitch, team (issue #370)
     ClickAimRay,      // point = origin, direction, team
     PlaceAimPoint,    // point, team
     ConfirmAim,       // team
@@ -156,6 +157,8 @@ struct GameSnapshot {
     std::vector<PathRide> planRides;
     std::vector<std::vector<PathRide>> planQueuedLegRides;
     float planEndFacingYaw = 0.0f;
+    float planEndFacingPitch = 0.0f;  // Up/down look at an attack destination (issue #370).
+    float facingPitch = 0.0f;  // Up/down look held at an attack position (see Unit::facingPitch).
     float turnLag = 0.0f;  // Visual-only turn animation (see Unit::turnLag).
     glm::vec3 knockdownAxis{1.0f, 0.0f, 0.0f};
     float knockdownElapsed = -1.0f;
@@ -617,6 +620,13 @@ class GameLogic {
   // round is committed, by the unit's own team; no-op for units without a planned move.
   void SetPlannedMoveFacing(int unitId, float yaw, Team byTeam);
 
+  // Tilts a planned move's final up/down look (issue #370). Only meaningful
+  // when the move ends at an attack position -- the leaned figure peers
+  // further down over the edge (negative) or crouches to look up (positive),
+  // within +-constants::kAttackPitchArc; forced level (0) everywhere else.
+  // Same timing/ownership rules as SetPlannedMoveFacing.
+  void SetPlannedMovePitch(int unitId, float pitch, Team byTeam);
+
   // Steps back one level: AwaitingMove/ShootTarget -> ActionMenu -> AwaitingSelection.
   void CancelAction();
 
@@ -644,8 +654,20 @@ class GameLogic {
   Scene BaseScene() const;
   // Authority side: validates `change` against the live scene, stamps it
   // (id, round, time within the round) and appends it to the log. Returns
-  // false, changing nothing, if it does not apply.
+  // false, changing nothing, if it does not apply. Whatever a destruction
+  // plan still has pending is applied first (FlushPendingWorld): its indices
+  // were planned against the scene without this change.
   bool ApplyWorldChange(WorldChange change);
+  // A destruction plan's follow-on changes (a collapse's chain reactions: the
+  // wall a toppling chunk breaks, the mound a pile settles into) happen
+  // seconds after the detonation. Inside a round they wait here until the
+  // round clock reaches their moment, then apply and enter the log with that
+  // stamp -- so the authority's own scene, every mirror, a spectator and the
+  // timeline replay all show the same world at the same moment. The queue
+  // carries across turns (the clock only runs while a round executes).
+  size_t PendingWorldChanges() const { return pendingWorld_.size(); }
+  // Applies everything still pending right now, in order.
+  void FlushPendingWorld();
   // Debug command: remove obstacle `index` now (the stump of
   // ApplyWorldChange). Safe mid-match.
   bool DebugRemoveObstacle(int index);
@@ -708,6 +730,10 @@ class GameLogic {
   // shooter's profile at the target's bearing/distance.
   float ShotHitChance(const Unit& shooter, const Unit& target) const;
 
+  // Where `aimed`'s bullets leave: the muzzle, or the body's gun-height point
+  // when the muzzle sits behind a blocker the figure is leaning on.
+  glm::vec3 ShotOrigin(const Unit& aimed) const;
+
   // Test seam: replaces the uniform [0,1) roll used by ResolveShot. Pass an
   // empty function to restore the default seeded RNG.
   void SetShotRollSource(std::function<float()> source) { shotRollSource_ = std::move(source); }
@@ -734,7 +760,8 @@ class GameLogic {
     int unitId = -1;
     std::vector<glm::vec3> path;
     size_t segment = 0;
-    float endFacingYaw = 0.0f;  // Snapped to once the path is consumed.
+    float endFacingYaw = 0.0f;    // Snapped to once the path is consumed.
+    float endFacingPitch = 0.0f;  // Up/down look taken with it (issue #370).
     std::vector<PathRide> rides;
     int ridingZipline = -1;  // Zipline currently occupied by this rider, else -1.
   };
@@ -950,6 +977,20 @@ class GameLogic {
   glm::vec3 navMeshOrigin_{0.0f};
   int roundNumber_ = 1;
   std::vector<WorldChange> worldLog_;
+  // Planned changes not due yet, in plan order (due times never decrease).
+  // `due` is on the match's execution clock (ExecutionClock()).
+  struct PendingWorldChange {
+    WorldChange change;
+    double due = 0.0;
+  };
+  std::vector<PendingWorldChange> pendingWorld_;
+  // Seconds of round execution since the match began: whole rounds played
+  // plus the running round's clock. Stands still between rounds.
+  double ExecutionClock() const;
+  // Stamps and applies `change` now (the body of ApplyWorldChange).
+  bool ApplyWorldChangeNow(WorldChange change);
+  // Applies the pending changes whose moment the clock has reached.
+  void ApplyDueWorldChanges();
   // Copy of the scene taken just before the first logged change, so a
   // shorter/different log (new match, timeline rewind) can be replayed from
   // the start. Empty while the log is.
@@ -963,6 +1004,20 @@ class GameLogic {
   size_t CountRubbleAtRest() const;
   void RebuildSightObstacles();  // SightObstacles(scene_) minus dormant rubble.
   void RefreshRubbleState();     // Re-derives caches when chunks have landed.
+  // Zipline `zipline` was removed mid-match: whoever is riding it falls
+  // (knocked down with a drop to the ground below).
+  void DropZiplineRiders(int zipline);
+  // Standing room at `p`: the ground or a live walk surface within 0.6.
+  bool PointSupported(const glm::vec3& p) const;
+  // After a world change mid-round: moves whose remaining path lost its
+  // footing (a floor hole, a collapsed storey) are rerouted to their
+  // destination within the round's remaining budget, or cut short where the
+  // footing ends. Fresh rubble is not a reason to stop (see
+  // CrushFiguresUnderDebris: crossing a landing spot is the player's own
+  // gamble).
+  void RecheckActiveMoves();
+  bool worldChangedThisTick_ = false;
+
   // A solid chunk whose body overlaps a figure -- falling onto it, sliding
   // into it, or walked into after it landed this round -- knocks it down.
   void CrushFiguresUnderDebris();

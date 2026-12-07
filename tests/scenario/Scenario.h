@@ -90,6 +90,9 @@ struct ScenarioAction {
                                       // plan, one leg executes per round).
   std::optional<float> finalFacingDegrees;  // Move only: re-aims the planned
                                              // wireframe before commit.
+  std::optional<float> finalPitchDegrees;   // Move only: up/down look at an
+                                             // attack position (issue #370);
+                                             // level anywhere else.
   bool expectUnreachable = false;           // Move only: `destination` must be
                                              // rejected (no walk or zipline
                                              // plan fits the budget); nothing

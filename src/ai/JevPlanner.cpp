@@ -993,11 +993,6 @@ bool ApplyJevChoice(GameLogic* game, const JevRequest& request,
           attempts.push_back(other);
         }
       }
-      JevCandidate wait;
-      wait.id = candidate->id + "_wait_fallback";
-      wait.kind = JevActionKind::Wait;
-      wait.actorId = candidate->actorId;
-      attempts.push_back(std::move(wait));
     } else {
       // A standing figure sitting in a planned walker's path steps aside.
       for (const JevCandidate& other : request.candidates) {
@@ -1006,6 +1001,13 @@ bool ApplyJevChoice(GameLogic* game, const JevRequest& request,
         }
       }
     }
+    // Last resort for any figure: hold in place, so a stale or conflicting
+    // choice never leaves the squad plan illegal.
+    JevCandidate wait;
+    wait.id = candidate->id + "_wait_fallback";
+    wait.kind = JevActionKind::Wait;
+    wait.actorId = candidate->actorId;
+    attempts.push_back(std::move(wait));
     bool applied = false;
     for (const JevCandidate& attempt : attempts) {
       GameLogic next;
@@ -1015,6 +1017,22 @@ bool ApplyJevChoice(GameLogic* game, const JevRequest& request,
       break;
     }
     if (!applied) return false;
+  }
+  // Living figures that were offered nothing (so absent from the request)
+  // hold in place; otherwise the commit would be refused forever.
+  std::vector<int> unplanned;
+  for (const Unit& unit : validated.GetScene().units) {
+    if (unit.team == request.team && unit.alive && unit.plan.type == PlannedActionType::None) {
+      unplanned.push_back(unit.id);
+    }
+  }
+  for (const int id : unplanned) {
+    JevCandidate wait;
+    wait.id = "hold_fallback";
+    wait.kind = JevActionKind::Wait;
+    wait.actorId = id;
+    GameLogic next;
+    if (CandidateApplied(validated, request.team, wait, &next)) validated = std::move(next);
   }
   validated.SetMoveFrontierEnabled(true);
   *game = std::move(validated);

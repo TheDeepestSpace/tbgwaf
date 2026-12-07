@@ -2964,18 +2964,23 @@ BuildingKind DrawKind(float roll, UrbanStreetClass street, BlockCharacter charac
 // (replacing the old cluster +-1.2 draw), kept within the config's ordinary
 // height range by trimming/adding floors.
 void DrawFloors(Building* b, const MapGeneratorConfig& c, Rng* rng) {
+  // Storey heights trimmed (issue #370 review): a slice of wall is shaved
+  // off both above and below each window band, so windows sit lower --
+  // centred in the wall, sill at a lean-friendly height -- and upper storeys
+  // stack closer to the ground. WindowSpecFor's sills centre each kind's
+  // panes within these heights; keep them in sync.
   switch (b->kind) {
     case BuildingKind::Residential:
-      b->groundFloorHeight = b->floorHeight = 3.0f;
+      b->groundFloorHeight = b->floorHeight = 2.7f;
       b->floorCount = rng->Int(2, 3);
       break;
     case BuildingKind::MixedUse:
       b->groundFloorHeight = 4.0f;  // Shopfront floor.
-      b->floorHeight = 3.0f;
+      b->floorHeight = 2.7f;
       b->floorCount = rng->Int(2, 3);
       break;
     case BuildingKind::Office:
-      b->groundFloorHeight = b->floorHeight = 3.5f;
+      b->groundFloorHeight = b->floorHeight = 3.2f;
       b->floorCount = rng->Int(2, 3);
       break;
     case BuildingKind::Commercial:
@@ -2983,11 +2988,11 @@ void DrawFloors(Building* b, const MapGeneratorConfig& c, Rng* rng) {
       b->floorCount = 1;
       break;
     case BuildingKind::Garage:
-      b->groundFloorHeight = b->floorHeight = 2.8f;  // Parking decks.
+      b->groundFloorHeight = b->floorHeight = 2.6f;  // Parking decks.
       b->floorCount = rng->Int(2, 3);
       break;
     case BuildingKind::Civic:
-      b->groundFloorHeight = b->floorHeight = 3.5f;
+      b->groundFloorHeight = b->floorHeight = 3.2f;
       b->floorCount = 4;
       break;
   }
@@ -3132,14 +3137,14 @@ std::vector<Building> PlanBuildings(const std::vector<Parcel>& parcels,
     const float height = layoutRng->Float(c.towerMinHeight, c.towerMaxHeight);
     b.kind = BuildingKind::Civic;
     b.style = static_cast<int>(b.kind) * 2 + (b.style & 1);
-    b.floorHeight = 3.5f;
+    b.floorHeight = 3.2f;  // Matches DrawFloors' Civic storey.
     b.floorCount = std::max(2, static_cast<int>(std::lround(height / b.floorHeight)));
-    b.groundFloorHeight = height - static_cast<float>(b.floorCount - 1) * b.floorHeight;
-    // Rounding the floor count up can leave a sliver of a ground floor.
-    if (b.groundFloorHeight <= 2.0f && b.floorCount > 2) {
-      --b.floorCount;
-      b.groundFloorHeight = height - static_cast<float>(b.floorCount - 1) * b.floorHeight;
-    }
+    // Uniform storeys (the drawn height rounds to whole floors): a remainder
+    // folded into the ground floor either left a sliver too low to walk
+    // under its ceiling slab, or a lobby so tall the stair flight no longer
+    // fit an interior wall and the tower lost its upper floors.
+    b.groundFloorHeight = b.floorHeight;
+    b.upperObstacle = -1;
     candidates.erase(candidates.begin() + chosen);
   }
   return buildings;
@@ -5212,20 +5217,22 @@ void EmitMassing(Scene* scene, const std::vector<Parcel>& parcels, uint32_t seed
 constexpr uint32_t kFacadeStream = 0x51f0a3c9u;  // Doors, stoops, platforms, window grids.
 
 // Per-kind window pane proportions: sill above the floor, pane height, pane
-// width, and the gap between panes along the facade.
+// width, and the gap between panes along the facade. Sills centre each pane
+// vertically within its kind's storey height (DrawFloors): sill ==
+// (floorHeight - paneHeight) / 2, the same slice of wall above and below.
 struct WindowSpec {
   float sill, height, width, gap;
 };
 WindowSpec WindowSpecFor(BuildingKind kind) {
   switch (kind) {
-    case BuildingKind::Residential: return {0.9f, 1.2f, 1.1f, 1.0f};
-    case BuildingKind::MixedUse: return {0.9f, 1.2f, 1.1f, 1.0f};  // Upper floors.
-    case BuildingKind::Office: return {0.5f, 2.4f, 2.6f, 0.45f};   // Full-floor ribbon glazing.
+    case BuildingKind::Residential: return {0.75f, 1.2f, 1.1f, 1.0f};
+    case BuildingKind::MixedUse: return {0.75f, 1.2f, 1.1f, 1.0f};  // Upper floors.
+    case BuildingKind::Office: return {0.4f, 2.4f, 2.6f, 0.45f};    // Full-floor ribbon glazing.
     case BuildingKind::Commercial: return {1.2f, 1.9f, 2.6f, 0.9f};  // Large factory windows.
-    case BuildingKind::Civic: return {0.9f, 1.6f, 1.4f, 0.9f};
-    case BuildingKind::Garage: return {1.1f, 0.8f, 2.2f, 1.6f};  // Open deck slots.
+    case BuildingKind::Civic: return {0.8f, 1.6f, 1.4f, 0.9f};
+    case BuildingKind::Garage: return {0.9f, 0.8f, 2.2f, 1.6f};  // Open deck slots.
   }
-  return {0.9f, 1.2f, 1.1f, 1.0f};
+  return {0.75f, 1.2f, 1.1f, 1.0f};
 }
 
 // Evenly spaced pane u-ranges along an edge of length `len`, centered within
@@ -5289,10 +5296,11 @@ void CutWindows(Scene* scene, const std::vector<WindowCut>& cuts) {
       const float oy0 = std::max(ylo, w.y0), oy1 = std::min(yhi, w.y1);
       if (ou1 - ou0 < kMinSide || oy1 - oy0 < kMinSide) continue;
       bool reused = false;
-      const auto emit = [&](float u0, float u1, float y0, float y1) {
+      const auto emit = [&](float u0, float u1, float y0, float y1, bool leanable = false) {
         if (u1 - u0 < kMinSide || y1 - y0 < kMinSide) return;
         const glm::vec2 s0 = w.a + d * u0, s1 = w.a + d * u1;
         Obstacle o = piece;
+        o.leanable = leanable;  // Only the sill: a place to rest elbows (issue #369).
         o.footprint = {s0, s1, s1 + in * thickness, s0 + in * thickness};
         o.bounds.min = glm::vec3(1e30f, y0, 1e30f);
         o.bounds.max = glm::vec3(-1e30f, y1, -1e30f);
@@ -5312,7 +5320,7 @@ void CutWindows(Scene* scene, const std::vector<WindowCut>& cuts) {
       };
       emit(p0, ou0, ylo, yhi);   // Left jamb.
       emit(ou1, p1, ylo, yhi);   // Right jamb.
-      emit(ou0, ou1, ylo, oy0);  // Sill.
+      emit(ou0, ou1, ylo, oy0, true);  // Sill.
       emit(ou0, ou1, oy1, yhi);  // Head.
       if (!reused) {
         // Whole piece is the opening (cannot happen for real windows): keep

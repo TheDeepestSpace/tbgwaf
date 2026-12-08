@@ -47,6 +47,7 @@
 #include "net/BuilderSceneSync.h"
 #include "ui/BuilderPanel.h"
 #include "ui/Hud.h"
+#include "ui/MoveMarker.h"
 #include "ui/Menu.h"
 
 using tactics::DeserializeSnapshot;
@@ -1150,6 +1151,17 @@ int main() {
   int rightDragPane = -1;  // -1 = not dragging; else the pane a right-drag started in.
   glm::vec3 hoveredGroundPoint(0.0f);
   bool hasHoveredGroundPoint = false;
+  // Draggable next-position marker (issue #392). The marker is the move
+  // hover preview: auto-placed when a move is chosen, dragged by its handle
+  // (touch or mouse), confirmed by tapping the handle or the ground.
+  bool markerPlaced = false;       // Auto-placed for (markerUnit, markerChainEnd).
+  int markerUnit = -1;
+  glm::vec3 markerChainEnd(0.0f);
+  bool markerDragging = false;     // A handle drag is in progress.
+  int markerDragPane = -1;
+  glm::vec3 markerBeforeDrag(0.0f);  // Position restored if the drag is cancelled.
+  bool markerConfirmPending = false;  // Handle tapped: commit the marker's position.
+  bool realMouseMoved = false;       // Non-touch pointer motion this frame (hover ghost).
 
   // Headless CI (xvfb) has no real user input; bound the run so the smoke
   // test still exits on its own after exercising a few frames.
@@ -1425,6 +1437,8 @@ int main() {
     int leftClickX = 0, leftClickY = 0;
     bool escapePending = false;
     bool enterPending = false;
+    realMouseMoved = false;
+    markerConfirmPending = false;
     int mouseX = 0, mouseY = 0;
     SDL_GetMouseState(&mouseX, &mouseY);
 
@@ -1507,10 +1521,27 @@ int main() {
           const gfx::Ray grabRay = cameras[leftDragPane].ScreenPointToRay(
               static_cast<float>(event.button.x - grabRect.x), static_cast<float>(event.button.y),
               static_cast<float>(grabRect.width), static_cast<float>(windowHeight));
+          // The next-position marker's handle (>= 44px hit area) wins over
+          // everything else; any other press pans the camera.
+          if (game.Mode() == InputMode::AwaitingMoveDestination && markerPlaced &&
+              hasHoveredGroundPoint) {
+            glm::vec2 handle;
+            if (tactics::ui::WorldToPane(cameras[leftDragPane], hoveredGroundPoint,
+                                static_cast<float>(grabRect.width),
+                                static_cast<float>(windowHeight), &handle) &&
+                tactics::ui::HitsMarkerHandle(glm::vec2(static_cast<float>(event.button.x - grabRect.x),
+                                               static_cast<float>(event.button.y)),
+                                     handle)) {
+              markerDragging = true;
+              markerDragPane = leftDragPane;
+              markerBeforeDrag = hoveredGroundPoint;
+            }
+          }
           // The aim gizmo's intersection handle takes the grab first: an
           // attack position's two-axis crosshair floats in front of the
           // ghost, and dragging it steers yaw and pitch together.
           for (const Unit& unit : game.GetScene().units) {
+            if (markerDragging) break;
             if (!unit.alive || (!builderHotseat && unit.team != grabTeam) ||
                 unit.plan.type != tactics::PlannedActionType::Move || unit.plan.movePath.empty()) {
               continue;
@@ -1529,7 +1560,7 @@ int main() {
               break;
             }
           }
-          if (gizmoUnitId < 0 && std::fabs(grabRay.direction.y) > 1e-4f) {
+          if (!markerDragging && gizmoUnitId < 0 && std::fabs(grabRay.direction.y) > 1e-4f) {
             constexpr float kGrabRadius = 0.7f;
             for (const Unit& unit : game.GetScene().units) {
               // Hotseat: either team's ghosts can be grabbed.
@@ -1552,10 +1583,12 @@ int main() {
       } else if (event.type == SDL_MOUSEMOTION) {
         mouseX = event.motion.x;
         mouseY = event.motion.y;
+        if (event.motion.which != SDL_TOUCH_MOUSEID) realMouseMoved = true;
         // While a ghost is grabbed, left-drag aims it (handled after the UI
         // pass) instead of panning the camera.
         if (leftDragPane >= 0 && !ImGui::GetIO().WantCaptureMouse) {
-          if (aimedUnitId < 0 && gizmoUnitId < 0 && builderDragFigure < 0 && builderDragBox < 0) {
+          if (aimedUnitId < 0 && gizmoUnitId < 0 && !markerDragging && builderDragFigure < 0 &&
+              builderDragBox < 0) {
             constexpr float kPanSpeed = 0.0015f;
             // Drag the world under the cursor: target moves opposite to the drag.
             cameraForPane(leftDragPane)
@@ -1584,7 +1617,15 @@ int main() {
         }
       } else if (event.type == SDL_MOUSEBUTTONUP && event.button.button == SDL_BUTTON_LEFT) {
         // A drag that panned the camera must not also fire a click.
-        if (leftDragDistance < kClickDragThresholdPx) leftClickPending = true;
+        if (markerDragging) {
+          // Releasing a marker drag leaves the marker where it landed; a tap
+          // on the handle (no drag) confirms its position.
+          if (leftDragDistance < kClickDragThresholdPx) markerConfirmPending = true;
+          markerDragging = false;
+          markerDragPane = -1;
+        } else if (leftDragDistance < kClickDragThresholdPx) {
+          leftClickPending = true;
+        }
         leftDragPane = -1;
         leftDragDistance = 0.0f;
         aimedUnitId = -1;
@@ -2201,7 +2242,21 @@ int main() {
     // --- Dispatch deferred input, now that WantCaptureMouse reflects the UI
     // actually built this frame. ---
     const int keyPane = PaneForX(mouseX, paneCount, windowWidth);
-    if (escapePending && humanPlanning && !replayActive[keyPane]) game.CancelAction();
+    if (escapePending && markerDragging) {
+      // Undo an accidental drag: the marker snaps back where the grab began.
+      markerDragging = false;
+      markerDragPane = -1;
+      leftDragPane = -1;
+      leftDragDistance = 0.0f;
+      hoveredGroundPoint = markerBeforeDrag;
+      game.HoverGround(markerBeforeDrag, paneTeam(keyPane));
+    } else if (escapePending && humanPlanning && !replayActive[keyPane]) {
+      game.CancelAction();
+    }
+    if (game.Mode() != InputMode::AwaitingMoveDestination) {
+      markerPlaced = false;
+      markerDragging = false;
+    }
     if (enterPending && humanPlanning && !replayActive[keyPane]) game.FinishMovePlan();
 
     const bool uiWantsMouse = ImGui::GetIO().WantCaptureMouse;
@@ -2219,22 +2274,65 @@ int main() {
           hasHoveredGroundPoint = true;
         }
       } else if (game.Mode() == InputMode::AwaitingMoveDestination) {
-        const PaneRect& rect = paneRects[hoverPane];
-        const gfx::Ray hoverRay = cameras[hoverPane].ScreenPointToRay(
-            static_cast<float>(mouseX - rect.x), static_cast<float>(mouseY),
-            static_cast<float>(rect.width), static_cast<float>(windowHeight));
-        // Frontier-aware pick: surfaces the mover cannot stop on this leg
-        // (an unreachable upper floor between the camera and the frontier)
-        // are transparent, so the selector lands on the floor the frontier
-        // is actually drawn on instead of a storey out of reach.
-        if (const auto hoverPoint = game.ResolveMoveRay(hoverRay.origin, hoverRay.direction)) {
-          hoveredGroundPoint = *hoverPoint;
+        const std::optional<int> selId = game.SelectedUnitId();
+        const Unit* sel = selId ? game.FindUnit(*selId) : nullptr;
+        // Team and pane the marker belongs to: the selected mover's own pane.
+        int markerPane = hoverPane;
+        if (sel) {
+          for (int pane = 0; pane < paneCount; ++pane) {
+            if (paneTeam(pane) == sel->team) { markerPane = pane; break; }
+          }
+        }
+        const glm::vec3 chainEnd = game.MoveChainEnd();
+        if (sel && (!markerPlaced || markerUnit != sel->id ||
+                    glm::length(chainEnd - markerChainEnd) > 1e-3f)) {
+          // Auto-place a sensible default next position (no click needed).
+          glm::vec3 point = tactics::ui::DefaultMarkerPoint(chainEnd, sel->facingYaw, sel->MoveBudget());
+          point.y = game.GetScene().ground.HeightAt(point.x, point.z);
+          markerPlaced = true;
+          markerUnit = sel->id;
+          markerChainEnd = chainEnd;
+          hoveredGroundPoint = point;
           hasHoveredGroundPoint = true;
-          // Team-tagged: hovering over the *other* player's pane just clears
-          // the preview instead of steering this pane's selected mover.
-          game.HoverGround(*hoverPoint, paneTeam(hoverPane));
+          game.HoverGround(point, paneTeam(markerPane));
+        }
+        auto pickMarker = [&](int pane, const glm::vec2& screen) {
+          const PaneRect& r = paneRects[pane];
+          const gfx::Ray ray = cameras[pane].ScreenPointToRay(
+              screen.x, screen.y, static_cast<float>(r.width), static_cast<float>(windowHeight));
+          // Frontier-aware pick: surfaces the mover cannot stop on this leg
+          // are transparent, so the marker lands on the floor the frontier
+          // is drawn on.
+          if (const auto point = game.ResolveMoveRay(ray.origin, ray.direction)) {
+            hoveredGroundPoint = *point;
+            hasHoveredGroundPoint = true;
+            // Team-tagged: a pane of the other team just clears the preview.
+            game.HoverGround(*point, paneTeam(pane));
+          }
+        };
+        if (markerDragging && markerDragPane >= 0) {
+          // Drag: the marker rides above the finger; near a pane edge the
+          // camera pans so far targets stay reachable.
+          const PaneRect& r = paneRects[markerDragPane];
+          const glm::vec2 pointer(static_cast<float>(mouseX - r.x), static_cast<float>(mouseY));
+          pickMarker(markerDragPane, tactics::ui::DragAimPoint(pointer));
+          const glm::vec2 pan = tactics::ui::EdgePanVelocity(pointer, static_cast<float>(r.width),
+                                                    static_cast<float>(windowHeight));
+          if (pan != glm::vec2(0.0f)) {
+            const float dtSec = frameMs / 1000.0f;
+            cameraForPane(markerDragPane).Pan(pan.x * dtSec, pan.y * dtSec);
+          }
+        } else if (realMouseMoved && leftDragPane < 0) {
+          // Web/desktop hover: the ghost marker follows the cursor with the
+          // same legality preview. Touch has no hover, so it is excluded.
+          pickMarker(hoverPane, glm::vec2(static_cast<float>(mouseX - paneRects[hoverPane].x),
+                                          static_cast<float>(mouseY)));
+        }
+        if (markerConfirmPending && hasHoveredGroundPoint) {
+          game.ClickGround(hoveredGroundPoint, paneTeam(markerPane));
         }
       }
+      markerConfirmPending = false;
       if (aimedUnitId >= 0 && leftDragPane >= 0 && leftDragDistance >= kClickDragThresholdPx) {
         // Aim the ghost at the cursor's point on the destination's plane.
         const Unit* aimed = game.FindUnit(aimedUnitId);
@@ -2488,6 +2586,30 @@ int main() {
       renderer.RenderPane(*paneGame[pane], paneTeam(pane), fogActive, paneVisibility[pane],
                           cameras[pane], rect.x, 0, rect.width, windowHeight, overlays, 0,
                           debugOptions);
+    }
+
+    // Marker drag handle (issue #392): a ring at the marker, green when the
+    // previewed destination is legal and red when not, with a stem down to
+    // the finger while dragging.
+    if (markerPlaced && hasHoveredGroundPoint && game.Mode() == InputMode::AwaitingMoveDestination) {
+      for (int pane = 0; pane < paneCount; ++pane) {
+        if (replayActive[pane]) continue;
+        const PaneRect& r = paneRects[pane];
+        glm::vec2 h;
+        if (!tactics::ui::WorldToPane(cameras[pane], hoveredGroundPoint, static_cast<float>(r.width),
+                             static_cast<float>(windowHeight), &h)) {
+          continue;
+        }
+        const bool legal = game.MovePreviewValid();
+        const ImU32 col = legal ? IM_COL32(60, 220, 90, 230) : IM_COL32(235, 70, 60, 230);
+        ImDrawList* fgl = ImGui::GetForegroundDrawList();
+        const ImVec2 c(h.x + static_cast<float>(r.x), h.y);
+        fgl->AddCircle(c, tactics::ui::kMarkerHandleHitRadiusPx * 0.6f, col, 24, 3.0f);
+        fgl->AddCircleFilled(c, 4.0f, col);
+        if (markerDragging && pane == markerDragPane) {
+          fgl->AddLine(c, ImVec2(c.x, c.y + tactics::ui::kMarkerDragOffsetPx), col, 2.0f);
+        }
+      }
     }
 
     ImGui::Render();

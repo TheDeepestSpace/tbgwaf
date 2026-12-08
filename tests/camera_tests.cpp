@@ -135,8 +135,9 @@ void TestMoveMarkerHelpers() {
   glm::vec3 hit;
   CHECK(gfx::OrbitCamera::IntersectGroundPlane(ray, &hit));
   CHECK(std::fabs(hit.x - p.x) < 1e-2f && std::fabs(hit.z - p.z) < 1e-2f);
-  // Handle hit area is >= 44px across; far presses pan instead.
+  // Grab area is comfortably past the 44px touch guideline; far presses pan.
   CHECK(HitsMarkerHandle(s + glm::vec2(22.0f, 0.0f), s));
+  CHECK(HitsMarkerHandle(s + glm::vec2(0.0f, 34.0f), s));
   CHECK(!HitsMarkerHandle(s + glm::vec2(60.0f, 0.0f), s));
   // Fat-finger offset puts the marker above the pointer.
   CHECK(DragAimPoint(glm::vec2(100.0f, 300.0f)).y < 300.0f);
@@ -145,9 +146,6 @@ void TestMoveMarkerHelpers() {
   CHECK(EdgePanVelocity(glm::vec2(799.0f, 300.0f), 800.0f, 600.0f).x > 0.5f);
   CHECK(EdgePanVelocity(glm::vec2(1.0f, 300.0f), 800.0f, 600.0f).x < -0.5f);
   CHECK(EdgePanVelocity(glm::vec2(400.0f, 1.0f), 800.0f, 600.0f).y > 0.5f);
-  // Default point is ahead of the figure along its facing.
-  const glm::vec3 d = DefaultMarkerPoint(glm::vec3(0.0f), 0.0f, 10.0f);
-  CHECK(std::fabs(d.x - 5.0f) < 1e-4f && std::fabs(d.z) < 1e-4f);
 }
 
 int main() {

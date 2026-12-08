@@ -1,13 +1,14 @@
 #pragma once
 
 // Plan-mode draggable next-position marker (issue #392): pure, headless
-// helpers for the touch/mouse interaction around the move selector. The
-// marker itself is the game's move hover preview; this only decides where a
-// press lands (handle vs camera pan), where the dragged marker sits relative
-// to the finger, and when to edge-pan the camera.
+// helpers for the touch interaction around the move selector. The marker
+// itself is the game's move hover preview (auto-placed by
+// GameLogic::PlaceDefaultMoveMarker); this only decides whether a touch
+// press grabs it (anything else pans the camera), where the dragged marker
+// sits relative to the finger, and when to edge-pan the camera. Mouse input
+// keeps the plain hover/click mechanics and never grabs the marker.
 
 #include <algorithm>
-#include <cmath>
 
 #include <glm/glm.hpp>
 
@@ -15,9 +16,10 @@
 
 namespace tactics::ui {
 
-// Drag handle hit radius in pixels: a >= 44px square target per touch
-// guidelines (radius 22 would be exactly 44px across; use a bit more).
-constexpr float kMarkerHandleHitRadiusPx = 26.0f;
+// Marker grab radius in pixels: comfortably past the >= 44px touch-target
+// guideline, since the marker is the only draggable thing on the ground and
+// a miss merely pans the camera.
+constexpr float kMarkerHandleHitRadiusPx = 36.0f;
 // While dragging, the marker sits this many pixels above the pointer so the
 // finger never hides it (fat-finger offset).
 constexpr float kMarkerDragOffsetPx = 56.0f;
@@ -39,8 +41,8 @@ inline bool WorldToPane(const gfx::OrbitCamera& camera, const glm::vec3& world, 
   return true;
 }
 
-// True when a press at `press` (pane pixels) starts a drag of a marker whose
-// handle is drawn at `handle`. Anything else pans the camera.
+// True when a touch press at `press` (pane pixels) grabs the marker drawn at
+// `handle`. Anything else pans the camera.
 inline bool HitsMarkerHandle(const glm::vec2& press, const glm::vec2& handle) {
   return glm::length(press - handle) <= kMarkerHandleHitRadiusPx;
 }
@@ -63,14 +65,6 @@ inline glm::vec2 EdgePanVelocity(const glm::vec2& pointer, float paneWidth, floa
   const float x = axis(pointer.x, paneWidth);
   const float y = axis(pointer.y, paneHeight);
   return glm::vec2(x * kMarkerEdgePanSpeed, -y * kMarkerEdgePanSpeed);
-}
-
-// Sensible auto-placed default for the next position: straight ahead of the
-// chain end along `facingYaw` (the game's yaw convention: atan2(z, x)), at
-// half the move budget (capped), before legality/ground snapping.
-inline glm::vec3 DefaultMarkerPoint(const glm::vec3& chainEnd, float facingYaw, float budget) {
-  const float dist = std::clamp(budget * 0.5f, 1.0f, 8.0f);
-  return chainEnd + glm::vec3(std::cos(facingYaw), 0.0f, std::sin(facingYaw)) * dist;
 }
 
 }  // namespace tactics::ui

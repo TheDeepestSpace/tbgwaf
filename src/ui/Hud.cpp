@@ -246,7 +246,7 @@ HudActions DrawHud(const GameLogic& game, Team team, bool planning, const PaneRe
         ImGui::TextWrapped("Choose an action to plan.");
         break;
       case InputMode::AwaitingMoveDestination:
-        ImGui::TextWrapped("Click ground within reach to plan this round's leg; each further click adds a leg for the next round. Enter or Done to finish, Esc to cancel.");
+        ImGui::TextWrapped("Drag the next-position marker (or click the ground) within reach to place this round's leg; each further placement adds a leg for the next round. Enter or Done to finish, Esc to cancel.");
         break;
       case InputMode::AwaitingShootTarget:
         ImGui::TextWrapped(

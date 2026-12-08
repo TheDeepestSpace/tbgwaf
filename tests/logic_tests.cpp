@@ -1108,6 +1108,50 @@ void TestClickChainsLegsAcrossRounds() {
   CHECK(game.FindUnit(0)->plan.queuedLegs.empty());
 }
 
+// Issue #392: move planning auto-places the next-position marker (the hover
+// preview) right in front of the figure, or at the closest nearby legal spot
+// when straight ahead is blocked.
+void TestDefaultMoveMarkerAutoPlacement() {
+  {
+    GameLogic game(LegacyScene());
+    MakePassive(game);
+    // Outside move planning there is nothing to place.
+    CHECK(!game.PlaceDefaultMoveMarker(Team::Blue).has_value());
+    game.ClickUnit(0, Team::Blue);
+    game.ChooseMove();
+    // Only the mover's own team places its marker.
+    CHECK(!game.PlaceDefaultMoveMarker(Team::Red).has_value());
+    const auto marker = game.PlaceDefaultMoveMarker(Team::Blue);
+    CHECK(marker.has_value());
+    CHECK(game.MovePreviewValid());
+    CHECK(game.MovePreviewEnd().has_value());
+    CHECK(glm::distance(*game.MovePreviewEnd(), *marker) < 0.3f);
+    // Open ground ahead: about a stride straight in front (facing +x).
+    const glm::vec3 delta = *marker - game.FindUnit(0)->position;
+    CHECK(delta.x > 1.0f && delta.x <= 2.5f);
+    CHECK(std::fabs(delta.z) < 0.5f);
+    CHECK(std::fabs(marker->y) < 0.1f);
+  }
+  {
+    // A wall right in front: the marker falls back to the closest legal
+    // spot beside it instead of landing inside the obstacle.
+    tactics::Scene scene = LegacyScene();  // Unit 0 at (-8, 0, -4), facing +x.
+    const tactics::AABB wall{glm::vec3(-7.5f, 0.0f, -7.0f), glm::vec3(-5.0f, 2.0f, -1.0f)};
+    scene.obstacles.push_back(tactics::Obstacle{wall});
+    GameLogic game(scene);
+    MakePassive(game);
+    game.ClickUnit(0, Team::Blue);
+    game.ChooseMove();
+    const auto marker = game.PlaceDefaultMoveMarker(Team::Blue);
+    CHECK(marker.has_value());
+    CHECK(game.MovePreviewValid());
+    CHECK(!(marker->x > wall.min.x && marker->x < wall.max.x && marker->z > wall.min.z &&
+            marker->z < wall.max.z));
+    // Still a nearby suggestion, not a jump across the map.
+    CHECK(glm::distance(*marker, game.FindUnit(0)->position) < 3.0f);
+  }
+}
+
 void TestManualReplanClearsQueuedLegs() {
   GameLogic game(LegacyScene());
   auto planChain = [&] {
@@ -6484,6 +6528,7 @@ int main() {
   TestIdleRoundRunsFullDuration();
   TestMoveFrontierRoutesAroundObstacle();
   TestClickChainsLegsAcrossRounds();
+  TestDefaultMoveMarkerAutoPlacement();
   TestManualReplanClearsQueuedLegs();
   TestQueuedLegsSnapshotRoundTrip();
   TestPendingShotFiresWhenTargetWalksIntoView();

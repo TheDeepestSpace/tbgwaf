@@ -2108,6 +2108,62 @@ void GameLogic::HoverGround(const glm::vec3& point, Team byTeam) {
   hoverKeyRevision_ = frontierRevision_;
 }
 
+std::optional<glm::vec3> GameLogic::MovePreviewEnd() const {
+  if (!movePreviewValid_ || movePreviewPath_.empty()) return std::nullopt;
+  return movePreviewPath_.back();
+}
+
+std::optional<glm::vec3> GameLogic::PlaceDefaultMoveMarker(Team byTeam) {
+  if (mode_ != InputMode::AwaitingMoveDestination) return std::nullopt;
+  const Unit* mover = FindUnit(selectedUnitId_.value_or(-1));
+  if (!mover || mover->team != byTeam) return std::nullopt;
+  const glm::vec3 from = MoveChainEnd();
+  // First leg: straight ahead of the figure. Chained legs: keep going the
+  // way the previous leg's last segment travels.
+  float yaw = mover->facingYaw;
+  const bool chaining =
+      mover->plan.type == PlannedActionType::Move && !mover->plan.movePath.empty();
+  if (chaining) {
+    const std::vector<glm::vec3>& lastLeg =
+        mover->plan.queuedLegs.empty() ? mover->plan.movePath : mover->plan.queuedLegs.back();
+    for (size_t i = lastLeg.size(); i-- > 1;) {
+      const glm::vec3 d = lastLeg[i] - lastLeg[i - 1];
+      if (std::hypot(d.x, d.z) > 1e-4f) {
+        yaw = std::atan2(d.z, d.x);
+        break;
+      }
+    }
+  }
+  // "Right in front": about a stride ahead, never past one round's reach.
+  const float ahead = std::min(2.0f, mover->MoveBudget());
+  auto snap = [&](const glm::vec3& p) {
+    // Land on the surface the frontier is drawn on (never a storey the
+    // figure cannot stop on); plain terrain height when the probe misses.
+    if (const auto hit = ResolveMoveRay(glm::vec3(p.x, from.y + 2.5f, p.z),
+                                        glm::vec3(0.0f, -1.0f, 0.0f))) {
+      return *hit;
+    }
+    return glm::vec3(p.x, scene_.ground.HeightAt(p.x, p.z), p.z);
+  };
+  auto candidate = [&](float angle, float dist) {
+    return snap(from + glm::vec3(std::cos(yaw + angle), 0.0f, std::sin(yaw + angle)) * dist);
+  };
+  // Straight ahead first, then nearer spots on the same bearing, then swing
+  // sideways (and finally behind): the closest allowed stand-in when the
+  // preferred spot is blocked or unreachable.
+  for (const float angle : {0.0f, 0.6f, -0.6f, 1.2f, -1.2f, 1.9f, -1.9f, 3.14159265f}) {
+    for (const float dist : {ahead, 0.7f * ahead, 0.45f * ahead}) {
+      const glm::vec3 point = candidate(angle, dist);
+      HoverGround(point, byTeam);
+      if (movePreviewValid_) return point;
+    }
+  }
+  // Nothing nearby is legal: leave the marker straight ahead, shown invalid.
+  const glm::vec3 point = candidate(0.0f, ahead);
+  HoverGround(point, byTeam);
+  return point;
+}
+
 namespace {
 
 struct WalkableHit {

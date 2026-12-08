@@ -25,6 +25,18 @@ class OrbitCamera {
   // allowed pitch, and zooms so a square ground area of the given half-extent
   // fits the view. Any manual Pan()/Rotate() cancels the target/pitch glide.
   void FocusOn(const glm::vec3& focusPoint, float halfExtent);
+  // Focus mode: orbits a fixed pivot (any surface point, not just ground).
+  // EnterFocus saves the top-view state and eases (~300ms) to a lower pitch
+  // and closer distance around `pivot`; ExitFocus eases back to the saved
+  // view. Pan() is ignored while focused; Rotate() orbits with a tighter
+  // pitch clamp; Zoom() dollies toward the pivot with a larger min distance.
+  void EnterFocus(const glm::vec3& pivot);
+  void ExitFocus();
+  bool InFocus() const { return inFocus_; }
+  const glm::vec3& Pivot() const { return pivot_; }
+  // Moves the pivot of an active focus (e.g. focus-cycle / auto-framing).
+  void SetPivot(const glm::vec3& pivot);
+  bool Transitioning() const { return transitioning_; }
   float Yaw() const { return yaw_; }
   float Pitch() const { return pitch_; }
   float TargetDistance() const { return targetDistance_; }
@@ -54,6 +66,23 @@ class OrbitCamera {
   float distance_ = 18.0f;
   float targetDistance_ = 18.0f;
   bool focusing_ = false;
+  struct View {
+    glm::vec3 target{0.0f};
+    float yaw = 0.0f, pitch = 0.0f, distance = 0.0f;
+  };
+  View CurrentView() const { return {target, yaw_, pitch_, distance_}; }
+  void BeginTransition(const View& to);
+  bool inFocus_ = false;
+  bool transitioning_ = false;
+  float transitionT_ = 0.0f;
+  View from_, to_, saved_;
+  glm::vec3 pivot_{0.0f};
+  static constexpr float kTransitionSeconds = 0.3f;
+  static constexpr float kFocusMinPitch = 0.1745f;  // ~10 degrees.
+  static constexpr float kFocusMaxPitch = 1.4835f;
+  static constexpr float kFocusPitch = 0.6109f;     // ~35 degrees.
+  static constexpr float kFocusMinDistance = 2.0f;
+  static constexpr float kFocusDistance = 10.0f;
   glm::vec3 focusTarget_{0.0f};
   float focusPitch_ = 0.9599f;
   static constexpr float kMinPitch = 0.0349f;   // ~2 degrees.

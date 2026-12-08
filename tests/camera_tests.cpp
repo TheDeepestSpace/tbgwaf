@@ -57,6 +57,43 @@ void TestRotateCancelsFocusGlide() {
   CHECK(glm::length(cam.target - held) < 1e-6f);
 }
 
+void TestFocusOrbitAndReturn() {
+  gfx::OrbitCamera cam;
+  cam.FitToExtent(20.0f);
+  const glm::vec3 t0 = cam.target;
+  const float d0 = cam.TargetDistance(), yaw0 = cam.Yaw(), pitch0 = cam.Pitch();
+  const glm::vec3 pivot(4.0f, 3.0f, -2.0f);
+  cam.EnterFocus(pivot);
+  CHECK(cam.InFocus());
+  cam.Update(0.15f);
+  CHECK(cam.Transitioning());  // ~300ms, eased.
+  cam.Update(0.2f);
+  CHECK(!cam.Transitioning());
+  CHECK(glm::length(cam.target - pivot) < 1e-4f);  // Pivot keeps its height.
+  // Orbit keeps the pivot fixed and clamps pitch.
+  cam.Rotate(0.5f, 10.0f);
+  CHECK(cam.Pitch() <= 1.4835f + 1e-5f);
+  cam.Rotate(0.0f, -100.0f);
+  CHECK(cam.Pitch() >= 0.1745f - 1e-5f);
+  CHECK(glm::length(cam.target - pivot) < 1e-6f);
+  // Pan ignored; zoom clamps at the focus min distance and keeps the pivot.
+  cam.Pan(1.0f, 1.0f);
+  CHECK(glm::length(cam.target - pivot) < 1e-6f);
+  cam.Zoom(-1000.0f);
+  Settle(cam);
+  CHECK(std::fabs(cam.Position().y - pivot.y) >= 0.0f);
+  CHECK(glm::length(cam.Position() - pivot) >= 2.0f - 1e-3f);
+  CHECK(glm::length(cam.target - pivot) < 1e-6f);
+  // Return restores the top view.
+  cam.ExitFocus();
+  CHECK(!cam.InFocus());
+  Settle(cam);
+  CHECK(glm::length(cam.target - t0) < 1e-4f);
+  CHECK(std::fabs(cam.Pitch() - pitch0) < 1e-4f);
+  CHECK(std::fabs(std::remainder(cam.Yaw() - yaw0, 6.2831853f)) < 1e-4f);
+  CHECK(std::fabs(cam.TargetDistance() - d0) < 1e-3f);
+}
+
 void TestDomeProjection() {
   gfx::OrbitCamera cam;
   const float y = cam.Yaw(), p = cam.Pitch();
@@ -129,6 +166,7 @@ int main() {
   TestFocusOnEasesToPointAndZoom();
   TestPanCancelsFocusGlide();
   TestRotateCancelsFocusGlide();
+  TestFocusOrbitAndReturn();
   if (g_failures == 0) {
     std::printf("All camera tests passed.\n");
     return 0;

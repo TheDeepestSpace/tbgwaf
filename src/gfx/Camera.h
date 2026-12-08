@@ -92,4 +92,33 @@ class OrbitCamera {
   static constexpr float kZoomDampingRate = 24.0f;  // 1/s; higher = snappier.
 };
 
+// One focus toggle per hotkey press. The event loop records presses with
+// Press(); the per-frame handler calls Apply(), which consumes the press
+// (dropping it when `allowed` is false, e.g. in menus or the builder) and
+// runs at most one EnterFocus/ExitFocus. The consume lives here, not in the
+// app loop, so a press can never re-toggle on later frames (a stuck flag
+// restarted the transition every frame: camera shake, swallowed drag input,
+// and a "return to top view" that instantly re-entered focus).
+class FocusToggle {
+ public:
+  void Press() { pending_ = true; }
+  bool Pending() const { return pending_; }
+  // Enters focus around `pivot`, or exits back to the saved top view.
+  // Returns true when a toggle ran this frame.
+  bool Apply(OrbitCamera& camera, const glm::vec3& pivot, bool allowed = true) {
+    const bool fire = pending_ && allowed;
+    pending_ = false;
+    if (!fire) return false;
+    if (camera.InFocus()) {
+      camera.ExitFocus();
+    } else {
+      camera.EnterFocus(pivot);
+    }
+    return true;
+  }
+
+ private:
+  bool pending_ = false;
+};
+
 }  // namespace gfx

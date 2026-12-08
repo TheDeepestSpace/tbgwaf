@@ -1146,7 +1146,7 @@ int main() {
   int lastTapPane = -1;
   glm::vec2 lastTapPos(0.0f);
   std::array<glm::vec3, kMaxPanes> lastFocusPivot{};  // Fallback when the pick misses.
-  bool focusTogglePending = false;
+  gfx::FocusToggle focusToggle;  // One Enter/ExitFocus per F press, never per frame.
   int leftDragPane = -1;  // -1 = not dragging; else the pane a left-drag (pan) started in.
   int aimedUnitId = -1;  // Unit whose planned-move ghost is being dragged, or -1.
   int aimedPane = -1;    // Pane the ghost grab started in.
@@ -1615,7 +1615,7 @@ int main() {
         enterPending = true;
       } else if (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_f &&
                  !event.key.repeat && !ImGui::GetIO().WantCaptureKeyboard) {
-        focusTogglePending = true;
+        focusToggle.Press();
       } else if (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_n &&
                  !ImGui::GetIO().WantCaptureKeyboard) {
         showNavMeshDebug = !showNavMeshDebug;
@@ -2376,21 +2376,20 @@ int main() {
         }
       }
     }
-    if (focusTogglePending && screen == tbgwaf_flow::State::Gameplay && !builderEditing) {
+    if (focusToggle.Pending()) {
       // F: toggle focus on the pane under the cursor (pivot = surface under it).
+      const bool allowed = screen == tbgwaf_flow::State::Gameplay && !builderEditing;
       const int fp = PaneForX(mouseX, paneCount, windowWidth);
       gfx::OrbitCamera& cam = cameras[fp];
-      if (cam.InFocus()) {
-        cam.ExitFocus();
-      } else {
+      glm::vec3 pivot = lastFocusPivot[fp];
+      if (allowed && !cam.InFocus()) {
         const gfx::Ray ray = cam.ScreenPointToRay(
             static_cast<float>(mouseX - paneRects[fp].x), static_cast<float>(mouseY),
             static_cast<float>(paneRects[fp].width), static_cast<float>(windowHeight));
-        glm::vec3 pivot = lastFocusPivot[fp];
         if (!IntersectGroundOrClimbTop(ray, game.GetScene(), &pivot)) pivot = lastFocusPivot[fp];
         lastFocusPivot[fp] = pivot;
-        cam.EnterFocus(pivot);
       }
+      focusToggle.Apply(cam, pivot, allowed);
     }
     // Mode indicator + visible return button while any pane is focused.
     for (int pane = 0; pane < paneCount && screen == tbgwaf_flow::State::Gameplay; ++pane) {

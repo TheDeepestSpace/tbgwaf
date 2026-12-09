@@ -59,6 +59,9 @@ struct HudActions {
   bool pass = false;
   bool cancel = false;
   bool done = false;
+  // Move planning (issue #394): the marker's "Commit" button was pressed;
+  // places the leg at the marker and finishes the move.
+  bool commitMove = false;
   // Free-aim (issue #129): Fire confirms the placed aim point.
   bool fire = false;
   // Tactical peek (issue #291): set to the corner side (0 left / 1 right)

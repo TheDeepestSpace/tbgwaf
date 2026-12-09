@@ -1162,7 +1162,6 @@ int main() {
   bool markerDragging = false;     // A touch drag of the marker is in progress.
   int markerDragPane = -1;
   glm::vec3 markerBeforeDrag(0.0f);  // Position restored if the drag is cancelled.
-  bool markerPlacePending = false;   // Marker released: commit its position as a leg.
   bool leftClickTouch = false;       // The pending left click came from a touch tap.
   bool realMouseMoved = false;       // Non-touch pointer motion this frame (hover ghost).
 
@@ -1441,7 +1440,6 @@ int main() {
     bool escapePending = false;
     bool enterPending = false;
     realMouseMoved = false;
-    markerPlacePending = false;
     int mouseX = 0, mouseY = 0;
     SDL_GetMouseState(&mouseX, &mouseY);
 
@@ -1624,9 +1622,8 @@ int main() {
       } else if (event.type == SDL_MOUSEBUTTONUP && event.button.button == SDL_BUTTON_LEFT) {
         // A drag that panned the camera must not also fire a click.
         if (markerDragging) {
-          // Dropping the marker places it: the release commits this leg at
-          // the marker's position (a tap on the marker accepts it in place).
-          markerPlacePending = true;
+          // Dropping the marker only parks it; the player commits the
+          // position explicitly with the Commit button under it (#394).
           markerDragging = false;
           markerDragPane = -1;
         } else if (leftDragDistance < kClickDragThresholdPx) {
@@ -2194,6 +2191,12 @@ int main() {
           if (hud.cancel) game.CancelAction();
           if (hud.playbook) game.SetPlaybook(paneTeam(pane), *hud.playbook);
           if (hud.done) game.FinishMovePlan();
+          if (hud.commitMove) {
+            if (const auto end = game.MovePreviewEnd()) {
+              game.ClickGround(*end, paneTeam(pane));
+              game.FinishMovePlan();
+            }
+          }
           if (hud.fire) game.ConfirmAim(paneTeam(pane));
           if (hud.shots) game.SetPlannedShotCount(*hud.shots, paneTeam(pane));
         }
@@ -2335,12 +2338,6 @@ int main() {
           // same legality preview. Touch has no hover, so it is excluded.
           pickMarker(hoverPane, glm::vec2(static_cast<float>(mouseX - paneRects[hoverPane].x),
                                           static_cast<float>(mouseY)));
-        }
-        if (markerPlacePending && hasHoveredGroundPoint) {
-          // The dropped marker is the placement: commit this leg where it
-          // landed. The next-leg marker is auto-placed next frame (the chain
-          // end moved), ready to be dragged to chain another leg.
-          game.ClickGround(hoveredGroundPoint, paneTeam(markerPane));
         }
       }
       if (aimedUnitId >= 0 && leftDragPane >= 0 && leftDragDistance >= kClickDragThresholdPx) {

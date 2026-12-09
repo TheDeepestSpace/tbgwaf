@@ -524,10 +524,11 @@ bool ExecuteActionImpl(GameLogic& game, const Scene& scene, const ScenarioAction
           }
         }
         game.HoverGround(target, actorTeam);  // Preview exactly the drop point.
-        NotifyClick(actorTeam, target);       // The release that drops the marker.
       };
       for (const glm::vec3& waypoint : action.waypoints) {
+        // Intermediate legs are chained by clicking the ground (mouse flow).
         dragMarkerTo(waypoint);
+        NotifyClick(actorTeam, waypoint);
         game.ClickGround(waypoint, actorTeam);
         if (glm::distance(game.MoveChainEnd(), waypoint) > 0.01f) {
           return Fail("waypoint " + ToString(waypoint) + " was rejected (no path, or beyond one round's reach of the previous leg)");
@@ -543,8 +544,7 @@ bool ExecuteActionImpl(GameLogic& game, const Scene& scene, const ScenarioAction
             game.ResolveMoveRay(*action.moveRayFrom, *action.moveRayDir);
         if (!resolved) {
           if (action.expectUnreachable) {
-            NotifyMenuClick(actorTeam, "Cancel");
-            game.CancelAction();
+            game.CancelAction();  // Esc: back to the menu, then deselect.
             game.CancelAction();
             return true;
           }
@@ -554,6 +554,10 @@ bool ExecuteActionImpl(GameLogic& game, const Scene& scene, const ScenarioAction
         destination = *resolved;
       }
       dragMarkerTo(destination);
+      // Issue #394: dropping the marker does not commit; the player presses
+      // the explicit Commit button under it, which places the leg and ends
+      // the move. (Rejected targets show no Commit button -- see below.)
+      if (!action.expectUnreachable) NotifyMenuClick(actorTeam, "Commit");
       game.ClickGround(destination, actorTeam);
       if (action.expectUnreachable) {
         // Walk and zipline plans alike must have been rejected: nothing planned.
@@ -562,12 +566,10 @@ bool ExecuteActionImpl(GameLogic& game, const Scene& scene, const ScenarioAction
           return Fail("destination " + ToString(destination) +
                       " was expected to be unreachable, but a move was planned");
         }
-        NotifyMenuClick(actorTeam, "Cancel");
-        game.CancelAction();  // Back to the action menu, like a real player.
+        game.CancelAction();  // Esc: back to the action menu, like a real player.
         game.CancelAction();  // ...and deselect.
         return true;
       }
-      NotifyMenuClick(actorTeam, "Done");
       game.FinishMovePlan();
       if (game.Mode() != InputMode::AwaitingSelection) {
         return Fail("has no path to destination " + ToString(destination) +

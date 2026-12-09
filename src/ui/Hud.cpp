@@ -246,7 +246,7 @@ HudActions DrawHud(const GameLogic& game, Team team, bool planning, const PaneRe
         ImGui::TextWrapped("Choose an action to plan.");
         break;
       case InputMode::AwaitingMoveDestination:
-        ImGui::TextWrapped("Drag the next-position marker (or click the ground) within reach to place this round's leg; each further placement adds a leg for the next round. Enter or Done to finish, Esc to cancel.");
+        ImGui::TextWrapped("Drag the next-position marker within reach, then press Commit under it to place this round's leg and finish the move. Esc to cancel.");
         break;
       case InputMode::AwaitingShootTarget:
         ImGui::TextWrapped(
@@ -293,7 +293,6 @@ HudActions DrawHud(const GameLogic& game, Team team, bool planning, const PaneRe
       const Unit* selected = game.FindUnit(*selectedId);
       if (selected && selected->team == team &&
           (game.Mode() == InputMode::ActionMenu ||
-           game.Mode() == InputMode::AwaitingMoveDestination ||
            game.Mode() == InputMode::AwaitingShootTarget)) {
         const glm::vec2 pos = WorldToWindow(selected->position + glm::vec3(0.0f, 1.9f, 0.0f),
                                             camera, rect, windowHeight);
@@ -316,10 +315,6 @@ HudActions DrawHud(const GameLogic& game, Team team, bool planning, const PaneRe
           }
           if (Button("Pass")) actions.pass = true;
         } else {
-          if (game.Mode() == InputMode::AwaitingMoveDestination) {
-            if (Button("Done")) actions.done = true;
-            ImGui::SameLine();
-          }
           // Free-aim: a placed "+" gets its confirm button (the touch flow's
           // tap-to-place -> confirm) -- no hover reliance.
           if (game.Mode() == InputMode::AwaitingShootTarget &&
@@ -337,6 +332,35 @@ HudActions DrawHud(const GameLogic& game, Team team, bool planning, const PaneRe
                            actions);
         }
       }
+    }
+  }
+
+  // Move planning (issue #394): no Done/Cancel on the figure. The
+  // next-position marker carries an explicit "Commit" button under it; only
+  // pressing it places the leg, so releasing a drag never commits by itself.
+  if (planning && game.Mode() == InputMode::AwaitingMoveDestination) {
+    const auto selectedId = game.SelectedUnitId();
+    const Unit* selected = selectedId ? game.FindUnit(*selectedId) : nullptr;
+    const auto end = game.MovePreviewEnd();
+    if (selected && selected->team == team && end) {
+      const glm::vec2 pos = WorldToWindow(*end, camera, rect, windowHeight);
+      ImGui::SetNextWindowPos(ImVec2(pos.x, pos.y + 18.0f), ImGuiCond_Always, ImVec2(0.5f, 0.0f));
+      ImGui::Begin(id("Commit Position").c_str(), nullptr,
+                   ImGuiWindowFlags_NoResize | ImGuiWindowFlags_AlwaysAutoResize |
+                       ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoTitleBar);
+      // Touch-sized (>= 44px) target.
+      auto commitButton = [&] {
+        const bool pressed = ImGui::Button("Commit", ImVec2(88.0f, 44.0f));
+        if (layout) {
+          const ImVec2 mn = ImGui::GetItemRectMin();
+          const ImVec2 mx = ImGui::GetItemRectMax();
+          layout->buttons.emplace_back("Commit",
+                                       glm::vec2((mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f));
+        }
+        return pressed;
+      };
+      if (commitButton()) actions.commitMove = true;
+      ImGui::End();
     }
   }
 

@@ -526,9 +526,9 @@ bool ExecuteActionImpl(GameLogic& game, const Scene& scene, const ScenarioAction
         game.HoverGround(target, actorTeam);  // Preview exactly the drop point.
       };
       for (const glm::vec3& waypoint : action.waypoints) {
-        // Intermediate legs are chained by clicking the ground (mouse flow).
+        // Each leg: drag the marker, press Commit (places it, keeps planning).
         dragMarkerTo(waypoint);
-        NotifyClick(actorTeam, waypoint);
+        NotifyMenuClick(actorTeam, "Commit");
         game.ClickGround(waypoint, actorTeam);
         if (glm::distance(game.MoveChainEnd(), waypoint) > 0.01f) {
           return Fail("waypoint " + ToString(waypoint) + " was rejected (no path, or beyond one round's reach of the previous leg)");
@@ -555,8 +555,9 @@ bool ExecuteActionImpl(GameLogic& game, const Scene& scene, const ScenarioAction
       }
       dragMarkerTo(destination);
       // Issue #394: dropping the marker does not commit; the player presses
-      // the explicit Commit button under it, which places the leg and ends
-      // the move. (Rejected targets show no Commit button -- see below.)
+      // the explicit Commit button under it, which places the leg and keeps
+      // planning; "Done" then ends the move. (Rejected targets show no
+      // Commit button -- see below.)
       if (!action.expectUnreachable) NotifyMenuClick(actorTeam, "Commit");
       game.ClickGround(destination, actorTeam);
       if (action.expectUnreachable) {
@@ -570,6 +571,7 @@ bool ExecuteActionImpl(GameLogic& game, const Scene& scene, const ScenarioAction
         game.CancelAction();  // ...and deselect.
         return true;
       }
+      NotifyMenuClick(actorTeam, "Done");
       game.FinishMovePlan();
       if (game.Mode() != InputMode::AwaitingSelection) {
         return Fail("has no path to destination " + ToString(destination) +

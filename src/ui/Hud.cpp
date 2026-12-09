@@ -246,7 +246,7 @@ HudActions DrawHud(const GameLogic& game, Team team, bool planning, const PaneRe
         ImGui::TextWrapped("Choose an action to plan.");
         break;
       case InputMode::AwaitingMoveDestination:
-        ImGui::TextWrapped("Drag the next-position marker within reach, then press Commit under it to place this round's leg and finish the move. Esc to cancel.");
+        ImGui::TextWrapped("Drag the next-position marker within reach, then press Commit under it to place this round's leg; the marker then moves on so you can chain the next leg. Done (or Enter) finishes, Esc cancels.");
         break;
       case InputMode::AwaitingShootTarget:
         ImGui::TextWrapped(
@@ -342,24 +342,30 @@ HudActions DrawHud(const GameLogic& game, Team team, bool planning, const PaneRe
     const auto selectedId = game.SelectedUnitId();
     const Unit* selected = selectedId ? game.FindUnit(*selectedId) : nullptr;
     const auto end = game.MovePreviewEnd();
-    if (selected && selected->team == team && end) {
-      const glm::vec2 pos = WorldToWindow(*end, camera, rect, windowHeight);
+    // Once a leg is placed, "Done" ends the chain (touch has no Enter key).
+    const bool hasLeg = selected && selected->plan.type == tactics::PlannedActionType::Move &&
+                        !selected->plan.movePath.empty();
+    if (selected && selected->team == team && (end || hasLeg)) {
+      const glm::vec3 anchor = end ? *end : game.MoveChainEnd();
+      const glm::vec2 pos = WorldToWindow(anchor, camera, rect, windowHeight);
       ImGui::SetNextWindowPos(ImVec2(pos.x, pos.y + 18.0f), ImGuiCond_Always, ImVec2(0.5f, 0.0f));
       ImGui::Begin(id("Commit Position").c_str(), nullptr,
                    ImGuiWindowFlags_NoResize | ImGuiWindowFlags_AlwaysAutoResize |
                        ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoTitleBar);
       // Touch-sized (>= 44px) target.
-      auto commitButton = [&] {
-        const bool pressed = ImGui::Button("Commit", ImVec2(88.0f, 44.0f));
+      auto commitButton = [&](const char* label) {
+        const bool pressed = ImGui::Button(label, ImVec2(88.0f, 44.0f));
         if (layout) {
           const ImVec2 mn = ImGui::GetItemRectMin();
           const ImVec2 mx = ImGui::GetItemRectMax();
-          layout->buttons.emplace_back("Commit",
+          layout->buttons.emplace_back(label,
                                        glm::vec2((mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f));
         }
         return pressed;
       };
-      if (commitButton()) actions.commitMove = true;
+      if (end && commitButton("Commit")) actions.commitMove = true;
+      if (end && hasLeg) ImGui::SameLine();
+      if (hasLeg && commitButton("Done")) actions.done = true;
       ImGui::End();
     }
   }

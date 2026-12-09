@@ -60,7 +60,7 @@ struct HudActions {
   bool cancel = false;
   bool done = false;
   // Move planning (issue #394): the marker's "Commit" button was pressed;
-  // places the leg at the marker and finishes the move.
+  // places a leg at the marker and keeps planning (chain more, then Done).
   bool commitMove = false;
   // Free-aim (issue #129): Fire confirms the placed aim point.
   bool fire = false;

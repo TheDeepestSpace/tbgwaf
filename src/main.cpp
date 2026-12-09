@@ -2193,8 +2193,7 @@ int main() {
           if (hud.done) game.FinishMovePlan();
           if (hud.commitMove) {
             if (const auto end = game.MovePreviewEnd()) {
-              game.ClickGround(*end, paneTeam(pane));
-              game.FinishMovePlan();
+              game.ClickGround(*end, paneTeam(pane));  // Chains; Done finishes.
             }
           }
           if (hud.fire) game.ConfirmAim(paneTeam(pane));

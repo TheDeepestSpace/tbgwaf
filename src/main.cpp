@@ -1059,6 +1059,7 @@ int main() {
   // Default look: AO view (black hot) with NPR outlines layered on top.
   debugOptions.thermal = true;
   debugOptions.npr = true;
+  debugOptions.distantCity = true;  // Issue #397: skyline beyond the playable map.
   debugOptions.nprSettings = gfx::DefaultAppNprSettings();
   bool showFps = true;
   float smoothedFps = 0.0f;
@@ -1882,7 +1883,10 @@ int main() {
     // a follower (which skips Update() while Executing) still builds it.
     if (remoteMode) remote->Update(dt);
     game.UpdateSightingMemory(dt);
-    for (auto& camera : cameras) camera.Update(dt);
+    for (auto& camera : cameras) {
+      camera.Update(dt);
+      camera.ClampTarget(game.GetScene().mapHalfExtent);
+    }
 
 #ifdef __EMSCRIPTEN__
     // Apply completed typed choices only if their request still matches this

@@ -1,4 +1,6 @@
 #include "gfx/SceneRenderer.h"
+
+#include "game/MapGenerator.h"
 #include "gfx/StreetFixtureMesh.h"
 
 #include "gfx/FrontierField.h"
@@ -214,6 +216,111 @@ uniform vec4 uColor;
 out vec4 FragColor;
 void main() {
   FragColor = uColor;
+}
+)";
+
+// Distant city (issue #397): the instanced unit cube is turned into one
+// extruded building per lattice cell entirely in the vertex shader (cell
+// hash -> footprint, height), so there is no per-building geometry or
+// buffer. Cells inside the playable square are collapsed and the fragment
+// stage cuts the rest at the square's edge (hard seam). Static, unlit.
+const char* kDistantCityVertexShaderSrc = R"(#version 300 es
+precision highp float;
+precision highp int;
+layout(location = 0) in vec3 aPos;     // Unit cube corner, 0..1.
+layout(location = 1) in vec3 aNormal;
+uniform mat4 uViewProj;
+uniform float uHalf;      // Playable half-extent (the movement boundary).
+uniform float uPitch;     // Block + street pitch.
+uniform float uStreet;    // Street width.
+uniform vec2 uOrigin;     // Lattice offset (per-scene hash), in [0, pitch).
+uniform int uCells;       // Lattice is uCells x uCells, centred on the map.
+uniform float uFadeStart; // Distance from the playable square where haze starts.
+uniform float uFadeEnd;   // ... and where buildings are fully background.
+uniform float uSeed;
+out vec3 vWorldPos;
+out vec3 vLocal;
+out vec3 vSize;
+out vec3 vNormal;
+out float vHaze;
+
+uint Hash(uvec3 v) {
+  uint h = v.x * 1664525u + v.y * 1013904223u + v.z * 2654435761u + 374761393u;
+  h = (h ^ (h >> 15u)) * 2246822519u;
+  h = (h ^ (h >> 13u)) * 3266489917u;
+  return h ^ (h >> 16u);
+}
+float Rand(uvec3 v) { return float(Hash(v) & 65535u) / 65535.0; }
+
+void main() {
+  int id = gl_InstanceID;
+  ivec2 cell = ivec2(id % uCells, id / uCells) - uCells / 2;
+  uvec3 key = uvec3(uvec2(cell + 65536), uint(uSeed));
+  // Building footprint inside the block (block = pitch - street), jittered
+  // so neighbouring volumes do not line up like a grid of identical boxes.
+  float block = uPitch - uStreet;
+  float inset = 0.5 + 3.0 * Rand(key + uvec3(0u, 0u, 1u));
+  vec2 size2 = vec2(block - inset - 4.0 * Rand(key + uvec3(0u, 0u, 2u)),
+                    block - inset - 4.0 * Rand(key + uvec3(0u, 0u, 3u)));
+  // Real buildings span 3.5..11 with the odd landmark tower.
+  float r = Rand(key + uvec3(0u, 0u, 4u));
+  float height = 3.5 + 7.5 * r;
+  if (Rand(key + uvec3(0u, 0u, 5u)) > 0.992) height += 14.0 + 10.0 * r;
+  vec2 corner = uOrigin + vec2(cell) * uPitch + vec2(uStreet * 0.5) +
+                vec2(inset * 0.5);
+  vec2 center = corner + vec2(block * 0.5 - inset * 0.5);
+  // Distance from the playable square, for the haze and for dropping cells
+  // wholly inside the map (the real city is drawn there).
+  vec2 outside = max(abs(center) - vec2(uHalf), vec2(0.0));
+  float dist = length(outside);
+  bool inside = all(lessThan(center + size2 * 0.5, vec2(uHalf))) &&
+                all(greaterThan(center - size2 * 0.5, vec2(-uHalf)));
+  vec3 size = vec3(size2.x, height, size2.y);
+  vec3 world = vec3(center.x - size2.x * 0.5, 0.0, center.y - size2.y * 0.5) + aPos * size;
+  vHaze = smoothstep(uFadeStart, uFadeEnd, dist);
+  vWorldPos = world;
+  vLocal = aPos;
+  vSize = size;
+  vNormal = aNormal;
+  gl_Position = (inside || dist > uFadeEnd) ? vec4(2.0, 2.0, 2.0, 1.0)
+                                            : uViewProj * vec4(world, 1.0);
+}
+)";
+
+const char* kDistantCityFragmentShaderSrc = R"(#version 300 es
+precision highp float;
+in vec3 vWorldPos;
+in vec3 vLocal;
+in vec3 vSize;
+in vec3 vNormal;
+in float vHaze;
+uniform float uHalf;
+uniform vec3 uBackground;  // Clear colour: the haze target.
+uniform vec3 uLightDir;
+layout(location = 0) out vec4 FragColor;
+layout(location = 1) out vec4 WorldNormal;
+void main() {
+  // Hard seam at the playable edge.
+  if (abs(vWorldPos.x) < uHalf && abs(vWorldPos.z) < uHalf) discard;
+  vec3 n = normalize(vNormal);
+  WorldNormal = vec4(n * 0.5 + 0.5, 1.0);
+  // Faint fill, lighter against a dark void and darker against a pale one.
+  float bgLum = dot(uBackground, vec3(0.299, 0.587, 0.114));
+  float dir = bgLum > 0.5 ? -1.0 : 1.0;
+  float shade = 0.35 + 0.65 * max(dot(n, -uLightDir), 0.0);
+  vec3 fill = uBackground + dir * (0.03 + 0.07 * shade);
+  // Outline: world-space distance to the nearest edge of this face, one
+  // pixel wide via fwidth.
+  vec3 edge = min(vLocal, 1.0 - vLocal) * vSize;
+  vec3 a = abs(n);
+  if (a.x > 0.5) edge.x = 1e5;
+  if (a.y > 0.5) edge.y = 1e5;
+  if (a.z > 0.5) edge.z = 1e5;
+  float e = min(edge.x, min(edge.y, edge.z));
+  float w = max(fwidth(e), 1e-4);
+  float line = 1.0 - smoothstep(0.5 * w, 1.5 * w, e);
+  vec3 col = mix(fill, uBackground + dir * 0.38, line * 0.8);
+  FragColor = vec4(mix(col, uBackground, vHaze), 1.0);
 }
 )";
 
@@ -3536,6 +3643,10 @@ bool SceneRenderer::Init() {
     std::fprintf(stderr, "Failed to compile the lit shader\n");
     return false;
   }
+  if (!distantCityShader_.Compile(kDistantCityVertexShaderSrc, kDistantCityFragmentShaderSrc)) {
+    std::fprintf(stderr, "Failed to compile the distant-city shader\n");
+    return false;
+  }
   if (!depthShader_.Compile(kDepthVertexShaderSrc, kDepthFragmentShaderSrc)) {
     std::fprintf(stderr, "Failed to compile the shadow depth shader\n");
     return false;
@@ -4784,6 +4895,51 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       plainBuilding[b] = fadeBuilding[b] && game.GetScene().buildings[b].enterable &&
                          !engagedBuilding[b];
     }
+  }
+
+  // Issue #397: detail-free extruded city continuing past the playable
+  // square. One instanced cube draw; geometry comes from a cell hash in the
+  // vertex shader. Drawn first so the real map (same depth buffer) overrides
+  // it, and only for generated cities.
+  if (debug.distantCity && !game.GetScene().roads.empty()) {
+    const float half = game.GetScene().mapHalfExtent;
+    const tactics::MapGeneratorConfig defaults;
+    const float width = 2.0f * half;
+    const float basePitch = defaults.blockSize + defaults.streetWidth;
+    const float pitch = width / std::max(1.0f, std::round(width / basePitch));
+    // Haze starts ~1 map width out from the edge and is complete by ~6.
+    const float fadeStart = width;
+    const float fadeEnd = 6.0f * width;
+    const int cells = std::min(
+        192, static_cast<int>(std::ceil(2.0f * (half + fadeEnd) / pitch)) + 2);
+    // Deterministic per-scene lattice offset so the seam cuts blocks differently
+    // from seed to seed (a block may be half playable, half not).
+    uint32_t h = static_cast<uint32_t>(std::lround(half * 64.0f)) * 2654435761u + 0x9e3779b9u;
+    h ^= h >> 15;
+    h *= 2246822519u;
+    h ^= h >> 13;
+    const glm::vec2 origin(pitch * static_cast<float>(h & 0xffffu) / 65536.0f,
+                           pitch * static_cast<float>((h >> 16) & 0xffffu) / 65536.0f);
+    const float bg = debug.thermal ? (debug.thermalBlackHot ? 0.86f : 0.14f) : -1.0f;
+    const glm::vec3 background = bg >= 0.0f ? glm::vec3(bg) : glm::vec3(0.10f, 0.11f, 0.13f);
+    distantCityShader_.Use();
+    distantCityShader_.SetMat4("uViewProj", viewProj);
+    distantCityShader_.SetFloat("uHalf", half);
+    distantCityShader_.SetFloat("uPitch", pitch);
+    distantCityShader_.SetFloat("uStreet", defaults.streetWidth * pitch / basePitch);
+    distantCityShader_.SetVec2("uOrigin", origin);
+    distantCityShader_.SetInt("uCells", cells);
+    distantCityShader_.SetFloat("uFadeStart", fadeStart);
+    distantCityShader_.SetFloat("uFadeEnd", fadeEnd);
+    distantCityShader_.SetFloat("uSeed", static_cast<float>(h & 0xffffu));
+    distantCityShader_.SetVec3("uBackground", background);
+    distantCityShader_.SetVec3("uLightDir", lightDir_);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LESS);
+    glDepthMask(GL_TRUE);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_BLEND);
+    cubeMesh_.DrawInstanced(cells * cells);
   }
 
   // Thermal view only restyles the world: gameplay overlays (selection,

@@ -51,6 +51,9 @@ class CubeMesh {
   void Init();
   void Destroy();
   void Draw() const;
+  // `count` instances of the unit cube (gl_InstanceID selects each in the
+  // vertex shader); no per-instance attributes.
+  void DrawInstanced(int count) const;
 
  private:
   GLuint vao_ = 0;

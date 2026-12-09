@@ -99,6 +99,14 @@ void CubeMesh::Draw() const {
   glBindVertexArray(0);
 }
 
+void CubeMesh::DrawInstanced(int count) const {
+  if (count <= 0) return;
+  glBindVertexArray(vao_);
+  glDrawElementsInstanced(GL_TRIANGLES, indexCount_, GL_UNSIGNED_INT, nullptr, count);
+  RecordDraw(indexCount_ * count, (indexCount_ / 3) * count);
+  glBindVertexArray(0);
+}
+
 void SphereMesh::Init() {
   constexpr int kSlices = 20;
   constexpr int kStacks = 14;

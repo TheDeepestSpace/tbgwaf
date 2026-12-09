@@ -99,14 +99,6 @@ void CubeMesh::Draw() const {
   glBindVertexArray(0);
 }
 
-void CubeMesh::DrawInstanced(int count) const {
-  if (count <= 0) return;
-  glBindVertexArray(vao_);
-  glDrawElementsInstanced(GL_TRIANGLES, indexCount_, GL_UNSIGNED_INT, nullptr, count);
-  RecordDraw(indexCount_ * count, (indexCount_ / 3) * count);
-  glBindVertexArray(0);
-}
-
 void SphereMesh::Init() {
   constexpr int kSlices = 20;
   constexpr int kStacks = 14;
@@ -244,6 +236,58 @@ void TriangleMesh::Draw() const {
   glBindVertexArray(vao_);
   glDrawArrays(GL_TRIANGLES, 0, pointCount_);
   RecordDraw(pointCount_, pointCount_ / 3);
+  glBindVertexArray(0);
+}
+
+void DistantCityMesh::Init() {
+  glGenVertexArrays(1, &vao_);
+  glGenBuffers(1, &vbo_);
+  glGenBuffers(1, &ebo_);
+  glBindVertexArray(vao_);
+  glBindBuffer(GL_ARRAY_BUFFER, vbo_);
+  glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo_);
+  glEnableVertexAttribArray(0);
+  glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex),
+                        reinterpret_cast<void*>(offsetof(Vertex, pos)));
+  glEnableVertexAttribArray(1);
+  glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex),
+                        reinterpret_cast<void*>(offsetof(Vertex, normal)));
+  glEnableVertexAttribArray(2);
+  glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, sizeof(Vertex),
+                        reinterpret_cast<void*>(offsetof(Vertex, edge)));
+  glEnableVertexAttribArray(3);
+  glVertexAttribPointer(3, 1, GL_FLOAT, GL_FALSE, sizeof(Vertex),
+                        reinterpret_cast<void*>(offsetof(Vertex, kind)));
+  glBindVertexArray(0);
+}
+
+void DistantCityMesh::Destroy() {
+  if (ebo_) glDeleteBuffers(1, &ebo_);
+  if (vbo_) glDeleteBuffers(1, &vbo_);
+  if (vao_) glDeleteVertexArrays(1, &vao_);
+  vao_ = vbo_ = ebo_ = 0;
+  indexCount_ = 0;
+}
+
+void DistantCityMesh::SetMesh(const std::vector<Vertex>& vertices,
+                              const std::vector<GLuint>& indices) {
+  indexCount_ = static_cast<GLsizei>(indices.size());
+  if (indexCount_ == 0) return;
+  glBindVertexArray(vao_);
+  glBindBuffer(GL_ARRAY_BUFFER, vbo_);
+  glBufferData(GL_ARRAY_BUFFER, vertices.size() * sizeof(Vertex), vertices.data(),
+               GL_STATIC_DRAW);
+  glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo_);
+  glBufferData(GL_ELEMENT_ARRAY_BUFFER, indices.size() * sizeof(GLuint), indices.data(),
+               GL_STATIC_DRAW);
+  glBindVertexArray(0);
+}
+
+void DistantCityMesh::Draw() const {
+  if (indexCount_ == 0) return;
+  glBindVertexArray(vao_);
+  glDrawElements(GL_TRIANGLES, indexCount_, GL_UNSIGNED_INT, nullptr);
+  RecordDraw(indexCount_, indexCount_ / 3);
   glBindVertexArray(0);
 }
 

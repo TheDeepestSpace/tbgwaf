@@ -3655,6 +3655,59 @@ void TestTreesStayOnEmptyBlocksAndAreSolid() {
   CHECK(GenerateHillyMap(7).trees.empty());
 }
 
+// Distant-city continuation (issue #397): deterministic, strictly outside
+// the playable square, bounded by the requested outer square, and the
+// off-map overpass continues as deck prisms when the layout leaves the map
+// elevated. Visual-only: the scene itself must be byte-identical with or
+// without it.
+void TestDistantCityContinuation() {
+  const MapGeneratorConfig config;
+  const float half = UrbanMapHalfExtent(config);
+  const float outer = half * 3.0f;
+  for (const uint32_t seed : kSeeds) {
+    const std::vector<DistantPrism> prisms = BuildDistantCity(seed, config, outer);
+    CHECK(!prisms.empty());
+    CHECK(prisms == BuildDistantCity(seed, config, outer));
+    int buildings = 0;
+    for (const DistantPrism& prism : prisms) {
+      CHECK(prism.footprint.size() >= 3);
+      CHECK(prism.top.size() == prism.footprint.size());
+      CHECK(PolygonSignedArea(prism.footprint) > 0.0f);
+      for (const float top : prism.top) CHECK(top > prism.base);
+      // Nothing intrudes into the playable square: every piece has all of
+      // its area at or beyond the boundary (a convex piece clipped to the
+      // square's complement keeps at least one coordinate at |v| >= half).
+      float farthest = 0.0f;
+      for (const glm::vec2& v : prism.footprint) {
+        CHECK(std::fabs(v.x) <= outer * 1.6f + kEps);
+        CHECK(std::fabs(v.y) <= outer * 1.6f + kEps);
+        farthest = std::max(farthest, std::max(std::fabs(v.x), std::fabs(v.y)));
+      }
+      CHECK(farthest >= half - kEps);
+      if (prism.kind == DistantPrism::Kind::Building) {
+        ++buildings;
+        // Buildings keep off the boundary street's outer sidewalk.
+        for (const glm::vec2& v : prism.footprint) {
+          CHECK(std::max(std::fabs(v.x), std::fabs(v.y)) >= half + 2.0f - kEps);
+        }
+      }
+    }
+    CHECK(buildings > 50);  // A real skyline, not a handful of stragglers.
+  }
+  // An overpass layout that leaves the map elevated continues as a deck.
+  MapGeneratorConfig through = FlatConfig();
+  through.elevatedHighway = OverpassMode::On;
+  through.overpassLayout = OverpassLayout::Through;
+  int decks = 0;
+  for (const DistantPrism& prism : BuildDistantCity(7, through, outer)) {
+    decks += prism.kind == DistantPrism::Kind::Deck ? 1 : 0;
+  }
+  CHECK(decks > 10);
+  // Legacy grid and degenerate extents stay empty.
+  CHECK(BuildDistantCity(7, LegacyConfig(), outer).empty());
+  CHECK(BuildDistantCity(7, config, half).empty());
+}
+
 int main(int argc, char** argv) {
   const std::vector<TestCase> cases = {
       TBG_TEST(TestNavMeshIgnoresOverheadObstacles),
@@ -3674,6 +3727,7 @@ int main(int argc, char** argv) {
       TBG_TEST(TestArteryWrecks),
       TBG_TEST(TestPinnedFurnitureFingerprints),
       TBG_TEST(TestDeterminismAndVariety),
+      TBG_TEST(TestDistantCityContinuation),
       TBG_TEST(TestZiplinesAreDeterministicBoundedAndValid),
       TBG_TEST(TestZiplineStreetEndsReachableRoofsOnlyByLine),
       TBG_TEST(TestPinnedSeedFingerprints),

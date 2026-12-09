@@ -1,6 +1,4 @@
 #include "gfx/SceneRenderer.h"
-
-#include "game/MapGenerator.h"
 #include "gfx/StreetFixtureMesh.h"
 
 #include "gfx/FrontierField.h"
@@ -219,82 +217,40 @@ void main() {
 }
 )";
 
-// Distant city (issue #397): the instanced unit cube is turned into one
-// extruded building per lattice cell entirely in the vertex shader (cell
-// hash -> footprint, height), so there is no per-building geometry or
-// buffer. Cells inside the playable square are collapsed and the fragment
-// stage cuts the rest at the square's edge (hard seam). Static, unlit.
+// Distant city (issue #397 / PR #398): the scene's DistantPrisms -- the
+// real street lines, blocks, terrain tiers and overpass continuing past the
+// playable square -- baked into one static world-space mesh. Unlit, no FoV;
+// fragments inside the playable square are discarded (hard seam, the real
+// map owns it) and everything hazes to the background with distance.
 const char* kDistantCityVertexShaderSrc = R"(#version 300 es
 precision highp float;
-precision highp int;
-layout(location = 0) in vec3 aPos;     // Unit cube corner, 0..1.
+layout(location = 0) in vec3 aPos;     // World space.
 layout(location = 1) in vec3 aNormal;
+layout(location = 2) in vec4 aEdge;    // Face frame: (u, v, uSpan, vSpan), world units.
+layout(location = 3) in float aKind;   // tactics::DistantPrism::Kind.
 uniform mat4 uViewProj;
-uniform float uHalf;      // Playable half-extent (the movement boundary).
-uniform float uPitch;     // Block + street pitch.
-uniform float uStreet;    // Street width.
-uniform vec2 uOrigin;     // Lattice offset (per-scene hash), in [0, pitch).
-uniform int uCells;       // Lattice is uCells x uCells, centred on the map.
-uniform float uFadeStart; // Distance from the playable square where haze starts.
-uniform float uFadeEnd;   // ... and where buildings are fully background.
-uniform float uSeed;
 out vec3 vWorldPos;
-out vec3 vLocal;
-out vec3 vSize;
 out vec3 vNormal;
-out float vHaze;
-
-uint Hash(uvec3 v) {
-  uint h = v.x * 1664525u + v.y * 1013904223u + v.z * 2654435761u + 374761393u;
-  h = (h ^ (h >> 15u)) * 2246822519u;
-  h = (h ^ (h >> 13u)) * 3266489917u;
-  return h ^ (h >> 16u);
-}
-float Rand(uvec3 v) { return float(Hash(v) & 65535u) / 65535.0; }
-
+out vec4 vEdge;
+out float vKind;
 void main() {
-  int id = gl_InstanceID;
-  ivec2 cell = ivec2(id % uCells, id / uCells) - uCells / 2;
-  uvec3 key = uvec3(uvec2(cell + 65536), uint(uSeed));
-  // Building footprint inside the block (block = pitch - street), jittered
-  // so neighbouring volumes do not line up like a grid of identical boxes.
-  float block = uPitch - uStreet;
-  float inset = 0.5 + 3.0 * Rand(key + uvec3(0u, 0u, 1u));
-  vec2 size2 = vec2(block - inset - 4.0 * Rand(key + uvec3(0u, 0u, 2u)),
-                    block - inset - 4.0 * Rand(key + uvec3(0u, 0u, 3u)));
-  // Real buildings span 3.5..11 with the odd landmark tower.
-  float r = Rand(key + uvec3(0u, 0u, 4u));
-  float height = 3.5 + 7.5 * r;
-  if (Rand(key + uvec3(0u, 0u, 5u)) > 0.992) height += 14.0 + 10.0 * r;
-  vec2 corner = uOrigin + vec2(cell) * uPitch + vec2(uStreet * 0.5) +
-                vec2(inset * 0.5);
-  vec2 center = corner + vec2(block * 0.5 - inset * 0.5);
-  // Distance from the playable square, for the haze and for dropping cells
-  // wholly inside the map (the real city is drawn there).
-  vec2 outside = max(abs(center) - vec2(uHalf), vec2(0.0));
-  float dist = length(outside);
-  bool inside = all(lessThan(center + size2 * 0.5, vec2(uHalf))) &&
-                all(greaterThan(center - size2 * 0.5, vec2(-uHalf)));
-  vec3 size = vec3(size2.x, height, size2.y);
-  vec3 world = vec3(center.x - size2.x * 0.5, 0.0, center.y - size2.y * 0.5) + aPos * size;
-  vHaze = smoothstep(uFadeStart, uFadeEnd, dist);
-  vWorldPos = world;
-  vLocal = aPos;
-  vSize = size;
+  vWorldPos = aPos;
   vNormal = aNormal;
-  gl_Position = (inside || dist > uFadeEnd) ? vec4(2.0, 2.0, 2.0, 1.0)
-                                            : uViewProj * vec4(world, 1.0);
+  vEdge = aEdge;
+  vKind = aKind;
+  gl_Position = uViewProj * vec4(aPos, 1.0);
 }
 )";
 
 const char* kDistantCityFragmentShaderSrc = R"(#version 300 es
 precision highp float;
 in vec3 vWorldPos;
-in vec3 vLocal;
-in vec3 vSize;
 in vec3 vNormal;
-in float vHaze;
-uniform float uHalf;
+in vec4 vEdge;
+in float vKind;
+uniform float uHalf;       // Playable half-extent (the movement boundary).
+uniform float uFadeStart;  // Distance from the playable square where haze starts.
+uniform float uFadeEnd;    // ... and where everything is fully background.
 uniform vec3 uBackground;  // Clear colour: the haze target.
 uniform vec3 uLightDir;
 layout(location = 0) out vec4 FragColor;
@@ -304,23 +260,26 @@ void main() {
   if (abs(vWorldPos.x) < uHalf && abs(vWorldPos.z) < uHalf) discard;
   vec3 n = normalize(vNormal);
   WorldNormal = vec4(n * 0.5 + 0.5, 1.0);
-  // Faint fill, lighter against a dark void and darker against a pale one.
+  // Faint fill, lighter against a dark void and darker against a pale one;
+  // the tone keys off the prism kind: ground a hint over the background,
+  // roads nearly background (so the street pattern reads as darker seams),
+  // buildings and decks the shaded skyline fill.
   float bgLum = dot(uBackground, vec3(0.299, 0.587, 0.114));
   float dir = bgLum > 0.5 ? -1.0 : 1.0;
   float shade = 0.35 + 0.65 * max(dot(n, -uLightDir), 0.0);
-  vec3 fill = uBackground + dir * (0.03 + 0.07 * shade);
-  // Outline: world-space distance to the nearest edge of this face, one
-  // pixel wide via fwidth.
-  vec3 edge = min(vLocal, 1.0 - vLocal) * vSize;
-  vec3 a = abs(n);
-  if (a.x > 0.5) edge.x = 1e5;
-  if (a.y > 0.5) edge.y = 1e5;
-  if (a.z > 0.5) edge.z = 1e5;
-  float e = min(edge.x, min(edge.y, edge.z));
+  float lift = vKind < 0.5 ? 0.040
+             : vKind < 1.5 ? 0.012
+                           : 0.03 + 0.07 * shade;
+  vec3 fill = uBackground + dir * lift;
+  // Outline (buildings and decks): world-space distance to the face's edge
+  // frame, one pixel wide via fwidth.
+  float e = min(min(vEdge.x, vEdge.z - vEdge.x), min(vEdge.y, vEdge.w - vEdge.y));
   float w = max(fwidth(e), 1e-4);
-  float line = 1.0 - smoothstep(0.5 * w, 1.5 * w, e);
+  float line = vKind >= 1.5 ? 1.0 - smoothstep(0.5 * w, 1.5 * w, e) : 0.0;
   vec3 col = mix(fill, uBackground + dir * 0.38, line * 0.8);
-  FragColor = vec4(mix(col, uBackground, vHaze), 1.0);
+  float outside = length(max(abs(vWorldPos.xz) - vec2(uHalf), vec2(0.0)));
+  float haze = smoothstep(uFadeStart, uFadeEnd, outside);
+  FragColor = vec4(mix(col, uBackground, haze), 1.0);
 }
 )";
 
@@ -1697,6 +1656,98 @@ void BuildTreeMesh(const std::vector<tactics::TreeDecoration>& trees,
     AppendTreeMesh(tree, &vertices, &indices);
   }
   mesh->SetChunkedMesh(vertices, indices, kCullGridCells);
+}
+
+// The distant-city prisms (issue #397) baked into one static world-space
+// mesh: per prism, one quad per footprint edge plus a top fan (decks also
+// get a bottom face -- they are seen from below). The `edge` attribute is a
+// face-local frame the fragment shader turns into one-pixel world-width
+// outlines: side quads span (0..len, 0..height); a deck suppresses the
+// across-segment seams (its quads are consecutive samples of one span, not
+// real corners) by parking u mid-frame, keeping only the long edge lines;
+// faces that want no outline park both coordinates.
+void BuildDistantCityMesh(const std::vector<tactics::DistantPrism>& prisms,
+                          DistantCityMesh* mesh) {
+  std::vector<DistantCityMesh::Vertex> vertices;
+  std::vector<GLuint> indices;
+  const glm::vec4 kNoEdge(1.0e5f, 1.0e5f, 4.0e5f, 4.0e5f);
+  for (const tactics::DistantPrism& prism : prisms) {
+    const size_t count = prism.footprint.size();
+    if (count < 3) continue;
+    const float kind = static_cast<float>(prism.kind);
+    const bool deck = prism.kind == tactics::DistantPrism::Kind::Deck;
+    const auto quad = [&](GLuint base) {
+      indices.insert(indices.end(), {base, base + 1, base + 2, base + 2, base + 3, base});
+    };
+    // Side faces. The footprint is CCW in XZ, so (e.z, -e.x) points outward.
+    for (size_t i = 0; i < count; ++i) {
+      const size_t j = (i + 1) % count;
+      const glm::vec2 a = prism.footprint[i], b = prism.footprint[j];
+      const float len = glm::length(b - a);
+      if (len < 1e-4f) continue;
+      const glm::vec2 e = (b - a) / len;
+      const glm::vec3 normal(e.y, 0.0f, -e.x);
+      const float ha = prism.top[i] - prism.base, hb = prism.top[j] - prism.base;
+      const float h = std::max(ha, hb);
+      const float u0 = deck ? 2.0e5f : 0.0f, u1 = deck ? 2.0e5f : len;
+      const float lu = deck ? 4.0e5f : len;
+      const GLuint base = static_cast<GLuint>(vertices.size());
+      vertices.push_back({{a.x, prism.base, a.y}, normal, {u0, 0.0f, lu, h}, kind});
+      vertices.push_back({{b.x, prism.base, b.y}, normal, {u1, 0.0f, lu, h}, kind});
+      vertices.push_back({{b.x, prism.top[j], b.y}, normal, {u1, hb, lu, h}, kind});
+      vertices.push_back({{a.x, prism.top[i], a.y}, normal, {u0, ha, lu, h}, kind});
+      quad(base);
+    }
+    // Top face, a fan. Newell normal (tops may slope), kept pointing up.
+    glm::vec3 topNormal(0.0f);
+    for (size_t i = 0; i < count; ++i) {
+      const size_t j = (i + 1) % count;
+      const glm::vec3 p(prism.footprint[i].x, prism.top[i], prism.footprint[i].y);
+      const glm::vec3 q(prism.footprint[j].x, prism.top[j], prism.footprint[j].y);
+      topNormal += glm::cross(p, q);
+    }
+    if (glm::dot(topNormal, topNormal) < 1e-8f) topNormal = glm::vec3(0.0f, 1.0f, 0.0f);
+    topNormal = glm::normalize(topNormal);
+    if (topNormal.y < 0.0f) topNormal = -topNormal;
+    // A deck top keeps its long-edge lines: across-coordinate frame from the
+    // first footprint edge's perpendicular.
+    glm::vec2 across(0.0f);
+    float vMin = 0.0f, vMax = 1.0f;
+    if (deck) {
+      const glm::vec2 e = glm::normalize(prism.footprint[1] - prism.footprint[0]);
+      across = glm::vec2(-e.y, e.x);
+      vMin = std::numeric_limits<float>::infinity();
+      vMax = -vMin;
+      for (const glm::vec2& p : prism.footprint) {
+        const float v = glm::dot(p, across);
+        vMin = std::min(vMin, v);
+        vMax = std::max(vMax, v);
+      }
+    }
+    const GLuint topBase = static_cast<GLuint>(vertices.size());
+    for (size_t i = 0; i < count; ++i) {
+      const glm::vec2 p = prism.footprint[i];
+      const glm::vec4 edge =
+          deck ? glm::vec4(2.0e5f, glm::dot(p, across) - vMin, 4.0e5f, vMax - vMin) : kNoEdge;
+      vertices.push_back({{p.x, prism.top[i], p.y}, topNormal, edge, kind});
+    }
+    for (size_t i = 1; i + 1 < count; ++i) {
+      indices.insert(indices.end(),
+                     {topBase, topBase + static_cast<GLuint>(i), topBase + static_cast<GLuint>(i + 1)});
+    }
+    if (deck) {
+      const GLuint bottomBase = static_cast<GLuint>(vertices.size());
+      for (size_t i = 0; i < count; ++i) {
+        const glm::vec2 p = prism.footprint[i];
+        vertices.push_back({{p.x, prism.base, p.y}, {0.0f, -1.0f, 0.0f}, kNoEdge, kind});
+      }
+      for (size_t i = 1; i + 1 < count; ++i) {
+        indices.insert(indices.end(), {bottomBase, bottomBase + static_cast<GLuint>(i + 1),
+                                       bottomBase + static_cast<GLuint>(i)});
+      }
+    }
+  }
+  mesh->SetMesh(vertices, indices);
 }
 
 // Content hash of the static geometry BuildFovSceneMesh consumes, so the
@@ -3699,6 +3750,7 @@ bool SceneRenderer::Init() {
   fovSceneMesh_.Init();
   fovPavementMesh_.Init();
   treeMesh_.Init();
+  distantCityMesh_.Init();
   massingMesh_.Init();
   facadeMesh_.Init();
   deckMesh_.Init();
@@ -3781,6 +3833,7 @@ void SceneRenderer::Destroy() {
   fovSceneMesh_.Destroy();
   fovPavementMesh_.Destroy();
   treeMesh_.Destroy();
+  distantCityMesh_.Destroy();
   treeKey_.clear();
   fovSceneKey_ = 0;
   massingMesh_.Destroy();
@@ -4897,41 +4950,27 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     }
   }
 
-  // Issue #397: detail-free extruded city continuing past the playable
-  // square. One instanced cube draw; geometry comes from a cell hash in the
-  // vertex shader. Drawn first so the real map (same depth buffer) overrides
-  // it, and only for generated cities.
-  if (debug.distantCity && !game.GetScene().roads.empty()) {
+  // Issue #397: simplified continuation of the generated city past the
+  // playable square -- the scene's DistantPrisms (the real street lines,
+  // blocks, tiers and overpass continuing outward; see BuildDistantCity),
+  // baked into one static mesh. Unlit and FoV-free; drawn first so the real
+  // map (same depth buffer) overrides it, with a hard seam at the edge.
+  if (debug.distantCity && !game.GetScene().distantCity.empty()) {
+    if (game.GetScene().distantCity != distantCityKey_) {
+      BuildDistantCityMesh(game.GetScene().distantCity, &distantCityMesh_);
+      distantCityKey_ = game.GetScene().distantCity;
+    }
     const float half = game.GetScene().mapHalfExtent;
-    const tactics::MapGeneratorConfig defaults;
     const float width = 2.0f * half;
-    const float basePitch = defaults.blockSize + defaults.streetWidth;
-    const float pitch = width / std::max(1.0f, std::round(width / basePitch));
-    // Haze starts ~1 map width out from the edge and is complete by ~6.
-    const float fadeStart = width;
-    const float fadeEnd = 6.0f * width;
-    const int cells = std::min(
-        192, static_cast<int>(std::ceil(2.0f * (half + fadeEnd) / pitch)) + 2);
-    // Deterministic per-scene lattice offset so the seam cuts blocks differently
-    // from seed to seed (a block may be half playable, half not).
-    uint32_t h = static_cast<uint32_t>(std::lround(half * 64.0f)) * 2654435761u + 0x9e3779b9u;
-    h ^= h >> 15;
-    h *= 2246822519u;
-    h ^= h >> 13;
-    const glm::vec2 origin(pitch * static_cast<float>(h & 0xffffu) / 65536.0f,
-                           pitch * static_cast<float>((h >> 16) & 0xffffu) / 65536.0f);
     const float bg = debug.thermal ? (debug.thermalBlackHot ? 0.86f : 0.14f) : -1.0f;
     const glm::vec3 background = bg >= 0.0f ? glm::vec3(bg) : glm::vec3(0.10f, 0.11f, 0.13f);
     distantCityShader_.Use();
     distantCityShader_.SetMat4("uViewProj", viewProj);
     distantCityShader_.SetFloat("uHalf", half);
-    distantCityShader_.SetFloat("uPitch", pitch);
-    distantCityShader_.SetFloat("uStreet", defaults.streetWidth * pitch / basePitch);
-    distantCityShader_.SetVec2("uOrigin", origin);
-    distantCityShader_.SetInt("uCells", cells);
-    distantCityShader_.SetFloat("uFadeStart", fadeStart);
-    distantCityShader_.SetFloat("uFadeEnd", fadeEnd);
-    distantCityShader_.SetFloat("uSeed", static_cast<float>(h & 0xffffu));
+    // Fully background just inside the prisms' outer edge (the app builds
+    // them out to ~2.2 map widths past the boundary).
+    distantCityShader_.SetFloat("uFadeStart", 0.55f * width);
+    distantCityShader_.SetFloat("uFadeEnd", 2.0f * width);
     distantCityShader_.SetVec3("uBackground", background);
     distantCityShader_.SetVec3("uLightDir", lightDir_);
     glEnable(GL_DEPTH_TEST);
@@ -4939,7 +4978,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     glDepthMask(GL_TRUE);
     glDisable(GL_CULL_FACE);
     glDisable(GL_BLEND);
-    cubeMesh_.DrawInstanced(cells * cells);
+    distantCityMesh_.Draw();
   }
 
   // Thermal view only restyles the world: gameplay overlays (selection,

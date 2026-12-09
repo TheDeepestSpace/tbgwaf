@@ -72,10 +72,11 @@ struct RenderDebugOptions {
   // `thermal` (the AO view) on, only the outlines are layered on top of it.
   bool npr = false;
   NprSettings nprSettings;
-  // Infinite simplified urban continuation (issue #397): a shader-only,
-  // detail-free extruded skyline continuing the city past the playable
-  // square, fading into the background. Off by default so the headless
-  // visual runner's goldens are unchanged; the live app turns it on.
+  // Simplified urban continuation (issue #397): the scene's distantCity
+  // prisms (the real street grid, blocks and overpass continuing past the
+  // playable square; see BuildDistantCity) drawn unlit with no FoV, fading
+  // into the background. Off by default so the headless visual runner's
+  // goldens are unchanged; the live app turns it on.
   bool distantCity = false;
   // Optional sink for per-frame draw counters; accumulates across panes, so
   // the caller zeroes it once per frame. Null (default) = not collected.
@@ -273,6 +274,10 @@ class SceneRenderer {
   // (as caster and receiver), with no instancing or tree-specific shader.
   LitTriangleMesh treeMesh_;
   std::vector<tactics::TreeDecoration> treeKey_;
+  // Distant-city prisms (issue #397) baked into one static mesh, rebuilt
+  // when the scene's continuation data changes (contents, not address).
+  DistantCityMesh distantCityMesh_;
+  std::vector<tactics::DistantPrism> distantCityKey_;
   tactics::HeightField terrainKey_;
   GLuint shadowFbo_ = 0;
   GLuint shadowDepthTex_ = 0;

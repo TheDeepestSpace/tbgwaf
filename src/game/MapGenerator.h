@@ -315,6 +315,21 @@ bool AppendGeneratedBuilding(Scene* scene, const GeneratedBuildingSpec& spec);
 // Half-extent of the generated map for `config` (independent of seed).
 float UrbanMapHalfExtent(const MapGeneratorConfig& config);
 
+// Simplified continuation of GenerateUrbanMap(seed, config)'s city past the
+// playable square, out to the square of half-extent `outerHalf` (issue
+// #397): the same seed's artery/branch, avenue and cross-street lines,
+// terrain levels and overpass profile continue outward (the street spacing
+// statistics carry on from dedicated RNG streams, so the on-map layout is
+// untouched), and each off-map block becomes one plain building prism whose
+// height follows the same skyline field as the real buildings. Returns
+// ground tiers, road slabs, buildings, and -- when the artery or branch
+// runs off-map -- its deck and piers, all as DistantPrisms for the
+// renderer's distant-city backdrop. Deterministic in (seed, config,
+// outerHalf); empty for the legacy grid (arteryCount == 0) or when
+// `outerHalf` does not exceed the map.
+std::vector<DistantPrism> BuildDistantCity(uint32_t seed, const MapGeneratorConfig& config,
+                                           float outerHalf);
+
 // Tuning for GenerateHillyMap. Defaults give an 80x80 field of rolling
 // hills (~10 units of relief over ~16-unit wavelengths -- steep, but
 // every slope is still walkable) with a scattering of impassable rocks.

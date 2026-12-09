@@ -51,9 +51,6 @@ class CubeMesh {
   void Init();
   void Destroy();
   void Draw() const;
-  // `count` instances of the unit cube (gl_InstanceID selects each in the
-  // vertex shader); no per-instance attributes.
-  void DrawInstanced(int count) const;
 
  private:
   GLuint vao_ = 0;
@@ -168,6 +165,32 @@ class LitTriangleMesh {
   GLsizei indexCount_ = 0;
   std::vector<Chunk> chunks_;
   std::vector<GroupRange> groups_;
+};
+
+// Static world-space mesh of the distant-city prisms (issue #397): position,
+// normal, a face-local edge frame for the shader's world-width outlines
+// (`edge` = (u, v) in world units with the face spanning (0..edge.z, 0..edge.w);
+// a face that wants no outline uploads a frame far from every border), and
+// the prism kind (DistantPrism::Kind as a float) selecting the fill tone.
+class DistantCityMesh {
+ public:
+  struct Vertex {
+    glm::vec3 pos;
+    glm::vec3 normal;
+    glm::vec4 edge;
+    float kind;
+  };
+  void Init();
+  void Destroy();
+  void SetMesh(const std::vector<Vertex>& vertices, const std::vector<GLuint>& indices);
+  void Draw() const;
+  bool HasGeometry() const { return indexCount_ > 0; }
+
+ private:
+  GLuint vao_ = 0;
+  GLuint vbo_ = 0;
+  GLuint ebo_ = 0;
+  GLsizei indexCount_ = 0;
 };
 
 // A triangle soup with a per-vertex RGBA color (location 1), for gradient

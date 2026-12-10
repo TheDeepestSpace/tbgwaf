@@ -282,6 +282,9 @@ struct UrbanParcel {
   float depth = 0.0f;
   bool corner = false;
   int block = -1;
+  // Issue #398: not wholly inside the playable square (its block spills over
+  // the map edge); built as a simplified solid prism (see Building::simplified).
+  bool offMap = false;
 };
 
 // Every parcel of GenerateUrbanMap(seed, config), in Scene::buildings order.
@@ -316,17 +319,19 @@ bool AppendGeneratedBuilding(Scene* scene, const GeneratedBuildingSpec& spec);
 float UrbanMapHalfExtent(const MapGeneratorConfig& config);
 
 // Simplified continuation of GenerateUrbanMap(seed, config)'s city past the
-// playable square, out to the square of half-extent `outerHalf` (issue
-// #397): the same seed's artery/branch, avenue and cross-street lines,
+// playable square, out to the square of half-extent `outerHalf` (issues
+// #397/#398): the same seed's artery/branch, avenue and cross-street lines,
 // terrain levels and overpass profile continue outward (the street spacing
-// statistics carry on from dedicated RNG streams, so the on-map layout is
-// untouched), and each off-map block becomes one plain building prism whose
-// height follows the same skyline field as the real buildings. Returns
-// ground tiers, road slabs, buildings, and -- when the artery or branch
-// runs off-map -- its deck and piers, all as DistantPrisms for the
-// renderer's distant-city backdrop. Deterministic in (seed, config,
-// outerHalf); empty for the legacy grid (arteryCount == 0) or when
-// `outerHalf` does not exceed the map.
+// statistics carry on from dedicated RNG streams), the off-map blocks are
+// cut by the same rules as the scene's spilling edge blocks (never under
+// them), and each one runs the real parcel pass -- frontage rings, alleys,
+// corner pieces, archetype heights on the shared skyline field -- emitting
+// one windowless solid prism per building. Returns ground tiers, sidewalk
+// aprons, road slabs, buildings, and -- when the artery or branch runs
+// off-map -- its deck and piers, all as DistantPrisms the renderer draws in
+// the playable map's own style. Deterministic in (seed, config, outerHalf);
+// empty for the legacy grid (arteryCount == 0) or when `outerHalf` does not
+// exceed the map.
 std::vector<DistantPrism> BuildDistantCity(uint32_t seed, const MapGeneratorConfig& config,
                                            float outerHalf);
 

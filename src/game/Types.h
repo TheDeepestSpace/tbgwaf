@@ -202,6 +202,10 @@ struct Building {
   // Windows on every floor are real cutouts in the walls (issue #158).
   // Non-enterable buildings keep the solid-massing rendering.
   bool enterable = false;
+  // Issue #398: the parcel spills past the playable square, so the building
+  // is kept as a plain solid prism: never enterable, no facade openings, no
+  // floors, no zipline roof. Its on-map part still blocks movement and LOS.
+  bool simplified = false;
   float doorWidth = 0.0f;   // Enterable only: frontage doorway size, per BuildingKind.
   float doorHeight = 0.0f;  // Lintel underside above the ground (>= kUnitHeight).
   // Enterable only: optional rear doorway (-1 = none, wall stays solid),

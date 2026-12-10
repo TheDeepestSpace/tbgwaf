@@ -791,10 +791,10 @@ int main() {
       tactics::ParseBlockCharacter(characterEnv, &config.character);
     }
     tactics::Scene scene = tactics::GenerateUrbanMap(mapSeed, config);
-    // Issue #397: simplified continuation of this seed's city past the
-    // playable square (its real street lines, blocks and overpass carry on)
-    // for the renderer's distant backdrop, out to where the haze completes
-    // (~2.2 map widths past the edge; see RenderPane's fade range).
+    // Issues #397/#398: simplified continuation of this seed's city past the
+    // playable square (its real street lines, blocks, parcels and overpass
+    // carry on, in the same style as the playable map) for the renderer's
+    // backdrop, out to ~2.2 map widths past the edge.
     scene.distantCity =
         tactics::BuildDistantCity(mapSeed, config, 5.4f * scene.mapHalfExtent);
     return scene;

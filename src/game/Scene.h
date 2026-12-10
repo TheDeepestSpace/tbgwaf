@@ -103,14 +103,15 @@ constexpr float kTreeCanopyRadius = 2.4f;
 Obstacle TreeOccluder(const TreeDecoration& tree);
 
 // One prism of the simplified city continuation beyond the playable square
-// (issue #397): a convex footprint extruded from the flat `base` up to a
-// per-vertex `top` (roads/decks ride their grade, so their tops can slope).
-// Visual-only: BuildDistantCity (MapGenerator) emits them from the same
-// seed's street lines, terrain levels and highway profile, and the renderer
-// draws them unlit beyond the map edge -- no windows, floors, FoV or
-// gameplay. Hand-authored scenes leave Scene::distantCity empty.
+// (issues #397/#398): a convex footprint extruded from the flat `base` up to
+// a per-vertex `top` (roads/decks ride their grade, so their tops can
+// slope). Visual-only: BuildDistantCity (MapGenerator) emits them by running
+// the same seed's street, block and parcel passes past the edge, and the
+// renderer draws them through the regular lit pipeline in the playable
+// map's own style -- just simplified: no windows, floors, FoV or gameplay.
+// Hand-authored scenes leave Scene::distantCity empty.
 struct DistantPrism {
-  enum class Kind : uint8_t { Ground = 0, Road = 1, Building = 2, Deck = 3 };
+  enum class Kind : uint8_t { Ground = 0, Road = 1, Building = 2, Deck = 3, Sidewalk = 4 };
   std::vector<glm::vec2> footprint;  // Convex, CCW.
   std::vector<float> top;            // One height per footprint vertex.
   float base = 0.0f;

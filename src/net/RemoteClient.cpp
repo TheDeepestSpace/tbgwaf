@@ -141,8 +141,11 @@ void RemoteClient::HandleStart(const Json& m) {
   if (m.Has("scene") && tactics::net::SceneFromSpec(m["scene"], &scene, &sceneError)) {
     game_->Reset(scene);
   } else {
-    scene = tactics::GenerateMapByKind(static_cast<uint32_t>(m["seed"].AsNumber()),
-                                       m["map"].IsString() ? m["map"].AsString() : "");
+    const uint32_t seed = static_cast<uint32_t>(m["seed"].AsNumber());
+    const std::string kind = m["map"].IsString() ? m["map"].AsString() : "";
+    scene = tactics::GenerateMapByKind(seed, kind);
+    // Render-only skyline past the edge (#397/#398); the server never needs it.
+    scene.distantCity = tactics::BuildDistantCityByKind(seed, kind, scene.mapHalfExtent);
     tactics::ApplySpawnHints(&scene);  // Same corner spawns as the server (#226).
     scene.flag.enabled = m["ctf"].IsBool() && m["ctf"].AsBool();
     game_->Reset(scene);

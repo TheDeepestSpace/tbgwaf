@@ -8066,4 +8066,15 @@ Scene GenerateMapByKind(uint32_t seed, const std::string& kind) {
   return GenerateUrbanMap(seed, config);
 }
 
+std::vector<DistantPrism> BuildDistantCityByKind(uint32_t seed, const std::string& kind,
+                                                 float mapHalfExtent) {
+  if (kind == "hills") return {};
+  MapGeneratorConfig config;
+  if (kind == "urban") {
+    config.blocksX = 4;
+    config.blocksZ = 4;
+  }
+  return BuildDistantCity(seed, config, 5.4f * mapHalfExtent);
+}
+
 }  // namespace tactics

@@ -361,5 +361,9 @@ Scene GenerateHillyMap(uint32_t seed, const HillyMapConfig& config = {});
 // else (including "" and "urban-x4") the default 8x8 city. Server and clients
 // both build matches through this so they agree on the map.
 Scene GenerateMapByKind(uint32_t seed, const std::string& kind);
+// Render-only backdrop for a GenerateMapByKind scene (the server skips it;
+// online clients attach it after Reset so it survives the match start).
+std::vector<DistantPrism> BuildDistantCityByKind(uint32_t seed, const std::string& kind,
+                                                 float mapHalfExtent);
 
 }  // namespace tactics

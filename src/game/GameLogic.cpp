@@ -529,6 +529,8 @@ size_t GameLogic::CountRubbleAtRest() const {
 }
 
 void GameLogic::RebuildSightObstacles() {
+  static unsigned long long nextRevision = 0;
+  sightRevision_ = ++nextRevision;
   sightObstacles_ = tactics::SightObstacles(scene_);
   // A chunk still in flight blocks no sight at its future landing spot --
   // otherwise planning paints chunk-shaped holes in the visibility overlay,

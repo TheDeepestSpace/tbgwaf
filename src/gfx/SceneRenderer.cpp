@@ -2063,10 +2063,53 @@ void DrawPlantedFlagDepth(const Shader& shader, const CubeMesh& cube, const Sphe
 // The planned peek's stand-in: the figure on its own tile, held at the fully
 // leaned-out aimed stance (so EyePosition() is the corner-peeking eye, and its
 // facing is the wall it peeks around). False if the plan's corner isn't open.
+// Per-frame callers (ghost FOV and ghost drawing, every pane) ask the same
+// obstacle queries about the same tile; the answer only changes when the
+// sight obstacles are rebuilt or the tile moves, so remember the last few.
+struct GhostQueryKey {
+  unsigned long long revision = 0;
+  glm::vec3 feet{0.0f};
+  bool operator==(const GhostQueryKey& o) const { return revision == o.revision && feet == o.feet; }
+};
+constexpr size_t kGhostQueryCacheSize = 16;
+
+const std::vector<tactics::PeekOption>& CachedPeekOptions(const GameLogic& game,
+                                                          const glm::vec3& feet) {
+  static std::vector<std::pair<GhostQueryKey, std::vector<tactics::PeekOption>>> cache;
+  const GhostQueryKey key{game.SightRevision(), feet};
+  for (const auto& entry : cache) {
+    if (entry.first == key) return entry.second;
+  }
+  if (cache.size() >= kGhostQueryCacheSize) cache.erase(cache.begin());
+  cache.emplace_back(key, tactics::PeekOptions(game.SightObstacles(), feet));
+  return cache.back().second;
+}
+
+struct ArrivalCover {
+  tactics::CoverTile tile;
+  float coverYaw = 0.0f;
+  bool attack = false;
+  float attackNormalYaw = 0.0f;
+};
+
+const ArrivalCover& CachedArrivalCover(const GameLogic& game, const glm::vec3& feet) {
+  static std::vector<std::pair<GhostQueryKey, ArrivalCover>> cache;
+  const GhostQueryKey key{game.SightRevision(), feet};
+  for (const auto& entry : cache) {
+    if (entry.first == key) return entry.second;
+  }
+  if (cache.size() >= kGhostQueryCacheSize) cache.erase(cache.begin());
+  ArrivalCover result;
+  result.tile = tactics::ClassifyCover(game.SightObstacles(), feet, &result.coverYaw);
+  result.attack =
+      tactics::ClassifyAttackPosition(game.SightObstacles(), feet, &result.attackNormalYaw);
+  cache.emplace_back(key, result);
+  return cache.back().second;
+}
+
 bool BuildPeekGhost(const GameLogic& game, const Unit& unit, Unit* out,
                     tactics::PeekOption* optionOut = nullptr) {
-  for (const tactics::PeekOption& option :
-       tactics::PeekOptions(game.SightObstacles(), unit.position)) {
+  for (const tactics::PeekOption& option : CachedPeekOptions(game, unit.position)) {
     if (option.side != unit.plan.peekSide) continue;
     Unit ghost = unit;
     ghost.facingYaw = option.wallYaw;
@@ -2108,20 +2151,17 @@ Unit BuildMoveGhost(const GameLogic& game, const Unit& unit) {
   // classify it so a ghost ending behind cover crouches (or leans) as
   // the figure will on arrival.
   {
-    float coverYaw = 0.0f;
-    const tactics::CoverTile tile =
-        tactics::ClassifyCover(game.SightObstacles(), ghost.position, &coverYaw);
+    const ArrivalCover& arrival = CachedArrivalCover(game, ghost.position);
+    const tactics::CoverTile& tile = arrival.tile;
     ghost.coverKind = tile.kind == tactics::CoverKind::None ? 0 : (tile.crouch ? 2 : 1);
-    ghost.coverYaw = coverYaw;
+    ghost.coverYaw = arrival.coverYaw;
     // Attack position (issue #369): the ghost leans on the sill/railing
     // at the chosen facing, which stays inside the position's arc. The
     // planned up/down look (issue #370) deepens the lean or crouches it,
     // so the preview (and its FOV eye) matches the arrival pose.
-    float normalYaw = 0.0f;
-    if (tactics::ClassifyAttackPosition(game.SightObstacles(), ghost.position,
-                                        &normalYaw)) {
+    if (arrival.attack) {
       ghost.coverKind = 3;
-      ghost.coverYaw = tactics::ClampAttackFacing(ghost.facingYaw, normalYaw);
+      ghost.coverYaw = tactics::ClampAttackFacing(ghost.facingYaw, arrival.attackNormalYaw);
       ghost.facingPitch = tactics::ClampAttackPitch(unit.plan.endFacingPitch);
     }
     ghost.coverBlend = ghost.coverKind != 0 ? 1.0f : 0.0f;

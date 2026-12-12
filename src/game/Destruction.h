@@ -3,7 +3,7 @@
 // Destruction I (issue #350): deterministic explosion -> fracture planning.
 //
 // An explosion is described by a compact record (position, radius, seed); the
-// debug bomb emits it today and grenades will emit the same record later.
+// debug bomb and grenade detonations both emit it.
 // PlanExplosion turns one such record plus the current scene into an ordered
 // list of WorldChanges (see game/WorldChange.h), the way pre-fractured
 // destruction usually works (Voronoi cells, damage by radius): every concrete
@@ -63,6 +63,9 @@ struct BombSpec {
 constexpr float kDefaultBombRadius = 3.5f;
 constexpr float kDefaultBombImpulse = 1.0f;
 constexpr float kMaxBombImpulse = 6.0f;
+// Grenade blasts take explosion ids from here (+ thrower id), clear of the
+// debug bomb's running counter.
+constexpr int kGrenadeBombIdBase = 1000;
 
 // Explosion seed = hash(match seed, round, bomb id): stable across replays
 // and reconnects, never derived from a clock.

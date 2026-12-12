@@ -31,6 +31,8 @@
 //                                                  server-side Jevs (starts paused) and watches it
 //                                                  (needs TBGWAF_JEV_ADAPTER_URL on the server)
 //   {"t":"place_bomb","pos":[x,y,z],"radius":r[,"impulse":k]} / {"t":"detonate_bomb"[,"at":s]}   debug bomb (#350), any seated player; same as the control tap, own room
+//   {"t":"grenade_blast","radius":r,"impulse":k}                debug: blast radius / debris impulse of thrown grenades (they now destroy buildings)
+//   {"t":"debug_grenade","pos":[x,y,z],"dir":[x,y,z]}            debug: queue a grenade (any range, explodes on first contact) launched at the next commit
 //   {"t":"bot_control","run":bool,"retry":bool,"fallback":bool}   Jev rooms only, any member:
 //                                                  run=false/true pauses/starts Jev vs Jev; retry
 //                                                  re-asks after an error; fallback=true switches to
@@ -39,6 +41,8 @@
 //                                                  attack destination (issue #370), optional
 //   {"t":"shoot","unit":3,"target":4}
 //   {"t":"pass","unit":3}
+//   {"t":"throw","unit":3,"aim":[x,y,z]}              grenade at that point; nacked if out of
+//                                                     range (kThrowRange) or the unit has no grenades
 //   {"t":"peek","unit":3,"side":"left"|"right"|"over"} tactical peek (issue #291); left/right only valid on a
 //                                                     tactical cover tile with that corner open, over
 //                                                     on a low-cover (crouch) tile
@@ -67,10 +71,17 @@
 //   {"t":"ack","seq":N,"ok":true|false,"error":"..."}
 //   {"t":"plans","round":N,"ready":bool,"plans":[<action>...],"playbook":[a,b,c,d]}   own team only
 //   {"t":"peer","ready":bool}
-//   {"t":"round","round":N,"duration":s,"frames":[...],"shots":[...],"world":[<change>...],"state":{...}}
+//   {"t":"round","round":N,"duration":s,"frames":[...],"shots":[...],"explosions":[...],
+//    "world":[<change>...],"state":{...}}
 //                                                  "world": world changes not yet sent (ordered; each
 //                                                  carries "at", seconds into this round, when it takes
 //                                                  effect during playback)
+//                                                  each frame: {"t":s,"u":[[id,x,y,z,yaw,alive,moving],...]
+//                                                  [,"g":[[thrower,x,y,z],...]]} -- "g" lists in-flight
+//                                                  grenades; an enemy grenade appears only while inside
+//                                                  the receiving team's FOV (spectators get all of them)
+//                                                  "explosions" (unfiltered): each
+//                                                  {"t":s,"pos":[x,y,z],"radius":r,"seed":N,"team":...}
 //   {"t":"state","round":N,"over":bool,"winner":"blue"|"red"|"none"|null,"units":[...],"world":[...]}
 //                                                  "world": the FULL change log since match start (join,
 //                                                  reconnect, spectator); applying it to the seeded map
@@ -109,7 +120,7 @@ constexpr int kProtocolVersion = 9;
 constexpr size_t kMaxMessageBytes = 16 * 1024;
 constexpr size_t kMaxWaypoints = 32;
 
-enum class ActionKind { Move, Shoot, Pass, Peek, Cancel, Focus, Reaction, Commit, NewMatch };
+enum class ActionKind { Move, Shoot, Pass, Throw, Peek, Cancel, Focus, Reaction, Commit, NewMatch };
 
 struct Action {
   ActionKind kind = ActionKind::Pass;
@@ -117,6 +128,7 @@ struct Action {
   int target = -1;
   // Shoot only: a free-aim shot (issue #129) carries aimPoint instead of a
   // target; shots is the burst size (issue #138).
+  // Throw: aimPoint is the required landing point.
   std::optional<glm::vec3> aimPoint;
   int shots = 1;
   // Peek only (issue #291): the open corner side to step around,

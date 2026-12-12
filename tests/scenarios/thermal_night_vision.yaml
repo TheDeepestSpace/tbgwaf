@@ -2,9 +2,10 @@ name: thermal_night_vision
 description: >
   Issue #177 thermal rendering, black-hot polarity (modeled on real aerial FLIR
   footage): figures are near-black hot silhouettes on a washed-out bright world
-  with pale roofs, soft ambient contact shading, and sensor grain. FOV, the aiming
-  probability cone, selector, tracer, and HUD all read as monochrome green
-  sensor symbology.
+  with pale roofs, soft ambient contact shading, and sensor grain, floating on
+  the black night-sky void with the sensor's barrel distortion and corner
+  falloff (issue #402). FOV, the aiming probability cone, selector, tracer,
+  and HUD all read as monochrome green sensor symbology.
 
 shot_rolls: [0.0]
 

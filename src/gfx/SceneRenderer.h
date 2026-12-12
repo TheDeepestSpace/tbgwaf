@@ -51,7 +51,10 @@ struct RenderDebugOptions {
   // skipped. Gameplay overlays keep their in-game colors (only the HUD goes
   // green). `thermalBlackHot` picks the polarity, like the toggle on a real
   // FLIR: true renders a washed-out bright world (matching the PR #178
-  // review's aerial reference footage), false is classic white-hot.
+  // review's aerial reference footage), false is classic white-hot. In both
+  // polarities the off-map void is the black night sky, window glass reads
+  // cold/dark, and the sensor pass adds barrel distortion and a corner
+  // falloff (issue #402 ambiance).
   bool thermal = false;
   bool thermalBlackHot = true;
   // Alpha of the team FOV tint in thermal view (normal view uses 0.15);

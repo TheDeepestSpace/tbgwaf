@@ -100,6 +100,10 @@ const glm::vec3 kThermalGreen(0.30f, 0.90f, 0.40f);
 // Black-hot (light) view: the bright green washes out on the pale background,
 // so overlays use a darker shade of it.
 const glm::vec3 kThermalGreenDark(0.02f, 0.45f, 0.14f);
+// Issue #402 ambiance: in the thermal view the off-map void is the night
+// sky, not a heat surface — black in both polarities (the user's preferred
+// backdrop), slightly above zero so the sensor grain stays visible on it.
+constexpr float kThermalVoidGray = 0.045f;
 // Scene geometry base colors, shared by the opaque pass and the issue #136
 // see-through pass so a faded block keeps its normal tint.
 const glm::vec3 kObstacleColor(0.55f, 0.55f, 0.6f);
@@ -423,13 +427,16 @@ void main() {
   vec2 size = vec2(textureSize(uScene, 0));
   vec2 texel = 1.0 / size;
   // Subtle lens distortion: mild barrel warp, pre-scaled so the warped
-  // sample stays inside the pane (no edge smear), plus a soft edge falloff.
+  // sample stays inside the pane (no edge smear), plus a lens falloff that
+  // darkens toward the pane corners into the black sky (issue #402). The
+  // falloff is identical in both polarities, so the strict black/white
+  // inversion only holds in the un-vignetted center (r2 <= 0.35; the
+  // thermal render test checks exactly that region).
   const float kBarrel = 0.035;
   vec2 c = vUV * 2.0 - 1.0;
   float r2 = dot(c, c);
   vec2 uv = (c * (1.0 + kBarrel * r2) / (1.0 + kBarrel * 2.0)) * 0.5 + 0.5;
-  // Toward mid-gray (not black) so polarity inversion stays exact.
-  float vignette = 0.12 * smoothstep(0.3, 2.0, r2);
+  float vignette = 0.22 * smoothstep(0.35, 1.8, r2);
   // Per channel: the world is gray, but figures carry their team color.
   vec3 rgb = texture(uScene, uv).rgb * 0.40;
   rgb += texture(uScene, uv + vec2(texel.x, 0.0)).rgb * 0.15;
@@ -439,8 +446,8 @@ void main() {
   uvec2 p = uvec2(vUV * size);
   uint h = (p.x * 1664525u) ^ (p.y * 1013904223u);
   h = (h ^ (h >> 16u)) * 2246822519u;
-  rgb += (float(h & 65535u) / 65535.0 - 0.5) * 0.012;
-  FragColor = vec4(clamp(mix(rgb, vec3(0.5), vignette), 0.0, 1.0), 1.0);
+  rgb += (float(h & 65535u) / 65535.0 - 0.5) * 0.022;
+  FragColor = vec4(clamp(rgb * (1.0 - vignette), 0.0, 1.0), 1.0);
 }
 )";
 
@@ -4463,10 +4470,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   glViewport(x, y, width, height);
   glScissor(x, y, width, height);
   if (debug.thermal) {
-    // Off-map void matches the scene's overall tone: washed-out bright for
-    // black-hot (the review's reference footage), near-black for white-hot.
-    const float voidGray = debug.thermalBlackHot ? 0.86f : 0.14f;
-    glClearColor(voidGray, voidGray, voidGray, 1.0f);
+    glClearColor(kThermalVoidGray, kThermalVoidGray, kThermalVoidGray, 1.0f);
   } else {
     glClearColor(0.10f, 0.11f, 0.13f, 1.0f);
   }
@@ -4490,7 +4494,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   // layers screen-space outlines over that view instead.
   const bool npr = debug.npr && !debug.thermal;
   const bool thermalAo = debug.thermal
-      ? thermalOcclusion_.Begin(width, height, debug.thermalBlackHot ? 0.86f : 0.14f)
+      ? thermalOcclusion_.Begin(width, height, kThermalVoidGray)
       : (npr && thermalOcclusion_.Begin(width, height, 0.10f));
   if ((debug.thermal || npr) && !thermalAo) {
     glBindFramebuffer(GL_FRAMEBUFFER, targetFramebuffer);

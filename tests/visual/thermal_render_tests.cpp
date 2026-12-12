@@ -76,6 +76,24 @@ void CheckRenderer() {
   Require(Capture(0, 0, 1, 1) == std::vector<unsigned char>({255, 0, 255, 255}),
           "Thermal filtering wrote outside its viewport");
   int paleRoofPixels = 0, midtonePixels = 0, coloredPixels = 0;
+  // Window glass and the night-sky void (issue #402) read dark in either
+  // polarity, so they are exempt from the polarity-inversion check — as are
+  // the pixels the sensor blur mixes with them (the map/void boundary).
+  std::vector<char> darkInBoth(width * height, 0);
+  for (int p = 0; p < width * height; ++p) {
+    darkInBoth[p] = blackHot[p * 4] < 45 && whiteHot[p * 4] < 45;
+  }
+  const auto nearDarkInBoth = [&](int p) {
+    const int px = p % width, py = p / width;
+    for (int dy = -4; dy <= 4; ++dy) {
+      for (int dx = -4; dx <= 4; ++dx) {
+        const int nx = px + dx, ny = py + dy;
+        if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
+        if (darkInBoth[ny * width + nx]) return true;
+      }
+    }
+    return false;
+  };
   for (size_t i = 0; i < blackHot.size(); i += 4) {
     // Figures keep their team color (PR #178 review) in both polarities;
     // everything else is gray and must invert with the polarity switch.
@@ -87,14 +105,22 @@ void CheckRenderer() {
               "White-hot lost a figure's team color");
       continue;
     }
-    // Sensor noise/8-bit rounding may differ by a few levels; the heat
-    // image itself must invert, including the off-map background.
-    // Window glass is the exception: it reads cold (dark) in both polarities.
-    if (blackHot[i] < 45 && whiteHot[i] < 45) continue;
-    Require(std::abs(int(blackHot[i]) + int(whiteHot[i]) - 255) <= 5,
-            "White-hot did not invert the same heat image");
+    const int pixel = int(i / 4);
+    if (darkInBoth[pixel]) continue;
     if (blackHot[i] > 240) ++paleRoofPixels;
     if (blackHot[i] > 100 && blackHot[i] < 225) ++midtonePixels;
+    if (nearDarkInBoth(pixel)) continue;
+    // The lens falloff darkens pane corners identically in both polarities,
+    // so the strict inversion only holds in the sensor shader's un-vignetted
+    // center (r2 <= 0.35; checked with a small margin for the edge blur).
+    const float cx = (float(pixel % width) + 0.5f) / width * 2.0f - 1.0f;
+    const float cy = (float(pixel / width) + 0.5f) / height * 2.0f - 1.0f;
+    if (cx * cx + cy * cy > 0.33f) continue;
+    // Sensor noise/8-bit rounding may differ by a few levels (the grain is
+    // added after the polarity flip, so it shifts both captures the same
+    // way); the heat image itself must invert.
+    Require(std::abs(int(blackHot[i]) + int(whiteHot[i]) - 255) <= 8,
+            "White-hot did not invert the same heat image");
   }
   Require(paleRoofPixels > 20 && midtonePixels > 100,
           "Thermal scene lost its roof/surroundings contrast");

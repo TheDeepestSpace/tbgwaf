@@ -1164,6 +1164,7 @@ int main() {
   glm::vec3 markerBeforeDrag(0.0f);  // Position restored if the drag is cancelled.
   bool leftClickTouch = false;       // The pending left click came from a touch tap.
   bool realMouseMoved = false;       // Non-touch pointer motion this frame (hover ghost).
+  bool touchInput = false;           // Last pointer event came from a finger (mobile UI).
 
   // Headless CI (xvfb) has no real user input; bound the run so the smoke
   // test still exits on its own after exercising a few frames.
@@ -1472,6 +1473,7 @@ int main() {
       } else if (event.type == SDL_MOUSEBUTTONUP && event.button.button == SDL_BUTTON_RIGHT) {
         rightDragPane = -1;
       } else if (event.type == SDL_MOUSEBUTTONDOWN && event.button.button == SDL_BUTTON_LEFT) {
+        touchInput = event.button.which == SDL_TOUCH_MOUSEID;
         leftDragPane = PaneForX(event.button.x, paneCount, windowWidth);
         leftDragDistance = 0.0f;
         // Grabbing a planned move's wireframe ghost re-aims its final facing
@@ -1588,6 +1590,7 @@ int main() {
         mouseX = event.motion.x;
         mouseY = event.motion.y;
         if (event.motion.which != SDL_TOUCH_MOUSEID) realMouseMoved = true;
+        touchInput = event.motion.which == SDL_TOUCH_MOUSEID;
         // While a ghost is grabbed, left-drag aims it (handled after the UI
         // pass) instead of panning the camera.
         if (leftDragPane >= 0 && !ImGui::GetIO().WantCaptureMouse) {
@@ -1620,6 +1623,7 @@ int main() {
           camera.Zoom(-wheelY * kZoomSpeed * camera.TargetDistance());
         }
       } else if (event.type == SDL_MOUSEBUTTONUP && event.button.button == SDL_BUTTON_LEFT) {
+        touchInput = event.button.which == SDL_TOUCH_MOUSEID;
         // A drag that panned the camera must not also fire a click.
         if (markerDragging) {
           // Dropping the marker only parks it; the player commits the
@@ -2133,6 +2137,7 @@ int main() {
         netInfo.peerReady = remote->peerReady();
         netInfoPtr = &netInfo;
       }
+      ui::SetTouchHud(touchInput);
       const ui::HudActions hud = ui::DrawHud(*paneGame[pane], paneTeam(pane), hudHumanPlanning && !replayActive[pane],
                                              paneRects[pane], windowHeight, cameras[pane],
                                              nullptr, pane == 0 ? &roundPanelBottom : nullptr,
@@ -2431,13 +2436,19 @@ int main() {
               break;
             }
           }
-        } else if (game.Mode() == InputMode::AwaitingMoveDestination && !leftClickTouch) {
-          // Mouse only -- same frontier-aware pick as the hover, so the
-          // click lands exactly where the selector ring showed it would. A
-          // touch tap never places a leg (issue #392): on touch the marker
-          // is dragged into place instead, so stray taps stay harmless.
+        } else if (game.Mode() == InputMode::AwaitingMoveDestination) {
+          // Same frontier-aware pick as the hover, so the click lands
+          // exactly where the selector ring showed it would.
           if (const auto point = game.ResolveMoveRay(clickRay.origin, clickRay.direction)) {
-            game.ClickGround(*point, clickTeam);
+            if (leftClickTouch) {
+              // Touch tap (issue #394): move the marker under the finger but
+              // do not commit; the Commit button does that.
+              hoveredGroundPoint = *point;
+              hasHoveredGroundPoint = true;
+              game.HoverGround(*point, clickTeam);
+            } else {
+              game.ClickGround(*point, clickTeam);  // Mouse click seals it.
+            }
           }
         }
       }

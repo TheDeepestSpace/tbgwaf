@@ -107,6 +107,10 @@ struct NetHudInfo {
 // (follows collapse); untouched if the panel isn't drawn (game over).
 // `net` (server mode only) greys the Commit button once this side committed
 // and shows the waiting/ready line under it.
+// Touch input mode (issue #394): move planning then shows Commit/Done buttons
+// above the timeline and taps only move the marker; off (mouse), a click
+// commits and no buttons are drawn.
+void SetTouchHud(bool touch);
 HudActions DrawHud(const tactics::GameLogic& game, tactics::Team team, bool planning,
                    const PaneRect& rect, int windowHeight, const gfx::OrbitCamera& camera,
                    HudLayout* layout = nullptr, float* roundPanelBottom = nullptr,

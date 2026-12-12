@@ -526,9 +526,9 @@ bool ExecuteActionImpl(GameLogic& game, const Scene& scene, const ScenarioAction
         game.HoverGround(target, actorTeam);  // Preview exactly the drop point.
       };
       for (const glm::vec3& waypoint : action.waypoints) {
-        // Each leg: drag the marker, press Commit (places it, keeps planning).
+        // Each leg (PC flow): the cursor glides the marker there; the click seals it.
         dragMarkerTo(waypoint);
-        NotifyMenuClick(actorTeam, "Commit");
+        NotifyClick(actorTeam, waypoint);
         game.ClickGround(waypoint, actorTeam);
         if (glm::distance(game.MoveChainEnd(), waypoint) > 0.01f) {
           return Fail("waypoint " + ToString(waypoint) + " was rejected (no path, or beyond one round's reach of the previous leg)");
@@ -554,11 +554,9 @@ bool ExecuteActionImpl(GameLogic& game, const Scene& scene, const ScenarioAction
         destination = *resolved;
       }
       dragMarkerTo(destination);
-      // Issue #394: dropping the marker does not commit; the player presses
-      // the explicit Commit button under it, which places the leg and keeps
-      // planning; "Done" then ends the move. (Rejected targets show no
-      // Commit button -- see below.)
-      if (!action.expectUnreachable) NotifyMenuClick(actorTeam, "Commit");
+      // Issue #394 (PC flow): a mouse click on the marker's spot places the
+      // leg; no Commit/Done buttons are drawn (Enter finishes the plan).
+      NotifyClick(actorTeam, destination);
       game.ClickGround(destination, actorTeam);
       if (action.expectUnreachable) {
         // Walk and zipline plans alike must have been rejected: nothing planned.
@@ -571,8 +569,7 @@ bool ExecuteActionImpl(GameLogic& game, const Scene& scene, const ScenarioAction
         game.CancelAction();  // ...and deselect.
         return true;
       }
-      NotifyMenuClick(actorTeam, "Done");
-      game.FinishMovePlan();
+      game.FinishMovePlan();  // Enter.
       if (game.Mode() != InputMode::AwaitingSelection) {
         return Fail("has no path to destination " + ToString(destination) +
                     " (unreachable, or beyond the mover's round move budget)");

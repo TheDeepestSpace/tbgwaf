@@ -41,6 +41,7 @@ bool& PlaybookOpen(Team team) {
 // Set while the thermal HUD style is pushed, so draw-list text (the pane
 // team label) can follow the green symbology too.
 bool g_thermalHudStyle = false;
+bool g_touchHud = false;
 
 const char* ReactionName(tactics::ReactionAction a) {
   static const char* names[] = {"Do Nothing", "Shoot", "Stop", "Continue", "Shoot + Stop",
@@ -246,7 +247,9 @@ HudActions DrawHud(const GameLogic& game, Team team, bool planning, const PaneRe
         ImGui::TextWrapped("Choose an action to plan.");
         break;
       case InputMode::AwaitingMoveDestination:
-        ImGui::TextWrapped("Drag the next-position marker within reach, then press Commit under it to place this round's leg; the marker then moves on so you can chain the next leg. Done (or Enter) finishes, Esc cancels.");
+        ImGui::TextWrapped(g_touchHud
+            ? "Tap or drag the marker within reach, then press Commit to place this round's leg; the marker then moves on so you can chain the next leg. Done finishes."
+            : "Click ground within reach to plan this round's leg; each further click adds a leg for the next round. Enter to finish, Esc to cancel.");
         break;
       case InputMode::AwaitingShootTarget:
         ImGui::TextWrapped(
@@ -335,10 +338,10 @@ HudActions DrawHud(const GameLogic& game, Team team, bool planning, const PaneRe
     }
   }
 
-  // Move planning (issue #394): no Done/Cancel on the figure. The
-  // next-position marker carries an explicit "Commit" button under it; only
-  // pressing it places the leg, so releasing a drag never commits by itself.
-  if (planning && game.Mode() == InputMode::AwaitingMoveDestination) {
+  // Move planning, touch only (issue #394): a mouse click places the leg
+  // directly, so no buttons. On touch, taps/drags only move the marker; the
+  // Commit (and Done) buttons sit mid-screen just above the timeline strip.
+  if (planning && g_touchHud && game.Mode() == InputMode::AwaitingMoveDestination) {
     const auto selectedId = game.SelectedUnitId();
     const Unit* selected = selectedId ? game.FindUnit(*selectedId) : nullptr;
     const auto end = game.MovePreviewEnd();
@@ -346,9 +349,10 @@ HudActions DrawHud(const GameLogic& game, Team team, bool planning, const PaneRe
     const bool hasLeg = selected && selected->plan.type == tactics::PlannedActionType::Move &&
                         !selected->plan.movePath.empty();
     if (selected && selected->team == team && (end || hasLeg)) {
-      const glm::vec3 anchor = end ? *end : game.MoveChainEnd();
-      const glm::vec2 pos = WorldToWindow(anchor, camera, rect, windowHeight);
-      ImGui::SetNextWindowPos(ImVec2(pos.x, pos.y + 18.0f), ImGuiCond_Always, ImVec2(0.5f, 0.0f));
+      // Timeline strip is ~80px tall incl. its margin; sit just above it.
+      constexpr float kTimelineClearance = 92.0f;
+      ImGui::SetNextWindowPos(ImVec2(rect.x + rect.width * 0.5f, windowHeight - kTimelineClearance),
+                              ImGuiCond_Always, ImVec2(0.5f, 1.0f));
       ImGui::Begin(id("Commit Position").c_str(), nullptr,
                    ImGuiWindowFlags_NoResize | ImGuiWindowFlags_AlwaysAutoResize |
                        ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoTitleBar);
@@ -699,6 +703,8 @@ void DrawRotationDome(gfx::OrbitCamera& camera, const PaneRect& rect, float wind
   ImGui::PopStyleColor(2);
   ImGui::PopStyleVar();
 }
+
+void SetTouchHud(bool touch) { g_touchHud = touch; }
 
 void PushThermalHudStyle() {
   g_thermalHudStyle = true;

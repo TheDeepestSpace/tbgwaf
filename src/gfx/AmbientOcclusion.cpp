@@ -42,15 +42,21 @@ vec3 WorldPosition(vec2 uv, float depth) {
 }
 
 void main() {
-  float depth = texture(uDepth, vUV * uUvScale).r;
+  // Snap the receiver to a depth-texel center like every march sample below.
+  // At half resolution (CompositeNpr always, the thermal view since the
+  // PR #403 perf pass) the raw vUV lands on texel boundaries: its depth
+  // then belongs to a point half a texel away, and that systematic
+  // position/depth mismatch reads as banded self-occlusion on open ground.
+  vec2 size = uPaneSize;
+  vec2 uv0 = (floor(vUV * size) + 0.5) / size;
+  float depth = texture(uDepth, uv0 * uUvScale).r;
   if (depth >= 1.0) { FragColor = vec4(0.0); return; }
-  vec3 p = WorldPosition(vUV, depth);
-  vec3 normal = normalize(texture(uNormal, vUV * uUvScale).xyz * 2.0 - 1.0);
+  vec3 p = WorldPosition(uv0, depth);
+  vec3 normal = normalize(texture(uNormal, uv0 * uUvScale).xyz * 2.0 - 1.0);
   // World-space radius: the contact shading keeps its scale as we zoom.
   float radius = uRadius;
   float viewDepth = -(uView * vec4(p, 1.0)).z;
   vec2 uvRadius = 0.5 * radius * vec2(uProjection[0][0], uProjection[1][1]) / viewDepth;
-  vec2 size = uPaneSize;
   // Stable rotation breaks up radial bands without temporal shimmer.
   uvec2 pixel = uvec2(gl_FragCoord.xy);
   uint hash = (pixel.x * 1664525u) ^ (pixel.y * 1013904223u);
@@ -63,7 +69,7 @@ void main() {
     float horizon = 0.0;
     for (int step = 0; step < uSteps; ++step) {
       float fraction = (float(step) + 0.5) / float(uSteps);
-      vec2 uv = (floor((vUV + ray * fraction * fraction) * size) + 0.5) / size;
+      vec2 uv = (floor((uv0 + ray * fraction * fraction) * size) + 0.5) / size;
       // Missing/offscreen geometry contributes no occlusion, never a
       // clamped silhouette or information from the other player's pane.
       if (any(lessThan(uv, vec2(0.0))) || any(greaterThanEqual(uv, vec2(1.0)))) continue;
@@ -142,6 +148,7 @@ uniform mat4 uInverseViewProjection;
 uniform vec2 uPaneSize;  // Pane size in pixels.
 uniform vec2 uUvScale;   // Pane size / target texture size.
 uniform int uBlackHot;
+uniform vec2 uAoScale;    // Occlusion texture resolution relative to the pane.
 uniform float uStrength;  // Occlusion-to-darkening multiplier.
 uniform int uBlurRadius;  // Bilateral blur half-width in pixels.
 uniform float uThickness;  // NPR outline reach in pixels (0 = no outlines).
@@ -190,7 +197,7 @@ void main() {
         vec3 sampleNormal = normalize(texture(uNormal, uv * uUvScale).xyz * 2.0 - 1.0);
         float weight = pow(max(dot(n, sampleNormal), 0.0), 8.0) *
                        exp(-abs(dot(q - p, n)) * 20.0) / float(1 + x*x + y*y);
-        total += texture(uOcclusion, uv * uUvScale).r * weight;
+        total += texture(uOcclusion, uv * uUvScale * uAoScale).r * weight;
         weightSum += weight;
       }
     }
@@ -236,7 +243,7 @@ uniform sampler2D uOcclusion;
 uniform mat4 uInverseViewProjection;
 uniform vec2 uPaneSize;
 uniform vec2 uUvScale;
-uniform float uAoScale;   // Occlusion texture resolution relative to the pane.
+uniform vec2 uAoScale;    // Occlusion texture resolution relative to the pane.
 uniform float uStrength;
 uniform int uBlurRadius;
 uniform float uThickness;  // Pixels.
@@ -481,9 +488,12 @@ void AmbientOcclusion::Composite(GLuint target, int x, int y, const glm::mat4& v
   const glm::vec2 paneSize(static_cast<float>(width_), static_cast<float>(height_));
   const glm::vec2 uvScale(paneSize.x / static_cast<float>(allocatedWidth_),
                           paneSize.y / static_cast<float>(allocatedHeight_));
+  // Half-res AO (as CompositeNpr always did): the march is the costliest
+  // per-pixel pass and the bilateral blur below hides the lower resolution.
+  const int halfW = std::max(width_ / 2, 1), halfH = std::max(height_ / 2, 1);
   glBindFramebuffer(GL_FRAMEBUFFER, occlusionFbo_);
-  glViewport(0, 0, width_, height_);
-  glScissor(0, 0, width_, height_);
+  glViewport(0, 0, halfW, halfH);
+  glScissor(0, 0, halfW, halfH);
   glDisable(GL_DEPTH_TEST);
   glDepthMask(GL_FALSE);
   BindTexture(depth_, 0);
@@ -519,6 +529,8 @@ void AmbientOcclusion::Composite(GLuint target, int x, int y, const glm::mat4& v
   compositeShader_.SetMat4("uInverseViewProjection", inverse);
   compositeShader_.SetVec2("uPaneSize", paneSize);
   compositeShader_.SetVec2("uUvScale", uvScale);
+  compositeShader_.SetVec2("uAoScale", glm::vec2(static_cast<float>(halfW) / paneSize.x,
+                                                 static_cast<float>(halfH) / paneSize.y));
   compositeShader_.SetFloat("uStrength", std::max(settings.strength, 0.0f));
   compositeShader_.SetInt("uBlurRadius", std::max(settings.softness, 0));
   compositeShader_.SetFloat("uThickness",
@@ -582,7 +594,8 @@ void AmbientOcclusion::CompositeNpr(GLuint target, int x, int y, const glm::mat4
   nprShader_.SetMat4("uInverseViewProjection", inverse);
   nprShader_.SetVec2("uPaneSize", paneSize);
   nprShader_.SetVec2("uUvScale", uvScale);
-  nprShader_.SetFloat("uAoScale", static_cast<float>(halfW) / paneSize.x);
+  nprShader_.SetVec2("uAoScale", glm::vec2(static_cast<float>(halfW) / paneSize.x,
+                                           static_cast<float>(halfH) / paneSize.y));
   nprShader_.SetFloat("uStrength", std::max(settings.ao.strength, 0.0f));
   nprShader_.SetInt("uBlurRadius", std::max(settings.ao.softness, 0));
   nprShader_.SetFloat("uThickness", std::max(settings.outlineThickness, 0.0f));

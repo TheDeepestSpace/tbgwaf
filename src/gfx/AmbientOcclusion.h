@@ -71,6 +71,15 @@ class AmbientOcclusion {
   void CompositeFadedOutlines(GLuint target, int x, int y, const glm::mat4& view,
                               const glm::mat4& projection, const NprSettings& settings,
                               float opacity, float interiorOpacity);
+  // The pane's captured G-buffer, for screen-space passes after Composite()
+  // (deferred FOV masks): depth, tagged normals, and the pane-to-texture UV
+  // scale (the targets may be larger than the pane).
+  GLuint DepthTexture() const { return depth_; }
+  GLuint NormalTexture() const { return normal_; }
+  glm::vec2 UvScale() const {
+    return glm::vec2(allocatedWidth_ > 0 ? static_cast<float>(width_) / allocatedWidth_ : 1.0f,
+                     allocatedHeight_ > 0 ? static_cast<float>(height_) / allocatedHeight_ : 1.0f);
+  }
 
  private:
   Shader occlusionShader_, compositeShader_, nprShader_, fadedOutlineShader_;

@@ -524,10 +524,10 @@ void main() {
 }
 )";
 
-const char* kFovMaskFragmentShaderSrc = R"(#version 300 es
-precision highp float;
-in vec3 vWorldPos;
-in vec3 vWorldNormal;
+// Shared by the two mask fragment shaders below: the per-figure depth-map
+// visibility test. The geometry variant rasterizes the receiver meshes; the
+// deferred variant runs once per pane pixel off the AO G-buffer instead.
+const char* kFovMaskSharedSrc = R"(
 uniform int uCount;            // Figures in this pass, at most 4.
 uniform vec3 uEye[4];
 uniform vec3 uFacing[4];       // Unit forward, horizontal, normalized.
@@ -553,7 +553,6 @@ uniform float uFar;
 uniform float uTexelPerDepth;  // World size of one map texel per unit of map depth.
 uniform float uProbeHeight;
 uniform vec4 uColor;
-out vec4 FragColor;
 
 // Perspective depth-buffer value -> distance along the map's view axis.
 float LinearDepth(float bufferDepth) {
@@ -588,9 +587,9 @@ float SampleMap(highp sampler2D map, mat4 matrix, vec3 p, float slope) {
   return lit / 9.0;
 }
 
-// Whether figure i (depth maps map0/map1) sees this fragment.
-bool Tinted(int i, highp sampler2D map0, highp sampler2D map1, vec3 n) {
-  vec3 toEye = uEye[i] - vWorldPos;
+// Whether figure i (depth maps map0/map1) sees world point p with normal n.
+bool Tinted(int i, highp sampler2D map0, highp sampler2D map1, vec3 worldPos, vec3 n) {
+  vec3 toEye = uEye[i] - worldPos;
   float dist = length(toEye);
   if (dist > uRange) return false;
   vec3 dir = toEye / dist;
@@ -613,7 +612,7 @@ bool Tinted(int i, highp sampler2D map0, highp sampler2D map1, vec3 n) {
   // above upward-facing surfaces.
   float sinTheta = sqrt(max(1.0 - ndotl * ndotl, 0.0));
   float slope = sinTheta / max(ndotl, 1e-3);
-  vec3 p = vWorldPos + n * (2.0 * uTexelPerDepth * dist * sinTheta);
+  vec3 p = worldPos + n * (2.0 * uTexelPerDepth * dist * sinTheta);
   if (n.y > 0.7) p.y += uProbeHeight;
   float lit = SampleMap(map0, uFovMatrix0[i], p, slope);
   if (lit < 0.0) lit = SampleMap(map1, uFovMatrix1[i], p, slope);
@@ -622,13 +621,64 @@ bool Tinted(int i, highp sampler2D map0, highp sampler2D map1, vec3 n) {
   return lit >= 0.5;
 }
 
+bool AnyTinted(vec3 p, vec3 n) {
+  return Tinted(0, uFovMap0, uFovMap1, p, n) ||
+         (uCount > 1 && Tinted(1, uFovMap2, uFovMap3, p, n)) ||
+         (uCount > 2 && Tinted(2, uFovMap4, uFovMap5, p, n)) ||
+         (uCount > 3 && Tinted(3, uFovMap6, uFovMap7, p, n));
+}
+)";
+
+// Geometry (forward) variant: rasterizes the receiver meshes, used when no
+// pane G-buffer exists (the plain non-thermal view).
+const char* kFovMaskGeometryPrologueSrc = R"(#version 300 es
+precision highp float;
+in vec3 vWorldPos;
+in vec3 vWorldNormal;
+out vec4 FragColor;
+)";
+
+const char* kFovMaskGeometryMainSrc = R"(
 void main() {
-  vec3 n = normalize(vWorldNormal);
-  bool tinted = Tinted(0, uFovMap0, uFovMap1, n) ||
-                (uCount > 1 && Tinted(1, uFovMap2, uFovMap3, n)) ||
-                (uCount > 2 && Tinted(2, uFovMap4, uFovMap5, n)) ||
-                (uCount > 3 && Tinted(3, uFovMap6, uFovMap7, n));
-  if (!tinted) discard;
+  if (!AnyTinted(vWorldPos, normalize(vWorldNormal))) discard;
+  FragColor = uColor;
+}
+)";
+
+// Deferred variant (thermal and NPR views): one full-screen pass per group
+// of figures off the AO G-buffer, instead of re-rasterizing every receiver
+// mesh (terrain, buildings, facades, trees) per group with this fragment
+// shader -- that re-render roughly doubled the frame's geometry work.
+const char* kFovMaskDeferredVertexSrc = R"(#version 300 es
+out vec2 vUV;
+void main() {
+  vUV = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+  gl_Position = vec4(vUV * 2.0 - 1.0, 0.0, 1.0);
+}
+)";
+
+const char* kFovMaskDeferredPrologueSrc = R"(#version 300 es
+precision highp float;
+in vec2 vUV;
+out vec4 FragColor;
+)";
+
+const char* kFovMaskDeferredMainSrc = R"(
+uniform highp sampler2D uSceneDepth;   // The pane's AO G-buffer.
+uniform highp sampler2D uSceneNormal;
+uniform mat4 uInverseViewProjection;
+uniform vec2 uUvScale;  // Pane size / G-buffer texture size.
+void main() {
+  float depth = texture(uSceneDepth, vUV * uUvScale).r;
+  if (depth >= 1.0) discard;  // Off-map void.
+  vec4 normalSample = texture(uSceneNormal, vUV * uUvScale);
+  // Alpha 0 marks team-colored figures: not receivers, exactly as the
+  // geometry variant never rasterized them. (Faded-geometry tags are
+  // 0.375..0.75 and world surfaces 1.0: both receive the tint.)
+  if (normalSample.a < 0.2) discard;
+  vec3 n = normalize(normalSample.xyz * 2.0 - 1.0);
+  vec4 h = uInverseViewProjection * vec4(vUV * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
+  if (!AnyTinted(h.xyz / h.w, n)) discard;
   FragColor = uColor;
 }
 )";
@@ -3684,10 +3734,19 @@ bool SceneRenderer::Init() {
     std::fprintf(stderr, "Failed to compile the shot-cone surface shader\n");
     return false;
   }
-  if (!fovMaskShader_.Compile(kFovMaskVertexShaderSrc, kFovMaskFragmentShaderSrc)) {
+  const std::string geometryMaskSrc =
+      std::string(kFovMaskGeometryPrologueSrc) + kFovMaskSharedSrc + kFovMaskGeometryMainSrc;
+  if (!fovMaskShader_.Compile(kFovMaskVertexShaderSrc, geometryMaskSrc.c_str())) {
     std::fprintf(stderr, "Failed to compile the FOV mask shader\n");
     return false;
   }
+  const std::string deferredMaskSrc =
+      std::string(kFovMaskDeferredPrologueSrc) + kFovMaskSharedSrc + kFovMaskDeferredMainSrc;
+  if (!fovMaskDeferredShader_.Compile(kFovMaskDeferredVertexSrc, deferredMaskSrc.c_str())) {
+    std::fprintf(stderr, "Failed to compile the deferred FOV mask shader\n");
+    return false;
+  }
+  glGenVertexArrays(1, &fovMaskVao_);
   if (!thermalSensorShader_.Compile(kThermalSensorVertexShaderSrc,
                                     kThermalSensorFragmentShaderSrc)) {
     std::fprintf(stderr, "Failed to compile the thermal sensor shader\n");
@@ -3835,6 +3894,8 @@ void SceneRenderer::Destroy() {
   shadowFbo_ = 0;
   for (FovMapSlot& slot : fovMaps_) DestroyFovMaps(&slot);
   fovMaps_.clear();
+  if (fovMaskVao_) glDeleteVertexArrays(1, &fovMaskVao_);
+  fovMaskVao_ = 0;
   if (thermalSceneTex_) glDeleteTextures(1, &thermalSceneTex_);
   if (thermalSensorVao_) glDeleteVertexArrays(1, &thermalSensorVao_);
   thermalSceneTex_ = thermalSensorVao_ = 0;
@@ -4003,7 +4064,7 @@ int SceneRenderer::AcquireFovMaps(const Unit& unit, int sector, float facingYaw,
 
 void SceneRenderer::DrawFovMasks(const std::vector<FovMask>& masks, const glm::vec4& color,
                                  const glm::mat4& viewProj, bool drawTerrain,
-                                 float mapHalfExtent, bool drawTrees) {
+                                 float mapHalfExtent, bool drawTrees, bool deferred) {
   std::vector<FovMask> live;
   for (const FovMask& mask : masks) {
     if (mask.slot >= 0) live.push_back(mask);
@@ -4011,29 +4072,48 @@ void SceneRenderer::DrawFovMasks(const std::vector<FovMask>& masks, const glm::v
   if (live.empty()) return;
   // Same blend/stencil/no-depth-write state as the CPU overlay, with the
   // mask drawn over the already-lit geometry (LEQUAL plus a small offset so
-  // the identical surfaces pass their own depth).
+  // the identical surfaces pass their own depth). The deferred pass reads
+  // the pane's top-most surface from the G-buffer, so it needs no depth
+  // test (or offset) at all.
   glEnable(GL_BLEND);
   glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
   glDepthMask(GL_FALSE);
-  glDepthFunc(GL_LEQUAL);
   glEnable(GL_STENCIL_TEST);
   glStencilFunc(GL_EQUAL, 0, 0xFF);
   glStencilOp(GL_KEEP, GL_KEEP, GL_INCR);
-  glEnable(GL_POLYGON_OFFSET_FILL);
-  glPolygonOffset(-1.0f, -2.0f);
+  if (deferred) {
+    glDisable(GL_DEPTH_TEST);
+  } else {
+    glDepthFunc(GL_LEQUAL);
+    glEnable(GL_POLYGON_OFFSET_FILL);
+    glPolygonOffset(-1.0f, -2.0f);
+  }
 
-  fovMaskShader_.Use();
-  fovMaskShader_.SetFloat("uRange", tactics::constants::kFovConeVisualRange);
-  fovMaskShader_.SetFloat("uNear", kFovMapNear);
-  fovMaskShader_.SetFloat("uFar", tactics::constants::kFovConeVisualRange);
+  Shader& maskShader = deferred ? fovMaskDeferredShader_ : fovMaskShader_;
+  maskShader.Use();
+  maskShader.SetFloat("uRange", tactics::constants::kFovConeVisualRange);
+  maskShader.SetFloat("uNear", kFovMapNear);
+  maskShader.SetFloat("uFar", tactics::constants::kFovConeVisualRange);
   // The larger of the two texel footprints (vertical: the whole elevation
   // range over the map's height) per unit of map depth.
-  fovMaskShader_.SetFloat(
+  maskShader.SetFloat(
       "uTexelPerDepth",
       std::max(2.0f * std::tan(glm::radians(kFovMapHalfElevationDegrees)) / kFovMapHeight,
                2.0f * std::tan(glm::radians(kFovMapHalfAzimuthDegrees)) / kFovMapWidth));
-  fovMaskShader_.SetFloat("uProbeHeight", fovProbeHeight_);
-  fovMaskShader_.SetVec4("uColor", color);
+  maskShader.SetFloat("uProbeHeight", fovProbeHeight_);
+  maskShader.SetVec4("uColor", color);
+  if (deferred) {
+    // The pane's depth and normals, on units past the figures' maps (1..8).
+    glActiveTexture(GL_TEXTURE9);
+    glBindTexture(GL_TEXTURE_2D, thermalOcclusion_.DepthTexture());
+    glActiveTexture(GL_TEXTURE10);
+    glBindTexture(GL_TEXTURE_2D, thermalOcclusion_.NormalTexture());
+    glActiveTexture(GL_TEXTURE0);
+    maskShader.SetInt("uSceneDepth", 9);
+    maskShader.SetInt("uSceneNormal", 10);
+    maskShader.SetMat4("uInverseViewProjection", glm::inverse(viewProj));
+    maskShader.SetVec2("uUvScale", thermalOcclusion_.UvScale());
+  }
   const Frustum cameraFrustum(viewProj);
   // Up to kFovMasksPerPass figures per pass; a larger team takes several
   // passes, kept from stacking by the stencil cap.
@@ -4072,7 +4152,16 @@ void SceneRenderer::DrawFovMasks(const std::vector<FovMask>& masks, const glm::v
       }
       shader.SetInt("uCount", count);
     };
-    setPassUniforms(fovMaskShader_);
+    setPassUniforms(maskShader);
+    if (deferred) {
+      // One full-screen triangle per group: every pane pixel tests its
+      // G-buffer surface against the group's maps, no receiver geometry.
+      glBindVertexArray(fovMaskVao_);
+      glDrawArrays(GL_TRIANGLES, 0, 3);
+      RecordDraw(3, 1);
+      glBindVertexArray(0);
+      continue;
+    }
 
     // A fragment outside every figure's maps is always discarded, so only
     // chunks on screen and inside some map can be tinted.
@@ -4113,6 +4202,16 @@ void SceneRenderer::DrawFovMasks(const std::vector<FovMask>& masks, const glm::v
     // is in the depth maps, so self-occlusion works the regular way (only
     // when drawn -- tinting undrawn trees would paint mid-air ghosts).
     if (drawTrees && treeMesh_.HasGeometry()) drawReceiver(treeMesh_);
+  }
+  if (deferred) {
+    // The G-buffer textures must not stay bound when the next pane's Begin()
+    // attaches them for rendering.
+    glActiveTexture(GL_TEXTURE9);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glActiveTexture(GL_TEXTURE10);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glActiveTexture(GL_TEXTURE0);
+    glEnable(GL_DEPTH_TEST);
   }
   glDepthFunc(GL_LESS);
 }
@@ -5809,7 +5908,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       const glm::vec4 teamColor = fovTeam == Team::Blue ? glm::vec4(0.2f, 0.45f, 0.95f, fovAlpha)
                                                         : glm::vec4(0.9f, 0.25f, 0.22f, fovAlpha);
       DrawFovMasks(fovTeam == team ? teamFovMasks : otherFovMasks, teamColor, viewProj,
-                   drawTerrain, mapHalfExtent, !debug.disableTrees);
+                   drawTerrain, mapHalfExtent, !debug.disableTrees, thermalAo);
       colorShader_.Use();
     } else {
       const auto build = [&](const Unit& unit) {
@@ -5856,7 +5955,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     glStencilMask(0xFF);
     glClear(GL_STENCIL_BUFFER_BIT);
     DrawFovMasks(aimFovMasks, glm::vec4(aimColor, 0.22f), viewProj, drawTerrain, mapHalfExtent,
-                 !debug.disableTrees);
+                 !debug.disableTrees, thermalAo);
     colorShader_.Use();
   }
   // Planned-move ghosts' preview FOV, in the highlight green of the ghost
@@ -5869,7 +5968,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     glStencilMask(0xFF);
     glClear(GL_STENCIL_BUFFER_BIT);
     DrawFovMasks(ghostFovMasks, glm::vec4(ghostFovColor, 0.11f), viewProj, drawTerrain,
-                 mapHalfExtent, !debug.disableTrees);
+                 mapHalfExtent, !debug.disableTrees, thermalAo);
     colorShader_.Use();
   }
   glDisable(GL_STENCIL_TEST);

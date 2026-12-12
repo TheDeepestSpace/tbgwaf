@@ -64,6 +64,20 @@ Per pane, for the living units of the pane's team
    gets the flat team-colour tint at the CPU path's alpha. No attenuation,
    no N.L.
 
+   In the thermal and NPR views the pane already owns a G-buffer (the AO
+   pass captured depth and world normals), so the mask pass runs deferred
+   instead: one full-screen triangle per group of four units reconstructs
+   each pixel's world position and normal from the G-buffer and runs the
+   same visibility test, rather than re-rasterizing every receiver mesh
+   (terrain, buildings, facades, trees) per group with this fragment
+   shader — that re-render roughly doubled the frame's geometry work and
+   paid the 8-map test on every overdrawn fragment. Same stencil and
+   blend; pixels whose G-buffer normal alpha marks a team-colored figure
+   are skipped, like the receiver meshes (which exclude figures) were.
+   One behavioural difference: street furniture, props and massing were
+   never receiver meshes and so stayed untinted; deferred, every visible
+   world surface receives the tint uniformly.
+
 ## Findings
 
 ### A precision trap worth knowing about

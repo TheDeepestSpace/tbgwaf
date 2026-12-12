@@ -285,6 +285,10 @@ class SceneRenderer {
   FovOverlayMode fovOverlayMode_ = FovOverlayMode::CpuAnalytic;
   float fovProbeHeight_ = 0.0f;
   Shader fovMaskShader_;
+  // Deferred variant of the mask (see DrawFovMasks) and the attribute-less
+  // VAO its full-screen triangle binds.
+  Shader fovMaskDeferredShader_;
+  GLuint fovMaskVao_ = 0;
   LitTriangleMesh fovSceneMesh_;
   // Pavement (sidewalk slabs/patches, roads) receives the tint but does not
   // cast into the depth maps: gameplay LOS ignores it, and a 0.12 curb as a
@@ -382,9 +386,12 @@ class SceneRenderer {
   // `color` wherever any of `masks`' figures sees it. Leaves the pane
   // framebuffer, viewport, scissor and the FOV-overlay blend/stencil state
   // as it found them.
+  // `deferred`: compute the mask per pane pixel from the AO G-buffer
+  // (thermal/NPR views, where thermalOcclusion_ holds this pane's depth and
+  // normals) instead of re-rasterizing every receiver mesh per figure group.
   void DrawFovMasks(const std::vector<FovMask>& masks, const glm::vec4& color,
                     const glm::mat4& viewProj, bool drawTerrain, float mapHalfExtent,
-                    bool drawTrees);
+                    bool drawTrees, bool deferred);
   void DestroyFovMaps(FovMapSlot* slot);
 };
 

@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <optional>
 #include <unordered_map>
+#include <chrono>
 #include <vector>
 
 #include <GLES3/gl3.h>
@@ -219,6 +220,16 @@ class SceneRenderer {
     bool anyFaded = false;
   };
   FadeCache fadeCache_[2];
+  // Eased see-through transition (0 = opaque, 1 = fully faded) per occluder,
+  // one slot per pane team. The cached fade flags above are the *targets*;
+  // these levels chase them over kFadeSeconds so a block eases in and out
+  // instead of popping. A block is drawn translucent while its level > 0.
+  struct FadeLevels {
+    bool valid = false;
+    std::chrono::steady_clock::time_point last;
+    std::vector<float> obstacle, surface, massing, building, chunk;
+  };
+  FadeLevels fadeLevels_[2];
   TriangleMesh highlightRing_;
   ColorTriangleMesh frontierFill_;
   LineMesh frontierBorder_;

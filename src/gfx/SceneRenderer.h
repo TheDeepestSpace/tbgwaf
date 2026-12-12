@@ -63,6 +63,10 @@ struct RenderDebugOptions {
   // Issue #136: skip the camera-occlusion see-through pass (occluding
   // blocks/decks are then always drawn fully opaque).
   bool disableOcclusionFade = false;
+  // Issue #405: ease see-through blocks in/out over wall-clock time. Off by
+  // default (snap to target) so renders and goldens stay deterministic; the
+  // interactive app turns it on.
+  bool animateOcclusionFade = false;
   // Drop all surface colour (lit geometry is drawn in greyscale); used by
   // the gallery's map-seed viewer.
   bool monochrome = false;

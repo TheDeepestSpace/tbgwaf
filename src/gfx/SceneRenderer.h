@@ -310,6 +310,7 @@ class SceneRenderer {
   struct FovMask {
     int slot = -1;
     float halfFovDegrees = 0.0f;
+    int layer = 0;  // 0: the call's `color`; 1: `color2`, composited over layer 0.
   };
   std::vector<FovMapSlot> fovMaps_;
   unsigned long long fovMapGeneration_ = 1;  // Bumped when the casters change.
@@ -375,7 +376,7 @@ class SceneRenderer {
   // as it found them.
   void DrawFovMasks(const std::vector<FovMask>& masks, const glm::vec4& color,
                     const glm::mat4& viewProj, bool drawTerrain, float mapHalfExtent,
-                    bool drawTrees);
+                    bool drawTrees, const glm::vec4& color2 = glm::vec4(0.0f));
   void DestroyFovMaps(FovMapSlot* slot);
 };
 

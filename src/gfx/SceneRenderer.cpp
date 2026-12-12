@@ -211,6 +211,7 @@ void main() {
 const char* kUnlitFragmentShaderSrc = R"(#version 300 es
 precision mediump float;
 uniform vec4 uColor;
+uniform vec4 uColor2;
 out vec4 FragColor;
 void main() {
   FragColor = uColor;
@@ -463,10 +464,10 @@ constexpr float kFovMapHalfAzimuthDegrees = kFovMapHalfSplitDegrees + 1.5f;
 // degrees above the eye fall outside both maps and stay untinted.
 constexpr float kFovMapHalfElevationDegrees = 60.0f;
 constexpr float kFovMapNear = 0.2f;
-// Figures one mask pass tests (two depth maps each, on texture units 1..8).
+// Figures one mask pass tests (two depth maps each, on texture units 1..12).
 // Unrolled in the shader below: GLSL ES 3.00 only indexes sampler arrays
 // with constant expressions.
-constexpr int kFovMasksPerPass = 4;
+constexpr int kFovMasksPerPass = 6;
 // A figure's cached depth maps are freed after this many RenderPane calls
 // without being used (it died, stopped aiming, or the scene changed).
 constexpr unsigned long long kFovMapIdlePanes = 120;
@@ -490,12 +491,13 @@ const char* kFovMaskFragmentShaderSrc = R"(#version 300 es
 precision highp float;
 in vec3 vWorldPos;
 in vec3 vWorldNormal;
-uniform int uCount;            // Figures in this pass, at most 4.
-uniform vec3 uEye[4];
-uniform vec3 uFacing[4];       // Unit forward, horizontal, normalized.
-uniform float uCosHalfFov[4];
-uniform mat4 uFovMatrix0[4];
-uniform mat4 uFovMatrix1[4];
+uniform int uCount;            // Figures in this pass, at most 6.
+uniform vec3 uEye[6];
+uniform vec3 uFacing[6];       // Unit forward, horizontal, normalized.
+uniform float uCosHalfFov[6];
+uniform int uLayer[6];         // 0: tinted uColor, 1: tinted uColor2 (over layer 0).
+uniform mat4 uFovMatrix0[6];
+uniform mat4 uFovMatrix1[6];
 // highp is essential: GLSL ES defaults fragment samplers to lowp, and at
 // least Mesa llvmpipe then returns depth reads at half-float precision
 // (~11 bits), which after linearization is a 0.5-unit sawtooth at 15 units
@@ -509,12 +511,17 @@ uniform highp sampler2D uFovMap4;
 uniform highp sampler2D uFovMap5;
 uniform highp sampler2D uFovMap6;
 uniform highp sampler2D uFovMap7;
+uniform highp sampler2D uFovMap8;
+uniform highp sampler2D uFovMap9;
+uniform highp sampler2D uFovMap10;
+uniform highp sampler2D uFovMap11;
 uniform float uRange;
 uniform float uNear;
 uniform float uFar;
 uniform float uTexelPerDepth;  // World size of one map texel per unit of map depth.
 uniform float uProbeHeight;
 uniform vec4 uColor;
+uniform vec4 uColor2;
 out vec4 FragColor;
 
 // Perspective depth-buffer value -> distance along the map's view axis.
@@ -584,14 +591,34 @@ bool Tinted(int i, highp sampler2D map0, highp sampler2D map1, vec3 n) {
   return lit >= 0.5;
 }
 
+// Figure i's test, skipped once its layer is already tinted.
+#define TEST(i, map0, map1)                                         \
+  if (uCount > i && !(uLayer[i] == 0 ? tint0 : tint1)) {            \
+    bool seen = Tinted(i, map0, map1, n);                           \
+    tint0 = tint0 || (seen && uLayer[i] == 0);                      \
+    tint1 = tint1 || (seen && uLayer[i] != 0);                      \
+  }
+
 void main() {
   vec3 n = normalize(vWorldNormal);
-  bool tinted = Tinted(0, uFovMap0, uFovMap1, n) ||
-                (uCount > 1 && Tinted(1, uFovMap2, uFovMap3, n)) ||
-                (uCount > 2 && Tinted(2, uFovMap4, uFovMap5, n)) ||
-                (uCount > 3 && Tinted(3, uFovMap6, uFovMap7, n));
-  if (!tinted) discard;
-  FragColor = uColor;
+  bool tint0 = false;
+  bool tint1 = false;
+  TEST(0, uFovMap0, uFovMap1)
+  TEST(1, uFovMap2, uFovMap3)
+  TEST(2, uFovMap4, uFovMap5)
+  TEST(3, uFovMap6, uFovMap7)
+  TEST(4, uFovMap8, uFovMap9)
+  TEST(5, uFovMap10, uFovMap11)
+  if (!tint0 && !tint1) discard;
+  // Both layers: layer 1 composited over layer 0, as two separate blended
+  // passes would, written out as one straight-alpha color.
+  if (tint0 && tint1) {
+    float a = uColor2.a + uColor.a * (1.0 - uColor2.a);
+    vec3 rgb = (uColor2.rgb * uColor2.a + uColor.rgb * uColor.a * (1.0 - uColor2.a)) / a;
+    FragColor = vec4(rgb, a);
+  } else {
+    FragColor = tint1 ? uColor2 : uColor;
+  }
 }
 )";
 
@@ -3902,7 +3929,8 @@ int SceneRenderer::AcquireFovMaps(const Unit& unit, int sector, float facingYaw,
 
 void SceneRenderer::DrawFovMasks(const std::vector<FovMask>& masks, const glm::vec4& color,
                                  const glm::mat4& viewProj, bool drawTerrain,
-                                 float mapHalfExtent, bool drawTrees) {
+                                 float mapHalfExtent, bool drawTrees,
+                                 const glm::vec4& color2) {
   std::vector<FovMask> live;
   for (const FovMask& mask : masks) {
     if (mask.slot >= 0) live.push_back(mask);
@@ -3933,6 +3961,7 @@ void SceneRenderer::DrawFovMasks(const std::vector<FovMask>& masks, const glm::v
                2.0f * std::tan(glm::radians(kFovMapHalfAzimuthDegrees)) / kFovMapWidth));
   fovMaskShader_.SetFloat("uProbeHeight", fovProbeHeight_);
   fovMaskShader_.SetVec4("uColor", color);
+  fovMaskShader_.SetVec4("uColor2", color2);
   const Frustum cameraFrustum(viewProj);
   // Up to kFovMasksPerPass figures per pass; a larger team takes several
   // passes, kept from stacking by the stencil cap.
@@ -3961,6 +3990,7 @@ void SceneRenderer::DrawFovMasks(const std::vector<FovMask>& masks, const glm::v
         shader.SetVec3(("uEye" + index).c_str(), slot.eye);
         shader.SetVec3(("uFacing" + index).c_str(),
                        glm::vec3(std::cos(slot.yaw), 0.0f, std::sin(slot.yaw)));
+        shader.SetInt(("uLayer" + index).c_str(), mask.layer);
         shader.SetFloat(("uCosHalfFov" + index).c_str(),
                         std::cos(glm::radians(mask.halfFovDegrees)));
         shader.SetMat4(("uFovMatrix0" + index).c_str(), slot.matrix[0]);
@@ -5670,14 +5700,30 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   // Thermal view: the tint strength is a debug-panel slider (the pale
   // black-hot world needs a different level than the normal view).
   const float fovAlpha = debug.thermal ? debug.thermalFovAlpha : 0.15f;
+  const glm::vec3 ghostFovColor =
+      !debug.thermal ? glm::vec3(0.3f, 0.9f, 0.4f)
+                     : (debug.thermalBlackHot ? kThermalGreenDark : kThermalGreen);
+  const glm::vec4 ghostFovTint(ghostFovColor, 0.11f);
+  // Planned-move ghosts' preview FOV rides in the own team's mask pass as a
+  // second tint layer (composited over the team's), saving a full re-draw of
+  // the receiver scene per ghost pass.
+  bool ghostsInTeamPass = false;
   const auto drawTeamFov = [&](Team fovTeam) {
     if (fovOverlayMode_ == FovOverlayMode::ShadowMap) {
       // Issue #110 prototype: projective per-unit mask instead of the
       // analytic ground overlay, one pass for the whole team.
       const glm::vec4 teamColor = fovTeam == Team::Blue ? glm::vec4(0.2f, 0.45f, 0.95f, fovAlpha)
                                                         : glm::vec4(0.9f, 0.25f, 0.22f, fovAlpha);
-      DrawFovMasks(fovTeam == team ? teamFovMasks : otherFovMasks, teamColor, viewProj,
-                   drawTerrain, mapHalfExtent, !debug.disableTrees);
+      std::vector<FovMask> masks = fovTeam == team ? teamFovMasks : otherFovMasks;
+      if (fovTeam == team) {
+        for (FovMask ghost : ghostFovMasks) {
+          ghost.layer = 1;
+          masks.push_back(ghost);
+        }
+        ghostsInTeamPass = true;
+      }
+      DrawFovMasks(masks, teamColor, viewProj, drawTerrain, mapHalfExtent, !debug.disableTrees,
+                   ghostFovTint);
       colorShader_.Use();
     } else {
       const auto build = [&](const Unit& unit) {
@@ -5727,16 +5773,13 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
                  !debug.disableTrees);
     colorShader_.Use();
   }
-  // Planned-move ghosts' preview FOV, in the highlight green of the ghost
+  // Planned-move ghosts' preview FOV (when not already folded into the team pass), in the highlight green of the ghost
   // wireframe. Own stencil pass so it layers over the team's FOV tint.
-  if (!ghostFovMasks.empty()) {
-    const glm::vec3 ghostFovColor =
-        !debug.thermal ? glm::vec3(0.3f, 0.9f, 0.4f)
-                       : (debug.thermalBlackHot ? kThermalGreenDark : kThermalGreen);
+  if (!ghostFovMasks.empty() && !ghostsInTeamPass) {
     glEnable(GL_STENCIL_TEST);
     glStencilMask(0xFF);
     glClear(GL_STENCIL_BUFFER_BIT);
-    DrawFovMasks(ghostFovMasks, glm::vec4(ghostFovColor, 0.11f), viewProj, drawTerrain,
+    DrawFovMasks(ghostFovMasks, ghostFovTint, viewProj, drawTerrain,
                  mapHalfExtent, !debug.disableTrees);
     colorShader_.Use();
   }

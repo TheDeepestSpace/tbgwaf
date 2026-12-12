@@ -1,5 +1,9 @@
 #include "server/GameSession.h"
 
+#include <sstream>
+
+#include "game/ActionChain.h"
+
 #include <cmath>
 
 #include "game/MapGenerator.h"
@@ -60,7 +64,7 @@ GameSession::Result GameSession::Apply(Team team, const net::Action& action, uin
       return {false, "planning is closed"};
     }
     for (const Unit& unit : game_.GetScene().units) {
-      if (unit.team == team && unit.alive && unit.plan.type == PlannedActionType::None) {
+      if (unit.team == team && tactics::NeedsPlan(unit)) {
         return {false, "every living figure needs a plan before committing"};
       }
     }
@@ -255,6 +259,15 @@ Json GameSession::StateBody(std::optional<Team> viewer) const {
     j.Set("pos", net::EncodeVec3(u.position));
     j.Set("yaw", Num(u.facingYaw));
     j.Set("alive", Json(u.alive));
+    // Multi-action turns (issue #399): an own figure frozen mid-action
+    // carries the rest into this turn; the client needs it to price its
+    // plans against the same budget (WriteActionList text, floats exact).
+    if (own && u.alive && !u.carry.empty()) {
+      std::ostringstream carry;
+      carry.precision(9);
+      tactics::WriteActionList(carry, u.carry);
+      j.Set("carry", carry.str());
+    }
     list.Push(std::move(j));
   }
   body.Set("units", std::move(list));
@@ -285,6 +298,19 @@ Json GameSession::DumpState() const {
     j.Set("cover_tile_kind", Num(u.coverTileKind));
     j.Set("cover_yaw", Num(u.coverYaw));
     j.Set("cover_blend", Num(u.coverBlend));
+    // Multi-action turns (issue #399): the planned chain (planPrefix then
+    // plan), the frozen carry-over and the peek lean, so an oracle can check
+    // budgets and frozen poses against ground truth.
+    std::vector<tactics::PlannedAction> chain = u.planPrefix;
+    if (u.plan.type != PlannedActionType::None) chain.push_back(u.plan);
+    std::ostringstream chainText, carryText;
+    chainText.precision(9);
+    carryText.precision(9);
+    tactics::WriteActionList(chainText, chain);
+    tactics::WriteActionList(carryText, u.carry);
+    j.Set("chain", chainText.str());
+    j.Set("carry", carryText.str());
+    j.Set("peek", Json(Json::Array{Num(u.peekElapsed), Num(u.peekYaw), Num(u.peekLean)}));
     units.Push(std::move(j));
   }
   dump.Set("units", std::move(units));

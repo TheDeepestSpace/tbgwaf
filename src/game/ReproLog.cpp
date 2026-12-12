@@ -72,6 +72,7 @@ constexpr OpName kOpNames[] = {
     {InputEvent::Op::ChooseShoot, "choose_shoot"},
     {InputEvent::Op::ChoosePass, "choose_pass"},
     {InputEvent::Op::ChoosePeek, "choose_peek"},
+    {InputEvent::Op::ChooseThen, "choose_then"},
     {InputEvent::Op::CancelAction, "cancel"},
     {InputEvent::Op::SetMoveFacing, "set_move_facing"},
     {InputEvent::Op::SetMovePitch, "set_move_pitch"},
@@ -162,6 +163,7 @@ void AppendInputFields(std::string* out, const InputEvent& e) {
     case Op::ChooseMove:
     case Op::ChooseShoot:
     case Op::ChoosePass:
+    case Op::ChooseThen:
     case Op::CancelAction:
     case Op::CommitRound:
     case Op::ClearAllPlans:
@@ -240,6 +242,7 @@ bool ReadInputFields(const JsonValue& obj, InputEvent* e, std::string* error) {
     case Op::ChooseMove:
     case Op::ChooseShoot:
     case Op::ChoosePass:
+    case Op::ChooseThen:
     case Op::CancelAction:
     case Op::CommitRound:
     case Op::ClearAllPlans:
@@ -553,6 +556,7 @@ ReplayReport ReplayReproLog(const ReproLog& log, const Scene& scene, GameLogic* 
       case Op::ChooseShoot: game->ChooseShoot(); break;
       case Op::ChoosePass: game->ChoosePass(); break;
       case Op::ChoosePeek: game->ChoosePeek(e.count); break;
+      case Op::ChooseThen: game->ChooseThen(); break;
       case Op::CancelAction: game->CancelAction(); break;
       case Op::SetMoveFacing: game->SetPlannedMoveFacing(e.unit, e.value, e.team); break;
       case Op::SetMovePitch: game->SetPlannedMovePitch(e.unit, e.value, e.team); break;

@@ -64,6 +64,15 @@ struct PlannedAction {
   // PeekOption). The peek spot itself is re-derived from the live geometry
   // when the round commits; a side no longer open degrades to a Pass.
   int peekSide = 0;
+  // Multi-action turns (issue #399): seconds of this action already played
+  // out in an earlier round. Zero for anything freshly planned; set on a
+  // carried-over action that froze mid-playout at the 5 s mark, so it
+  // resumes exactly where it stopped (a peek's lean clock, a burst's
+  // schedule). A carried move needs no progress: its path is trimmed to
+  // what is left of it.
+  float progress = 0.0f;
+  // Shoot only, carried bursts: shots of `shots` already fired before the freeze.
+  int shotsDone = 0;
 };
 
 // What a figure does, on its own, on a tick where at least one living enemy
@@ -227,6 +236,15 @@ struct Unit {
   // DefaultWeaponForUnit(id) once the id is known.
   WeaponType weapon = WeaponType::AssaultRifle;
   PlannedAction plan;  // This figure's plan for the current/upcoming round commit.
+  // Multi-action turns (issue #399). A turn is an ordered chain of actions
+  // that play back to back inside the 5 s budget: `carry` (whatever the
+  // previous round froze mid-playout, resumed first; never editable),
+  // then `planPrefix` (actions planned earlier in this turn's chain, before
+  // the one being edited), then `plan` (the last, editable action -- the
+  // only one for every single-action turn, so pre-chain code paths are
+  // unchanged). See game/ActionChain.h for the timing rules.
+  std::vector<PlannedAction> planPrefix;
+  std::vector<PlannedAction> carry;
 
   // How far this figure can move in one round's fixed execution window --
   // the length of one planned leg (longer routes are chained leg by leg, see

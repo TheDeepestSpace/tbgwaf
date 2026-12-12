@@ -1,0 +1,35 @@
+name: turn_chain_three_actions
+description: >
+  Multi-action turn (issue #399): a three-action chain under budget. Blue's assault rifle
+  runs 4 units (1.0 s), fires a 5-shot burst (0.8 s), then runs 4 more units (1.0 s):
+  2.8 s in all. Each action starts where the previous one ended, in time and in space
+  (the second move sets off from the first move's end once the burst is done). The
+  pinned rolls miss, so the round plays out in full.
+
+shot_rolls: [0.99]
+
+units:
+  - {id: 0, team: blue, position: [-10, 0, 0], facing_degrees: 0}
+  - {id: 1, team: red, position: [10, 0, 0], facing_degrees: 180}
+
+script:
+  - action: move
+    actor: 0
+    destination: [-6, 0, 0]
+  - action: shoot
+    actor: 0
+    then: true
+    target: 1
+    shots: 5
+  - action: move
+    actor: 0
+    then: true
+    destination: [-6, 0, 4]
+  - assert: {unit: 0, chain_actions: 3, budget_used: 2.8}
+  - action: pass
+    actor: 1
+  - action: commit
+  - assert: {unit: 0, position: [-6, 0, 4]}
+  - assert: {unit: 1, alive: true}
+  - assert: {unit: 0, carry_seconds: 0.0, chain_actions: 0}
+  - assert: {round: 2}

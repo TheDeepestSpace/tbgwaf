@@ -1,0 +1,74 @@
+name: turn_overrun_mid_shoot_carry_and_recover
+description: >
+  Overrun mid-burst, repeated overruns, then recovery (issue #399). Blue's sniper (1.0 s
+  per shot) runs 4 units (1.0 s) and then fires 5 shots (5.0 s): 6.0 s planned. Four
+  bullets leave inside the turn; at the 5 s mark the figure freezes gun up and the fifth
+  shot carries over, eating 1.0 s of the next turn (move range 16). Round 2 overruns
+  again (the carried second, an 8-unit run and a 3-shot burst: 6.0 s), carrying 1.0 s
+  into round 3, which plans inside the budget and so leaves round 4 a full 5 s turn.
+  The pinned rolls miss so the duel goes on.
+
+shot_rolls: [0.99]
+
+map:
+  half_extent: 25
+
+units:
+  - {id: 0, team: blue, position: [-20, 0, -20], facing_degrees: 0}  # Keeps the match going.
+  - {id: 1, team: blue, position: [-12, 0, 0], facing_degrees: 0}    # Sniper.
+  - {id: 2, team: red, position: [12, 0, 0], facing_degrees: 180}
+
+script:
+  - action: pass
+    actor: 0
+  - action: move
+    actor: 1
+    destination: [-8, 0, 0]
+  - action: shoot
+    actor: 1
+    then: true
+    target: 2
+    shots: 5
+  - assert: {unit: 1, budget_used: 6.0}
+  - action: pass
+    actor: 2
+  - action: commit
+  - assert: {unit: 1, position: [-8, 0, 0]}
+  - assert: {unit: 1, carry_type: shoot, carry_seconds: 1.0, move_range: 16.0}
+
+  - action: pass
+    actor: 0
+  - action: move
+    description: The move is planned after the carried shot; its reach is 16 units.
+    actor: 1
+    destination: [-8, 0, 17]
+    expect_unreachable: true
+  - action: move
+    actor: 1
+    destination: [-8, 0, 8]
+    final_facing_degrees: -20  # Turn to face Red so the burst can open up.
+  - action: shoot
+    actor: 1
+    then: true
+    target: 2
+    shots: 3
+  - assert: {unit: 1, budget_used: 6.0, comment: 1 s carried + 2 s run + 3 s burst}
+  - action: pass
+    actor: 2
+  - action: commit
+  - assert: {round: 3}
+  - assert: {unit: 1, position: [-8, 0, 8], comment: The carried shot played first then the run}
+  - assert: {unit: 1, carry_type: shoot, carry_seconds: 1.0, comment: Overran again}
+
+  - action: pass
+    actor: 0
+  - action: move
+    actor: 1
+    destination: [-8, 0, -4]
+  - assert: {unit: 1, budget_used: 4.0}
+  - action: pass
+    actor: 2
+  - action: commit
+  - assert: {unit: 1, position: [-8, 0, -4]}
+  - assert: {unit: 1, carry_seconds: 0.0, carry_type: none, move_range: 20.0, comment: Recovered a full turn}
+  - assert: {unit: 2, alive: true}

@@ -6,6 +6,7 @@
 #include <limits>
 #include <sstream>
 
+#include "game/ActionChain.h"
 #include "game/Collapse.h"
 #include "game/Geometry.h"
 #include "game/Raycast.h"
@@ -22,39 +23,6 @@ float PathLength(const std::vector<glm::vec3>& path) {
   return length;
 }
 
-const PathRide* RideAtSegment(const std::vector<PathRide>& rides, size_t segment) {
-  for (const PathRide& ride : rides) {
-    if (ride.segment >= 0 && static_cast<size_t>(ride.segment) == segment) return &ride;
-  }
-  return nullptr;
-}
-
-// Move-budget cost of a path: walked segments cost their length, ride
-// segments the zipline's length-proportional ride cost.
-float MoveCost(const std::vector<glm::vec3>& path, const std::vector<PathRide>& rides) {
-  float cost = 0.0f;
-  for (size_t i = 0; i + 1 < path.size(); ++i) {
-    const float length = glm::distance(path[i], path[i + 1]);
-    cost += RideAtSegment(rides, i) ? length * constants::kZiplineCostFactor : length;
-  }
-  return cost;
-}
-
-// Where a figure following `path` (rides priced like MoveCost) is `t` seconds
-// into the round; it stands at the path's end afterwards.
-glm::vec3 PathPositionAt(const std::vector<glm::vec3>& path, const std::vector<PathRide>& rides,
-                         float runSpeed, float t) {
-  if (path.empty()) return glm::vec3(0.0f);
-  float budget = t * runSpeed;
-  for (size_t i = 0; i + 1 < path.size(); ++i) {
-    const float length = glm::distance(path[i], path[i + 1]);
-    const float cost = RideAtSegment(rides, i) ? length * constants::kZiplineCostFactor : length;
-    if (cost > budget) return cost > 1e-6f ? glm::mix(path[i], path[i + 1], budget / cost) : path[i];
-    budget -= cost;
-  }
-  return path.back();
-}
-
 // Deterministic fixed-step sweep: do two figures, each on its own path, come
 // closer than two agent radii (and overlap vertically) at the same time?
 // Pairs that already overlap at t = 0 are ignored (nothing to be done).
@@ -67,19 +35,47 @@ bool FiguresClose(const glm::vec3& a, const glm::vec3& b) {
   return glm::length(glm::vec2(a.x - b.x, a.z - b.z)) < 2.0f * constants::kAgentRadius &&
          std::abs(a.y - b.y) < constants::kUnitHeight;
 }
-bool PathsOverlap(const std::vector<glm::vec3>& pathA, const std::vector<PathRide>& ridesA,
-                  float speedA, const std::vector<glm::vec3>& pathB,
-                  const std::vector<PathRide>& ridesB, float speedB) {
-  auto Close = FiguresClose;
-  if (Close(PathPositionAt(pathA, ridesA, speedA, 0.0f), PathPositionAt(pathB, ridesB, speedB, 0.0f))) {
-    return false;
-  }
-  for (float t = kOverlapStep; t <= constants::kRoundDuration + 1e-4f; t += kOverlapStep) {
-    if (Close(PathPositionAt(pathA, ridesA, speedA, t), PathPositionAt(pathB, ridesB, speedB, t))) {
-      return true;
-    }
+bool TrajectoriesOverlap(const std::vector<glm::vec3>& a, const std::vector<glm::vec3>& b) {
+  if (a.empty() || b.empty()) return false;
+  if (FiguresClose(a.front(), b.front())) return false;  // Already overlapping at t = 0.
+  const size_t n = std::min(a.size(), b.size());
+  for (size_t i = 1; i < n; ++i) {
+    if (FiguresClose(a[i], b[i])) return true;
   }
   return false;
+}
+
+int OverlapSamples() {
+  return static_cast<int>(std::lround(constants::kRoundDuration / kOverlapStep)) + 1;
+}
+
+// Over-budget chains arriving from a peer (issue #399): an action that
+// would start at or after the 5 s mark is dropped with everything after it,
+// and so is a move that does not fit what is left (a move's range is the
+// remaining budget; only a peek or burst may run past the mark).
+void ClampChainToBudget(Unit* unit) {
+  float clock = CarrySeconds(*unit);
+  std::vector<PlannedAction> kept;
+  bool cut = false;
+  auto Keep = [&](const PlannedAction& a) {
+    if (cut) return false;
+    if (!IsChainAction(a)) return true;
+    const float d = ActionSeconds(*unit, a);
+    if (clock >= kTurnBudgetSeconds - kChainEpsilon ||
+        (a.type == PlannedActionType::Move && clock + d > kTurnBudgetSeconds + kChainEpsilon)) {
+      cut = true;
+      return false;
+    }
+    clock += d;
+    return true;
+  };
+  for (const PlannedAction& a : unit->planPrefix) {
+    if (Keep(a)) kept.push_back(a);
+  }
+  const bool planKept = Keep(unit->plan);
+  unit->planPrefix = std::move(kept);
+  if (!planKept) unit->plan = PlannedAction{};
+  NormalizeChain(unit);
 }
 
 // Every place that rewrites a plan's legs keeps the parallel ride lists in step.
@@ -198,6 +194,8 @@ void GameLogic::Reset(Scene scene) {
   ClearMoveOverlays();
   flagWinner_.reset();
   InitFlag();
+  chains_.clear();
+  DisarmAppend();
   activeMoves_.clear();
   activePeeks_.clear();
   pendingShots_.clear();
@@ -548,6 +546,8 @@ GameSnapshot GameLogic::ExportState() const {
     u.coverTileKind = unit.coverTileKind;
     u.coverYaw = unit.coverYaw;
     u.coverBlend = unit.coverBlend;
+    u.planPrefix = unit.planPrefix;
+    u.carry = unit.carry;
     snap.units.push_back(std::move(u));
   }
   snap.tracers = tracers_;
@@ -950,13 +950,27 @@ void ApplyPlan(const GameSnapshot::UnitState& u, Unit* unit) {
   // Re-clamped like the burst size: a peer can never ship a look outside
   // the attack arc (issue #370).
   unit->plan.endFacingPitch = ClampAttackPitch(u.planEndFacingPitch);
+  unit->planPrefix = u.planPrefix;
+  for (PlannedAction& a : unit->planPrefix) {
+    a.shots = std::clamp(a.shots, 1, MaxShotsPerAction(unit->weapon, constants::kRoundDuration));
+    a.peekSide = std::clamp(a.peekSide, 0, kPeekOver);
+    a.endFacingPitch = ClampAttackPitch(a.endFacingPitch);
+    a.queuedLegs.clear();  // Only the chain's last action may route on.
+    a.queuedLegRides.clear();
+    a.progress = 0.0f;
+    a.shotsDone = 0;
+  }
 }
 
 }  // namespace
 
 void GameLogic::ClearAllPlans() {
   RecordScope record(this, InputEvent{InputEvent::Op::ClearAllPlans});
-  for (auto& unit : scene_.units) unit.plan = PlannedAction{};
+  for (auto& unit : scene_.units) {
+    unit.plan = PlannedAction{};
+    unit.planPrefix.clear();
+  }
+  DisarmAppend();
   movePreviewPath_.clear();
   movePreviewValid_ = false;
   hoverKeyUnit_ = -1;
@@ -1021,6 +1035,8 @@ bool GameLogic::ImportState(const GameSnapshot& snap) {
       unit->coverFrom = u.position;
     }
     ApplyPlan(u, unit);
+    unit->carry = u.carry;
+    NormalizeChain(unit);
     if (u.moving) mirroredMoving_.push_back(u.id);
   }
   playbooks_[0] = snap.playbooks[0];
@@ -1061,6 +1077,8 @@ bool GameLogic::ImportState(const GameSnapshot& snap) {
   ClearMoveOverlays();
   activeMoves_.clear();
   activePeeks_.clear();
+  chains_.clear();
+  DisarmAppend();
   pendingShots_.clear();
   underFireThisTick_.clear();
   tookCoverThisRound_.clear();
@@ -1084,9 +1102,13 @@ bool GameLogic::ImportTeamPlans(const GameSnapshot& snap, Team team) {
     Unit* unit = FindUnit(u.id);
     if (unit->team != team) continue;
     const PlannedAction before = unit->plan;
+    const size_t prefixBefore = unit->planPrefix.size();
     ApplyPlan(u, unit);
+    // Plans from a peer are untrusted: re-apply the 5 s budget (issue #399).
+    ClampChainToBudget(unit);
     const PlannedAction& after = unit->plan;
-    changed = changed || before.type != after.type ||
+    changed = changed || prefixBefore != 0 || !unit->planPrefix.empty() ||
+              before.type != after.type ||
               before.shootTargetId != after.shootTargetId ||
               before.hasAimPoint != after.hasAimPoint || before.aimPoint != after.aimPoint ||
               before.shots != after.shots || before.peekSide != after.peekSide ||
@@ -1161,9 +1183,21 @@ std::string SerializeSnapshot(const GameSnapshot& snap) {
       << snap.flag.dropElapsed;
   // Only a changed world adds tokens, so unchanged matches keep their
   // historical text (and hashes).
-  if (!snap.world.empty()) {
+  bool chains = false;
+  for (const auto& u : snap.units) chains |= !u.planPrefix.empty() || !u.carry.empty();
+  if (!snap.world.empty() || chains) {
     out << ' ' << snap.world.size();
     for (const WorldChange& c : snap.world) WriteWorldChange(out, c);
+  }
+  // Multi-action chains (issue #399): an optional tagged trailer, written
+  // only when some figure has one, so single-action matches keep their
+  // historical text (and hashes).
+  if (chains) {
+    out << " chains";
+    for (const auto& u : snap.units) {
+      WriteActionList(out, u.planPrefix);
+      WriteActionList(out, u.carry);
+    }
   }
   return out.str();
 }
@@ -1289,6 +1323,13 @@ bool DeserializeSnapshot(const std::string& text, GameSnapshot* outSnap) {
     for (WorldChange& c : snap.world) {
       if (!ReadWorldChange(in, &c)) return false;
     }
+    std::string tag;
+    if (in >> tag) {
+      if (tag != "chains") return false;
+      for (auto& u : snap.units) {
+        if (!ReadActionList(in, &u.planPrefix) || !ReadActionList(in, &u.carry)) return false;
+      }
+    }
   }
   *outSnap = std::move(snap);
   return true;
@@ -1308,51 +1349,38 @@ const Unit* GameLogic::FindUnit(int id) const {
   return nullptr;
 }
 
+std::vector<glm::vec3> GameLogic::UnitTrajectory(const Unit& unit,
+                                                const PlannedAction* candidate) const {
+  // With a candidate: the actions before the slot being planned, then it.
+  std::vector<const PlannedAction*> actions =
+      candidate ? SlotActions(unit) : ChainActions(unit);
+  if (candidate) actions.push_back(candidate);
+  const int samples = OverlapSamples();
+  std::vector<glm::vec3> out(samples);
+  for (int i = 0; i < samples; ++i) out[i] = ChainPositionAt(unit, actions, i * kOverlapStep);
+  return out;
+}
+
 bool GameLogic::PathOverlapsFigure(const Unit& mover, const std::vector<glm::vec3>& path,
                                    const std::vector<PathRide>& rides) const {
   if (!overlapCheckEnabled_) return false;
+  // Issue #399: the candidate walks in the slot being planned, i.e. after
+  // the figure's carried-over and earlier chained actions, and everyone
+  // else follows their whole chain on the same clock.
+  PlannedAction candidate;
+  candidate.type = PlannedActionType::Move;
+  candidate.movePath = path;
+  candidate.moveRides = rides;
+  const std::vector<glm::vec3> mine = UnitTrajectory(mover, &candidate);
   for (const Unit& other : scene_.units) {
     if (other.id == mover.id || !other.alive) continue;
     // A teammate with no plan yet is expected to move off; it is checked
     // when it is planned (and again by CanCommitRound).
-    if (other.team == mover.team && other.plan.type == PlannedActionType::None) continue;
-    // A figure with a planned move walks it this round; anything else stands.
-    const bool walking = other.plan.type == PlannedActionType::Move && other.plan.movePath.size() >= 2;
-    const std::vector<glm::vec3> standing{other.position};
-    if (PathsOverlap(path, rides, mover.runSpeed, walking ? other.plan.movePath : standing,
-                     walking ? other.plan.moveRides : std::vector<PathRide>{}, other.runSpeed)) {
-      return true;
+    if (other.team == mover.team && other.plan.type == PlannedActionType::None &&
+        other.planPrefix.empty() && other.carry.empty()) {
+      continue;
     }
-  }
-  return false;
-}
-
-bool GameLogic::FutureLegOverlapsFigure(const Unit& mover, const std::vector<glm::vec3>& path,
-                                        const std::vector<PathRide>& rides,
-                                        size_t roundsAhead) const {
-  if (!overlapCheckEnabled_ || roundsAhead == 0) return false;
-  static const std::vector<PathRide> kNoRides;
-  for (const Unit& other : scene_.units) {
-    if (other.id == mover.id || !other.alive) continue;
-    if (other.team == mover.team && other.plan.type == PlannedActionType::None) continue;
-    const PlannedAction& plan = other.plan;
-    const bool moves = plan.type == PlannedActionType::Move && plan.movePath.size() >= 2;
-    const std::vector<glm::vec3>* leg = nullptr;
-    const std::vector<PathRide>* legRides = &kNoRides;
-    std::vector<glm::vec3> standing{other.position};
-    if (moves) {
-      if (roundsAhead <= plan.queuedLegs.size()) {
-        leg = &plan.queuedLegs[roundsAhead - 1];
-        if (roundsAhead - 1 < plan.queuedLegRides.size()) legRides = &plan.queuedLegRides[roundsAhead - 1];
-      } else {
-        standing = {plan.queuedLegs.empty() ? plan.movePath.back() : plan.queuedLegs.back().back()};
-      }
-    }
-    if (!leg || leg->size() < 2) {
-      leg = &standing;
-      legRides = &kNoRides;
-    }
-    if (PathsOverlap(path, rides, mover.runSpeed, *leg, *legRides, other.runSpeed)) return true;
+    if (TrajectoriesOverlap(mine, UnitTrajectory(other, nullptr))) return true;
   }
   return false;
 }
@@ -1362,24 +1390,24 @@ MovingBlockers GameLogic::BuildMovingBlockers(const Unit& mover, const glm::vec3
   MovingBlockers blockers;
   blockers.dt = kOverlapStep;
   blockers.speed = mover.runSpeed;
-  blockers.distanceOffset = distanceOffset;
+  // The slot being planned starts after the figure's earlier chain actions
+  // (issue #399): its arrival times are offset by that much.
+  const float slotStart = SlotStartSeconds(mover);
+  blockers.distanceOffset = distanceOffset + slotStart * mover.runSpeed;
   blockers.radius = 2.0f * constants::kAgentRadius + kDodgeMargin;
   blockers.height = constants::kUnitHeight;
   if (!overlapCheckEnabled_) return blockers;
-  const int samples = static_cast<int>(std::ceil(constants::kRoundDuration / kOverlapStep)) + 1;
   for (const Unit& other : scene_.units) {
     if (other.id == mover.id || !other.alive) continue;
-    if (other.team == mover.team && other.plan.type == PlannedActionType::None) continue;
-    if (FiguresClose(origin, other.position)) continue;  // Already overlapping at t = 0.
-    const bool walking =
-        other.plan.type == PlannedActionType::Move && other.plan.movePath.size() >= 2;
-    std::vector<glm::vec3> trajectory(samples, other.position);
-    if (walking) {
-      for (int i = 0; i < samples; ++i) {
-        trajectory[i] = PathPositionAt(other.plan.movePath, other.plan.moveRides,
-                                       other.runSpeed, i * kOverlapStep);
-      }
+    if (other.team == mover.team && other.plan.type == PlannedActionType::None &&
+        other.planPrefix.empty() && other.carry.empty()) {
+      continue;
     }
+    std::vector<glm::vec3> trajectory = UnitTrajectory(other, nullptr);
+    // Already overlapping when the slot starts.
+    const size_t at = std::min(trajectory.size() - 1,
+                               static_cast<size_t>(std::lround(slotStart / kOverlapStep)));
+    if (FiguresClose(origin, trajectory[at])) continue;
     blockers.trajectories.push_back(std::move(trajectory));
   }
   return blockers;
@@ -1411,17 +1439,40 @@ bool GameLogic::PathBlockedByRubble(const std::vector<glm::vec3>& path,
 
 void GameLogic::DropRubbleBlockedPlans() {
   for (Unit& unit : scene_.units) {
-    if (!unit.alive || unit.plan.type != PlannedActionType::Move) continue;
-    if (PathBlockedByRubble(unit.plan.movePath, unit.plan.moveRides)) unit.plan = PlannedAction{};
+    if (!unit.alive) continue;
+    bool blocked = unit.plan.type == PlannedActionType::Move &&
+                   PathBlockedByRubble(unit.plan.movePath, unit.plan.moveRides);
+    for (const PlannedAction& a : unit.planPrefix) {
+      blocked = blocked || (a.type == PlannedActionType::Move &&
+                            PathBlockedByRubble(a.movePath, a.moveRides));
+    }
+    if (blocked) {
+      unit.plan = PlannedAction{};
+      unit.planPrefix.clear();
+    }
   }
 }
 
 bool GameLogic::HasPlanOverlap() const {
+  if (!overlapCheckEnabled_) return false;
   for (const Unit& unit : scene_.units) {
-    if (!unit.alive || unit.plan.type != PlannedActionType::Move || unit.plan.movePath.size() < 2) {
-      continue;
+    if (!unit.alive) continue;
+    // Only plannable moves can be fixed by re-planning: a carried-over
+    // remainder that crosses someone is the other figure's problem.
+    bool walks = unit.plan.type == PlannedActionType::Move && unit.plan.movePath.size() >= 2;
+    for (const PlannedAction& a : unit.planPrefix) {
+      walks = walks || (a.type == PlannedActionType::Move && a.movePath.size() >= 2);
     }
-    if (PathOverlapsFigure(unit, unit.plan.movePath, unit.plan.moveRides)) return true;
+    if (!walks) continue;
+    const std::vector<glm::vec3> mine = UnitTrajectory(unit, nullptr);
+    for (const Unit& other : scene_.units) {
+      if (other.id == unit.id || !other.alive) continue;
+      if (other.team == unit.team && other.plan.type == PlannedActionType::None &&
+          other.planPrefix.empty() && other.carry.empty()) {
+        continue;
+      }
+      if (TrajectoriesOverlap(mine, UnitTrajectory(other, nullptr))) return true;
+    }
   }
   return false;
 }
@@ -1432,7 +1483,7 @@ bool GameLogic::CanCommitRound() const {
   for (const auto& unit : scene_.units) {
     if (!unit.alive) continue;
     anyLiving = true;
-    if (unit.plan.type == PlannedActionType::None) return false;
+    if (NeedsPlan(unit)) return false;
   }
   return anyLiving && !HasPlanOverlap();
 }
@@ -1452,6 +1503,7 @@ void GameLogic::ClickUnit(int unitId, Team byTeam) {
     // side: a click coming from `byTeam`'s pane can only (re)select a living
     // figure on that team, regardless of whether it already has a plan.
     if (unit->team != byTeam) return;
+    DisarmAppend();
     selectedUnitId_ = unitId;
     mode_ = InputMode::ActionMenu;
     return;
@@ -1472,6 +1524,7 @@ void GameLogic::ClickUnit(int unitId, Team byTeam) {
 }
 
 void GameLogic::CommitLockedShot(Unit& shooter, int targetId) {
+  BeginSlotWrite(shooter);
   shooter.plan.type = PlannedActionType::Shoot;
   shooter.plan.shootTargetId = targetId;
   shooter.plan.hasAimPoint = false;
@@ -1481,14 +1534,18 @@ void GameLogic::CommitLockedShot(Unit& shooter, int targetId) {
   lockPreviewId_.reset();
   plannedShots_ = 1;
   selectedUnitId_.reset();
+  DisarmAppend();
   mode_ = InputMode::AwaitingSelection;
 }
 
 glm::vec3 GameLogic::MoveChainEnd() const {
   const Unit* mover = FindUnit(selectedUnitId_.value_or(-1));
   if (!mover) return glm::vec3(0.0f);
+  // "then..." armed and nothing recorded yet: the new move sets off where
+  // the chain so far ends.
+  if (AppendArmedFor(*mover) && !appendWritten_) return SlotStartPosition(*mover);
   if (mover->plan.type != PlannedActionType::Move || mover->plan.movePath.empty()) {
-    return mover->position;
+    return SlotStartPosition(*mover);
   }
   if (!mover->plan.queuedLegs.empty()) return mover->plan.queuedLegs.back().back();
   return mover->plan.movePath.back();
@@ -1503,13 +1560,19 @@ void GameLogic::ClickGround(const glm::vec3& point, Team byTeam) {
   Unit* mover = FindUnit(selectedUnitId_.value_or(-1));
   if (!mover || mover->team != byTeam) return;
 
-  const bool chaining = mover->plan.type == PlannedActionType::Move && !mover->plan.movePath.empty();
+  const bool chaining = mover->plan.type == PlannedActionType::Move &&
+                        !mover->plan.movePath.empty() &&
+                        !(AppendArmedFor(*mover) && !appendWritten_);
   std::vector<glm::vec3> path;
   std::vector<PathRide> rides;
   // The round executes over a fixed window, so each click (leg) can only
   // reach as far as the figure can run in one round (a zipline ride costs
-  // ZiplineRideCost of that, not its length).
-  if (!PlanLeg(*mover, MoveChainEnd(), point, &path, &rides)) return;
+  // ZiplineRideCost of that, not its length) -- for the leg that walks this
+  // round, as far as what is left of the turn's 5 s budget (issue #399).
+  if (!PlanLeg(*mover, MoveChainEnd(), point, &path, &rides,
+               chaining ? mover->MoveBudget() : SlotMoveBudget(*mover))) {
+    return;
+  }
   // Only the first leg runs this round; chained legs run in later rounds.
   // A first-leg path that would meet another figure is re-routed around the
   // other figures' planned movements in space and time; only a click with no
@@ -1518,19 +1581,13 @@ void GameLogic::ClickGround(const glm::vec3& point, Team byTeam) {
     if (!rides.empty() || !PlanDodgeLeg(*mover, point, &path)) return;
   }
 
-  // A chained leg is walked in a later round; the same no-overlap rule holds
-  // for it against the other figures' plans at that round.
-  if (chaining &&
-      FutureLegOverlapsFigure(*mover, path, rides, mover->plan.queuedLegs.size() + 1)) {
-    return;
-  }
-
   // NavMesh::FindPath always returns at least [start, goal] on success.
   if (chaining) {
     mover->plan.queuedLegRides.resize(mover->plan.queuedLegs.size());
     mover->plan.queuedLegs.push_back(std::move(path));
     mover->plan.queuedLegRides.push_back(std::move(rides));
   } else {
+    BeginSlotWrite(*mover);
     // Default the final facing to the leg's last non-degenerate segment
     // direction (what the walk animation would leave the figure facing), so
     // an untouched ghost costs nothing extra.
@@ -1559,7 +1616,9 @@ void GameLogic::FinishMovePlan() {
   if (mode_ != InputMode::AwaitingMoveDestination) return;
   const Unit* mover = FindUnit(selectedUnitId_.value_or(-1));
   if (!mover || mover->plan.type != PlannedActionType::Move) return;
+  if (AppendArmedFor(*mover) && !appendWritten_) return;  // The appended move has no leg yet.
   selectedUnitId_.reset();
+  DisarmAppend();
   ClearMoveOverlays();
   mode_ = InputMode::AwaitingSelection;
 }
@@ -1710,6 +1769,9 @@ void GameLogic::UpdateUnrecorded(float dtSeconds) {
   // the animation clocks below stop for a falling unit.
   for (Unit& unit : scene_.units) {
     const bool falling = !unit.alive && unit.knockdownElapsed >= 0.0f;
+    // A figure frozen mid-action at the round's 5 s mark (issue #399) holds
+    // that exact pose -- stride, lean, raised gun -- until play resumes.
+    if (unit.alive && !unit.carry.empty() && mode_ != InputMode::Executing) continue;
     if (unit.alive) {
       unit.idleElapsed =
           std::fmod(unit.idleElapsed + dtSeconds, constants::kIdleAnimDuration);
@@ -1744,6 +1806,7 @@ void GameLogic::UpdateUnrecorded(float dtSeconds) {
   // target, so a fast-forwarded round leaves everyone at rest.
   for (Unit& unit : scene_.units) {
     if (!unit.alive && unit.knockdownElapsed >= 0.0f) continue;  // Pose frozen at the hit.
+    if (unit.alive && !unit.carry.empty() && mode_ != InputMode::Executing) continue;  // Frozen.
     const float target =
         unit.alive && IsUnitMoving(unit.id) && !IsUnitRiding(unit.id) ? 1.0f : 0.0f;
     unit.walkBlend +=
@@ -1766,8 +1829,29 @@ void GameLogic::UpdateUnrecorded(float dtSeconds) {
 }
 
 void GameLogic::AdvanceExecutingRound(float dtSeconds) {
+  // Multi-action chains (issue #399) hand over from one action to the next
+  // on exact times, but each hand-over is only acted on at a tick: keep the
+  // ticks no coarser than the sim step while any chain has more than one
+  // action, so a long frame (or a fast-forward) cannot swallow an action.
+  // Single-action rounds keep their historical one-tick-per-Update timing.
+  bool chained = false;
+  for (const ActiveChain& chain : chains_) chained |= chain.actions.size() > 1;
+  if (chained && dtSeconds > constants::kSimStepSeconds) {
+    while (dtSeconds > 1e-6f && mode_ == InputMode::Executing) {
+      const float step = std::min(dtSeconds, constants::kSimStepSeconds);
+      AdvanceExecutingTick(step);
+      dtSeconds -= step;
+    }
+    return;
+  }
+  AdvanceExecutingTick(dtSeconds);
+}
+
+void GameLogic::AdvanceExecutingTick(float dtSeconds) {
   const float tickStart = executionElapsed_;
-  executionElapsed_ += dtSeconds;
+  // The round freezes exactly at its 5 s mark (issue #399): whatever is
+  // still mid-action then is carried over from precisely there.
+  executionElapsed_ = std::min(executionElapsed_ + dtSeconds, constants::kRoundDuration);
   // An armed debug bomb goes off the first tick the round clock passes its
   // time; the resulting world changes carry that stamp, so replays and
   // remote playback apply them at the same moment.
@@ -1793,13 +1877,17 @@ void GameLogic::AdvanceExecutingRound(float dtSeconds) {
 
     // `remaining` is move budget, the same currency a plan was priced in:
     // walking spends one unit per world unit, a zipline ride only
-    // kZiplineCostFactor per world unit (so it covers ground faster).
-    float remaining = dtSeconds * mover->runSpeed;
+    // kZiplineCostFactor per world unit (so it covers ground faster). A
+    // chained move (issue #399) advances from its own clock, which may sit
+    // before this tick (it started mid-way through the previous one).
+    const float from = move.clock >= 0.0f ? std::min(move.clock, executionElapsed_) : tickStart;
+    move.clock = executionElapsed_;
+    float remaining = (executionElapsed_ - from) * mover->runSpeed;
     float walked = 0.0f;
     bool touched = false;
     auto NoteTouch = [&](float distanceWalked) {
       touched = true;
-      flagTouches.push_back({mover->id, tickStart + distanceWalked / mover->runSpeed});
+      flagTouches.push_back({mover->id, from + distanceWalked / mover->runSpeed});
     };
     if (flagLoose && TouchesFlag(mover->position)) NoteTouch(0.0f);
     while (remaining > 0.0f && move.segment + 1 < move.path.size()) {
@@ -1881,6 +1969,10 @@ void GameLogic::AdvanceExecutingRound(float dtSeconds) {
     if (mover->alive && move.segment + 1 >= move.path.size()) {
       mover->SetFacingYaw(move.endFacingYaw);
       mover->facingPitch = move.endFacingPitch;
+      // The exact moment the path ran out (the unspent rest of the slice).
+      if (move.finishedAt < 0.0f) {
+        move.finishedAt = executionElapsed_ - std::max(0.0f, remaining) / mover->runSpeed;
+      }
     }
   }
 
@@ -1918,6 +2010,10 @@ void GameLogic::AdvanceExecutingRound(float dtSeconds) {
   ApplyTakeCoverReactions();
   SyncFlag();
 
+  // Chains hand over to their next action (issue #399), judged before the
+  // finished moves below are dropped.
+  AdvanceChains();
+
   // Every mover advances together above; drop whichever ones just finished
   // their path (or died to a shot this tick). Once none are left, a shot
   // still waiting on its gates can never pass them (its geometry is
@@ -1932,9 +2028,13 @@ void GameLogic::AdvanceExecutingRound(float dtSeconds) {
                                      }),
                       activeMoves_.end());
 
-  if (activeMoves_.empty() && activePeeks_.empty()) {
+  // ...a chain with a move or peek still to come counts as movement too, and
+  // a chained shot that has not had its first look yet stays (issue #399).
+  if (activeMoves_.empty() && activePeeks_.empty() && !ChainsStillMoving()) {
     pendingShots_.erase(std::remove_if(pendingShots_.begin(), pendingShots_.end(),
-                                       [](const PendingShot& shot) { return !shot.started; }),
+                                       [](const PendingShot& shot) {
+                                         return !shot.started && shot.checked;
+                                       }),
                         pendingShots_.end());
   }
   // Every round runs its full window, even with nothing left to do: the
@@ -1951,7 +2051,9 @@ void GameLogic::AdvancePeeks() {
       it = activePeeks_.erase(it);
       continue;
     }
-    const float t = executionElapsed_;
+    // The beat's own clock: a chained peek starts mid-round, a carried-over
+    // one resumes part-way through (issue #399).
+    const float t = executionElapsed_ - it->startAt;
     if (t >= constants::kPeekTotalSeconds) {
       unit->SetFacingYaw(it->returnFacingYaw);  // No-op: restored at the pull-back.
       unit->peekElapsed = -1.0f;
@@ -1996,6 +2098,7 @@ void GameLogic::ApplyTakeCoverReactions() {
       }
       unit->plan.queuedLegs.clear();
       unit->plan.queuedLegRides.clear();
+      TruncateChainAfterCurrent(id);
       if (recorder_.ptr) {
         LogSim("take_cover unit=" + std::to_string(id) + " holds exec=" +
                std::to_string(executionElapsed_));
@@ -2010,6 +2113,7 @@ void GameLogic::ApplyTakeCoverReactions() {
       // legs were priced from the old endpoint and no longer apply.
       unit->plan.queuedLegs.clear();
       unit->plan.queuedLegRides.clear();
+      TruncateChainAfterCurrent(id);
       if (recorder_.ptr) {
         LogSim("take_cover unit=" + std::to_string(id) + " dives exec=" +
                std::to_string(executionElapsed_));
@@ -2186,8 +2290,11 @@ void GameLogic::HoverGround(const glm::vec3& point, Team byTeam) {
   movePreviewValid_ = false;
   if (mode_ != InputMode::AwaitingMoveDestination) return;
   if (!mover || mover->team != byTeam) return;
-  movePreviewValid_ = PlanLeg(*mover, MoveChainEnd(), point, &movePreviewPath_, &movePreviewRides_);
-  const bool chaining = mover->plan.type == PlannedActionType::Move && !mover->plan.movePath.empty();
+  const bool chaining = mover->plan.type == PlannedActionType::Move &&
+                        !mover->plan.movePath.empty() &&
+                        !(AppendArmedFor(*mover) && !appendWritten_);
+  movePreviewValid_ = PlanLeg(*mover, MoveChainEnd(), point, &movePreviewPath_, &movePreviewRides_,
+                              chaining ? mover->MoveBudget() : SlotMoveBudget(*mover));
   if (movePreviewValid_ && !chaining &&
       PathOverlapsFigure(*mover, movePreviewPath_, movePreviewRides_)) {
     // Preview the same re-route a click would take; blocked only when none exists.
@@ -2329,16 +2436,20 @@ void GameLogic::RefreshMoveFrontier() {
   if (const Unit* mover = FindUnit(selectedUnitId_.value_or(-1))) {
     const glm::vec3 origin = MoveChainEnd();
     EnsureNavMeshFor(*mover, origin);
-    const bool firstLeg =
-        mover->plan.type != PlannedActionType::Move || mover->plan.movePath.empty();
+    const bool firstLeg = mover->plan.type != PlannedActionType::Move ||
+                          mover->plan.movePath.empty() ||
+                          (AppendArmedFor(*mover) && !appendWritten_);
     const MovingBlockers blockers = BuildMovingBlockers(*mover, origin, 0.0f);
+    // The leg walking this round reaches as far as the turn's remaining
+    // budget allows (issue #399); later rounds' legs get a whole turn.
+    const float budget = firstLeg ? SlotMoveBudget(*mover) : mover->MoveBudget();
     moveFrontier_ = navMesh_.ComputeReachField(
-        origin, mover->MoveBudget(), 0.25f,
+        origin, budget, 0.25f,
         firstLeg && !blockers.trajectories.empty() ? &blockers : nullptr);
     FillLevelEdgeDistances(scene_, &moveFrontier_);
     moveFrontier_.revision = ++frontierRevision_;
     moveCover_ = ComputeCoverMap(sightObstacles_, moveFrontier_);
-    BuildZiplineFrontiers(*mover, origin);
+    BuildZiplineFrontiers(*mover, origin, budget);
   }
 }
 
@@ -2368,13 +2479,13 @@ void GameLogic::ClearMoveOverlays() {
 // Zipline edges of the nav graph for a leg starting at `origin`: for each
 // line end the mover can walk to with budget to spare for the ride, the walk
 // region around the opposite end with whatever budget is left.
-void GameLogic::BuildZiplineFrontiers(const Unit& mover, const glm::vec3& origin) {
+void GameLogic::BuildZiplineFrontiers(const Unit& mover, const glm::vec3& origin, float budget) {
   ziplineFrontiers_.clear();
   ziplineMeshes_.clear();
   ziplineUnitId_ = mover.id;
   ziplineOrigin_ = origin;
+  ziplineBudget_ = budget;
   EnsureNavMeshFor(mover, origin);
-  const float budget = mover.MoveBudget();
   const float half = scene_.mapHalfExtent;
   for (size_t i = 0; i < scene_.ziplines.size(); ++i) {
     const Zipline& line = scene_.ziplines[i];
@@ -2427,16 +2538,18 @@ void GameLogic::BuildZiplineFrontiers(const Unit& mover, const glm::vec3& origin
 }
 
 bool GameLogic::PlanLeg(const Unit& mover, const glm::vec3& from, const glm::vec3& goal,
-                        std::vector<glm::vec3>* path, std::vector<PathRide>* rides) {
+                        std::vector<glm::vec3>* path, std::vector<PathRide>* rides, float budget) {
   path->clear();
   rides->clear();
-  const float budget = mover.MoveBudget();
+  if (budget <= 0.0f) return false;
   EnsureNavMeshFor(mover, from);
   // Walking wins whenever it fits the budget; ziplines only extend reach.
   if (navMesh_.FindPath(from, goal, path) && PathLength(*path) <= budget) return true;
   path->clear();
 
-  if (ziplineUnitId_ != mover.id || ziplineOrigin_ != from) BuildZiplineFrontiers(mover, from);
+  if (ziplineUnitId_ != mover.id || ziplineOrigin_ != from || ziplineBudget_ != budget) {
+    BuildZiplineFrontiers(mover, from, budget);
+  }
   float bestCost = std::numeric_limits<float>::infinity();
   for (size_t i = 0; i < ziplineFrontiers_.size(); ++i) {
     const ZiplineFrontier& frontier = ziplineFrontiers_[i];
@@ -2517,7 +2630,7 @@ bool GameLogic::PlanDodgeLeg(const Unit& mover, const glm::vec3& goal,
   // ever shorter shortcuts down to the raw lattice route, whose timing the
   // field already validated up to sampling error; failing even that (e.g.
   // the exact goal hop busts the budget), retry ending at the snapped node.
-  const float budget = mover.MoveBudget();
+  const float budget = SlotMoveBudget(mover);
   const auto tryCandidate = [&](size_t lookahead, bool includeGoal) {
     std::vector<glm::vec2> points = lattice;
     if (includeGoal && goalAppendable) points.push_back(goalXZ);
@@ -2549,9 +2662,13 @@ bool GameLogic::PlanDodgeLeg(const Unit& mover, const glm::vec3& goal,
 void GameLogic::ChooseMove() {
   RecordScope record(this, InputEvent{InputEvent::Op::ChooseMove});
   if (mode_ != InputMode::ActionMenu) return;
-  // Start a fresh chain: drop any earlier move plan.
+  // Start a fresh chain: drop any earlier move plan -- unless "then..." is
+  // armed, in which case the new move is appended after it (issue #399).
   if (Unit* unit = FindUnit(selectedUnitId_.value_or(-1))) {
-    if (unit->plan.type == PlannedActionType::Move) unit->plan = PlannedAction{};
+    if (!AppendArmedFor(*unit) && unit->plan.type == PlannedActionType::Move) {
+      unit->plan = PlannedAction{};
+      unit->planPrefix.clear();
+    }
   }
   mode_ = InputMode::AwaitingMoveDestination;
   RefreshMoveFrontier();
@@ -2563,7 +2680,11 @@ void GameLogic::ChooseMove() {
 void GameLogic::ChooseShoot() {
   RecordScope record(this, InputEvent{InputEvent::Op::ChooseShoot});
   if (mode_ != InputMode::ActionMenu) return;
-  ClearQueuedLegs(selectedUnitId_);
+  // An armed append keeps the current plan's route until the shot is
+  // recorded (BeginSlotWrite then drops its later-round legs).
+  if (const Unit* unit = FindUnit(selectedUnitId_.value_or(-1)); unit && !AppendArmedFor(*unit)) {
+    ClearQueuedLegs(selectedUnitId_);
+  }
   aimPreview_.reset();
   lockPreviewId_.reset();
   plannedShots_ = 1;
@@ -2594,6 +2715,14 @@ void GameLogic::ChoosePass() {
   if (mode_ != InputMode::ActionMenu) return;
   Unit* unit = FindUnit(selectedUnitId_.value_or(-1));
   if (!unit) return;
+  if (AppendArmedFor(*unit)) {
+    // "then... pass": nothing more after the chain so far.
+    DisarmAppend();
+    selectedUnitId_.reset();
+    mode_ = InputMode::AwaitingSelection;
+    return;
+  }
+  unit->planPrefix.clear();
   unit->plan.type = PlannedActionType::Pass;
   ClearPlannedMove(&unit->plan);
   unit->plan.shootTargetId = -1;
@@ -2610,16 +2739,20 @@ void GameLogic::ChoosePeek(int side) {
   Unit* unit = FindUnit(selectedUnitId_.value_or(-1));
   if (!unit || !unit->alive) return;
   bool available = false;
-  for (const PeekOption& option : PeekOptions(sightObstacles_, unit->position)) {
+  // Judged where the peek would start: after the chain so far (issue #399).
+  for (const PeekOption& option : PeekOptions(sightObstacles_, SlotStartPosition(*unit))) {
     available |= option.side == side;
   }
   if (!available) return;  // Not on a tactical tile / that corner isn't open.
+  if (AppendArmedFor(*unit) && SlotBudgetSeconds(*unit) <= kChainEpsilon) return;
+  BeginSlotWrite(*unit);
   unit->plan.type = PlannedActionType::Peek;
   unit->plan.peekSide = side;
   ClearPlannedMove(&unit->plan);
   unit->plan.shootTargetId = -1;
   unit->plan.hasAimPoint = false;
   selectedUnitId_.reset();
+  DisarmAppend();
   mode_ = InputMode::AwaitingSelection;
 }
 
@@ -2627,7 +2760,86 @@ std::vector<PeekOption> GameLogic::PeekOptionsForSelected() const {
   if (mode_ != InputMode::ActionMenu) return {};
   const Unit* unit = FindUnit(selectedUnitId_.value_or(-1));
   if (!unit || !unit->alive) return {};
-  return PeekOptions(sightObstacles_, unit->position);
+  return PeekOptions(sightObstacles_, SlotStartPosition(*unit));
+}
+
+// --- Multi-action turns (issue #399) ---
+
+bool GameLogic::AppendArmedFor(const Unit& unit) const {
+  return appendUnit_ && *appendUnit_ == unit.id && selectedUnitId_ == unit.id;
+}
+
+bool GameLogic::AppendPending() const {
+  const Unit* unit = FindUnit(selectedUnitId_.value_or(-1));
+  return unit && AppendArmedFor(*unit);
+}
+
+void GameLogic::DisarmAppend() {
+  appendUnit_.reset();
+  appendWritten_ = false;
+}
+
+bool GameLogic::CanChooseThen() const {
+  if (mode_ != InputMode::ActionMenu || AppendPending()) return false;
+  const Unit* unit = FindUnit(selectedUnitId_.value_or(-1));
+  return unit && IsChainAction(unit->plan) && CanAppendAction(*unit);
+}
+
+void GameLogic::ChooseThen() {
+  RecordScope record(this, InputEvent{InputEvent::Op::ChooseThen});
+  if (!CanChooseThen()) return;
+  appendUnit_ = selectedUnitId_;
+  appendWritten_ = false;
+}
+
+std::vector<const PlannedAction*> GameLogic::SlotActions(const Unit& unit) const {
+  // The carried-over remainder always plays first. Only an armed "then..."
+  // keeps the chain planned so far ahead of the slot: without it, the action
+  // being planned re-plans the whole turn (BeginSlotWrite drops the prefix).
+  std::vector<const PlannedAction*> actions;
+  for (const PlannedAction& a : unit.carry) {
+    if (IsChainAction(a)) actions.push_back(&a);
+  }
+  if (!AppendArmedFor(unit)) return actions;
+  for (const PlannedAction& a : unit.planPrefix) {
+    if (IsChainAction(a)) actions.push_back(&a);
+  }
+  if (!appendWritten_ && IsChainAction(unit.plan)) actions.push_back(&unit.plan);
+  return actions;
+}
+
+float GameLogic::SlotStartSeconds(const Unit& unit) const {
+  float t = 0.0f;
+  for (const PlannedAction* a : SlotActions(unit)) t += ActionSeconds(unit, *a);
+  return t;
+}
+
+glm::vec3 GameLogic::SlotStartPosition(const Unit& unit) const {
+  return ChainEndPosition(unit, SlotActions(unit));
+}
+
+float GameLogic::SlotBudgetSeconds(const Unit& unit) const {
+  return std::max(0.0f, kTurnBudgetSeconds - SlotStartSeconds(unit));
+}
+
+float GameLogic::SlotMoveBudget(const Unit& unit) const {
+  return SlotBudgetSeconds(unit) * unit.runSpeed;
+}
+
+void GameLogic::BeginSlotWrite(Unit& unit) {
+  if (AppendArmedFor(unit)) {
+    if (!appendWritten_) {
+      PlannedAction done = unit.plan;
+      // Later-round legs belong to the chain's last action only.
+      done.queuedLegs.clear();
+      done.queuedLegRides.clear();
+      unit.planPrefix.push_back(std::move(done));
+      unit.plan = PlannedAction{};
+      appendWritten_ = true;
+    }
+    return;
+  }
+  unit.planPrefix.clear();
 }
 
 bool GameLogic::IsUnitPeeking(int unitId) const {
@@ -2640,9 +2852,19 @@ bool GameLogic::IsUnitPeeking(int unitId) const {
 void GameLogic::CancelAction() {
   RecordScope record(this, InputEvent{InputEvent::Op::CancelAction});
   if (mode_ == InputMode::AwaitingMoveDestination) {
-    // Esc abandons the whole chain being planned.
+    // Esc abandons the whole chain being planned. An appended move only
+    // abandons itself: the chain before it is restored (issue #399).
     if (Unit* unit = FindUnit(selectedUnitId_.value_or(-1))) {
-      if (unit->plan.type == PlannedActionType::Move) unit->plan = PlannedAction{};
+      if (AppendArmedFor(*unit)) {
+        if (appendWritten_ && !unit->planPrefix.empty()) {
+          unit->plan = unit->planPrefix.back();
+          unit->planPrefix.pop_back();
+        }
+        appendWritten_ = false;
+      } else if (unit->plan.type == PlannedActionType::Move) {
+        unit->plan = PlannedAction{};
+        unit->planPrefix.clear();
+      }
     }
   }
   if (mode_ == InputMode::AwaitingMoveDestination || mode_ == InputMode::AwaitingShootTarget) {
@@ -2652,6 +2874,8 @@ void GameLogic::CancelAction() {
     lockPreviewId_.reset();
     plannedShots_ = 1;
   } else if (mode_ == InputMode::ActionMenu) {
+    DisarmAppend();
+    if (Unit* unit = FindUnit(selectedUnitId_.value_or(-1))) NormalizeChain(unit);
     mode_ = InputMode::AwaitingSelection;
     selectedUnitId_.reset();
   }
@@ -2969,6 +3193,7 @@ void GameLogic::ConfirmAim(Team byTeam) {
     CommitLockedShot(*shooter, *lockPreviewId_);
     return;
   }
+  BeginSlotWrite(*shooter);
   shooter->plan.type = PlannedActionType::Shoot;
   shooter->plan.shootTargetId = -1;
   shooter->plan.hasAimPoint = true;
@@ -2979,6 +3204,7 @@ void GameLogic::ConfirmAim(Team byTeam) {
   lockPreviewId_.reset();
   plannedShots_ = 1;
   selectedUnitId_.reset();
+  DisarmAppend();
   mode_ = InputMode::AwaitingSelection;
 }
 
@@ -3141,13 +3367,26 @@ void GameLogic::ResolvePendingShots() {
   // and every requested shot is taken -- a kill does not cut the burst
   // short -- until the magazine level is spent or the round window closes.
   for (PendingShot& shot : pendingShots_) {
-    if (shot.started) continue;
+    if (shot.started || shot.abandoned) continue;
     Unit* shooter = FindUnit(shot.shooterId);
     if (!shooter || !shooter->alive) continue;
+    const bool firstLook = !shot.checked;
+    shot.checked = true;
+    // A chained shot with more actions behind it gets one look: blocked
+    // then, it is skipped rather than holding up the chain (issue #399).
+    auto Blocked = [&shot]() {
+      if (shot.skipIfBlocked) shot.abandoned = true;
+    };
     if (!shot.hasAimPoint) {
       Unit* target = FindUnit(shot.targetId);
-      if (!target || !target->alive) continue;
-      if (!ShotConnects(*shooter, *target)) continue;
+      if (!target || !target->alive) {
+        Blocked();
+        continue;
+      }
+      if (!ShotConnects(*shooter, *target)) {
+        Blocked();
+        continue;
+      }
       // The bullets fly muzzle -> torso, so the hold-fire gate waits for
       // that very line too: a burst must not open up while chest-high cover
       // still blocks the trajectory the eyes already see over. Pose-aware:
@@ -3156,11 +3395,14 @@ void GameLogic::ResolvePendingShots() {
       const Unit aimed = AimedAt(*shooter, aimPoint);
       if (!LineOfSightClear(ShotOrigin(aimed), aimPoint, sightObstacles_,
                             scene_.walkSurfaces, scene_.ground)) {
+        Blocked();
         continue;
       }
     }
     shot.started = true;
-    shot.startTime = executionElapsed_;
+    // Open on the action's exact start when the very first look already
+    // passes (a chained shot handed over mid-tick); otherwise now.
+    shot.startTime = firstLook ? std::min(shot.earliest, executionElapsed_) : executionElapsed_;
     // The locked target now has a burst opening fire on it: that is the
     // "targeted / shot at" trigger for take-cover-on-return-fire (issue
     // #291), whether or not any bullet connects.
@@ -3299,12 +3541,16 @@ void GameLogic::ResolvePendingShots() {
                      [this](const PendingShot& shot) {
                        const Unit* shooter = FindUnit(shot.shooterId);
                        if (!shooter || !shooter->alive) return true;
+                       if (shot.abandoned) return true;
                        if (shot.started) {
                          if (shot.shotsFired >= shot.shots) return true;
                          const float next =
                              shot.startTime +
                              shot.shotsFired * StatsOf(shooter->weapon).shotIntervalSeconds;
                          if (next < constants::kRoundDuration) return false;
+                         // A planned burst still firing at the 5 s mark
+                         // freezes and carries over (issue #399).
+                         if (!shot.reaction) return false;
                          // A reaction burst whose next shot falls past the
                          // window still occupies the weapon until then: no
                          // fresh burst may fire before `next` (issue #278).
@@ -3446,9 +3692,27 @@ void GameLogic::CommitRound() {
 
   activeMoves_.clear();
   pendingShots_.clear();
+  chains_.clear();
+  DisarmAppend();
+  // Each figure's turn is one chain (issue #399): last round's carried-over
+  // remainder, then the actions planned this turn, played back to back. A
+  // single-action turn is a one-action chain starting at t = 0, exactly the
+  // pre-chain round.
   for (auto& unit : scene_.units) {
     if (!unit.alive) continue;
     const PlannedAction plan = unit.plan;
+    ActiveChain chain;
+    chain.unitId = unit.id;
+    for (const PlannedAction& a : unit.carry) {
+      if (IsChainAction(a)) chain.actions.push_back(a);
+    }
+    chain.carried = chain.actions.size();
+    for (const PlannedAction& a : unit.planPrefix) {
+      if (IsChainAction(a)) chain.actions.push_back(a);
+    }
+    if (IsChainAction(plan)) chain.actions.push_back(plan);
+    unit.carry.clear();
+    unit.planPrefix.clear();
     unit.plan = PlannedAction{};
     // Carry the rest of a multi-round route across the commit; FinishRound
     // arms its next leg.
@@ -3456,35 +3720,9 @@ void GameLogic::CommitRound() {
       unit.plan.queuedLegs = plan.queuedLegs;
       unit.plan.queuedLegRides = plan.queuedLegRides;
     }
-
-    if (plan.type == PlannedActionType::Move) {
-      activeMoves_.push_back(ActiveMove{unit.id, plan.movePath, 0, plan.endFacingYaw,
-                                        plan.endFacingPitch, plan.moveRides, -1});
-    } else if (plan.type == PlannedActionType::Shoot) {
-      pendingShots_.push_back(
-          PendingShot{unit.id, plan.shootTargetId, plan.hasAimPoint, plan.aimPoint, plan.shots});
-    } else if (plan.type == PlannedActionType::Peek) {
-      // Re-derive the lean from the live geometry (walls may have changed
-      // since planning); a side no longer open degrades to a Pass.
-      for (const PeekOption& option : PeekOptions(sightObstacles_, unit.position)) {
-        if (option.side != plan.peekSide) continue;
-        activePeeks_.push_back(ActivePeek{unit.id, unit.facingYaw});
-        unit.peekElapsed = 0.0f;
-        unit.peekYaw = option.stepYaw;
-        unit.peekLean = option.lean;
-        // The legs keep the pre-peek heading while the torso turns with
-        // the facing below (the rig reads both); the wall yaw stays
-        // available through the pull-back (the facing itself is restored
-        // at the hold's end) so the rig keeps the drawn swing on the
-        // corner's side for the whole beat.
-        unit.peekLegYaw = unit.facingYaw;
-        unit.peekWallYaw = option.wallYaw;
-        // Face past the end of the wall: the FOV sweeps what hides behind it.
-        unit.SetFacingYaw(option.wallYaw);
-        break;
-      }
-    }
+    if (!chain.actions.empty()) chains_.push_back(std::move(chain));
   }
+  for (ActiveChain& chain : chains_) StartChainAction(chain);
   aimPreview_.reset();
   lockPreviewId_.reset();
 
@@ -3529,11 +3767,15 @@ void GameLogic::CommitRound() {
   // nothing can change a still-blocked shot's geometry: it expires now. The round stays
   // executing while any opened burst still has shots scheduled; otherwise
   // it is already over.
-  if (activeMoves_.empty() && activePeeks_.empty()) {
+  if (activeMoves_.empty() && activePeeks_.empty() && !ChainsStillMoving()) {
     pendingShots_.erase(std::remove_if(pendingShots_.begin(), pendingShots_.end(),
-                                       [](const PendingShot& shot) { return !shot.started; }),
+                                       [](const PendingShot& shot) {
+                                         return !shot.started && shot.checked;
+                                       }),
                         pendingShots_.end());
   }
+  // A chain whose first action was skipped or ended at once hands over now.
+  AdvanceChains();
   // Every round runs its full window, even with nothing left to do: the
   // physics (falling figures, bullets, a dropped flag) keep playing out.
   if (executionElapsed_ >= constants::kRoundDuration) FinishRound();
@@ -3631,6 +3873,266 @@ void GameLogic::GrabFlagFrom(const std::vector<FlagTouch>& touches) {
   SyncFlag();
 }
 
+// --- Action chains (issue #399) ---
+
+void GameLogic::StartChainAction(ActiveChain& chain) {
+  Unit* unit = FindUnit(chain.unitId);
+  if (!unit || chain.cursor >= chain.actions.size()) return;
+  const PlannedAction& a = chain.actions[chain.cursor];
+  const bool last = chain.cursor + 1 == chain.actions.size();
+  chain.running = true;
+  chain.endsAt = -1.0f;
+  const float at = chain.startAt;
+  switch (a.type) {
+    case PlannedActionType::Move: {
+      // A chained move was planned from where the chain was to stand; if a
+      // reaction stopped an earlier move short, it no longer applies.
+      if (a.movePath.size() < 2 ||
+          glm::distance(glm::vec2(a.movePath.front().x, a.movePath.front().z),
+                        glm::vec2(unit->position.x, unit->position.z)) > 0.05f) {
+        break;  // Nothing to walk: done at once (see AdvanceChains).
+      }
+      ActiveMove move{unit->id, a.movePath, 0, a.endFacingYaw, a.endFacingPitch, a.moveRides, -1};
+      move.clock = at > 0.0f ? at : -1.0f;
+      activeMoves_.push_back(std::move(move));
+      break;
+    }
+    case PlannedActionType::Shoot: {
+      PendingShot shot{unit->id, a.shootTargetId, a.hasAimPoint, a.aimPoint, a.shots};
+      shot.earliest = at;
+      shot.skipIfBlocked = !last;
+      if (a.progress > 0.0f || a.shotsDone > 0) {
+        // Carried over mid-burst: resume the schedule where it froze.
+        shot.started = true;
+        shot.checked = true;
+        shot.startTime = at - a.progress;
+        shot.shotsFired = a.shotsDone;
+        chain.endsAt = shot.startTime + ShootActionSeconds(unit->weapon, a.shots);
+      }
+      pendingShots_.push_back(shot);
+      break;
+    }
+    case PlannedActionType::Peek: {
+      if (a.progress > 0.0f && unit->peekLean > 0.0f) {
+        // Carried over mid-beat: the lean held through planning; resume it.
+        activePeeks_.push_back(ActivePeek{unit->id, unit->peekLegYaw, at - a.progress});
+        chain.endsAt = at + ActionSeconds(*unit, a);
+        break;
+      }
+      // Re-derive the lean from the live geometry (walls may have changed
+      // since planning); a side no longer open degrades to a Pass.
+      for (const PeekOption& option : PeekOptions(sightObstacles_, unit->position)) {
+        if (option.side != a.peekSide) continue;
+        activePeeks_.push_back(ActivePeek{unit->id, unit->facingYaw, at});
+        chain.endsAt = at + constants::kPeekTotalSeconds;
+        unit->peekElapsed = 0.0f;
+        unit->peekYaw = option.stepYaw;
+        unit->peekLean = option.lean;
+        // The legs keep the pre-peek heading while the torso turns with
+        // the facing below (the rig reads both); the wall yaw stays
+        // available through the pull-back (the facing itself is restored
+        // at the hold's end) so the rig keeps the drawn swing on the
+        // corner's side for the whole beat.
+        unit->peekLegYaw = unit->facingYaw;
+        unit->peekWallYaw = option.wallYaw;
+        // Face past the end of the wall: the FOV sweeps what hides behind it.
+        unit->SetFacingYaw(option.wallYaw);
+        break;
+      }
+      break;
+    }
+    case PlannedActionType::Pass:
+    case PlannedActionType::None:
+      break;
+  }
+  if (recorder_.ptr && chain.actions.size() > 1) {
+    char buf[128];
+    std::snprintf(buf, sizeof buf, "chain unit=%d action=%zu type=%d start=%.4f", unit->id,
+                  chain.cursor, static_cast<int>(a.type), at);
+    LogSim(buf);
+  }
+}
+
+void GameLogic::AdvanceChains() {
+  constexpr float kStartSlack = 1e-4f;
+  for (ActiveChain& chain : chains_) {
+    Unit* unit = FindUnit(chain.unitId);
+    if (!unit || !unit->alive) {
+      // Died mid-chain: the rest of it never plays.
+      chain.cursor = chain.actions.size();
+      chain.running = false;
+      continue;
+    }
+    for (int guard = 0; guard < 64 && chain.cursor < chain.actions.size(); ++guard) {
+      if (chain.running) {
+        const PlannedAction& a = chain.actions[chain.cursor];
+        float doneAt = -1.0f;
+        if (a.type == PlannedActionType::Move) {
+          const auto it = std::find_if(activeMoves_.begin(), activeMoves_.end(),
+                                       [&](const ActiveMove& m) { return m.unitId == unit->id; });
+          if (it == activeMoves_.end()) {
+            doneAt = chain.startAt;  // Never set off (see StartChainAction).
+          } else if (it->path.size() < 2 || it->segment + 1 >= it->path.size()) {
+            doneAt = it->finishedAt >= 0.0f ? it->finishedAt : executionElapsed_;
+          }
+        } else if (a.type == PlannedActionType::Peek) {
+          const auto it = std::find_if(activePeeks_.begin(), activePeeks_.end(),
+                                       [&](const ActivePeek& p) { return p.unitId == unit->id; });
+          if (it == activePeeks_.end()) {
+            // Finished on its fixed clock -- or degraded to a pass at its
+            // start (no open corner there), which costs no time.
+            doneAt = chain.endsAt >= 0.0f ? chain.endsAt : chain.startAt;
+          }
+        } else if (a.type == PlannedActionType::Shoot) {
+          const auto it = std::find_if(pendingShots_.begin(), pendingShots_.end(),
+                                       [&](const PendingShot& p) {
+                                         return p.shooterId == unit->id && !p.reaction;
+                                       });
+          if (it != pendingShots_.end() && it->started) {
+            chain.endsAt = it->startTime + ShootActionSeconds(unit->weapon, it->shots);
+          }
+          if (it == pendingShots_.end() || it->abandoned) {
+            // Fired out (its last interval may still run on), or skipped /
+            // dropped before it ever opened up (that costs no time).
+            doneAt = chain.endsAt >= 0.0f ? chain.endsAt : chain.startAt;
+          }
+        } else {
+          doneAt = chain.startAt;
+        }
+        if (doneAt < 0.0f) break;  // Still playing.
+        chain.running = false;
+        ++chain.cursor;
+        chain.startAt = doneAt;
+        continue;
+      }
+      // Next action: starts on the exact hand-over time, once the clock has
+      // reached it -- and only inside the turn; anything due at or after the
+      // 5 s mark carries over untouched.
+      if (chain.startAt >= constants::kRoundDuration - kStartSlack) break;
+      if (chain.startAt > executionElapsed_ + kStartSlack) break;
+      StartChainAction(chain);
+    }
+  }
+}
+
+std::vector<GameLogic::TurnSegment> GameLogic::TurnSegments(const Unit& unit) const {
+  std::vector<TurnSegment> out;
+  if (mode_ == InputMode::Executing) {
+    for (const ActiveChain& chain : chains_) {
+      if (chain.unitId != unit.id) continue;
+      for (size_t i = 0; i < chain.actions.size(); ++i) {
+        out.push_back(TurnSegment{chain.actions[i].type, ActionSeconds(unit, chain.actions[i]),
+                                  i < chain.carried});
+      }
+    }
+    return out;
+  }
+  for (const PlannedAction& a : unit.carry) {
+    if (IsChainAction(a)) out.push_back(TurnSegment{a.type, ActionSeconds(unit, a), true});
+  }
+  for (const PlannedAction& a : unit.planPrefix) {
+    if (IsChainAction(a)) out.push_back(TurnSegment{a.type, ActionSeconds(unit, a), false});
+  }
+  if (IsChainAction(unit.plan)) {
+    out.push_back(TurnSegment{unit.plan.type, ActionSeconds(unit, unit.plan), false});
+  }
+  return out;
+}
+
+bool GameLogic::ChainsStillMoving() const {
+  for (const ActiveChain& chain : chains_) {
+    const Unit* unit = FindUnit(chain.unitId);
+    if (!unit || !unit->alive) continue;
+    for (size_t i = chain.cursor + (chain.running ? 1 : 0); i < chain.actions.size(); ++i) {
+      const PlannedActionType t = chain.actions[i].type;
+      if (t == PlannedActionType::Move || t == PlannedActionType::Peek) return true;
+    }
+  }
+  return false;
+}
+
+void GameLogic::TruncateChainAfterCurrent(int unitId) {
+  for (ActiveChain& chain : chains_) {
+    if (chain.unitId != unitId) continue;
+    const size_t keep = chain.cursor + (chain.running ? 1 : 0);
+    if (chain.actions.size() > keep) chain.actions.resize(keep);
+  }
+}
+
+void GameLogic::CaptureCarry() {
+  for (Unit& unit : scene_.units) unit.carry.clear();
+  for (const ActiveChain& chain : chains_) {
+    Unit* unit = FindUnit(chain.unitId);
+    if (!unit || !unit->alive) continue;
+    std::vector<PlannedAction> carry;
+    size_t next = chain.cursor;
+    if (chain.running && chain.cursor < chain.actions.size()) {
+      next = chain.cursor + 1;
+      PlannedAction c = chain.actions[chain.cursor];
+      if (c.type == PlannedActionType::Move) {
+        const auto it = std::find_if(activeMoves_.begin(), activeMoves_.end(),
+                                     [&](const ActiveMove& m) { return m.unitId == unit->id; });
+        if (it != activeMoves_.end() && it->path.size() >= 2 && it->segment + 1 < it->path.size()) {
+          // Frozen mid-stride: what is left of the path, from where it stands.
+          c.movePath.assign(1, unit->position);
+          c.movePath.insert(c.movePath.end(), it->path.begin() + it->segment + 1, it->path.end());
+          c.moveRides.clear();
+          for (const PathRide& r : it->rides) {
+            if (r.segment >= static_cast<int>(it->segment)) {
+              c.moveRides.push_back(PathRide{r.segment - static_cast<int>(it->segment), r.zipline});
+            }
+          }
+          c.endFacingYaw = it->endFacingYaw;
+          c.endFacingPitch = it->endFacingPitch;
+          c.progress = 0.0f;
+          if (ActionSeconds(*unit, c) > kChainEpsilon) carry.push_back(std::move(c));
+        }
+      } else if (c.type == PlannedActionType::Peek) {
+        const auto it = std::find_if(activePeeks_.begin(), activePeeks_.end(),
+                                     [&](const ActivePeek& p) { return p.unitId == unit->id; });
+        if (it != activePeeks_.end()) {
+          // Frozen mid-lean: the beat resumes from this point of its clock.
+          c.progress = std::max(kChainEpsilon, executionElapsed_ - it->startAt);
+          if (ActionSeconds(*unit, c) > kChainEpsilon) carry.push_back(std::move(c));
+        }
+      } else if (c.type == PlannedActionType::Shoot) {
+        const auto it = std::find_if(pendingShots_.begin(), pendingShots_.end(),
+                                     [&](const PendingShot& p) {
+                                       return p.shooterId == unit->id && !p.reaction;
+                                     });
+        if (it != pendingShots_.end() && it->started && !it->abandoned) {
+          // Frozen mid-burst: the remaining bullets keep their schedule.
+          c.shots = it->shots;
+          c.shotsDone = std::min(it->shotsFired, it->shots);
+          c.progress = std::max(kChainEpsilon, executionElapsed_ - it->startTime);
+          if (ActionSeconds(*unit, c) > kChainEpsilon) carry.push_back(std::move(c));
+        } else if (it == pendingShots_.end() && chain.endsAt > executionElapsed_ + kChainEpsilon) {
+          // Every bullet is out, but the burst's last interval runs on.
+          c.shotsDone = c.shots;
+          c.progress = std::max(
+              kChainEpsilon, ShootActionSeconds(unit->weapon, c.shots) -
+                                 (chain.endsAt - executionElapsed_));
+          carry.push_back(std::move(c));
+        }
+        // A shot still waiting on its gates at the mark is dropped: it
+        // never opened fire, so there is nothing to resume.
+      }
+    }
+    for (size_t i = next; i < chain.actions.size(); ++i) carry.push_back(chain.actions[i]);
+    if (!carry.empty() && recorder_.ptr) {
+      char buf[96];
+      std::snprintf(buf, sizeof buf, "carry unit=%d actions=%zu seconds=%.4f", unit->id,
+                    carry.size(), [&] {
+                      float t = 0.0f;
+                      for (const PlannedAction& a : carry) t += ActionSeconds(*unit, a);
+                      return t;
+                    }());
+      LogSim(buf);
+    }
+    unit->carry = std::move(carry);
+  }
+}
+
 void GameLogic::FinishRound() {
   if (recorder_.ptr) {
     char buf[96];
@@ -3638,11 +4140,20 @@ void GameLogic::FinishRound() {
     LogSim(buf);
   }
   selectedUnitId_.reset();
-  // A peek should have completed inside the window; close out any
-  // straggler exactly as its schedule would have (lean retracted, facing
-  // restored into cover).
+  DisarmAppend();
+  // Whatever is still mid-action at the 5 s mark freezes there and carries
+  // over into the next round (issue #399).
+  CaptureCarry();
+  // A peek that is not carried over should have completed inside the
+  // window; close out any straggler exactly as its schedule would have
+  // (lean retracted, facing restored into cover). A carried one holds its
+  // lean -- the figure stays exposed through the planning phase.
   for (const ActivePeek& peek : activePeeks_) {
     if (Unit* unit = FindUnit(peek.unitId); unit && unit->alive) {
+      const bool frozen = !unit->carry.empty() &&
+                          unit->carry.front().type == PlannedActionType::Peek &&
+                          unit->carry.front().progress > 0.0f;
+      if (frozen) continue;
       unit->SetFacingYaw(peek.returnFacingYaw);
       unit->peekElapsed = -1.0f;
       unit->peekLean = 0.0f;
@@ -3650,6 +4161,7 @@ void GameLogic::FinishRound() {
   }
   activeMoves_.clear();
   activePeeks_.clear();
+  chains_.clear();
   pendingShots_.clear();
   underFireThisTick_.clear();
   tookCoverThisRound_.clear();

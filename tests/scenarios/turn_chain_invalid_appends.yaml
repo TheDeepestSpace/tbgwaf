@@ -1,0 +1,61 @@
+name: turn_chain_invalid_appends
+description: >
+  Multi-action turns (issue #399), unhappy paths at planning time. "Then..." is refused
+  for a figure with nothing planned and after a Pass (a pass ends the turn: nothing
+  follows it). "Then... pass" is the zero-duration step: it just closes the chain and adds
+  nothing. Backing out of an appended move (Esc before a destination is clicked, or after
+  it) restores the chain as it was. Choosing an action *without* "Then..." re-plans the
+  whole turn from scratch, dropping the earlier chain.
+
+units:
+  - {id: 0, team: blue, position: [-10, 0, 0], facing_degrees: 0}
+  - {id: 1, team: red, position: [10, 0, 0], facing_degrees: 180}
+
+script:
+  - action: shoot
+    description: Nothing planned yet, so there is nothing to chain onto.
+    actor: 0
+    then: true
+    target: 1
+    expect_noop: true
+  - assert: {unit: 0, chain_actions: 0, needs_plan: true}
+  - action: pass
+    actor: 0
+  - action: move
+    description: A pass is not chainable.
+    actor: 0
+    then: true
+    destination: [-6, 0, 0]
+    expect_noop: true
+  - assert: {unit: 0, chain_actions: 1, budget_used: 0.0}
+
+  - action: move
+    actor: 0
+    destination: [-6, 0, 0]
+  - action: pass
+    description: Then... pass -- zero duration, closes the chain without adding to it.
+    actor: 0
+    then: true
+  - assert: {unit: 0, chain_actions: 1, budget_used: 1.0}
+  - action: move
+    description: An appended move that cannot be reached is backed out of; the chain is untouched.
+    actor: 0
+    then: true
+    destination: [-6, 0, 18]
+    expect_unreachable: true
+  - assert: {unit: 0, chain_actions: 1, budget_used: 1.0}
+  - action: shoot
+    actor: 0
+    then: true
+    target: 1
+    shots: 4
+  - assert: {unit: 0, chain_actions: 2, budget_used: 1.64}
+  - action: shoot
+    description: Without Then..., choosing an action re-plans the whole turn.
+    actor: 0
+    target: 1
+    shots: 2
+  - assert: {unit: 0, chain_actions: 1, budget_used: 0.32}
+  - action: pass
+    actor: 1
+  - assert: {can_commit: true}

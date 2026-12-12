@@ -1,0 +1,44 @@
+name: turn_chain_peek_then_move_exact_budget
+description: >
+  Multi-action turn (issue #399) on the exact 5.0 s boundary. Blue peeks around the
+  wall's open corner (the fixed 3.0 s out/hold/return beat), then walks the 8 units the
+  remaining 2.0 s allow. The chain fills the budget exactly: nothing more can be chained
+  ("Then..." is refused), nothing overruns, and nothing carries over.
+
+playbook:
+  blue: {stationary_seen: do_nothing, stationary_unseen: do_nothing}
+  red: {stationary_seen: do_nothing, stationary_unseen: do_nothing}
+
+map:
+  obstacles:
+    - {center: [-3, 4], half_extent: [3, 0.4], height: 2.0}
+
+units:
+  - {id: 0, team: blue, position: [-0.5, 0, 3.1], facing_degrees: 270}
+  - {id: 1, team: red, position: [0.55, 0, 10], facing_degrees: 270}
+
+script:
+  - action: peek
+    actor: 0
+    side: left
+  - assert: {unit: 0, budget_used: 3.0, move_range: 8.0}
+  - action: move
+    description: Then... move -- the reach is what is left of the turn (2.0 s = 8 units).
+    actor: 0
+    then: true
+    destination: [-0.5, 0, -4.9]
+  - assert: {unit: 0, chain_actions: 2, budget_used: 5.0, move_range: 0.0}
+  - action: pass
+    description: The chain ends exactly on the 5 s mark, so "Then..." is not offered.
+    actor: 0
+    then: true
+    expect_noop: true
+  - assert: {unit: 0, chain_actions: 2, comment: The refused append changed nothing}
+  - action: pass
+    actor: 1
+  - action: commit
+  - assert: {unit: 1, remembered_by: blue, remembered: true, comment: The peek ran first}
+  - assert: {unit: 0, position: [-0.5, 0, -4.9], comment: ...then the move}
+  - assert: {unit: 0, carry_seconds: 0.0, peeking: false, comment: Exactly 5.0 s so no overrun}
+  - assert: {unit: 0, move_range: 20.0, needs_plan: true, comment: A fresh full turn}
+  - assert: {round: 2}

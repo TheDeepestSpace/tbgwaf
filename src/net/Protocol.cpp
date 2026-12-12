@@ -175,6 +175,27 @@ bool ParseAction(const Json& m, Action* out, std::string* error) {
     default:
       break;
   }
+  if (m.Has("then")) {
+    if (a.kind != ActionKind::Move && a.kind != ActionKind::Shoot && a.kind != ActionKind::Peek) {
+      return Fail("only move/shoot/peek take a 'then' chain");
+    }
+    if (!m["then"].IsArray()) return Fail("bad then");
+    const auto& steps = m["then"].AsArray();
+    if (steps.size() > kMaxChainActions) return Fail("chain too long");
+    for (const Json& step : steps) {
+      if (!step.IsObject() || step.Has("then")) return Fail("bad chained action");
+      Json copy = step;
+      copy.Set("unit", a.unit);
+      Action next;
+      if (!ParseAction(copy, &next, error)) return false;
+      if (next.kind != ActionKind::Move && next.kind != ActionKind::Shoot &&
+          next.kind != ActionKind::Peek) {
+        return Fail("a chained action must be move/shoot/peek");
+      }
+      next.seq = 0;
+      a.then.push_back(std::move(next));
+    }
+  }
   *out = std::move(a);
   return true;
 }
@@ -206,6 +227,16 @@ Json EncodeAction(const Action& a) {
   }
   if (a.kind == ActionKind::Reaction) {
     j.Set("table", EncodePlaybook(a.playbook));
+  }
+  if (!a.then.empty()) {
+    Json steps{Json::Array{}};
+    for (Action step : a.then) {
+      step.unit = -1;  // Inherits the head's unit.
+      step.seq = 0;
+      step.then.clear();
+      steps.Push(EncodeAction(step));
+    }
+    j.Set("then", std::move(steps));
   }
   return j;
 }

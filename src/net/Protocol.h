@@ -39,6 +39,11 @@
 //                                                  attack destination (issue #370), optional
 //   {"t":"shoot","unit":3,"target":4}
 //   {"t":"pass","unit":3}
+//   {"t":"move"|"shoot"|"peek",...,"then":[{"t":"shoot","target":4},{"t":"peek","side":"left"}]}
+//                                                     multi-action turn (issue #399): the listed actions
+//                                                     follow in order inside the 5 s budget; a chain that
+//                                                     cannot fit (an action starting at/after 5 s, a move
+//                                                     past the remaining range) is rejected whole
 //   {"t":"peek","unit":3,"side":"left"|"right"|"over"} tactical peek (issue #291); left/right only valid on a
 //                                                     tactical cover tile with that corner open, over
 //                                                     on a low-cover (crouch) tile
@@ -108,6 +113,7 @@ namespace tactics::net {
 constexpr int kProtocolVersion = 9;
 constexpr size_t kMaxMessageBytes = 16 * 1024;
 constexpr size_t kMaxWaypoints = 32;
+constexpr size_t kMaxChainActions = 8;  // Follow-ups in one "then" list (issue #399).
 
 enum class ActionKind { Move, Shoot, Pass, Peek, Cancel, Focus, Reaction, Commit, NewMatch };
 
@@ -128,6 +134,11 @@ struct Action {
   std::optional<float> pitch;
   tactics::SquadPlaybook playbook;  // Reaction only.
   int seq = 0;
+  // Multi-action turns (issue #399), Move/Shoot/Peek only: further actions
+  // of the same unit's turn, played after this one in order (each a
+  // move/shoot/peek; no nesting, no unit of their own). The whole chain is
+  // validated atomically against the 5 s budget.
+  std::vector<Action> then;
 };
 
 // Parses and structurally validates a client action (types, ranges, sizes

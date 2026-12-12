@@ -24,6 +24,7 @@
 #include <glm/gtc/constants.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 
+#include "game/ActionChain.h"
 #include "game/Cover.h"
 #include "game/Geometry.h"
 #include "game/WorldChange.h"
@@ -53,7 +54,8 @@ PaneOverlays BuildPaneOverlays(const tactics::GameLogic& game, tactics::Team pan
     overlays.movePreviewRides = &game.MovePreviewRides();
     // A later leg is drawn at 50% alpha; the first leg is solid green.
     overlays.moveFrontierSubsequentLeg = selected->plan.type == tactics::PlannedActionType::Move &&
-                                         selected->plan.movePath.size() >= 2;
+                                         selected->plan.movePath.size() >= 2 &&
+                                         !game.AppendAwaitingAction();
     if (game.MovePreviewValid()) {
       overlays.movePreviewPath = &game.MovePreviewPath();
     } else if (hoveredGroundPoint) {
@@ -2082,6 +2084,13 @@ bool BuildPeekGhost(const GameLogic& game, const Unit& unit, Unit* out,
     // peekWallYaw drives the drawn swing (the rig sweeps it on the beat's
     // envelope), so the ghost must carry the option's wall.
     ghost.peekElapsed = tactics::constants::kPeekOutSeconds;
+    // A peek that overruns the turn freezes at the 5 s mark: the ghost holds
+    // that last frame (still mid-lean), not the fully leaned-out pose.
+    if (tactics::OverrunSeconds(unit) > tactics::kChainEpsilon) {
+      const float frozenAt = tactics::kTurnBudgetSeconds - tactics::PlanStartSeconds(unit) +
+                             unit.plan.progress;
+      ghost.peekElapsed = glm::clamp(frozenAt, 0.0f, tactics::constants::kPeekTotalSeconds);
+    }
     ghost.peekYaw = option.stepYaw;
     ghost.peekLean = option.lean;
     ghost.peekLegYaw = unit.facingYaw;
@@ -2104,6 +2113,10 @@ Unit BuildMoveGhost(const GameLogic& game, const Unit& unit) {
   ghost.walkPhase = 0.0f;
   ghost.walkBlend = 0.0f;
   ghost.facingPitch = 0.0f;
+  // A figure frozen mid-peek still carries the beat's clock and lean; the
+  // destination stand-in is a regular standing pose, not the frozen lean.
+  ghost.peekElapsed = -1.0f;
+  ghost.peekLean = 0.0f;
   // The cover pose belongs to the destination, not the current tile:
   // classify it so a ghost ending behind cover crouches (or leans) as
   // the figure will on arrival.
@@ -6535,6 +6548,19 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   if (planning) {
     for (const Unit& unit : game.GetScene().units) {
       if (!unit.alive || (!overlays.spectatorFov && unit.team != team)) continue;
+      // Multi-action turns (issue #399): the rest of a move frozen at last
+      // round's 5 s mark (amber: it resumes first, not editable) and moves
+      // chained earlier in this turn (the plan's green).
+      for (const tactics::PlannedAction& carried : unit.carry) {
+        if (carried.type == tactics::PlannedActionType::Move && carried.movePath.size() >= 2) {
+          drawMovePath(carried.movePath, carried.moveRides, glm::vec4(1.0f, 0.65f, 0.2f, 1.0f));
+        }
+      }
+      for (const tactics::PlannedAction& earlier : unit.planPrefix) {
+        if (earlier.type == tactics::PlannedActionType::Move && earlier.movePath.size() >= 2) {
+          drawMovePath(earlier.movePath, earlier.moveRides, glm::vec4(pathGreen, 1.0f));
+        }
+      }
       if (unit.plan.type == tactics::PlannedActionType::Move && unit.plan.movePath.size() >= 2) {
         drawMovePath(unit.plan.movePath, unit.plan.moveRides,
                      glm::vec4(pathGreen, 1.0f));

@@ -316,11 +316,6 @@ class GameLogic {
   bool PathOverlapsFigure(const Unit& mover, const std::vector<glm::vec3>& path,
                           const std::vector<PathRide>& rides) const;
   bool HasPlanOverlap() const;
-  // Same no-overlap rule for a chained leg that runs `roundsAhead` (>= 1)
-  // rounds from now: every other figure is taken at that round's planned leg,
-  // or standing at the end of its chain once the chain has run out.
-  bool FutureLegOverlapsFigure(const Unit& mover, const std::vector<glm::vec3>& path,
-                               const std::vector<PathRide>& rides, size_t roundsAhead) const;
   // True when a planned walk crosses settled rubble (a blast landed on it
   // after it was planned). Such a move is dropped with its queued legs, the
   // same as one that now runs into another figure.

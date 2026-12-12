@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "ai/JevPlanner.h"
+#include "game/ActionChain.h"
 #include "game/BuilderScene.h"
 #include "game/GameLogic.h"
 #include "game/Geometry.h"

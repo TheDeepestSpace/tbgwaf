@@ -3412,11 +3412,25 @@ void DrawShotCone(const Shader& colorShader, const Shader& surfaceShader,
                   glm::scale(glm::mat4(1.0f), size),
               cube, false);
   };
+  // The footprint shader only lights what lies inside the cone, so a box
+  // farther from the apex than the cone's longest edge cannot contribute
+  // (a map has thousands of obstacles; drawing them all is one draw call each).
+  const float reach = (range + 0.05f) * std::sqrt(1.0f + tanHalf * tanHalf);
+  const float reachSq = reach * reach;
+  const auto inReach = [&](const AABB& box) {
+    const glm::vec3 nearest = glm::clamp(apex, box.min, box.max);
+    const glm::vec3 d = nearest - apex;
+    return glm::dot(d, d) <= reachSq;
+  };
   drawBox(glm::vec3(-mapHalfExtent, -0.05f, -mapHalfExtent),
           glm::vec3(mapHalfExtent * 2.0f, 0.05f, mapHalfExtent * 2.0f));
-  for (const AABB& slab : sidewalks) drawBox(slab.min, slab.max - slab.min);
+  for (const AABB& slab : sidewalks) {
+    if (inReach(slab)) drawBox(slab.min, slab.max - slab.min);
+  }
   for (const auto& obstacle : obstacles) {
-    drawBox(obstacle.bounds.min, obstacle.bounds.max - obstacle.bounds.min);
+    if (inReach(obstacle.bounds)) {
+      drawBox(obstacle.bounds.min, obstacle.bounds.max - obstacle.bounds.min);
+    }
   }
   for (const Unit* lit : litUnits) {
     for (const FigurePart& part : BuildFigure(*lit)) {

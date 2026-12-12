@@ -237,8 +237,7 @@ Poly BuildingHull(const Scene& scene, int building) {
     const bool owned =
         o.building == building ||
         (building >= 0 && building < static_cast<int>(scene.buildings.size()) &&
-         (scene.buildings[building].obstacle == static_cast<int>(i) ||
-          scene.buildings[building].upperObstacle == static_cast<int>(i)));
+         scene.buildings[building].obstacle == static_cast<int>(i));
     if (!owned || o.dead || o.navOnly || o.kind == ObstacleKind::Rubble) continue;
     for (const glm::vec2& p : ObstacleFootprint(o)) points.push_back(p);
   }
@@ -252,8 +251,7 @@ float BuildingTop(const Scene& scene, int building) {
     const bool owned =
         o.building == building ||
         (building >= 0 && building < static_cast<int>(scene.buildings.size()) &&
-         (scene.buildings[building].obstacle == static_cast<int>(i) ||
-          scene.buildings[building].upperObstacle == static_cast<int>(i)));
+         scene.buildings[building].obstacle == static_cast<int>(i));
     if (!owned || o.dead || o.navOnly || o.kind == ObstacleKind::Rubble) continue;
     top = std::max(top, o.bounds.max.y);
   }
@@ -1032,8 +1030,7 @@ std::vector<WorldChange> PlanDestruction(const Scene& scene, const BombSpec& bom
         if (c.target >= 0 && c.target < static_cast<int>(scratch.obstacles.size())) {
           touch(into, scratch.obstacles[c.target].building);
           for (int b = 0; b < static_cast<int>(scratch.buildings.size()); ++b) {
-            if (scratch.buildings[b].obstacle == c.target ||
-                scratch.buildings[b].upperObstacle == c.target) {
+            if (scratch.buildings[b].obstacle == c.target) {
               touch(into, b);
             }
           }

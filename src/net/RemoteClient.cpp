@@ -257,6 +257,7 @@ void RemoteClient::ApplyState(const Json& state) {
     u.moving = false;
     if (!entry) {
       u.walkBlend = 0.0f;
+      u.climbBlend = 0.0f;
       u.shootElapsed = -1.0f;
       if (!own) {
         u.position = HiddenPosition();
@@ -270,6 +271,7 @@ void RemoteClient::ApplyState(const Json& state) {
     const bool alive = (*entry)["alive"].AsBool(true);
     if (alive) {
       u.walkBlend = 0.0f;
+      u.climbBlend = 0.0f;
       u.shootElapsed = -1.0f;
       u.knockdownElapsed = -1.0f;
     } else if (u.alive) {
@@ -416,6 +418,7 @@ void RemoteClient::PosePlayback(GameSnapshot* snapOut, const Playback& pb, float
       u.position = HiddenPosition();
       u.moving = false;
       u.walkBlend = 0.0f;
+      u.climbBlend = 0.0f;
       u.shootElapsed = -1.0f;
       u.coverKind = 0;
       u.coverTileKind = 0;
@@ -492,6 +495,11 @@ void RemoteClient::PosePlayback(GameSnapshot* snapOut, const Playback& pb, float
     }
     const float target = (u.alive && sa->moving) ? 1.0f : 0.0f;
     u.walkBlend += (target - u.walkBlend) * (1.0f - std::exp(-constants::kWalkBlendRate * dt));
+    // Climb gait (issue #160), derived locally like the stride: the figure is
+    // climbing while it moves on a stair-flight surface.
+    const float climbTarget =
+        target > 0.0f && OnStairSurface(game_->GetScene(), u.position) ? 1.0f : 0.0f;
+    u.climbBlend += (climbTarget - u.climbBlend) * (1.0f - std::exp(-constants::kWalkBlendRate * dt));
     u.idleElapsed = std::fmod(u.idleElapsed + dt, constants::kIdleAnimDuration);
     u.shootElapsed = -1.0f;
     for (const Shot& shot : pb.shots) {

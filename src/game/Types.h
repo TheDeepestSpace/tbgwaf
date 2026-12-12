@@ -220,6 +220,30 @@ struct Building {
   std::vector<int> stairSurfaces;
   int stairEdge = -1;
   float stairU0 = 0.0f, stairU1 = 0.0f;
+  // The building's full outline (the parcel footprint). Generated buildings
+  // always carry it; consumers must prefer it over `obstacle`'s footprint,
+  // which for a roof-access building is only one piece of the split slab.
+  std::vector<glm::vec2> footprint;
+  // Roof access (issue #160, roadmap 5.6/5.7). A multi-storey enterable
+  // building gets one more flight (`roofStair`, a stair WalkSurface) from its
+  // top floor through a hatch in the roof slab onto a walkable roof: the
+  // `roofSurfaces` pieces around the hatch, linked to each other and to the
+  // flight (so the roof is reachable only up the stairs -- it never
+  // connectsToGround). The slab (`obstacle` points at its first piece) is
+  // emitted in pieces around the hatch. The flight runs along footprint edge
+  // `roofStairEdge`, spanning roofU0..roofU1 from footprint[roofStairEdge]:
+  // either the stairwell's own edge (one more flight in the main well) or
+  // another interior wall (a free-standing flight, which notches the top
+  // floor too). `roofBulkhead` roofs the hatch with a 3-walled bulkhead and
+  // cap, its doorway at the high end of the climb; otherwise the hatch is
+  // open to the sky. Empty roofSurfaces / roofStair == -1: no roof access
+  // (single-storey buildings, solid buildings, MapGeneratorConfig::roofAccess
+  // off).
+  std::vector<int> roofSurfaces;
+  int roofStair = -1;
+  int roofStairEdge = -1;
+  float roofU0 = 0.0f, roofU1 = 0.0f;
+  bool roofBulkhead = false;
   // Every prism of the building was removed by a world change.
   bool dead = false;
 
@@ -237,7 +261,7 @@ struct Building {
 // hammerhead/crossbeam under the deck) and DeckRail (the overpass's raised
 // sides, issue #223) belong to the highway, not a building: building == -1.
 struct MassingDetail {
-  enum class Kind : uint8_t { Parapet, RoofFixture, Awning, PierCap, DeckRail };
+  enum class Kind : uint8_t { Parapet, RoofFixture, Awning, PierCap, DeckRail, Bulkhead };
   Kind kind = Kind::Parapet;
   std::vector<glm::vec2> footprint;  // Counter-clockwise.
   float y0 = 0.0f, y1 = 0.0f;

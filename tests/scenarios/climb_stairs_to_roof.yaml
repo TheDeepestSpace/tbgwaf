@@ -1,0 +1,39 @@
+name: climb_stairs_to_roof
+description: >
+  Issue #160: the roof of a multi-storey enterable building is reachable by
+  a climbable stair. Blue's figure starts outside the door of a two-storey
+  garage (seed 1) whose roof stair continues the interior staircase cascade
+  (anchored variant) and exits through a bulkhead: three walls and a cap
+  stand over the hatch with a doorway at the high end of the climb. The
+  first leg walks in through the door and up the ground flight to the
+  top-floor landing; the second climbs the roof flight through the hatch
+  and steps out of the bulkhead doorway onto the walkable roof. One leg
+  executes per commit; the position asserts pin the landing and the roof.
+
+map:
+  generate: {seed: 1, type: urban, elevated: false, features: {terrain: off}}
+
+units:
+  - {id: 0, team: blue, position: [-10.25, 0, -54.48], facing_degrees: 0}
+  - {id: 1, team: red, position: [20, 0, -45], facing_degrees: 180}
+
+camera:
+  target: [-15.2, -55.3]
+  zoom: -145
+
+script:
+  - action: move
+    actor: 0
+    waypoints:
+      - [-16.96, 2.6, -54.47]
+    destination: [-16.90, 5.25, -55.35]
+  - action: pass
+    actor: 1
+  - action: commit
+  - assert: {unit: 0, position: [-16.96, 2.6, -54.47], tolerance: 0.1}
+  - assert: {round: 2}
+  - action: pass
+    actor: 1
+  - action: commit
+  - assert: {unit: 0, position: [-16.90, 5.25, -55.35], tolerance: 0.1}
+  - assert: {round: 3}

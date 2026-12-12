@@ -167,6 +167,11 @@ struct Unit {
   // flight, back to 0 once it ends).
   float walkPhase = 0.0f;
   float walkBlend = 0.0f;
+  // Visual-only climb gait (issue #160): 0..1 blend of how much the stride is
+  // the high-knee stepping gait, eased toward 1 while a moving figure stands
+  // on a stair-flight WalkSurface (see OnStairSurface) and back to 0 off it.
+  // Mirrored in snapshots like walkBlend so followers draw the same climb.
+  float climbBlend = 0.0f;
   // Looping clock for the subtle standing pose. Stored per unit so mirrored
   // clients render the same sampled rig pose during execution.
   float idleElapsed = 0.0f;

@@ -316,6 +316,7 @@ GameLogic::EnemySighting GameLogic::CaptureSighting(const Unit& unit) {
   s.facingYaw = unit.facingYaw;
   s.walkPhase = unit.walkPhase;
   s.walkBlend = unit.walkBlend;
+  s.climbBlend = unit.climbBlend;
   s.idleElapsed = unit.idleElapsed;
   s.alive = unit.alive;
   s.knockdownElapsed = unit.knockdownElapsed;
@@ -471,6 +472,7 @@ GameSnapshot GameLogic::ExportState() const {
     u.knockdownDrop = unit.knockdownDrop;
     u.walkPhase = unit.walkPhase;
     u.walkBlend = unit.walkBlend;
+    u.climbBlend = unit.climbBlend;
     u.idleElapsed = unit.idleElapsed;
     u.shootElapsed = unit.shootElapsed;
     u.shootAimYaw = unit.shootAimYaw;
@@ -934,6 +936,7 @@ bool GameLogic::ImportState(const GameSnapshot& snap) {
     unit->knockdownDrop = u.knockdownDrop;
     unit->walkPhase = u.walkPhase;
     unit->walkBlend = u.walkBlend;
+    unit->climbBlend = u.climbBlend;
     unit->idleElapsed = u.idleElapsed;
     unit->shootElapsed = u.shootElapsed;
     unit->shootAimYaw = u.shootAimYaw;
@@ -975,6 +978,7 @@ bool GameLogic::ImportState(const GameSnapshot& snap) {
       s.facingYaw = dead->facingYaw;
       s.walkPhase = dead->walkPhase;
       s.walkBlend = dead->walkBlend;
+      s.climbBlend = dead->climbBlend;
       s.idleElapsed = dead->idleElapsed;
       s.at = replayClock_;
       sightings_[viewerIndex][deadId].push_back(s);
@@ -1085,6 +1089,7 @@ std::string SerializeSnapshot(const GameSnapshot& snap) {
     out << ' ' << static_cast<int>(u.coverKind) << ' ' << static_cast<int>(u.coverTileKind)
         << ' ' << u.coverYaw << ' ' << u.coverBlend;
     out << ' ' << u.facingPitch << ' ' << u.planEndFacingPitch;
+    out << ' ' << u.climbBlend;
   }
   out << ' ' << snap.tracers.size();
   for (const Tracer& t : snap.tracers) {
@@ -1186,6 +1191,7 @@ bool DeserializeSnapshot(const std::string& text, GameSnapshot* outSnap) {
     u.coverKind = static_cast<uint8_t>(coverKind);
     u.coverTileKind = static_cast<uint8_t>(coverTileKind);
     if (!(in >> u.facingPitch >> u.planEndFacingPitch)) return false;
+    if (!(in >> u.climbBlend)) return false;
   }
   size_t tracerCount = 0;
   if (!(in >> tracerCount) || tracerCount > kMaxEntries) return false;
@@ -1688,6 +1694,12 @@ void GameLogic::UpdateUnrecorded(float dtSeconds) {
         unit.alive && IsUnitMoving(unit.id) && !IsUnitRiding(unit.id) ? 1.0f : 0.0f;
     unit.walkBlend +=
         (target - unit.walkBlend) * std::min(1.0f, constants::kWalkBlendRate * dtSeconds);
+    // Climb gait (issue #160): eases in while the mover stands on a stair
+    // flight, back out on the floor/roof past it. Same decay as the walk
+    // blend, derived from position so followers and replays agree.
+    const float climbTarget = target > 0.0f && OnStairSurface(scene_, unit.position) ? 1.0f : 0.0f;
+    unit.climbBlend +=
+        (climbTarget - unit.climbBlend) * std::min(1.0f, constants::kWalkBlendRate * dtSeconds);
     // Ease the drawn heading onto the sim facing (see Unit::turnLag) -- or,
     // while a shot beat is up, onto the shot bearing, so a mover turns
     // smoothly to fire and smoothly back to its direction of travel after.
@@ -3066,6 +3078,7 @@ void GameLogic::ApplyAimShot(Unit& shooter, const std::vector<Unit*>& hitTargets
       s.facingYaw = hitTarget->facingYaw;
       s.walkPhase = hitTarget->walkPhase;
       s.walkBlend = hitTarget->walkBlend;
+      s.climbBlend = hitTarget->climbBlend;
       s.idleElapsed = hitTarget->idleElapsed;
       s.at = replayClock_;
       sightings_[viewerIndex][hitTarget->id].push_back(s);

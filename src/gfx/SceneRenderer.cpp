@@ -24,6 +24,7 @@
 #include <glm/gtc/constants.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 
+#include "game/ActionChain.h"
 #include "game/Cover.h"
 #include "game/Geometry.h"
 #include "game/WorldChange.h"
@@ -2083,6 +2084,13 @@ bool BuildPeekGhost(const GameLogic& game, const Unit& unit, Unit* out,
     // peekWallYaw drives the drawn swing (the rig sweeps it on the beat's
     // envelope), so the ghost must carry the option's wall.
     ghost.peekElapsed = tactics::constants::kPeekOutSeconds;
+    // A peek that overruns the turn freezes at the 5 s mark: the ghost holds
+    // that last frame (still mid-lean), not the fully leaned-out pose.
+    if (tactics::OverrunSeconds(unit) > tactics::kChainEpsilon) {
+      const float frozenAt = tactics::kTurnBudgetSeconds - tactics::PlanStartSeconds(unit) +
+                             unit.plan.progress;
+      ghost.peekElapsed = glm::clamp(frozenAt, 0.0f, tactics::constants::kPeekTotalSeconds);
+    }
     ghost.peekYaw = option.stepYaw;
     ghost.peekLean = option.lean;
     ghost.peekLegYaw = unit.facingYaw;
@@ -2105,6 +2113,10 @@ Unit BuildMoveGhost(const GameLogic& game, const Unit& unit) {
   ghost.walkPhase = 0.0f;
   ghost.walkBlend = 0.0f;
   ghost.facingPitch = 0.0f;
+  // A figure frozen mid-peek still carries the beat's clock and lean; the
+  // destination stand-in is a regular standing pose, not the frozen lean.
+  ghost.peekElapsed = -1.0f;
+  ghost.peekLean = 0.0f;
   // The cover pose belongs to the destination, not the current tile:
   // classify it so a ghost ending behind cover crouches (or leans) as
   // the figure will on arrival.

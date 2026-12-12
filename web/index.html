@@ -384,6 +384,13 @@
             "p" + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
           window.TBGWAF_SERVER = { url: serverUrl, room: room };
         }
+        // A match picked on the splash (?mode=...) is in-game: hide the mode
+        // header so it takes no vertical space (mobile). Jev vs Jev keeps it,
+        // since its Start/Pause controls live there. Without ?mode= (direct
+        // link) the header stays as the mode switcher.
+        if (params.has("mode") && params.get("mode") !== "ai-v-ai") {
+          document.getElementById("control-panel").hidden = true;
+        }
         import("./jev-preview.js");
       }
     </script>

@@ -219,6 +219,7 @@ class RemoteClient {
   bool worldOutOfSync_ = false;  // A world change was refused (see NoteWorldRejected).
   int commitSeq_ = 0;
   std::string lastError_;
+  std::string botError_;  // Server-reported Jev failure (human-v-Jev).
 };
 
 // Where unseen enemies are parked in the local mirror (beyond any shot range).

@@ -13,6 +13,8 @@ using net::Json;
 
 namespace {
 
+constexpr int kMaxBotRetries = 3;  // Automatic Jev re-asks in a human-v-Jev match.
+
 bool ValidRoomName(const std::string& s) {
   if (s.empty() || s.size() > 32) return false;
   for (char c : s) {
@@ -315,6 +317,7 @@ void Lobby::StartMatch(Room& room) {
   for (BotSeat& seat : room.bot) {
     seat.inFlight = false;
     seat.error.clear();
+    seat.retries = 0;
   }
   for (int ti = 0; ti < 2; ++ti) {
     const Team team = static_cast<Team>(ti);
@@ -529,7 +532,10 @@ void Lobby::HandleBotControl(int conn, Room& room, const Json& message) {
     }
   }
   if (message["retry"].AsBool()) {
-    for (BotSeat& seat : room.bot) seat.error.clear();
+    for (BotSeat& seat : room.bot) {
+      seat.error.clear();
+      seat.retries = 0;
+    }
   }
   BroadcastBots(room);
 }
@@ -552,6 +558,13 @@ void Lobby::ScheduleBots(Room& room) {
   for (int ti = 0; ti < 2; ++ti) {
     BotSeat& seat = room.bot[ti];
     const Team team = static_cast<Team>(ti);
+    // A human-v-Jev client has no retry control, so a failed request would
+    // leave the player waiting forever: re-ask a few times before giving up.
+    if (!seat.error.empty() && room.botMode == "player-v-ai" && seat.retries < kMaxBotRetries &&
+        NowMs() >= seat.retryAtMs) {
+      ++seat.retries;
+      seat.error.clear();
+    }
     if (!seat.active || seat.inFlight || !seat.error.empty() || session.Ready(team)) continue;
     JevJob job;
     job.roomId = room.id;
@@ -585,6 +598,7 @@ void Lobby::Tick() {
     }
     if (!result.error.empty()) {
       seat.error = result.error;
+      seat.retryAtMs = NowMs() + 2000 * (seat.retries + 1);
       log::Warn("room %s: Jev request failed: %s", room.name.c_str(), result.error.c_str());
       BroadcastBots(room);
       continue;
@@ -597,9 +611,11 @@ void Lobby::Tick() {
         result.team, result.nothingToAsk ? nullptr : &result.request, result.choices);
     if (!applied.ok) {
       seat.error = applied.error;
+      seat.retryAtMs = NowMs() + 2000 * (seat.retries + 1);
       BroadcastBots(room);
       continue;
     }
+    seat.retries = 0;
     PersistCommit(room, result.team);
     AnnounceBotCommit(room, result.team);
     MaybeRunRound(room);

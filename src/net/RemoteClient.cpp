@@ -87,6 +87,7 @@ std::string RemoteClient::StatusText() const {
   if (worldOutOfSync_) return "Map out of sync with the server: destruction is not shown.";
   if (playback_) return "Round in progress...";
   if (!lastError_.empty()) return lastError_;
+  if (!botError_.empty() && !peerReady_) return "Jev problem: " + botError_;
   if (CommitLocked()) return peerReady_ ? "Both ready..." : "Committed; waiting for opponent...";
   if (peerAway_) return "Opponent disconnected; the match resumes when they return.";
   if (peerReady_) return "Opponent is ready.";
@@ -114,6 +115,9 @@ void RemoteClient::OnMessage(const std::string& text) {
     HandleReveal(m);
   } else if (type == "peer") {
     peerReady_ = m["ready"].AsBool();
+  } else if (type == "bots") {
+    // Human-v-Jev only: surface why Jev hasn't committed instead of a silent wait.
+    botError_ = m["error"].IsString() ? m["error"].AsString() : "";
   } else if (type == "ack") {
     const int seq = static_cast<int>(m["seq"].AsNumber(0));
     // Only acks for seqs this client issued advance the in-flight window

@@ -12,7 +12,6 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <map>
@@ -102,32 +101,15 @@ const glm::vec3 kThermalGreen(0.30f, 0.90f, 0.40f);
 // so overlays use a darker shade of it.
 const glm::vec3 kThermalGreenDark(0.02f, 0.45f, 0.14f);
 // Issue #402 ambiance: in the thermal view the off-map void is the night
-// sky, not a heat surface — black in both polarities (the user's preferred
-// backdrop), slightly above zero so the sensor grain stays visible on it.
-constexpr float kThermalVoidGray = 0.045f;
-
-// PR #403 review: look experiments, selectable at run time until one is
-// picked (0 = the look the goldens pin). TBGWAF_THERMAL_GLASS: 1 cool glass
-// (a shade darker than its wall), 2 inverse-lit glass (darkest on facades
-// turned away from the light), 3 deep glass. TBGWAF_THERMAL_SKY: 1/2 a gray,
-// grainy, mottled night sky (levels probed from the reference photos) and
-// no barrel warp, so overlays drawn after the sensor pass stay registered.
-int EnvLook(const char* name) {
-  const char* value = std::getenv(name);
-  return value ? std::atoi(value) : 0;
-}
-int ThermalGlassLook() {
-  static const int look = EnvLook("TBGWAF_THERMAL_GLASS");
-  return look;
-}
-int ThermalSkyLook() {
-  static const int look = EnvLook("TBGWAF_THERMAL_SKY");
-  return look;
-}
-float ThermalVoidGray() {
-  const int sky = ThermalSkyLook();
-  return sky == 1 ? 0.20f : (sky == 2 ? 0.12f : kThermalVoidGray);
-}
+// sky, not a heat surface — the same dark gray in both polarities. The level
+// is probed from the PR #403 review's reference photos (sky 27-58/255, never
+// pure black); the thermal composite mottles it and the sensor pass adds
+// grain.
+constexpr float kThermalVoidGray = 0.20f;
+// Building interiors read a shade darker than the same surface outdoors, in
+// both polarities (PR #403 review: openings are unglazed, so the view goes
+// straight in; ~0.8 is the reference photos' window-to-wall ratio).
+constexpr float kThermalInteriorTone = 0.80f;
 // Scene geometry base colors, shared by the opaque pass and the issue #136
 // see-through pass so a faded block keeps its normal tint.
 const glm::vec3 kObstacleColor(0.55f, 0.55f, 0.6f);
@@ -139,7 +121,9 @@ const glm::vec3 kDeckColor(0.44f, 0.45f, 0.48f);
 // independent of visible-light paint colors. Figures are the exception: they
 // keep their team color so sides stay readable (PR #178 review). Keep the
 // shader IDs in sync.
-enum class ThermalMaterial { Ground = 0, Concrete, Asphalt, Building, Metal, Figure, Glass };
+// OpeningBack: what shows through a solid (non-enterable) building's window
+// or door — a Building surface in the interior tone.
+enum class ThermalMaterial { Ground = 0, Concrete, Asphalt, Building, Metal, Figure, OpeningBack };
 // Issue #136 camera-occlusion see-through: map geometry (buildings, deck/
 // ramp slabs) standing between the camera and something the player needs to
 // see is drawn at this opacity instead of fully opaque. First guess per the
@@ -284,7 +268,11 @@ uniform int uThermal;
 uniform int uThermalBlackHot;  // 1 = hot reads dark (the review reference), 0 = white-hot.
 uniform int uThermalMaterial;  // ThermalMaterial; only figures use uColor.
 uniform int uNpr;
-uniform int uThermalGlass;
+// Top-down map of the enterable buildings' interiors over the whole map
+// (see BuildInteriorMap): r coverage, g/b the y range that is indoors.
+uniform sampler2D uInteriorMap;
+uniform float uInteriorHalfExtent;  // Map half extent; 0 = no interior map.
+uniform float uInteriorTone;
 // G-buffer pass for outlining see-through geometry: 1 shell, 2 interior,
 // 3 interior drawn at the shell's opacity, 4 a stair seen through a slab.
 uniform int uFadedMark;
@@ -386,14 +374,6 @@ void main() {
       FragColor = vec4(uColor.rgb * shade, uColor.a);
       return;
     }
-    if (uThermalMaterial == 6 && uThermalGlass == 0) {
-      // Cold glass: dark in either polarity, with a faint sky-reflection
-      // gradient so panes are not dead flat.
-      float g = 0.07 + 0.05 * clamp(normal.y + 0.5 * (1.0 - max(dot(normal, viewDir), 0.0)), 0.0, 1.0) +
-                (ThermalNoise(vWorldPos.xy * 3.0 + vWorldPos.zz) - 0.5) * 0.03;
-      FragColor = vec4(vec3(g), uColor.a);
-      return;
-    }
     float heat;
     float skyFacing = clamp(normal.y, 0.0, 1.0);
     // Project onto the dominant face: walls get 2D texture too, instead
@@ -422,25 +402,15 @@ void main() {
     }
     heat += (1.0 - max(dot(normal, viewDir), 0.0)) * 0.018;
     float gray = uThermalBlackHot != 0 ? 1.0 - heat : heat;
-    if (uThermalMaterial == 6) {
-      // Glass takes its wall's tone and reads a shade darker (the reference
-      // photos: panes at ~0.8 of the wall, never black), varying pane to
-      // pane.
-      float grazing = 1.0 - max(dot(normal, viewDir), 0.0);
-      float pane = ThermalNoise(p * 0.9) - 0.5;
-      float k;
-      if (uThermalGlass == 1) {
-        k = mix(0.86, 0.76, grazing) + pane * 0.07;
-      } else if (uThermalGlass == 2) {
-        // Inverse lighting: facades turned away from the light hold the
-        // coldest, darkest glass.
-        float sun = max(dot(normal, -uLightDir), 0.0);
-        k = mix(0.58, 0.90, smoothstep(0.0, 0.7, sun)) + pane * 0.07;
-      } else {
-        k = mix(0.64, 0.52, grazing) + pane * 0.10;
-      }
-      gray *= k;
+    // Indoors reads a shade darker in either polarity: every surface under
+    // an enterable building's roof (seen through its unglazed windows and
+    // doorways), and the back of a solid building's openings.
+    float indoors = uThermalMaterial == 6 ? 1.0 : 0.0;
+    if (uInteriorHalfExtent > 0.0) {
+      vec4 m = texture(uInteriorMap, vWorldPos.xz / (2.0 * uInteriorHalfExtent) + 0.5);
+      indoors = max(indoors, m.r * step(m.g, vWorldPos.y) * step(vWorldPos.y, m.b));
     }
+    gray *= mix(1.0, uInteriorTone, indoors);
     FragColor = vec4(vec3(clamp(gray, 0.0, 1.0)), uColor.a);
     return;
   }
@@ -466,35 +436,19 @@ precision highp float;
 precision highp int;
 in vec2 vUV;
 uniform sampler2D uScene;
-uniform int uSky;
-uniform float uVoidGray;
 out vec4 FragColor;
-float SkyHash(vec2 q) {
-  uvec2 u = uvec2(ivec2(floor(q)));
-  uint h = (u.x * 1664525u) ^ (u.y * 1013904223u);
-  h = (h ^ (h >> 16u)) * 2246822519u;
-  return float(h & 65535u) / 65535.0;
-}
-float SkyNoise(vec2 q) {
-  vec2 i = floor(q);
-  vec2 f = fract(q);
-  vec2 u = f * f * (3.0 - 2.0 * f);
-  return mix(mix(SkyHash(i), SkyHash(i + vec2(1.0, 0.0)), u.x),
-             mix(SkyHash(i + vec2(0.0, 1.0)), SkyHash(i + vec2(1.0, 1.0)), u.x), u.y);
-}
 void main() {
   vec2 size = vec2(textureSize(uScene, 0));
   vec2 texel = 1.0 / size;
-  // Subtle lens distortion: mild barrel warp, pre-scaled so the warped
-  // sample stays inside the pane (no edge smear), plus a lens falloff that
-  // darkens toward the pane corners into the black sky (issue #402). The
-  // falloff is identical in both polarities, so the strict black/white
-  // inversion only holds in the un-vignetted center (r2 <= 0.35; the
-  // thermal render test checks exactly that region).
-  float kBarrel = uSky != 0 ? 0.0 : 0.035;
+  // Lens falloff: darkens toward the pane corners (issue #402). No
+  // geometric warp — overlays (FOV, cones) are drawn after this pass and
+  // must stay registered with the world. The falloff is identical in both
+  // polarities, so the strict black/white inversion only holds in the
+  // un-vignetted center (r2 <= 0.35; the thermal render test checks
+  // exactly that region).
   vec2 c = vUV * 2.0 - 1.0;
   float r2 = dot(c, c);
-  vec2 uv = (c * (1.0 + kBarrel * r2) / (1.0 + kBarrel * 2.0)) * 0.5 + 0.5;
+  vec2 uv = vUV;
   float vignette = 0.22 * smoothstep(0.35, 1.8, r2);
   // Per channel: the world is gray, but figures carry their team color.
   vec3 rgb = texture(uScene, uv).rgb * 0.40;
@@ -505,18 +459,9 @@ void main() {
   uvec2 p = uvec2(vUV * size);
   uint h = (p.x * 1664525u) ^ (p.y * 1013904223u);
   h = (h ^ (h >> 16u)) * 2246822519u;
-  if (uSky != 0) {
-    // Reference sky: fine grain of ~2/255 std everywhere, plus soft
-    // blotches of ~7/255 std on the open sky only.
-    float lum = dot(rgb, vec3(0.299, 0.587, 0.114));
-    float sky = 1.0 - smoothstep(0.02, 0.09, abs(lum - uVoidGray));
-    vec2 q = vUV * size;
-    float blotch = (SkyNoise(q / 46.0) - 0.5) * 0.085 + (SkyNoise(q / 13.0 + 31.0) - 0.5) * 0.05;
-    rgb += blotch * sky;
-    rgb += (float(h & 65535u) / 65535.0 - 0.5) * 0.030;
-  } else {
-    rgb += (float(h & 65535u) / 65535.0 - 0.5) * 0.022;
-  }
+  // Fine detector grain, ~2/255 std like the reference photos. A function
+  // of the pixel alone (no temporal noise), so paused frames stay stable.
+  rgb += (float(h & 65535u) / 65535.0 - 0.5) * 0.030;
   FragColor = vec4(clamp(rgb * (1.0 - vignette), 0.0, 1.0), 1.0);
 }
 )";
@@ -1273,26 +1218,98 @@ void AppendFacadeOpening(const tactics::Scene& scene, const tactics::FacadeOpeni
   }
 }
 
-// Window glazing for the thermal view only: glass reads cold, so it is drawn
-// as its own dark pane just in front of the wall (or niche back), inside the
-// frame ring. Windows only; doors and breaches keep the wall look.
-void AppendWindowGlass(const tactics::Scene& scene, const tactics::FacadeOpening& opening,
+// Thermal view only: a solid (non-enterable) building has no interior to
+// look into, so the wall inside its window frames and the back of its door
+// and window niches are covered with a quad the thermal shader draws in the
+// interior tone. Enterable buildings get none: their windows and doorways
+// are real gaps onto the actual interior, darkened through the interior map.
+void AppendOpeningBack(const tactics::Scene& scene, const tactics::FacadeOpening& opening,
                        LitVertices* vertices, std::vector<GLuint>* indices) {
-  if (opening.kind != tactics::FacadeOpening::Kind::Window) return;
+  if (opening.building >= 0 && opening.building < static_cast<int>(scene.buildings.size()) &&
+      scene.buildings[opening.building].enterable) {
+    return;
+  }
   const OpeningBasis f = OpeningBasisFor(scene, opening);
   if (!f.valid) return;
   const PaneStyle style = PaneStyleFor(scene, opening);
   float u0 = opening.u0, u1 = opening.u1, y0 = opening.y0, y1 = opening.y1;
   float d = 0.012f;
-  if (style.recessed && !opening.detached) {
-    d = 0.012f - style.depth;
-  } else if (!style.recessed) {
+  if (style.recessed) {
+    // Just in front of the niche back (or of the flush pane a fractured
+    // prism's opening falls back to).
+    d = opening.detached ? 0.027f : 0.012f - style.depth;
+  } else {
     const float bar = std::min({style.bar, 0.25f * (y1 - y0), 0.25f * (u1 - u0)});
     u0 += bar; u1 -= bar; y0 += bar; y1 -= bar;
   }
   if (u1 - u0 < 1e-3f || y1 - y0 < 1e-3f) return;
   const glm::vec3 a = f.base + f.right * u0 + glm::vec3(0.0f, y0, 0.0f) + f.normal * d;
   AppendQuad(a, f.right * (u1 - u0), glm::vec3(0.0f, y1 - y0, 0.0f), vertices, indices);
+}
+
+// Top-down map of the enterable buildings' interiors for the thermal shader,
+// `size` x `size` RGBA texels over [-halfExtent, halfExtent]^2 in XZ: r is
+// the coverage (0 at the walls' outer faces, 1 from mid-wall inwards, so
+// outer faces keep the outdoor tone and inner ones get the interior's), g/b
+// the y range that counts as indoors — ground to the roof slab's underside,
+// so the roof top and whatever stands on it stay outdoors. A building whose
+// roof slab is gone is open to the sky and drops out.
+std::vector<float> BuildInteriorMap(const tactics::Scene& scene, float halfExtent, int size) {
+  std::vector<float> texels(static_cast<size_t>(size) * size * 4, 0.0f);
+  const float texel = 2.0f * halfExtent / static_cast<float>(size);
+  constexpr float kCoverFrom = 0.10f, kCoverFull = 0.25f;  // Into the 0.3 walls.
+  constexpr float kSpill = 0.5f;  // Heights reach past the footprint for filtering.
+  for (const tactics::Building& b : scene.buildings) {
+    if (!b.enterable || b.obstacle < 0 || b.obstacle >= static_cast<int>(scene.obstacles.size())) {
+      continue;
+    }
+    const tactics::Obstacle& roof = scene.obstacles[b.obstacle];
+    if (roof.dead) continue;
+    std::vector<glm::vec2> fp = roof.footprint;
+    if (fp.size() < 3) {
+      fp = {{roof.bounds.min.x, roof.bounds.min.z}, {roof.bounds.max.x, roof.bounds.min.z},
+            {roof.bounds.max.x, roof.bounds.max.z}, {roof.bounds.min.x, roof.bounds.max.z}};
+    }
+    float area = 0.0f;
+    for (size_t i = 0; i < fp.size(); ++i) {
+      const glm::vec2 p = fp[i], q = fp[(i + 1) % fp.size()];
+      area += p.x * q.y - q.x * p.y;
+    }
+    const float winding = area >= 0.0f ? 1.0f : -1.0f;
+    glm::vec2 lo = fp[0], hi = fp[0];
+    for (const glm::vec2& p : fp) {
+      lo = glm::min(lo, p);
+      hi = glm::max(hi, p);
+    }
+    const auto cell = [&](float v) {
+      return std::clamp(static_cast<int>(std::floor((v + halfExtent) / texel)), 0, size - 1);
+    };
+    const float y0 = b.baseY - 0.3f, y1 = roof.bounds.min.y + 0.02f;
+    for (int z = cell(lo.y - kSpill); z <= cell(hi.y + kSpill); ++z) {
+      for (int x = cell(lo.x - kSpill); x <= cell(hi.x + kSpill); ++x) {
+        const glm::vec2 p((static_cast<float>(x) + 0.5f) * texel - halfExtent,
+                          (static_cast<float>(z) + 0.5f) * texel - halfExtent);
+        // Depth inside the (convex) footprint: distance to the nearest edge.
+        float depth = std::numeric_limits<float>::max();
+        for (size_t i = 0; i < fp.size(); ++i) {
+          const glm::vec2 e = fp[(i + 1) % fp.size()] - fp[i];
+          const float len = glm::length(e);
+          if (len < 1e-5f) continue;
+          depth = std::min(depth, winding * (e.x * (p.y - fp[i].y) - e.y * (p.x - fp[i].x)) / len);
+        }
+        if (depth < -kSpill) continue;
+        const float cover = glm::smoothstep(kCoverFrom, kCoverFull, depth);
+        float* t = &texels[(static_cast<size_t>(z) * size + x) * 4];
+        if (cover > t[0] || (t[0] == 0.0f && t[3] == 0.0f)) {
+          t[0] = std::max(t[0], cover);
+          t[1] = y0;
+          t[2] = y1;
+          t[3] = 1.0f;
+        }
+      }
+    }
+  }
+  return texels;
 }
 
 // Unnormalised polygon normal (Newell), so collinear leading vertices --
@@ -1827,19 +1844,19 @@ unsigned long long FacadeFingerprint(const tactics::Scene& scene) {
 // All facade opening geometry merged into a single mesh, its triangles
 // grouped by building so camera-faded buildings' openings can be skipped.
 void BuildFacadeMesh(const tactics::Scene& scene, LitTriangleMesh* mesh,
-                     LitTriangleMesh* glassMesh) {
-  LitVertices vertices, glassVertices;
-  std::vector<GLuint> indices, glassIndices;
-  std::vector<int> groups, glassGroups;
+                     LitTriangleMesh* backMesh) {
+  LitVertices vertices, backVertices;
+  std::vector<GLuint> indices, backIndices;
+  std::vector<int> groups, backGroups;
   for (const tactics::FacadeOpening& opening : scene.facadeOpenings) {
     if (opening.dead) continue;
     AppendFacadeOpening(scene, opening, &vertices, &indices);
     groups.resize(indices.size() / 3, opening.building);
-    AppendWindowGlass(scene, opening, &glassVertices, &glassIndices);
-    glassGroups.resize(glassIndices.size() / 3, opening.building);
+    AppendOpeningBack(scene, opening, &backVertices, &backIndices);
+    backGroups.resize(backIndices.size() / 3, opening.building);
   }
   mesh->SetChunkedMesh(vertices, indices, kCullGridCells, &groups);
-  glassMesh->SetChunkedMesh(glassVertices, glassIndices, kCullGridCells, &glassGroups);
+  backMesh->SetChunkedMesh(backVertices, backIndices, kCullGridCells, &backGroups);
 }
 
 // Opening rectangles each obstacle's wall faces must cut out (recessed
@@ -3709,7 +3726,7 @@ bool SceneRenderer::Init() {
   treeMesh_.Init();
   massingMesh_.Init();
   facadeMesh_.Init();
-  glassMesh_.Init();
+  openingBackMesh_.Init();
   deckMesh_.Init();
   obstacleMesh_.Init();
   obstacleCasterMesh_.Init();
@@ -3795,7 +3812,10 @@ void SceneRenderer::Destroy() {
   massingMesh_.Destroy();
   massingKey_ = 0;
   facadeMesh_.Destroy();
-  glassMesh_.Destroy();
+  openingBackMesh_.Destroy();
+  if (interiorMapTex_ != 0) glDeleteTextures(1, &interiorMapTex_);
+  interiorMapTex_ = 0;
+  interiorMapKey_ = 0;
   facadeRecessHoles_.clear();
   facadeKey_ = 0;
   deckMesh_.Destroy();
@@ -3852,8 +3872,6 @@ void SceneRenderer::ApplyThermalSensor(int x, int y, int width, int height) {
   glDepthMask(GL_FALSE);
   thermalSensorShader_.Use();
   thermalSensorShader_.SetInt("uScene", 0);
-  thermalSensorShader_.SetInt("uSky", ThermalSkyLook());
-  thermalSensorShader_.SetFloat("uVoidGray", ThermalVoidGray());
   glBindVertexArray(thermalSensorVao_);
   glDrawArrays(GL_TRIANGLES, 0, 3);
   RecordDraw(3, 1);
@@ -4366,7 +4384,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   {
     const unsigned long long facadeKey = FacadeFingerprint(game.GetScene());
     if (facadeKey != facadeKey_) {
-      BuildFacadeMesh(game.GetScene(), &facadeMesh_, &glassMesh_);
+      BuildFacadeMesh(game.GetScene(), &facadeMesh_, &openingBackMesh_);
       facadeRecessHoles_ = RecessHolesByObstacle(game.GetScene());
       facadeKey_ = facadeKey;
       obstacleKey_ = 0;
@@ -4380,7 +4398,24 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       BuildObstacleMeshes(game.GetScene(), facadeRecessHoles_, &obstacleMesh_,
                           &obstacleCasterMesh_);
       obstacleKey_ = obstacleKey;
+      interiorMapKey_ = 0;
     }
+  }
+  // Interior map for the thermal view, rebuilt when the obstacles (roof
+  // slabs) change; only ever built once thermal is on.
+  if (debug.thermal && interiorMapKey_ != (obstacleKey_ | 1ULL)) {
+    const int size = std::clamp(
+        static_cast<int>(std::ceil(2.0f * mapHalfExtent / 0.07f / 256.0f)) * 256, 256, 2048);
+    const std::vector<float> texels = BuildInteriorMap(game.GetScene(), mapHalfExtent, size);
+    if (interiorMapTex_ == 0) glGenTextures(1, &interiorMapTex_);
+    glBindTexture(GL_TEXTURE_2D, interiorMapTex_);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, size, size, 0, GL_RGBA, GL_FLOAT, texels.data());
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    interiorMapKey_ = obstacleKey_ | 1ULL;
   }
   // Batched walk-surface slabs, rebuilt when the surfaces change.
   {
@@ -4542,7 +4577,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   glViewport(x, y, width, height);
   glScissor(x, y, width, height);
   if (debug.thermal) {
-    glClearColor(ThermalVoidGray(), ThermalVoidGray(), ThermalVoidGray(), 1.0f);
+    glClearColor(kThermalVoidGray, kThermalVoidGray, kThermalVoidGray, 1.0f);
   } else {
     glClearColor(0.10f, 0.11f, 0.13f, 1.0f);
   }
@@ -4566,7 +4601,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   // layers screen-space outlines over that view instead.
   const bool npr = debug.npr && !debug.thermal;
   const bool thermalAo = debug.thermal
-      ? thermalOcclusion_.Begin(width, height, ThermalVoidGray())
+      ? thermalOcclusion_.Begin(width, height, kThermalVoidGray)
       : (npr && thermalOcclusion_.Begin(width, height, 0.10f));
   if ((debug.thermal || npr) && !thermalAo) {
     glBindFramebuffer(GL_FRAMEBUFFER, targetFramebuffer);
@@ -4919,7 +4954,16 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   litShader_.SetInt("uMonochrome", debug.monochrome ? 1 : 0);
   litShader_.SetInt("uThermal", thermalFlag);
   litShader_.SetInt("uThermalBlackHot", debug.thermalBlackHot ? 1 : 0);
-  litShader_.SetInt("uThermalGlass", ThermalGlassLook());
+  litShader_.SetInt("uInteriorMap", 7);
+  litShader_.SetFloat("uInteriorHalfExtent",
+                      debug.thermal && interiorMapTex_ != 0 ? mapHalfExtent : 0.0f);
+  litShader_.SetFloat("uInteriorTone", kThermalInteriorTone);
+  if (debug.thermal && interiorMapTex_ != 0) {
+    // Unit 7: clear of the shadow map and the occlusion passes' units.
+    glActiveTexture(GL_TEXTURE7);
+    glBindTexture(GL_TEXTURE_2D, interiorMapTex_);
+    glActiveTexture(GL_TEXTURE0);
+  }
   const bool nprActive = npr && thermalAo;
   litShader_.SetInt("uNpr", nprActive ? 1 : 0);
   litShader_.SetInt("uCelBands", std::clamp(debug.nprSettings.celBands, 2, 16));
@@ -5059,10 +5103,10 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     DrawLitVisible(litShader_, facadeMesh_, viewProj, lightSpaceMatrix_,
                    glm::vec4(kObstacleColor, 1.0f), onScreen, unlessFaded(skipFadedBuilding));
   }
-  // Thermal only: windows read as cold, dark glass.
-  if (debug.thermal && glassMesh_.HasGeometry()) {
-    thermalMaterial(ThermalMaterial::Glass);
-    DrawLitVisible(litShader_, glassMesh_, viewProj, lightSpaceMatrix_,
+  // Thermal only: what shows through a solid building's openings.
+  if (debug.thermal && openingBackMesh_.HasGeometry()) {
+    thermalMaterial(ThermalMaterial::OpeningBack);
+    DrawLitVisible(litShader_, openingBackMesh_, viewProj, lightSpaceMatrix_,
                    glm::vec4(kObstacleColor, 1.0f), onScreen, unlessFaded(skipFadedBuilding));
     thermalMaterial(ThermalMaterial::Building);  // Later draws rely on this state.
   }

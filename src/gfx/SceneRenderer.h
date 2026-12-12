@@ -52,9 +52,10 @@ struct RenderDebugOptions {
   // green). `thermalBlackHot` picks the polarity, like the toggle on a real
   // FLIR: true renders a washed-out bright world (matching the PR #178
   // review's aerial reference footage), false is classic white-hot. In both
-  // polarities the off-map void is the black night sky, window glass reads
-  // cold/dark, and the sensor pass adds barrel distortion and a corner
-  // falloff (issue #402 ambiance).
+  // polarities the off-map void is the dark gray, grainy night sky, building
+  // interiors (seen through the unglazed windows and doorways) read a shade
+  // darker, and the sensor pass adds grain and a corner falloff (issue #402
+  // ambiance).
   bool thermal = false;
   bool thermalBlackHot = true;
   // Alpha of the team FOV tint in thermal view (normal view uses 0.15);
@@ -328,7 +329,11 @@ class SceneRenderer {
   // windows) also cut holes into their wall faces: the rectangles per
   // obstacle/edge are cached alongside the meshes.
   LitTriangleMesh facadeMesh_;
-  LitTriangleMesh glassMesh_;  // Window panes, thermal view only.
+  // Thermal view only: the backs of solid buildings' openings, and the
+  // top-down map of enterable buildings' interiors (see BuildInteriorMap).
+  LitTriangleMesh openingBackMesh_;
+  GLuint interiorMapTex_ = 0;
+  unsigned long long interiorMapKey_ = 0;
   std::unordered_map<int, std::vector<std::vector<glm::vec4>>> facadeRecessHoles_;
   unsigned long long facadeKey_ = 0;
   // All walk surfaces (decks, ramps, roof slabs, facade stoops/platforms)

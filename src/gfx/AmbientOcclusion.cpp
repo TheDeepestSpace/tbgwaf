@@ -131,6 +131,7 @@ std::string WithEdgeFunction(const char* source) {
 
 const char* kComposite = R"(#version 300 es
 precision highp float;
+precision highp int;
 precision highp sampler2D;
 in vec2 vUV;
 uniform sampler2D uScene;
@@ -150,6 +151,20 @@ out vec4 FragColor;
 vec3 WorldPosition(vec2 uv, float depth) {
   vec4 p = uInverseViewProjection * vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
   return p.xyz / p.w;
+}
+// Integer hash: no sin()-dependent differences across GL drivers.
+float SkyHash(vec2 q) {
+  uvec2 u = uvec2(ivec2(floor(q)));
+  uint h = (u.x * 1664525u) ^ (u.y * 1013904223u);
+  h = (h ^ (h >> 16u)) * 2246822519u;
+  return float(h & 65535u) / 65535.0;
+}
+float SkyNoise(vec2 q) {
+  vec2 i = floor(q);
+  vec2 f = fract(q);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(SkyHash(i), SkyHash(i + vec2(1.0, 0.0)), u.x),
+             mix(SkyHash(i + vec2(0.0, 1.0)), SkyHash(i + vec2(1.0, 1.0)), u.x), u.y);
 }
 //EDGE_FUNCTION
 
@@ -194,6 +209,11 @@ void main() {
     // NPR outlines over the AO view (no-op unless enabled).
     float amount = OutlineEdge(p, n) * uOutline * (keepsColor ? 0.5 : 1.0);
     rgb = mix(rgb, rgb * 0.12, clamp(amount, 0.0, 1.0));
+  } else {
+    // Off-map void: the night sky. Soft blotches of ~7/255 std, like the
+    // PR #403 review's reference photos; a function of the pixel alone.
+    vec2 q = vUV * uPaneSize;
+    rgb += (SkyNoise(q / 46.0) - 0.5) * 0.085 + (SkyNoise(q / 13.0 + 31.0) - 0.5) * 0.05;
   }
   FragColor = vec4(rgb, 1.0);
   // Preserve opaque depth for see-through buildings and gameplay overlays.

@@ -76,12 +76,14 @@ void CheckRenderer() {
   Require(Capture(0, 0, 1, 1) == std::vector<unsigned char>({255, 0, 255, 255}),
           "Thermal filtering wrote outside its viewport");
   int paleRoofPixels = 0, midtonePixels = 0, coloredPixels = 0;
-  // Window glass and the night-sky void (issue #402) read dark in either
-  // polarity, so they are exempt from the polarity-inversion check — as are
-  // the pixels the sensor blur mixes with them (the map/void boundary).
+  // The night-sky void (issue #402) is the same dark, mottled gray in either
+  // polarity (0.20 plus blotches and grain, under 80/255), so it is exempt
+  // from the polarity-inversion check — as are the pixels the sensor blur
+  // mixes with it (the map/void boundary). No heat surface is that dark in
+  // both polarities.
   std::vector<char> darkInBoth(width * height, 0);
   for (int p = 0; p < width * height; ++p) {
-    darkInBoth[p] = blackHot[p * 4] < 45 && whiteHot[p * 4] < 45;
+    darkInBoth[p] = blackHot[p * 4] < 80 && whiteHot[p * 4] < 80;
   }
   const auto nearDarkInBoth = [&](int p) {
     const int px = p % width, py = p / width;
@@ -208,7 +210,7 @@ void CheckRenderer() {
     if (r == g && r == b) continue;
     if (r > g + 20 && r > b + 20) ++redFigurePixels;
     // Faint chroma is the figure's edge blended into gray by the sensor's
-    // blur and lens resample, not a tint of the world.
+    // blur, not a tint of the world.
     else if (std::max({r, g, b}) - std::min({r, g, b}) > 20) ++otherColoredPixels;
   }
   Require(redFigurePixels > 10, "Visible figure lost its team color in thermal view");

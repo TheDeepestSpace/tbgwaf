@@ -503,6 +503,18 @@ else()
       PkgConfig::EGL
     )
 
+    # Planning-phase frame profiler (issue #400 follow-up). Manual-run only:
+    # it prices the planning state as plans accumulate (move ghosts and their
+    # FOV mask passes, planned shot cones) against the empty-plan baseline.
+    add_executable(tactics_planning_profile tests/performance/planning_profile_main.cpp)
+    target_include_directories(tactics_planning_profile PRIVATE src)
+    target_link_libraries(tactics_planning_profile PRIVATE
+      tactics_logic
+      tactics_gfx
+      PkgConfig::SDL2
+      PkgConfig::EGL
+    )
+
     # Move-planning frame/click profiler (issue #256). Also manual-run only:
     # it times the frontier-open planning state (frontier raycast fade, move
     # click latency) on a seed of choice, with and without occlusion fade.

@@ -37,7 +37,7 @@ namespace tactics {
 constexpr float kTurnBudgetSeconds = constants::kRoundDuration;
 // Slack for comparing chain times priced from float paths: a remainder this
 // short is "done", a chain ending this close to the budget "fits".
-constexpr float kChainEpsilon = 1e-3f;
+constexpr float kChainEpsilon = 0.05f;
 
 const PathRide* RideAtSegment(const std::vector<PathRide>& rides, size_t segment);
 // Move-budget cost of a path: walked segments cost their length, ride

@@ -437,10 +437,6 @@ HudActions DrawHud(const GameLogic& game, Team team, bool planning, const PaneRe
             ImGui::SameLine();
           }
           if (Button("Pass")) actions.pass = true;
-          if (game.CanChooseThen()) {
-            ImGui::SameLine();
-            if (Button("Then...")) actions.then = true;
-          }
         } else {
           if (game.Mode() == InputMode::AwaitingMoveDestination) {
             if (Button("Done")) actions.done = true;

@@ -1141,6 +1141,12 @@ int main() {
   int lastClickUnitId = -1;  // Figure hit by the previous click, for double-click detection.
   int lastClickPane = -1;
   Uint32 lastClickTicks = 0;
+  // Focus camera: double-tap a spot (or press F) to orbit a pivot; again to return.
+  Uint32 lastTapTicks = 0;
+  int lastTapPane = -1;
+  glm::vec2 lastTapPos(0.0f);
+  std::array<glm::vec3, kMaxPanes> lastFocusPivot{};  // Fallback when the pick misses.
+  gfx::FocusToggle focusToggle;  // One Enter/ExitFocus per F press, never per frame.
   int leftDragPane = -1;  // -1 = not dragging; else the pane a left-drag (pan) started in.
   int aimedUnitId = -1;  // Unit whose planned-move ghost is being dragged, or -1.
   int aimedPane = -1;    // Pane the ghost grab started in.
@@ -1555,7 +1561,14 @@ int main() {
         // While a ghost is grabbed, left-drag aims it (handled after the UI
         // pass) instead of panning the camera.
         if (leftDragPane >= 0 && !ImGui::GetIO().WantCaptureMouse) {
-          if (aimedUnitId < 0 && gizmoUnitId < 0 && builderDragFigure < 0 && builderDragBox < 0) {
+          if (aimedUnitId < 0 && gizmoUnitId < 0 && builderDragFigure < 0 && builderDragBox < 0 &&
+              cameraForPane(leftDragPane).InFocus()) {
+            // Focus mode: one-finger/left drag orbits (never pans).
+            constexpr float kOrbitSpeed = 0.005f;
+            cameraForPane(leftDragPane)
+                .Rotate(-event.motion.xrel * kOrbitSpeed, event.motion.yrel * kOrbitSpeed);
+          } else if (aimedUnitId < 0 && gizmoUnitId < 0 && builderDragFigure < 0 &&
+                     builderDragBox < 0) {
             constexpr float kPanSpeed = 0.0015f;
             // Drag the world under the cursor: target moves opposite to the drag.
             cameraForPane(leftDragPane)
@@ -1600,6 +1613,9 @@ int main() {
       } else if (event.type == SDL_KEYDOWN && (event.key.keysym.sym == SDLK_RETURN ||
                                                event.key.keysym.sym == SDLK_KP_ENTER)) {
         enterPending = true;
+      } else if (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_f &&
+                 !event.key.repeat && !ImGui::GetIO().WantCaptureKeyboard) {
+        focusToggle.Press();
       } else if (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_n &&
                  !ImGui::GetIO().WantCaptureKeyboard) {
         showNavMeshDebug = !showNavMeshDebug;
@@ -2300,13 +2316,37 @@ int main() {
         }
         const int hitUnit = PickUnit(clickRay, pickableUnits);
         const Uint32 clickTicks = SDL_GetTicks();
+        // Double-tap on a non-figure spot toggles focus mode (floors, ramps
+        // and roofs count, not just ground). It replaces that tap's normal
+        // place/select action; single taps are unchanged.
+        const glm::vec2 tapPos(static_cast<float>(leftClickX), static_cast<float>(leftClickY));
+        const bool doubleTap = hitUnit < 0 && lastTapPane == clickPane &&
+                               clickTicks - lastTapTicks <= kDoubleClickMs &&
+                               glm::length(tapPos - lastTapPos) < 24.0f;
+        lastTapTicks = clickTicks;
+        lastTapPane = clickPane;
+        lastTapPos = tapPos;
+        if (doubleTap) {
+          lastTapPane = -1;
+          gfx::OrbitCamera& cam = cameras[clickPane];
+          if (cam.InFocus()) {
+            cam.ExitFocus();
+          } else {
+            glm::vec3 pivot = lastFocusPivot[clickPane];
+            if (!IntersectGroundOrClimbTop(clickRay, game.GetScene(), &pivot)) pivot = lastFocusPivot[clickPane];
+            lastFocusPivot[clickPane] = pivot;
+            cam.EnterFocus(pivot);
+          }
+        }
         const bool doubleClick = hitUnit >= 0 && hitUnit == lastClickUnitId &&
                                  clickPane == lastClickPane &&
                                  clickTicks - lastClickTicks <= kDoubleClickMs;
         lastClickUnitId = doubleClick ? -1 : hitUnit;
         lastClickPane = clickPane;
         lastClickTicks = clickTicks;
-        if (game.Mode() == InputMode::AwaitingShootTarget) {
+        if (doubleTap) {
+          // Focus toggle handled above.
+        } else if (game.Mode() == InputMode::AwaitingShootTarget) {
           // Aiming: every click goes through the aim ray, which picks a
           // figure first (staging the lock-on; the shot-level bar stays up
           // and Fire commits) and otherwise places/moves the free-aim "+"
@@ -2335,6 +2375,36 @@ int main() {
           }
         }
       }
+    }
+    if (focusToggle.Pending()) {
+      // F: toggle focus on the pane under the cursor (pivot = surface under it).
+      const bool allowed = screen == tbgwaf_flow::State::Gameplay && !builderEditing;
+      const int fp = PaneForX(mouseX, paneCount, windowWidth);
+      gfx::OrbitCamera& cam = cameras[fp];
+      glm::vec3 pivot = lastFocusPivot[fp];
+      if (allowed && !cam.InFocus()) {
+        const gfx::Ray ray = cam.ScreenPointToRay(
+            static_cast<float>(mouseX - paneRects[fp].x), static_cast<float>(mouseY),
+            static_cast<float>(paneRects[fp].width), static_cast<float>(windowHeight));
+        if (!IntersectGroundOrClimbTop(ray, game.GetScene(), &pivot)) pivot = lastFocusPivot[fp];
+        lastFocusPivot[fp] = pivot;
+      }
+      focusToggle.Apply(cam, pivot, allowed);
+    }
+    // Mode indicator + visible return button while any pane is focused.
+    for (int pane = 0; pane < paneCount && screen == tbgwaf_flow::State::Gameplay; ++pane) {
+      if (!cameras[pane].InFocus()) continue;
+      ImGui::SetNextWindowPos(ImVec2(static_cast<float>(paneRects[pane].x + paneRects[pane].width / 2),
+                                     static_cast<float>(windowHeight) - 48.0f),
+                              ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+      ImGui::SetNextWindowBgAlpha(0.6f);
+      const std::string label = "##focus" + std::to_string(pane);
+      ImGui::Begin(label.c_str(), nullptr,
+                   ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+                       ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove);
+      ImGui::TextUnformatted("Focus mode: drag = orbit, pinch/wheel = zoom");
+      if (ImGui::Button("Return to top view (F)")) cameras[pane].ExitFocus();
+      ImGui::End();
     }
     if (showRotationDome) {
       for (int pane = 0; pane < paneCount; ++pane)

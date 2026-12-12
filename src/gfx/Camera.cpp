@@ -9,15 +9,66 @@ namespace gfx {
 
 void OrbitCamera::Rotate(float deltaYawRadians, float deltaPitchRadians) {
   focusing_ = false;
+  if (transitioning_) return;  // Ignore input mid-transition.
   yaw_ += deltaYawRadians;
-  pitch_ = std::clamp(pitch_ + deltaPitchRadians, kMinPitch, kMaxPitch);
+  const float lo = inFocus_ ? kFocusMinPitch : kMinPitch;
+  const float hi = inFocus_ ? kFocusMaxPitch : kMaxPitch;
+  pitch_ = std::clamp(pitch_ + deltaPitchRadians, lo, hi);
 }
 
 void OrbitCamera::Zoom(float deltaDistance) {
-  targetDistance_ = std::clamp(targetDistance_ + deltaDistance, kMinDistance, kMaxDistance);
+  const float lo = inFocus_ ? kFocusMinDistance : kMinDistance;
+  targetDistance_ = std::clamp(targetDistance_ + deltaDistance, lo, kMaxDistance);
+}
+
+void OrbitCamera::BeginTransition(const View& to) {
+  focusing_ = false;
+  from_ = CurrentView();
+  to_ = to;
+  transitionT_ = 0.0f;
+  transitioning_ = true;
+  targetDistance_ = to.distance;
+}
+
+void OrbitCamera::EnterFocus(const glm::vec3& pivot) {
+  if (!inFocus_) {
+    saved_ = CurrentView();
+    saved_.distance = targetDistance_;
+  }
+  inFocus_ = true;
+  pivot_ = pivot;
+  View to{pivot, yaw_, kFocusPitch, std::min(std::max(targetDistance_, kFocusMinDistance), kFocusDistance)};
+  BeginTransition(to);
+}
+
+void OrbitCamera::SetPivot(const glm::vec3& pivot) {
+  if (!inFocus_) return;
+  pivot_ = pivot;
+  View to{pivot, yaw_, pitch_, targetDistance_};
+  BeginTransition(to);
+}
+
+void OrbitCamera::ExitFocus() {
+  if (!inFocus_) return;
+  inFocus_ = false;
+  View to = saved_;
+  // Take the shortest way round for yaw.
+  const float twoPi = 6.2831853f;
+  to.yaw = yaw_ + std::remainder(saved_.yaw - yaw_, twoPi);
+  BeginTransition(to);
 }
 
 void OrbitCamera::Update(float dt) {
+  if (transitioning_) {
+    transitionT_ = std::min(1.0f, transitionT_ + dt / kTransitionSeconds);
+    const float t = transitionT_ * transitionT_ * (3.0f - 2.0f * transitionT_);
+    target = glm::mix(from_.target, to_.target, t);
+    yaw_ = from_.yaw + (to_.yaw - from_.yaw) * t;
+    pitch_ = from_.pitch + (to_.pitch - from_.pitch) * t;
+    distance_ = from_.distance + (to_.distance - from_.distance) * t;
+    if (transitionT_ >= 1.0f) transitioning_ = false;
+    return;
+  }
   const float blend = std::min(1.0f, kZoomDampingRate * dt);
   distance_ += (targetDistance_ - distance_) * blend;
   if (focusing_) {
@@ -46,6 +97,7 @@ void OrbitCamera::FitToExtent(float halfExtent) {
 
 void OrbitCamera::Pan(float deltaRight, float deltaForward) {
   focusing_ = false;
+  if (inFocus_ || transitioning_) return;
   const glm::vec3 forward(-std::cos(yaw_), 0.0f, -std::sin(yaw_));
   const glm::vec3 right(std::sin(yaw_), 0.0f, -std::cos(yaw_));
   target += (right * deltaRight + forward * deltaForward) * distance_;

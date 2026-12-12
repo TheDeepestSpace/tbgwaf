@@ -60,6 +60,7 @@ void CheckRenderer() {
   glClear(GL_COLOR_BUFFER_BIT);
 
   gfx::RenderDebugOptions options;
+  options.disableSurroundings = true;  // Goldens pin the bare map.
   options.disableFov = true;
   auto render = [&](int paneX, int w, int h) {
     renderer.RenderPane(game, tactics::Team::Blue, false, {}, camera,

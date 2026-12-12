@@ -24,6 +24,7 @@ void CheckTrees(gfx::SceneRenderer& renderer) {
   gfx::OrbitCamera camera;
   camera.FitToExtent(10.0f);
   gfx::RenderDebugOptions debug;
+  debug.disableSurroundings = true;  // Goldens pin the bare map.
   debug.disableFov = true;
   gfx::RenderFrameStats stats;
   debug.stats = &stats;
@@ -97,6 +98,7 @@ void CheckTreeFovTint(gfx::SceneRenderer& renderer) {
   camera.FitToExtent(10.0f);
   renderer.SetFovOverlayMode(gfx::FovOverlayMode::ShadowMap);
   gfx::RenderDebugOptions debug;
+  debug.disableSurroundings = true;  // Goldens pin the bare map.
   // No sun shadows: the trees-vs-bare diff must be the tree geometry alone,
   // not the ground its canopy shades (which tints regardless of this fix).
   debug.disableShadows = true;

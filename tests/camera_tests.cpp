@@ -2,6 +2,7 @@
 // SDL/GL dependency.
 
 #include <cmath>
+#include <initializer_list>
 #include <cstdio>
 
 #include "gfx/AimGizmo.h"
@@ -82,6 +83,50 @@ void TestDomeProjection() {
   CHECK(cam.Pitch() >= 0.0349f - 1e-6f);
 }
 
+void TestMapBoundsSoftClampPanAndZoom() {
+  gfx::OrbitCamera cam;
+  cam.SetMapBounds(100.0f);
+  cam.FitToExtent(100.0f);
+  CHECK(cam.TargetDistance() <= 260.0f + 1e-3f);
+  // A drag may overshoot, but the glide pulls the target back inside.
+  cam.target = glm::vec3(500.0f, 0.0f, -500.0f);
+  cam.Update(1.0f / 60.0f);
+  CHECK(cam.target.x < 500.0f);
+  Settle(cam);
+  CHECK(std::fabs(cam.target.x - 115.0f) < 0.05f);
+  CHECK(std::fabs(cam.target.z + 115.0f) < 0.05f);
+  // Inside the limit nothing moves.
+  cam.target = glm::vec3(10.0f, 0.0f, 20.0f);
+  Settle(cam);
+  CHECK(std::fabs(cam.target.x - 10.0f) < 1e-5f);
+  // Zoom-out limit is the original one.
+  cam.Zoom(10000.0f);
+  CHECK(std::fabs(cam.TargetDistance() - 260.0f) < 1e-3f);
+  gfx::OrbitCamera small;
+  small.SetMapBounds(30.0f);
+  small.Zoom(10000.0f);
+  CHECK(std::fabs(small.TargetDistance() - 260.0f) < 1e-3f);
+  // Zero removes the limits again.
+  small.SetMapBounds(0.0f);
+  small.Zoom(10000.0f);
+  CHECK(small.TargetDistance() >= 259.0f);
+}
+
+// Fully zoomed out, the map (center and far corner) stays inside the frustum.
+void TestFarZoomKeepsMapInFrustum() {
+  gfx::OrbitCamera cam;
+  cam.SetMapBounds(100.0f);
+  cam.Zoom(10000.0f);
+  Settle(cam);
+  const glm::mat4 vp = cam.ProjectionMatrix(16.0f / 9.0f) * cam.ViewMatrix();
+  for (const glm::vec3& p : {glm::vec3(0.0f), glm::vec3(100.0f, 0.0f, 100.0f),
+                             glm::vec3(-100.0f, 0.0f, -100.0f)}) {
+    const glm::vec4 clip = vp * glm::vec4(p, 1.0f);
+    CHECK(clip.w > 0.0f);
+    CHECK(clip.z > -clip.w && clip.z < clip.w);
+  }
+}
+
 void TestAimGizmo() {
   using tactics::constants::kAttackPitchArc;
   using tactics::kAttackArc;
@@ -124,7 +169,9 @@ void TestAimGizmo() {
 }  // namespace
 
 int main() {
+  TestMapBoundsSoftClampPanAndZoom();
   TestDomeProjection();
+  TestFarZoomKeepsMapInFrustum();
   TestAimGizmo();
   TestFocusOnEasesToPointAndZoom();
   TestPanCancelsFocusGlide();

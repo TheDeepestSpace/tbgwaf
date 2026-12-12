@@ -25,6 +25,12 @@ class OrbitCamera {
   // allowed pitch, and zooms so a square ground area of the given half-extent
   // fits the view. Any manual Pan()/Rotate() cancels the target/pitch glide.
   void FocusOn(const glm::vec3& focusPoint, float halfExtent);
+  // Keeps the view near a map of the given half-extent so the surroundings
+  // (hazy neighbor maps) can never be reached: Update() eases a panned-away
+  // target back inside kPanMargin * halfExtent. Zoom-out stays at kMaxDistance.
+  // 0 (the default) removes the pan limit.
+  void SetMapBounds(float halfExtent);
+  float MaxDistance() const { return maxDistance_; }
   float Yaw() const { return yaw_; }
   float Pitch() const { return pitch_; }
   float TargetDistance() const { return targetDistance_; }
@@ -53,6 +59,8 @@ class OrbitCamera {
   float pitch_ = 0.9599f;                // ~55 degrees above horizon.
   float distance_ = 18.0f;
   float targetDistance_ = 18.0f;
+  float panLimit_ = 0.0f;  // Max |target.x|, |target.z|; 0 = unlimited.
+  float maxDistance_ = kMaxDistance;
   bool focusing_ = false;
   glm::vec3 focusTarget_{0.0f};
   float focusPitch_ = 0.9599f;
@@ -60,6 +68,9 @@ class OrbitCamera {
   static constexpr float kMaxPitch = 1.4835f;   // ~85 degrees.
   static constexpr float kMinDistance = 3.0f;
   static constexpr float kMaxDistance = 260.0f;
+  static constexpr float kPanMargin = 1.15f;   // Of the map half-extent.
+  static constexpr float kNearPlane = 0.5f;   // Minimum near plane.
+  static constexpr float kFarPlane = 400.0f;  // Minimum far plane.
   static constexpr float kZoomDampingRate = 24.0f;  // 1/s; higher = snappier.
 };
 

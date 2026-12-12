@@ -37,6 +37,7 @@ void MapView::Render(float dt, int width, int height) {
   if (!game_) return;
   camera_.Update(dt);
   gfx::RenderDebugOptions debug;
+  debug.disableSurroundings = true;  // Goldens pin the bare map.
   debug.monochrome = true;
   renderer_.RenderPane(*game_, tactics::Team::Blue, /*fogActive=*/false, tactics::TeamVisibility{},
                        camera_, 0, 0, width, height, {}, 0, debug);

@@ -467,6 +467,13 @@ int PaneForX(int x, int paneCount, int windowWidth) {
   return paneCount == 1 || x < windowWidth / 2 ? 0 : 1;
 }
 
+// Frames `camera` on a playable scene. An urban map floats among hazy
+// neighbor maps (SceneRenderer), so its camera is also kept near the map.
+void FitCameraToScene(gfx::OrbitCamera* camera, const tactics::Scene& scene) {
+  camera->SetMapBounds(scene.roads.empty() ? 0.0f : scene.mapHalfExtent);
+  camera->FitToExtent(scene.mapHalfExtent);
+}
+
 // Frames `camera` on what `bs` actually contains (cubes and figures, plus a
 // margin), centered on the map: a near-empty scene still shows some ground,
 // a crowded one its whole map.
@@ -482,6 +489,7 @@ void FitCameraToBuilderScene(gfx::OrbitCamera* camera, const tactics::BuilderSce
   for (const tactics::BuilderFigure& figure : bs.figures) {
     extent = std::max({extent, std::fabs(figure.x) + 2.0f, std::fabs(figure.z) + 2.0f});
   }
+  camera->SetMapBounds(0.0f);
   camera->target = glm::vec3(0.0f);
   camera->FitToExtent(std::min(extent, bs.mapHalfExtent));
   camera->Update(1.0e3f);
@@ -805,7 +813,7 @@ int main() {
   };
   GameLogic game(makeMap());
   // Start zoomed out far enough that the whole map is in view.
-  for (auto& camera : cameras) camera.FitToExtent(game.GetScene().mapHalfExtent);
+  for (auto& camera : cameras) FitCameraToScene(&camera, game.GetScene());
 
   // Turn timeline (issue #143): this client's locally recorded match history
   // plus the view-only replay controller. One shared pair serves both panes
@@ -1218,7 +1226,7 @@ int main() {
       builderStatus = loaded;
       for (auto& camera : cameras) FitCameraToBuilderScene(&camera, loadedScene);
     } else {
-      for (auto& camera : cameras) camera.FitToExtent(game.GetScene().mapHalfExtent);
+      for (auto& camera : cameras) FitCameraToScene(&camera, game.GetScene());
     }
     screen = tbgwaf_flow::State::Gameplay;
   }
@@ -1339,7 +1347,7 @@ int main() {
         lastAutoCommittedRound = -1;
         timeline.Reset(game);
         for (auto& playback : timelinePlayback) playback.Reset();
-        for (auto& camera : cameras) camera.FitToExtent(game.GetScene().mapHalfExtent);
+        for (auto& camera : cameras) FitCameraToScene(&camera, game.GetScene());
       }
       // A room picked in the menu that the server refused (unknown / full):
       // back to the Room screen with the reason.
@@ -1712,6 +1720,7 @@ int main() {
         overlays.selectionHighlight = selected->position;
       }
       gfx::RenderDebugOptions editorOptions = debugOptions;
+      editorOptions.disableSurroundings = true;
       editorOptions.stats = nullptr;
       glViewport(0, 0, windowWidth, windowHeight);
       glClearColor(0.08f, 0.09f, 0.11f, 1.0f);
@@ -1730,6 +1739,7 @@ int main() {
       tactics::ui::BuilderMenu builderMenu;
       if (screen == tbgwaf_flow::State::Builder) {
         gfx::RenderDebugOptions thumbnailOptions = debugOptions;
+        thumbnailOptions.disableSurroundings = true;
         thumbnailOptions.stats = nullptr;
         for (int i = 0; i < static_cast<int>(builderScenes.size()); ++i) {
           if (!builderThumbnailDirty[i]) continue;
@@ -1839,7 +1849,7 @@ int main() {
           game.Reset(makeMap());
           timeline.Reset(game);
           for (auto& playback : timelinePlayback) playback.Reset();
-          for (auto& camera : cameras) camera.FitToExtent(game.GetScene().mapHalfExtent);
+          for (auto& camera : cameras) FitCameraToScene(&camera, game.GetScene());
         }
         if (flowEvent) screen = tbgwaf_flow::Next(screen, *flowEvent);
         lastFrameTicks = SDL_GetTicks();

@@ -7,6 +7,13 @@
 
 namespace gfx {
 
+void OrbitCamera::ClampTarget(float halfExtent) {
+  target.x = std::clamp(target.x, -halfExtent, halfExtent);
+  target.z = std::clamp(target.z, -halfExtent, halfExtent);
+  focusTarget_.x = std::clamp(focusTarget_.x, -halfExtent, halfExtent);
+  focusTarget_.z = std::clamp(focusTarget_.z, -halfExtent, halfExtent);
+}
+
 void OrbitCamera::Rotate(float deltaYawRadians, float deltaPitchRadians) {
   focusing_ = false;
   yaw_ += deltaYawRadians;

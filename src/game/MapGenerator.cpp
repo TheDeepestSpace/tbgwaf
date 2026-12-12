@@ -1516,6 +1516,30 @@ float UrbanGroundAt(const CityPlan& city, const MapGeneratorConfig& c, glm::vec2
   return UrbanGroundAt(city.highway, city.terrain, c, p);
 }
 
+// Ground model past the playable square (issues #397/#398): sharp tiers
+// (the walls' factors continue outward) away from the highway, the road
+// grade inside the artery/branch corridors -- UrbanGroundAt limits those
+// corridors to the on-map stretch, but off-map the whole line is the
+// road's. Spilled blocks, their buildings and the distant-city prisms all
+// sample this, so they agree across the seam and with each other.
+float ContinuedGroundAt(const HighwayPlan& plan, const TerrainPlan& terrain,
+                        const MapGeneratorConfig& c, glm::vec2 p) {
+  const ArterySpec& artery = plan.artery;
+  const float bandA = c.arteryWidth * 0.5f + 0.5f;
+  if (std::fabs(glm::dot(p - artery.origin, artery.normal)) < bandA) {
+    return HighwayGradeAt(terrain, p, artery.dir, false);
+  }
+  if (plan.hasBranch) {
+    const glm::vec2 bn(-plan.branch.dir.y, plan.branch.dir.x);
+    if (std::fabs(glm::dot(p - plan.branch.start, bn)) < plan.branch.width * 0.5f + 0.5f) {
+      return HighwayGradeAt(terrain, p, plan.branch.dir, true);
+    }
+  }
+  float y = 0.0f;
+  for (const TerrainWallSpec& wall : terrain.walls) y += wall.rise * wall.Factor(p);
+  return y;
+}
+
 // The tunnel whose bore (portal to portal, the road's width) contains `p`,
 // whichever road owns it.
 const TerrainTunnelSpec* TunnelBoreAt(const TerrainPlan& terrain, glm::vec2 p) {
@@ -1543,6 +1567,95 @@ float StreetGroundAt(const CityPlan& city, const MapGeneratorConfig& c, int cutI
 float RimWidth(const MapGeneratorConfig& c) { return std::max(c.streetWidth, c.localStreetWidth); }
 float ArteryBand(const MapGeneratorConfig& c) {
   return c.arteryWidth * 0.5f + c.localStreetWidth * 0.45f;
+}
+
+// --- Off-map continuation of the street families (issues #397/#398) --------
+
+constexpr uint32_t kDistantStream = 0xd15741c7u;  // Off-map street extension draws.
+
+// A street line past where its on-map family stops: blocks spill over the
+// playable edge up to these, and the off-map city is cut by them.
+struct ContinuationLine {
+  glm::vec2 origin, dir;
+  float width;
+  int side;
+};
+
+// True when the carve band of width `width` around the infinite line through
+// `origin` along `dir` stays clear of the square [-half, half]^2. Off-map
+// continuation lines must never carve the playable map, so lines whose band
+// would clip a corner are dropped (their blocks just grow instead).
+bool LineClearOfSquare(glm::vec2 origin, glm::vec2 dir, float width, float half) {
+  const glm::vec2 n(-dir.y, dir.x);
+  const float support = half * (std::fabs(n.x) + std::fabs(n.y));
+  return std::fabs(glm::dot(n, origin)) >= support + width * 0.5f + 0.1f;
+}
+
+// Streets continuing outward past where each on-map family stops: avenue
+// spacing resumes from the farthest on-map avenue, cross-street spacing from
+// either end of the artery-param range the on-map cross streets cover, per
+// artery side, with the same spacing statistics from dedicated RNG streams
+// (never the generator's own, so the on-map draws are untouched). A shorter
+// `reach` yields an exact prefix of a longer one's lines, so the block pass
+// (spill margin) and BuildDistantCity (outer square) agree line for line.
+// Lines whose carve band would clip the playable square are dropped after
+// their draws, keeping the stream stable.
+std::vector<ContinuationLine> BuildContinuationLines(uint32_t seed, const MapGeneratorConfig& c,
+                                                     const ArterySpec& artery,
+                                                     const std::vector<StreetCut>& cuts,
+                                                     float reach) {
+  const float half = UrbanMapHalfExtent(c);
+  std::vector<ContinuationLine> lines;
+  float avenueEnd[2] = {ArteryBand(c), ArteryBand(c)};  // Farthest avenue offset per side.
+  float crossLo[2] = {artery.sMax, artery.sMax};        // Cross-street param range per side.
+  float crossHi[2] = {artery.sMin, artery.sMin};
+  for (const StreetCut& cut : cuts) {
+    if (cut.blockSplit || cut.terrainBoundary) continue;
+    const int i = cut.side > 0 ? 0 : 1;
+    if (cut.cls == UrbanStreetClass::Avenue) {
+      avenueEnd[i] = std::max(avenueEnd[i],
+                              std::fabs(glm::dot(cut.origin - artery.origin, artery.normal)));
+    } else if (cut.cls == UrbanStreetClass::Cross) {
+      const float s = glm::dot(cut.origin - artery.origin, artery.dir);
+      crossLo[i] = std::min(crossLo[i], s);
+      crossHi[i] = std::max(crossHi[i], s);
+    }
+  }
+  for (const int side : {1, -1}) {
+    const int i = side > 0 ? 0 : 1;
+    Rng rng(seed ^ kDistantStream ^ (side > 0 ? 0x000515e1u : 0x00a0b1c2u));
+    float offset = avenueEnd[i];
+    while (offset < reach) {
+      const glm::vec2 dir = Rotate(artery.dir, rng.Float(-0.09f, 0.09f));
+      const float width = c.localStreetWidth * rng.Float(0.85f, 1.25f);
+      offset += c.blockSize * rng.Float(0.85f, 1.25f) + width;
+      const glm::vec2 origin = artery.origin + artery.normal * (static_cast<float>(side) * offset);
+      if (!LineClearOfSquare(origin, dir, width, half)) continue;
+      lines.push_back({origin, dir, width, side});
+    }
+    for (const float outward : {1.0f, -1.0f}) {
+      float s = outward > 0.0f ? crossHi[i] : -crossLo[i];  // Distance grown outward.
+      while (s < reach) {
+        const glm::vec2 dir =
+            Rotate(artery.normal, rng.Float(-c.localStreetSkew, c.localStreetSkew));
+        const float width = c.localStreetWidth * rng.Float(0.85f, 1.25f);
+        s += c.blockSize * rng.Float(0.9f, 1.35f) + width;
+        const glm::vec2 origin = artery.origin + artery.dir * (outward * s);
+        if (!LineClearOfSquare(origin, dir, width, half)) continue;
+        lines.push_back({origin, dir, width, side});
+      }
+    }
+  }
+  return lines;
+}
+
+// How far past the playable edge a block may spill. Near a corner of an
+// oblique artery every continuation line of one family can be dropped for
+// clipping the square (see LineClearOfSquare), so the binding boundary can
+// sit a good fraction of the map away; two generous spacings cover the rest.
+float SpillMargin(const MapGeneratorConfig& c) {
+  return 0.45f * UrbanMapHalfExtent(c) +
+         2.0f * (c.blockSize * 1.35f + c.localStreetWidth * 1.25f);
 }
 
 // Param range of a cut's line inside its side's rim rectangle: where the
@@ -1996,17 +2109,22 @@ StreetGraph BuildStreetGraph(uint32_t seed, const MapGeneratorConfig& c, const H
   return graph;
 }
 
-// Block pass. Convex polygon blocks: the rim rectangle is split by the
-// artery corridor and every street cut. Each surviving region is a block
-// whose shape follows whatever angles the streets around it happen to make.
+// Block pass. Convex polygon blocks: the map square extended by the spill
+// margin is split by the artery corridor, every street cut, and the off-map
+// continuation lines. Each surviving region that reaches onto the playable
+// square is a block whose shape follows whatever angles the streets around
+// it happen to make -- blocks at the boundary are not cut to fit the map
+// edge but spill past it naturally (issue #398); regions wholly off-map are
+// left to BuildDistantCity.
 std::vector<UrbanBlock> BuildBlocks(uint32_t seed, const MapGeneratorConfig& c,
                                     const HighwayPlan& plan, const TerrainPlan& terrain,
                                     StreetGraph* graph) {
   const ArterySpec& artery = plan.artery;
   const float half = UrbanMapHalfExtent(c);
-  const float rim = RimWidth(c);
-  const float lo = -half + rim, hi = half - rim;
-  const std::vector<glm::vec2> rimRect = {{lo, lo}, {hi, lo}, {hi, hi}, {lo, hi}};
+  const float ext = half + SpillMargin(c);
+  const std::vector<glm::vec2> extRect = {{-ext, -ext}, {ext, -ext}, {ext, ext}, {-ext, ext}};
+  const std::vector<ContinuationLine> continuation =
+      BuildContinuationLines(seed, c, artery, graph->cuts, ext * 1.55f);
   const float arteryD = glm::dot(artery.normal, artery.origin);
 
   std::vector<UrbanBlock> blocks;
@@ -2030,7 +2148,7 @@ std::vector<UrbanBlock> BuildBlocks(uint32_t seed, const MapGeneratorConfig& c,
     const glm::vec2 n = artery.normal * static_cast<float>(side);
     std::vector<std::vector<glm::vec2>> regions;
     std::vector<glm::vec2> base =
-        KeepSide(rimRect, n, static_cast<float>(side) * arteryD + ArteryBand(c));
+        KeepSide(extRect, n, static_cast<float>(side) * arteryD + ArteryBand(c));
     if (base.size() >= 3) regions.push_back(std::move(base));
     // Through streets first, then the ones a level cut short (they stop at
     // junctions the first batch already made).
@@ -2042,6 +2160,12 @@ std::vector<UrbanBlock> BuildBlocks(uint32_t seed, const MapGeneratorConfig& c,
       } else {
         trimmed.push_back(&cut);
       }
+    }
+    // The off-map families bound the spilling edge blocks the way the next
+    // street over would on-map.
+    for (const ContinuationLine& line : continuation) {
+      if (line.side != side) continue;
+      CutStreet(&regions, line.origin, line.dir, line.width);
     }
     // A trimmed street splits only the regions its existing stretch spans;
     // a region over its gap stays one block. A region the stretch crosses
@@ -2071,9 +2195,18 @@ std::vector<UrbanBlock> BuildBlocks(uint32_t seed, const MapGeneratorConfig& c,
             r0 = std::min(r0, t);
             r1 = std::max(r1, t);
           }
-          float keptLength = 0.0f, realLength = 0.0f;
-          for (const auto& k : cut->SurfaceKept(r0, r1)) keptLength += k.second - k.first;
-          for (const auto& k : cut->Kept(r0, r1)) realLength += k.second - k.first;
+          // Off the map every street simply continues (gaps and tunnels are
+          // on-map constructs), so the chord's off-map stretches count as
+          // kept; only the on-map clamp consults the cut's gap intervals.
+          float mLo = 0.0f, mHi = 0.0f;
+          ClipLineToSquare(cut->origin, cut->dir, half, &mLo, &mHi);
+          const float onLo = std::max(r0, mLo), onHi = std::min(r1, mHi);
+          const float offLength = (r1 - r0) - std::max(0.0f, onHi - onLo);
+          float keptLength = offLength, realLength = offLength;
+          if (onHi > onLo) {
+            for (const auto& k : cut->SurfaceKept(onLo, onHi)) keptLength += k.second - k.first;
+            for (const auto& k : cut->Kept(onLo, onHi)) realLength += k.second - k.first;
+          }
           const float tol = 0.05f;
           const bool whole = keptLength >= (r1 - r0) - tol;
           // Only a dead end settles; a tunnel under the region is no reason
@@ -2094,6 +2227,11 @@ std::vector<UrbanBlock> BuildBlocks(uint32_t seed, const MapGeneratorConfig& c,
     }
     for (auto& region : regions) {
       if (PolygonArea(region) < c.minPolygonArea) continue;
+      // Only blocks that reach onto the playable square belong to the scene;
+      // the rest of the fabric is BuildDistantCity's (which re-cuts these
+      // same regions and skips exactly the ones kept here).
+      const std::vector<glm::vec2> onMap = ClipModelToMap(region, half);
+      if (onMap.size() < 3 || PolygonArea(onMap) < 0.5f) continue;
       blocks.push_back(MakeUrbanBlock(std::move(region)));
     }
   }
@@ -2306,29 +2444,25 @@ struct Parcel {
   // per-building height jitter used, so layouts never shift): picks the
   // BuildingKind from the weighted table.
   float kindRoll = -1.0f;  // Negative until drawn.
+  // Issue #398: the footprint is not wholly inside the playable square (its
+  // block spills over the edge, or it belongs to the off-map continuation).
+  // Its building is built simplified: a solid prism, no windows or floors.
+  bool offMap = false;
 };
 
 // Street class of the street a block edge `a -> b` fronts (`inward` points
 // into the block). Probes just outside the building line and takes the
-// street band it is nearest to: the artery and branch roads, the local cuts
-// of this side of the artery, or the rim street when the probe leaves the map.
+// street band it is nearest to: the artery and branch roads, or the local
+// cuts of this side of the artery. (There is no rim street any more: blocks
+// spill past the map edge, issue #398, so a frontage near the boundary
+// fronts a real street like any other.)
 UrbanStreetClass FrontageClass(const CityPlan& city, glm::vec2 a, glm::vec2 b, glm::vec2 inward,
                                const MapGeneratorConfig& c) {
-  const float half = UrbanMapHalfExtent(c);
-  const float rim = RimWidth(c);
   const glm::vec2 probe = (a + b) * 0.5f - inward * (c.sidewalkWidth + 0.5f);
   const glm::vec2 edgeDir = glm::normalize(b - a);
   constexpr float kParallel = 0.8f;  // |cos| between the edge and the street it fronts.
   float best = std::numeric_limits<float>::infinity();
   UrbanStreetClass cls = UrbanStreetClass::Cross;
-  // Rim streets: axis-aligned bands just inside the map square.
-  if (std::fabs(edgeDir.y) > kParallel) {
-    if (std::fabs(probe.x) > half - rim) return UrbanStreetClass::Cross;
-    best = std::fabs(std::fabs(probe.x) - (half - rim * 0.5f)) - rim * 0.5f;
-  } else if (std::fabs(edgeDir.x) > kParallel) {
-    if (std::fabs(probe.y) > half - rim) return UrbanStreetClass::Cross;
-    best = std::fabs(std::fabs(probe.y) - (half - rim * 0.5f)) - rim * 0.5f;
-  }
   for (const UrbanRoad& road : city.streets.roads) {
     for (size_t i = 0; i + 1 < road.centerline.size(); ++i) {
       const glm::vec2 p(road.centerline[i].x, road.centerline[i].z);
@@ -2377,7 +2511,7 @@ void FinishParcel(Parcel* parcel) {
 
 UrbanParcel ToPublicParcel(const Parcel& parcel) {
   return UrbanParcel{parcel.footprint, parcel.frontageEdge, parcel.street, parcel.depth,
-                     parcel.corner, parcel.block};
+                     parcel.corner,    parcel.block,        parcel.offMap};
 }
 
 // Smaller footprints than this never become buildings.
@@ -2436,9 +2570,9 @@ bool PolygonClearOfRoads(const std::vector<glm::vec2>& polygon,
 // the courtyard. Acute wedge blocks whose inner ring collapses become one
 // real angled parcel; blocks whose first inset collapses stay open. Appends
 // to `out`; `characterRoll` receives the block's neighbourhood draw.
-void PlanBlockParcels(const CityPlan& city, size_t blockIndex, const MapGeneratorConfig& c,
-                      Rng* rng, std::vector<Parcel>* out, float* characterRoll) {
-  const UrbanBlock& block = city.blocks[blockIndex];
+void PlanBlockParcels(const CityPlan& city, const UrbanBlock& block, size_t blockIndex,
+                      const MapGeneratorConfig& c, Rng* rng, std::vector<Parcel>* out,
+                      float* characterRoll) {
   const bool park = rng->Chance(0.10f);  // Pocket park/open lot.
   *characterRoll = rng->Unit01();
   if (block.empty || (park && !block.apartmentRow)) return;
@@ -2455,11 +2589,15 @@ void PlanBlockParcels(const CityPlan& city, size_t blockIndex, const MapGenerato
     if (glm::dot(inward, blockCentroid - a) < 0.0f) inward = -inward;
     return inward;
   };
+  const float mapHalf = UrbanMapHalfExtent(c);
   auto emit = [&](Parcel parcel) {
     if (parcel.footprint.size() < 3 || PolygonArea(parcel.footprint) < kMinBuildingArea) return;
     parcel.block = static_cast<int>(blockIndex);
     if (parcel.kindRoll < 0.0f) parcel.kindRoll = rng->Unit01();
     FinishParcel(&parcel);
+    for (const glm::vec2& v : parcel.footprint) {
+      parcel.offMap |= std::max(std::fabs(v.x), std::fabs(v.y)) > mapHalf - 1e-3f;
+    }
     out->push_back(std::move(parcel));
   };
   // Sets the parcel's frontage edge and street: the longest edge lying on the
@@ -2893,7 +3031,8 @@ std::vector<Parcel> PlanParcels(const CityPlan& city, const MapGeneratorConfig& 
   std::vector<Parcel> parcels;
   characterRolls->assign(city.blocks.size(), 0.0f);
   for (size_t blockIndex = 0; blockIndex < city.blocks.size(); ++blockIndex) {
-    PlanBlockParcels(city, blockIndex, c, rng, &parcels, &(*characterRolls)[blockIndex]);
+    PlanBlockParcels(city, city.blocks[blockIndex], blockIndex, c, rng, &parcels,
+                     &(*characterRolls)[blockIndex]);
   }
   return parcels;
 }
@@ -3085,6 +3224,9 @@ std::vector<Building> PlanBuildings(const std::vector<Parcel>& parcels,
     if (b.kind == BuildingKind::Office && b.floorCount >= 3 && rng.Chance(0.6f)) {
       b.upperObstacle = -2;  // Request; EmitBuildings resolves it (or drops it).
     }
+    // A parcel spilling past the playable edge stays a plain solid prism
+    // (issue #398): same massing, no windows, floors or doors.
+    b.simplified = parcel.offMap;
     buildings.push_back(b);
   }
 
@@ -3302,11 +3444,14 @@ void PlaceZiplines(Scene* scene, const std::vector<UrbanBlock>& blocks, uint32_t
       glm::vec2 centre(0.0f);
       for (const glm::vec2& v : footprints[i]) centre += v;
       centre /= static_cast<float>(footprints[i].size());
-      // A base prism carrying a set-back top floor has no free roof.
+      // A base prism carrying a set-back top floor has no free roof, and a
+      // simplified spilled-over building (issue #398) never grows a zipline:
+      // part of its roof lies past the playable edge.
       const int building = scene->obstacles[i].building;
       const bool covered = building >= 0 &&
-                           scene->buildings[building].upperObstacle >= 0 &&
-                           scene->buildings[building].obstacle == static_cast<int>(i);
+                           (scene->buildings[building].simplified ||
+                            (scene->buildings[building].upperObstacle >= 0 &&
+                             scene->buildings[building].obstacle == static_cast<int>(i)));
       if (!covered && scene->obstacles[i].bounds.max.y >= kMinRoofHeight &&
           PointInConvexPolygon(centre, poly)) {
         roofs.push_back(i);
@@ -5016,11 +5161,13 @@ void EmitBuildings(Scene* scene, const CityPlan& city, const std::vector<Parcel>
       b.floors.push_back({y0, b.baseY + b.groundFloorHeight + f * b.floorHeight});
     }
     b.floors.back().y1 = b.baseY + height;
-    if (wantEnterable) {
-      // Issue #321: every building must be enterable. A set-back office is built
-      // as a plain hollow shell (no inset top floor); a footprint that cannot hold
-      // the stair retries as a single storey, and one that still cannot hold a
-      // doorway is dropped rather than left as a solid, un-enterable prism.
+    if (wantEnterable && !b.simplified) {
+      // Issue #321: every building must be enterable (a spilled-over parcel
+      // is the exception: it stays a solid simplified prism, issue #398). A
+      // set-back office is built as a plain hollow shell (no inset top
+      // floor); a footprint that cannot hold the stair retries as a single
+      // storey, and one that still cannot hold a doorway is dropped rather
+      // than left as a solid, un-enterable prism.
       bool built = EmitHollowBuilding(scene, parcels[i], parcels, height, index, groundY,
                                       halfClosed, rearOpen, &b);
       if (!built && b.floors.size() > 1) {
@@ -5422,6 +5569,9 @@ void EmitFacades(Scene* scene, const CityPlan& city, const std::vector<Parcel>& 
 
   for (size_t bi = firstBuilding; bi < scene->buildings.size(); ++bi) {
     const Building& b = scene->buildings[bi];
+    // Spilled-over buildings are simplified (issue #398): bare walls, no
+    // windows, doors, stoops or platforms.
+    if (b.simplified) continue;
     // Enterable buildings have a real doorway (no painted door, stoop or rear
     // platform) but still get window panes on their walls.
     const Parcel& parcel = parcels[b.parcel];
@@ -6920,6 +7070,9 @@ void EmitTrees(Scene* scene, const std::vector<UrbanBlock>& blocks,
       const float z = rng.Float(block.z0, block.z1);
       const glm::vec2 p(x, z);
       if (!PointInConvexPolygon(p, polygon)) continue;
+      // A spilling block (issue #398) keeps its trees on the playable map:
+      // trees are gameplay occluders, and the sampled ground ends there.
+      if (std::max(std::fabs(p.x), std::fabs(p.y)) + radius > scene->mapHalfExtent) continue;
       bool clear = true;
       // Measure the original edges directly: offset-line intersections can
       // fold back inside a very narrow/sliver block when the inset is too large.
@@ -6962,7 +7115,16 @@ Scene GenerateArterialUrbanMap(uint32_t seed, const MapGeneratorConfig& c) {
   scene.mapHalfExtent = UrbanMapHalfExtent(c);
   CityPlan city = BuildCityPlan(seed, c);
   BuildUrbanTerrain(&scene, &city, seed, c);
-  const GroundY groundY = [&](float x, float z) { return scene.ground.HeightAt(x, z); };
+  // The sampled heightfield covers the playable square; blocks that spill
+  // past it (issue #398) stand on the analytic continuation of the same
+  // ground model, which the distant-city backdrop also samples.
+  const float groundHalf = scene.mapHalfExtent;
+  const GroundY groundY = [&, groundHalf](float x, float z) {
+    if (std::max(std::fabs(x), std::fabs(z)) > groundHalf) {
+      return ContinuedGroundAt(city.highway, city.terrain, c, glm::vec2(x, z));
+    }
+    return scene.ground.HeightAt(x, z);
+  };
   const PierForm pierForm = ResolvePierForm(seed, c);
   EmitHighwaySurfaces(&scene, city, c, pierForm, groundY);
   const size_t streetBegin = scene.roads.size();
@@ -6976,7 +7138,7 @@ Scene GenerateArterialUrbanMap(uint32_t seed, const MapGeneratorConfig& c) {
     if (const TerrainTunnelSpec* tunnel = TunnelBoreAt(city.terrain, glm::vec2(x, z))) {
       return tunnel->ceiling;
     }
-    return scene.ground.HeightAt(x, z);
+    return groundY(x, z);
   };
   EmitBuildings(&scene, city, parcels, PlanBuildings(parcels, characterRolls, seed, c, &rng), c,
                 blockGroundY, seed);
@@ -7184,6 +7346,396 @@ float UrbanMapHalfExtent(const MapGeneratorConfig& c) {
   const float width = c.blocksX * c.blockSize + (c.blocksX + 1) * c.streetWidth;
   const float depth = c.blocksZ * c.blockSize + (c.blocksZ + 1) * c.streetWidth;
   return std::max(width, depth) * 0.5f;
+}
+
+// --- Distant-city continuation (issues #397/#398). ---
+
+namespace {
+
+constexpr uint32_t kDistantParcelStream = 0x0ffb10c5u;  // Off-map parcel/building draws.
+
+// Splits every region along the line through `origin` with direction `dir`,
+// keeping both sides (CutStreet carves a band; this carves nothing). Used so
+// a piece never straddles a line across which the ground height model
+// changes: per-vertex sampling then interpolates each piece exactly.
+void SplitRegions(std::vector<std::vector<glm::vec2>>* regions, glm::vec2 origin, glm::vec2 dir) {
+  const glm::vec2 n(-dir.y, dir.x);
+  const float d = glm::dot(n, origin);
+  std::vector<std::vector<glm::vec2>> next;
+  next.reserve(regions->size());
+  for (const auto& region : *regions) {
+    for (const auto& piece : {KeepSide(region, n, d), KeepSide(region, -n, -d)}) {
+      if (piece.size() >= 3 && PolygonArea(piece) > 0.5f) next.push_back(piece);
+    }
+  }
+  *regions = std::move(next);
+}
+
+// The parts of convex `region` outside the square [-half, half]^2: the
+// region itself when it stays clear of the square (the common case, no
+// artificial cut), else up to four pieces (west/east bands first, then the
+// north/south remainders in between).
+std::vector<std::vector<glm::vec2>> OutsideSquare(const std::vector<glm::vec2>& region,
+                                                  float half) {
+  std::vector<glm::vec2> inside = KeepSide(region, {1.0f, 0.0f}, -half);
+  inside = KeepSide(inside, {-1.0f, 0.0f}, -half);
+  inside = KeepSide(inside, {0.0f, 1.0f}, -half);
+  inside = KeepSide(inside, {0.0f, -1.0f}, -half);
+  if (inside.size() < 3 || PolygonArea(inside) < 1e-3f) return {region};
+  std::vector<std::vector<glm::vec2>> pieces;
+  const auto keep = [&pieces](std::vector<glm::vec2> piece) {
+    if (piece.size() >= 3 && PolygonArea(piece) > 0.5f) pieces.push_back(std::move(piece));
+  };
+  keep(KeepSide(region, {-1.0f, 0.0f}, half));  // x <= -half.
+  keep(KeepSide(region, {1.0f, 0.0f}, half));   // x >= half.
+  std::vector<glm::vec2> middle = KeepSide(region, {1.0f, 0.0f}, -half);
+  middle = KeepSide(middle, {-1.0f, 0.0f}, -half);
+  keep(KeepSide(middle, {0.0f, 1.0f}, half));   // z >= half.
+  keep(KeepSide(middle, {0.0f, -1.0f}, half));  // z <= -half.
+  return pieces;
+}
+
+glm::vec2 PolyCenter2(const std::vector<glm::vec2>& poly) {
+  glm::vec2 c(0.0f);
+  for (const glm::vec2& v : poly) c += v;
+  return c / static_cast<float>(poly.size());
+}
+
+}  // namespace
+
+std::vector<DistantPrism> BuildDistantCity(uint32_t seed, const MapGeneratorConfig& c,
+                                           float outerHalf) {
+  std::vector<DistantPrism> out;
+  const float half = UrbanMapHalfExtent(c);
+  if (c.arteryCount <= 0 || outerHalf <= half + 1.0f) return out;
+  const CityPlan city = BuildCityPlan(seed, c);
+  const ArterySpec& artery = city.highway.artery;
+  const BranchSpec& branch = city.highway.branch;
+  const float arteryD = glm::dot(artery.normal, artery.origin);
+  // Covers the outer square's corners, and never shorter than the block
+  // pass's reach so the continuation lines here are a superset (same stream,
+  // same prefix) of the ones the spilling scene blocks were cut by.
+  const float reach = std::max(outerHalf, half + SpillMargin(c)) * 1.55f;
+  const std::vector<glm::vec2> outerRect = {{-outerHalf, -outerHalf},
+                                            {outerHalf, -outerHalf},
+                                            {outerHalf, outerHalf},
+                                            {-outerHalf, outerHalf}};
+  const float bandA = c.arteryWidth * 0.5f + 0.5f;
+  const float bandB = branch.width * 0.5f + 0.5f;
+
+  // Off-map ground model: the same analytic continuation the spilled scene
+  // blocks stand on (ContinuedGroundAt), so the two sides of the seam agree.
+  const auto groundAt = [&](glm::vec2 p) {
+    return ContinuedGroundAt(city.highway, city.terrain, c, p);
+  };
+  // Per-vertex sampling, nudged toward the piece's interior so a vertex
+  // exactly on a step line reads its own tier rather than the cliff smear.
+  const auto groundAtVertex = [&](glm::vec2 p, glm::vec2 inward) {
+    const glm::vec2 d = inward - p;
+    const float len = glm::length(d);
+    if (len > 1e-4f) p += d * (0.15f / std::max(0.15f, len));
+    return groundAt(p);
+  };
+
+  // --- The street lines. On-map cuts continue outward as the infinite
+  // lines they already are; past where each family stops, its spacing
+  // statistics carry on from a dedicated stream (the same lines the block
+  // pass cut the spilling edge blocks by; see BuildContinuationLines).
+  const std::vector<ContinuationLine> continuation =
+      BuildContinuationLines(seed, c, artery, city.streets.cuts, reach);
+
+  // Every line across which the ground model changes slope: pieces split
+  // here interpolate their per-vertex heights exactly. Per wall, the step
+  // line and the top of its at-grade climbs (ramps and channels share the
+  // run rise / kRampGrade along raisedN); per channel, its band edges; the
+  // artery/branch corridor edges.
+  struct SplitLine {
+    glm::vec2 origin, dir;
+  };
+  std::vector<SplitLine> grades;
+  for (const TerrainWallSpec& wall : city.terrain.walls) {
+    grades.push_back({wall.origin, wall.dir});
+    grades.push_back({wall.origin + wall.raisedN * (wall.rise / kRampGrade), wall.dir});
+    for (const TerrainChannel& channel : wall.channels) {
+      const glm::vec2 across(-channel.along.y, channel.along.x);
+      grades.push_back({channel.foot + across * (channel.width * 0.5f), channel.along});
+      grades.push_back({channel.foot - across * (channel.width * 0.5f), channel.along});
+    }
+  }
+  std::vector<SplitLine> corridors = {{artery.origin + artery.normal * bandA, artery.dir},
+                                      {artery.origin - artery.normal * bandA, artery.dir}};
+  if (city.highway.hasBranch) {
+    const glm::vec2 bn(-branch.dir.y, branch.dir.x);
+    corridors.push_back({branch.start + bn * bandB, branch.dir});
+    corridors.push_back({branch.start - bn * bandB, branch.dir});
+  }
+
+  // --- Ground: the outer square split at every grade line, each piece
+  // riding its tier (or the road grade inside the highway corridors), down
+  // to the map edge where the real ground plane takes over.
+  {
+    std::vector<std::vector<glm::vec2>> regions = {outerRect};
+    for (const SplitLine& line : grades) SplitRegions(&regions, line.origin, line.dir);
+    for (const SplitLine& line : corridors) SplitRegions(&regions, line.origin, line.dir);
+    for (const auto& region : regions) {
+      for (auto piece : OutsideSquare(region, half)) {
+        if (PolygonArea(piece) < 1.0f) continue;
+        const glm::vec2 center = PolyCenter2(piece);
+        DistantPrism prism;
+        prism.kind = DistantPrism::Kind::Ground;
+        prism.top.reserve(piece.size());
+        float minTop = std::numeric_limits<float>::infinity();
+        for (const glm::vec2& p : piece) {
+          const float y = groundAtVertex(p, center);
+          prism.top.push_back(y);
+          minTop = std::min(minTop, y);
+        }
+        prism.base = minTop - 3.0f;
+        prism.footprint = std::move(piece);
+        out.push_back(std::move(prism));
+      }
+    }
+  }
+
+  // --- Blocks: the same cut as the scene's block pass, over the outer
+  // square. Regions that reach onto the playable square already spilled into
+  // the scene (BuildBlocks keeps exactly those); every other region runs the
+  // real parcel pass -- the same frontage rings, alleys and corner pieces as
+  // on-map -- and each parcel becomes one windowless solid prism whose
+  // archetype heights follow the shared skyline field, so the fabric and the
+  // clusters continue seamlessly across the edge.
+  {
+    std::vector<UrbanBlock> distantBlocks;
+    for (const int side : {1, -1}) {
+      const glm::vec2 n = artery.normal * static_cast<float>(side);
+      std::vector<std::vector<glm::vec2>> regions;
+      std::vector<glm::vec2> base =
+          KeepSide(outerRect, n, static_cast<float>(side) * arteryD + ArteryBand(c));
+      if (base.size() >= 3) regions.push_back(std::move(base));
+      for (const StreetCut& cut : city.streets.cuts) {
+        if (cut.blockSplit || cut.side != side) continue;
+        CutStreet(&regions, cut.origin, cut.dir, cut.width);
+      }
+      for (const ContinuationLine& line : continuation) {
+        if (line.side != side) continue;
+        CutStreet(&regions, line.origin, line.dir, line.width);
+      }
+      for (auto& region : regions) {
+        if (PolygonArea(region) < c.minPolygonArea) continue;
+        // Scene-owned: the block pass kept it (it reaches the playable
+        // square), or it overlaps a spilled scene block (a trimmed street
+        // was applied differently near the boundary) -- never build under
+        // the real city.
+        const std::vector<glm::vec2> onMap = ClipModelToMap(region, half);
+        if (onMap.size() >= 3 && PolygonArea(onMap) >= 0.25f) continue;
+        bool claimed = false;
+        for (const UrbanBlock& b : city.blocks) {
+          if (PolygonsOverlap(region, b.vertices)) {
+            claimed = true;
+            break;
+          }
+        }
+        if (claimed) continue;
+        distantBlocks.push_back(MakeUrbanBlock(std::move(region)));
+      }
+    }
+    // The whole block footprint becomes one curb-height sidewalk apron (the
+    // on-map ring plus courtyard, simplified), then the parcel pass fills it
+    // with buildings.
+    Rng parcelRng(seed ^ kDistantParcelStream);
+    std::vector<Parcel> parcels;
+    std::vector<float> characterRolls(distantBlocks.size(), 0.0f);
+    for (size_t i = 0; i < distantBlocks.size(); ++i) {
+      const UrbanBlock& block = distantBlocks[i];
+      const glm::vec2 center = PolyCenter2(block.vertices);
+      DistantPrism apron;
+      apron.kind = DistantPrism::Kind::Sidewalk;
+      apron.top.reserve(block.vertices.size());
+      float minTop = std::numeric_limits<float>::infinity();
+      for (const glm::vec2& p : block.vertices) {
+        const float y = groundAtVertex(p, center) + kSidewalkHeight;
+        apron.top.push_back(y);
+        minTop = std::min(minTop, y);
+      }
+      apron.base = minTop - 2.0f;
+      apron.footprint = block.vertices;
+      out.push_back(std::move(apron));
+      PlanBlockParcels(city, block, i, c, &parcelRng, &parcels, &characterRolls[i]);
+    }
+    const std::vector<Building> buildings =
+        PlanBuildings(parcels, characterRolls, seed, c, &parcelRng);
+    constexpr float kSetbackInset = 1.2f;  // As EmitBuildings' set-back offices.
+    for (size_t i = 0; i < parcels.size(); ++i) {
+      const std::vector<glm::vec2>& fp = parcels[i].footprint;
+      const glm::vec2 center = PolyCenter2(fp);
+      const float ground = groundAt(center);
+      // A parcel across a continued ramp channel has no level foundation;
+      // leave it open, as the on-map foundation check would.
+      bool sloped = false;
+      for (const glm::vec2& p : fp) sloped |= std::fabs(groundAt(p) - ground) > 1.0f;
+      if (sloped) continue;
+      const Building& b = buildings[i];
+      std::vector<glm::vec2> upper;
+      if (b.upperObstacle == -2) {
+        upper = InsetConvexPolygon(fp, kSetbackInset);
+        if (upper.size() < 3 || PolygonArea(upper) < 6.0f ||
+            PolygonArea(upper) < 0.4f * PolygonArea(fp)) {
+          upper.clear();
+        }
+      }
+      const float height = b.Height();
+      const float baseHeight = upper.empty() ? height : height - b.floorHeight;
+      DistantPrism prism;
+      prism.kind = DistantPrism::Kind::Building;
+      prism.footprint = fp;
+      prism.top.assign(fp.size(), ground + baseHeight);
+      prism.base = ground - 1.0f;
+      out.push_back(std::move(prism));
+      if (!upper.empty()) {
+        DistantPrism top;
+        top.kind = DistantPrism::Kind::Building;
+        top.top.assign(upper.size(), ground + height);
+        top.base = ground + baseHeight - 0.05f;
+        top.footprint = std::move(upper);
+        out.push_back(std::move(top));
+      }
+    }
+  }
+
+  // --- Local street slabs: the paved band of every street line -- the
+  // on-map cuts' off-map stretches and the continuation lines -- split at
+  // the grade lines so each piece rides its tier (a widened secondary artery
+  // ramps through the walls via its channel bands, exactly like on-map).
+  const auto paveLine = [&](glm::vec2 origin, glm::vec2 dir, float width, int side,
+                            const std::pair<float, float>* segment) {
+    const glm::vec2 n = artery.normal * static_cast<float>(side);
+    std::vector<glm::vec2> strip =
+        KeepSide(outerRect, n, static_cast<float>(side) * arteryD + ArteryBand(c));
+    const glm::vec2 ln(-dir.y, dir.x);
+    const float d = glm::dot(ln, origin);
+    strip = KeepSide(strip, ln, d - width * 0.5f);
+    strip = KeepSide(strip, -ln, -(d + width * 0.5f));
+    if (segment) {
+      // A long-block split street exists only along its own block.
+      const float base = glm::dot(dir, origin);
+      strip = KeepSide(strip, dir, base + segment->first);
+      strip = KeepSide(strip, -dir, -(base + segment->second));
+    }
+    if (strip.size() < 3) return;
+    std::vector<std::vector<glm::vec2>> strips = {std::move(strip)};
+    for (const SplitLine& grade : grades) SplitRegions(&strips, grade.origin, grade.dir);
+    for (const auto& piece : strips) {
+      for (auto part : OutsideSquare(piece, half)) {
+        if (PolygonArea(part) < 4.0f) continue;
+        const glm::vec2 center = PolyCenter2(part);
+        DistantPrism prism;
+        prism.kind = DistantPrism::Kind::Road;
+        prism.top.reserve(part.size());
+        float minTop = std::numeric_limits<float>::infinity();
+        for (const glm::vec2& p : part) {
+          const float y = groundAtVertex(p, center) + 0.15f;
+          prism.top.push_back(y);
+          minTop = std::min(minTop, y);
+        }
+        prism.base = minTop - 6.0f;
+        prism.footprint = std::move(part);
+        out.push_back(std::move(prism));
+      }
+    }
+  };
+  for (const StreetCut& cut : city.streets.cuts) {
+    if (cut.terrainBoundary || cut.cls == UrbanStreetClass::Highway) continue;
+    if (cut.blockSplit) {
+      // Its segment is everything outside the open-ended gaps.
+      if (cut.gaps.size() == 2) {
+        const std::pair<float, float> segment{cut.gaps[0].second, cut.gaps[1].first};
+        if (segment.second > segment.first) {
+          paveLine(cut.origin, cut.dir, cut.width, cut.side, &segment);
+        }
+      }
+      continue;
+    }
+    paveLine(cut.origin, cut.dir, cut.width, cut.side, nullptr);
+  }
+  for (const ContinuationLine& line : continuation) {
+    paveLine(line.origin, line.dir, line.width, line.side, nullptr);
+  }
+
+  // --- The artery and branch continuing off-map: sloped slabs at grade, a
+  // deck on piers where the profile leaves the map elevated.
+  const auto emitRibbon = [&](glm::vec2 origin, glm::vec2 dir, float width, float from, float to,
+                              const std::function<float(float)>& worldTop) {
+    if (to <= from + 0.5f) return;
+    const glm::vec2 n(-dir.y, dir.x);
+    const int segments = std::max(1, static_cast<int>(std::ceil((to - from) / 6.0f)));
+    float sincePier = c.supportSpacing * 0.6f;  // First pier shortly past the edge.
+    for (int i = 0; i < segments; ++i) {
+      const float s0 = from + (to - from) * static_cast<float>(i) / static_cast<float>(segments);
+      const float s1 =
+          from + (to - from) * static_cast<float>(i + 1) / static_cast<float>(segments);
+      const glm::vec2 a = origin + dir * s0, b = origin + dir * s1;
+      const float y0 = worldTop(s0), y1 = worldTop(s1);
+      const float g0 = groundAt(a), g1 = groundAt(b);
+      const bool deck = y0 - g0 > 0.8f || y1 - g1 > 0.8f;
+      const float w = width * 0.5f;
+      DistantPrism prism;
+      // Always the outlined deck style: the highway must read as one
+      // continuous band whether it rides a deck or the grade.
+      prism.kind = DistantPrism::Kind::Deck;
+      prism.footprint = {a - n * w, b - n * w, b + n * w, a + n * w};
+      prism.top = {y0, y1, y1, y0};
+      prism.base = deck ? std::min(y0, y1) - c.highwayThickness : std::min(y0, y1) - 2.0f;
+      if (PolygonSignedArea(prism.footprint) < 0.0f) {
+        std::reverse(prism.footprint.begin(), prism.footprint.end());
+        std::reverse(prism.top.begin(), prism.top.end());
+      }
+      out.push_back(std::move(prism));
+      // Piers carry the deck at the generator's bent spacing.
+      sincePier += s1 - s0;
+      while (sincePier >= c.supportSpacing) {
+        sincePier -= c.supportSpacing;
+        const float s = s1 - sincePier;
+        const glm::vec2 p = origin + dir * s;
+        const float top = worldTop(s) - c.highwayThickness;
+        const float ground = groundAt(p);
+        if (top - ground < 2.0f) continue;
+        const glm::vec2 along = dir * (c.pierColumnWidth * 0.5f);
+        const glm::vec2 across = n * (width * 0.28f);
+        DistantPrism pier;
+        pier.kind = DistantPrism::Kind::Building;
+        pier.footprint = {p - along - across, p + along - across, p + along + across,
+                          p - along + across};
+        pier.top.assign(4, top);
+        pier.base = ground - 0.5f;
+        if (PolygonSignedArea(pier.footprint) < 0.0f) {
+          std::reverse(pier.footprint.begin(), pier.footprint.end());
+        }
+        out.push_back(std::move(pier));
+      }
+    }
+  };
+  {
+    float oMin = 0.0f, oMax = 0.0f;
+    ClipLineToSquare(artery.origin, artery.dir, outerHalf, &oMin, &oMax);
+    const auto arteryTop = [&](float s) {
+      const glm::vec2 p = artery.origin + artery.dir * s;
+      return ArteryElevationAt(city.highway, city.terrain, c, s) +
+             HighwayGradeAt(city.terrain, p, artery.dir, false) + 0.1f;
+    };
+    emitRibbon(artery.origin, artery.dir, c.arteryWidth, artery.s1, oMax, arteryTop);
+    emitRibbon(artery.origin, artery.dir, c.arteryWidth, oMin, artery.s0, arteryTop);
+  }
+  if (city.highway.hasBranch) {
+    float oMin = 0.0f, oMax = 0.0f;
+    ClipLineToSquare(branch.start, branch.dir, outerHalf, &oMin, &oMax);
+    const auto branchTop = [&](float u) {
+      const glm::vec2 p = branch.start + branch.dir * u;
+      return BranchElevationAt(city.highway, city.terrain, c, u) +
+             HighwayGradeAt(city.terrain, p, branch.dir, true) + 0.1f;
+    };
+    emitRibbon(branch.start, branch.dir, branch.width, oMin, branch.u0, branchTop);
+  }
+  return out;
 }
 
 namespace {
@@ -7512,6 +8064,17 @@ Scene GenerateMapByKind(uint32_t seed, const std::string& kind) {
     config.blocksZ = 4;
   }
   return GenerateUrbanMap(seed, config);
+}
+
+std::vector<DistantPrism> BuildDistantCityByKind(uint32_t seed, const std::string& kind,
+                                                 float mapHalfExtent) {
+  if (kind == "hills") return {};
+  MapGeneratorConfig config;
+  if (kind == "urban") {
+    config.blocksX = 4;
+    config.blocksZ = 4;
+  }
+  return BuildDistantCity(seed, config, 5.4f * mapHalfExtent);
 }
 
 }  // namespace tactics

@@ -2,13 +2,14 @@ name: move_ray_frontier_upper_floor
 description: >
   Frontier-aware move selection when the frontier itself spans storeys: from
   the same ground-floor start as move_ray_skips_unreachable_floors, the one-
-  leg frontier climbs the stair and includes first-floor cells by the stair
-  top (cells whose ground below is walled off, so the field prices the y = 4
-  layer there). A straight-down ray over such a cell crosses the second-floor
-  slab first; that slab is out of this leg's reach, so the selector falls
-  through it and lands on the first-floor layer the frontier shows, and the
-  committed move climbs the stair to y = 4 -- not the storey above, and not
-  the ground floor below.
+  leg frontier climbs the stair and includes upper-storey cells by the stair
+  top (cells whose ground below is walled off, so the field prices the
+  stacked layers there). A straight-down ray over such a cell crosses the
+  out-of-reach upper slabs first; the selector falls through them and lands
+  on the topmost layer the frontier shows, and the committed move climbs the
+  stairs to y = 5.4 (the issue #398 spill relayout re-rolled this seed-7
+  building to 2.7 m storeys) -- not the storeys above, and not the ground
+  floor below.
 
 map:
   generate: {seed: 7, type: urban, elevated: false, features: {terrain: off}}
@@ -29,5 +30,5 @@ script:
   - action: pass
     actor: 1
   - action: commit
-  - assert: {unit: 0, position: [-29, 4, -9], tolerance: 0.1}
+  - assert: {unit: 0, position: [-29, 5.4, -9], tolerance: 0.1}
   - assert: {round: 2}

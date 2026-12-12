@@ -34,6 +34,10 @@ class OrbitCamera {
   // the orbit distance so pan speed feels consistent across zoom levels.
   void Pan(float deltaRight, float deltaForward);
 
+  // Keeps the orbit focus point inside the playable square
+  // [-halfExtent, halfExtent]^2 (and cancels a focus glide aimed outside it).
+  void ClampTarget(float halfExtent);
+
   glm::vec3 Position() const;
   glm::mat4 ViewMatrix() const;
   glm::mat4 ProjectionMatrix(float aspectRatio) const;

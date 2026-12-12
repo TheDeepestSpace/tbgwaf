@@ -37,6 +37,18 @@ void TestFocusOnEasesToPointAndZoom() {
   CHECK(std::fabs(cam.TargetDistance() - 9.6f) < 1e-4f);
 }
 
+void TestClampTargetKeepsFocusOnMap() {
+  gfx::OrbitCamera cam;
+  cam.target = glm::vec3(500.0f, 0.0f, -500.0f);
+  cam.ClampTarget(144.0f);
+  CHECK(cam.target.x == 144.0f && cam.target.z == -144.0f);
+  cam.FocusOn(glm::vec3(900.0f, 0.0f, 0.0f), 4.0f);
+  cam.ClampTarget(144.0f);
+  Settle(cam);
+  cam.ClampTarget(144.0f);
+  CHECK(cam.target.x <= 144.0f + 1e-3f);
+}
+
 void TestPanCancelsFocusGlide() {
   gfx::OrbitCamera cam;
   cam.FocusOn(glm::vec3(10.0f, 0.0f, 10.0f), 4.0f);
@@ -127,6 +139,7 @@ int main() {
   TestDomeProjection();
   TestAimGizmo();
   TestFocusOnEasesToPointAndZoom();
+  TestClampTargetKeepsFocusOnMap();
   TestPanCancelsFocusGlide();
   TestRotateCancelsFocusGlide();
   if (g_failures == 0) {

@@ -790,7 +790,14 @@ int main() {
     if (const char* characterEnv = std::getenv("TBGWAF_BLOCK_CHARACTER")) {
       tactics::ParseBlockCharacter(characterEnv, &config.character);
     }
-    return tactics::GenerateUrbanMap(mapSeed, config);
+    tactics::Scene scene = tactics::GenerateUrbanMap(mapSeed, config);
+    // Issues #397/#398: simplified continuation of this seed's city past the
+    // playable square (its real street lines, blocks, parcels and overpass
+    // carry on, in the same style as the playable map) for the renderer's
+    // backdrop, out to ~2.2 map widths past the edge.
+    scene.distantCity =
+        tactics::BuildDistantCity(mapSeed, config, 5.4f * scene.mapHalfExtent);
+    return scene;
   };
   // Chosen on the Game Mode screen; CTF turns on the neutral flag objective.
   bool ctfMode = false;
@@ -1059,6 +1066,7 @@ int main() {
   // Default look: AO view (black hot) with NPR outlines layered on top.
   debugOptions.thermal = true;
   debugOptions.npr = true;
+  debugOptions.distantCity = true;  // Issue #397: skyline beyond the playable map.
   debugOptions.nprSettings = gfx::DefaultAppNprSettings();
   bool showFps = true;
   float smoothedFps = 0.0f;
@@ -1882,7 +1890,10 @@ int main() {
     // a follower (which skips Update() while Executing) still builds it.
     if (remoteMode) remote->Update(dt);
     game.UpdateSightingMemory(dt);
-    for (auto& camera : cameras) camera.Update(dt);
+    for (auto& camera : cameras) {
+      camera.Update(dt);
+      camera.ClampTarget(game.GetScene().mapHalfExtent);
+    }
 
 #ifdef __EMSCRIPTEN__
     // Apply completed typed choices only if their request still matches this

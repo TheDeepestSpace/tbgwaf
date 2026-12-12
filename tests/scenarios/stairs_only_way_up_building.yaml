@@ -1,8 +1,9 @@
 name: stairs_only_way_up_building
 description: >
   PR #304 review: the only way between the storeys of an enterable building
-  is its stair. Blue's figure starts on the ground floor of the three-storey
-  building from occlusion_fade_building_interior (seed 7) and chains two
+  is its stair. Blue's figure starts on the ground floor of the multi-storey
+  building from occlusion_fade_building_interior (seed 7; 2.7 m storeys
+  since the issue #398 spill relayout re-rolled it) and chains two
   legs, one per storey, to the same spot on the first and then the second
   floor, directly above the stair top. The planned path in the turn-01
   goldens walks up the ground flight, back along the first floor past the
@@ -26,15 +27,15 @@ script:
   - action: move
     actor: 0
     waypoints:
-      - [-29.11, 4, -8.25]
-    destination: [-29.11, 6.7, -8.25]
+      - [-29.11, 2.7, -8.25]
+    destination: [-29.11, 5.4, -8.25]
   - action: pass
     actor: 1
   - action: commit
-  - assert: {unit: 0, position: [-29.11, 4, -8.25], tolerance: 0.1}
+  - assert: {unit: 0, position: [-29.11, 2.7, -8.25], tolerance: 0.1}
   - assert: {round: 2}
   - action: pass
     actor: 1
   - action: commit
-  - assert: {unit: 0, position: [-29.11, 6.7, -8.25], tolerance: 0.1}
+  - assert: {unit: 0, position: [-29.11, 5.4, -8.25], tolerance: 0.1}
   - assert: {round: 3}

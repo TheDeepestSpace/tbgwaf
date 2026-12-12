@@ -129,6 +129,7 @@ int main(int argc, char** argv) {
     std::optional<glm::vec3> frontierFrom;
     float frontierBudget = 0.0f;
     bool thermal = false;
+    bool distantCity = false;  // Issues #397/#398: draw Scene::distantCity.
   };
   std::vector<MapCase> cases;
   // Overpass presence is seed-driven by default (issue #130); every golden
@@ -155,6 +156,19 @@ int main(int argc, char** argv) {
   cases.push_back({"city_terrain_auto_seed_7",
                    tactics::GenerateUrbanMap(7, terrainAutoConfig), 180.0f,
                    /*showNavMesh=*/false, /*pitchOffset=*/-0.4f, /*yawOffset=*/-1.0f});
+  // Distant-city continuation (issues #397/#398): the same seed-7 city with
+  // its off-map backdrop drawn, pulled back so the golden pins the seam --
+  // streets, blocks, terrain tiers and the overpass must read as one city
+  // across the playable boundary, in the same style as the playable map.
+  {
+    MapCase distant{"city_distant_continuation_seed_7",
+                    tactics::GenerateUrbanMap(7, terrainAutoConfig), 330.0f,
+                    /*showNavMesh=*/false, /*pitchOffset=*/0.55f, /*yawOffset=*/-1.0f};
+    distant.scene.distantCity = tactics::BuildDistantCity(
+        7, terrainAutoConfig, 5.4f * distant.scene.mapHalfExtent);
+    distant.distantCity = true;
+    cases.push_back(std::move(distant));
+  }
   // Terrain under an overpass (issue #155): the deck starts on one level,
   // flies over the walls it crosses and settles onto the level at its far
   // end; the branch ramps between its own level and the deck.
@@ -194,7 +208,9 @@ int main(int argc, char** argv) {
   cases.push_back({"city_furniture_seed_7", tactics::GenerateUrbanMap(7, furnitureConfig),
                    45.0f, /*showNavMesh=*/false, /*pitchOffset=*/-0.45f});
   {
-    const tactics::Scene street = tactics::GenerateUrbanMap(7, furnitureConfig);
+    // Seed 1 (not 7) since the issue #398 spill relayout: it draws all three
+    // models, and the coach-bus closeup below samples the same scene.
+    const tactics::Scene street = tactics::GenerateUrbanMap(1, furnitureConfig);
     using Model = tactics::StreetFixtureModel;
     for (const auto& [model, name] : {
              std::pair{Model::Bench, "bench"}, std::pair{Model::Dumpster, "dumpster"},
@@ -202,10 +218,10 @@ int main(int argc, char** argv) {
       const auto item = std::find_if(street.obstacles.begin(), street.obstacles.end(),
                                      [&](const auto& o) { return o.fixtureModel == model; });
       if (item == street.obstacles.end()) {
-        std::fprintf(stderr, "Missing street fixture in seed 7: %s\n", name);
+        std::fprintf(stderr, "Missing street fixture in seed 1: %s\n", name);
         return 1;
       }
-      MapCase closeup{std::string("city_") + name + "_seed_7", street, -8.0f,
+      MapCase closeup{std::string("city_") + name + "_seed_1", street, -8.0f,
                        /*showNavMesh=*/false, /*pitchOffset=*/-0.3f,
                        /*yawOffset=*/item->fixtureYaw - 0.4f};
       closeup.cameraTarget = item->bounds.Center();
@@ -396,6 +412,7 @@ int main(int argc, char** argv) {
     gfx::PaneOverlays overlays;
     gfx::RenderDebugOptions debug;
     debug.thermal = mapCase.thermal;
+    debug.distantCity = mapCase.distantCity;
     tactics::ReachField reach;
     if (mapCase.frontierFrom) {
       // Windowed like GameLogic::EnsureNavMeshFor: a full-map build prices

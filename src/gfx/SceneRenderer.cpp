@@ -1592,6 +1592,79 @@ void BuildTreeMesh(const std::vector<tactics::TreeDecoration>& trees,
   mesh->SetChunkedMesh(vertices, indices, kCullGridCells);
 }
 
+// The distant-city prisms (issues #397/#398) baked into static lit meshes,
+// one per prism kind, so each kind draws through the regular lit pipeline
+// with the same color and thermal material as its on-map counterpart
+// (ground tiers, asphalt roads, sidewalk aprons, building walls, the deck).
+// Per prism: one quad per footprint edge plus a top fan (decks also get a
+// bottom face -- they are seen from below).
+constexpr int kDistantKindCount = 5;
+
+void BuildDistantCityMeshes(const std::vector<tactics::DistantPrism>& prisms,
+                            LitTriangleMesh* meshes) {
+  std::vector<LitTriangleMesh::Vertex> vertices[kDistantKindCount];
+  std::vector<GLuint> indices[kDistantKindCount];
+  for (const tactics::DistantPrism& prism : prisms) {
+    const size_t count = prism.footprint.size();
+    if (count < 3 || prism.top.size() != count) continue;
+    const int kind = std::min(static_cast<int>(prism.kind), kDistantKindCount - 1);
+    std::vector<LitTriangleMesh::Vertex>& verts = vertices[kind];
+    std::vector<GLuint>& idx = indices[kind];
+    const auto quad = [&](GLuint base) {
+      idx.insert(idx.end(), {base, base + 1, base + 2, base + 2, base + 3, base});
+    };
+    // Side faces. The footprint is CCW in XZ, so (e.z, -e.x) points outward.
+    for (size_t i = 0; i < count; ++i) {
+      const size_t j = (i + 1) % count;
+      const glm::vec2 a = prism.footprint[i], b = prism.footprint[j];
+      const float len = glm::length(b - a);
+      if (len < 1e-4f) continue;
+      const glm::vec2 e = (b - a) / len;
+      const glm::vec3 normal(e.y, 0.0f, -e.x);
+      const GLuint base = static_cast<GLuint>(verts.size());
+      verts.push_back({{a.x, prism.base, a.y}, normal});
+      verts.push_back({{b.x, prism.base, b.y}, normal});
+      verts.push_back({{b.x, prism.top[j], b.y}, normal});
+      verts.push_back({{a.x, prism.top[i], a.y}, normal});
+      quad(base);
+    }
+    // Top face, a fan. Newell normal (tops may slope), kept pointing up.
+    glm::vec3 topNormal(0.0f);
+    for (size_t i = 0; i < count; ++i) {
+      const size_t j = (i + 1) % count;
+      const glm::vec3 p(prism.footprint[i].x, prism.top[i], prism.footprint[i].y);
+      const glm::vec3 q(prism.footprint[j].x, prism.top[j], prism.footprint[j].y);
+      topNormal += glm::cross(p, q);
+    }
+    if (glm::dot(topNormal, topNormal) < 1e-8f) topNormal = glm::vec3(0.0f, 1.0f, 0.0f);
+    topNormal = glm::normalize(topNormal);
+    if (topNormal.y < 0.0f) topNormal = -topNormal;
+    const GLuint topBase = static_cast<GLuint>(verts.size());
+    for (size_t i = 0; i < count; ++i) {
+      const glm::vec2 p = prism.footprint[i];
+      verts.push_back({{p.x, prism.top[i], p.y}, topNormal});
+    }
+    for (size_t i = 1; i + 1 < count; ++i) {
+      idx.insert(idx.end(),
+                 {topBase, topBase + static_cast<GLuint>(i), topBase + static_cast<GLuint>(i + 1)});
+    }
+    if (prism.kind == tactics::DistantPrism::Kind::Deck) {
+      const GLuint bottomBase = static_cast<GLuint>(verts.size());
+      for (size_t i = 0; i < count; ++i) {
+        const glm::vec2 p = prism.footprint[i];
+        verts.push_back({{p.x, prism.base, p.y}, {0.0f, -1.0f, 0.0f}});
+      }
+      for (size_t i = 1; i + 1 < count; ++i) {
+        idx.insert(idx.end(), {bottomBase, bottomBase + static_cast<GLuint>(i + 1),
+                               bottomBase + static_cast<GLuint>(i)});
+      }
+    }
+  }
+  for (int k = 0; k < kDistantKindCount; ++k) {
+    meshes[k].SetChunkedMesh(vertices[k], indices[k], kCullGridCells);
+  }
+}
+
 // Content hash of the static geometry BuildFovSceneMesh consumes, so the
 // mesh is rebuilt only when the scene actually changes (successive scenes
 // can reuse the same GameLogic address, so an address key won't do).
@@ -3588,6 +3661,7 @@ bool SceneRenderer::Init() {
   fovSceneMesh_.Init();
   fovPavementMesh_.Init();
   treeMesh_.Init();
+  for (LitTriangleMesh& mesh : distantCityMeshes_) mesh.Init();
   massingMesh_.Init();
   facadeMesh_.Init();
   deckMesh_.Init();
@@ -3670,6 +3744,7 @@ void SceneRenderer::Destroy() {
   fovSceneMesh_.Destroy();
   fovPavementMesh_.Destroy();
   treeMesh_.Destroy();
+  for (LitTriangleMesh& mesh : distantCityMeshes_) mesh.Destroy();
   treeKey_.clear();
   fovSceneKey_ = 0;
   massingMesh_.Destroy();
@@ -4876,6 +4951,38 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     BuildSurfacePatch(road.vertices, 0.0f, &geometryMesh_);
     DrawLitModel(litShader_, geometryMesh_, viewProj, lightSpaceMatrix_, glm::mat4(1.0f),
                  glm::vec4(0.13f, 0.14f, 0.16f, 1.0f));
+  }
+
+  // Issues #397/#398: the simplified continuation of the generated city past
+  // the playable square, drawn through this same lit pipeline with the same
+  // colors and thermal materials as the playable map. No FoV and no shadow
+  // casting; the shadow frustum covers the playable square, so outside it
+  // the lit shader reads unshadowed.
+  if (debug.distantCity && !game.GetScene().distantCity.empty()) {
+    if (game.GetScene().distantCity != distantCityKey_) {
+      BuildDistantCityMeshes(game.GetScene().distantCity, distantCityMeshes_);
+      distantCityKey_ = game.GetScene().distantCity;
+    }
+    const auto drawKind = [&](tactics::DistantPrism::Kind kind, ThermalMaterial material,
+                              const glm::vec4& color) {
+      LitTriangleMesh& mesh = distantCityMeshes_[static_cast<int>(kind)];
+      if (!mesh.HasGeometry()) return;
+      thermalMaterial(material);
+      DrawLitVisible(litShader_, mesh, viewProj, lightSpaceMatrix_, color, onScreen);
+    };
+    // Ground tiers match the on-map terrain (concrete city / dark flat
+    // ground), road slabs the asphalt, block aprons the sidewalks, buildings
+    // the obstacle walls, and the continuing highway band the deck concrete.
+    drawKind(tactics::DistantPrism::Kind::Ground, ThermalMaterial::Concrete,
+             drawTerrain ? glm::vec4(kDeckColor, 1.0f) : glm::vec4(0.16f, 0.18f, 0.20f, 1.0f));
+    drawKind(tactics::DistantPrism::Kind::Road, ThermalMaterial::Asphalt,
+             glm::vec4(0.13f, 0.14f, 0.16f, 1.0f));
+    drawKind(tactics::DistantPrism::Kind::Sidewalk, ThermalMaterial::Concrete,
+             glm::vec4(0.36f, 0.37f, 0.39f, 1.0f));
+    drawKind(tactics::DistantPrism::Kind::Deck, ThermalMaterial::Concrete,
+             glm::vec4(kDeckColor, 1.0f));
+    drawKind(tactics::DistantPrism::Kind::Building, ThermalMaterial::Building,
+             glm::vec4(kObstacleColor, 1.0f));
   }
   thermalMaterial(ThermalMaterial::Concrete);
   // Every static batch below is grouped (per surface, obstacle or building)

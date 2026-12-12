@@ -543,7 +543,9 @@ void TestJevAdvanceRoutesOffTerrainIsland() {
   }
   for (const Unit& unit : game.GetScene().units) {
     if (unit.team != Team::Blue) continue;
-    CHECK(unit.position.y < 0.5f);  // Down on the ground level...
+    // Off the spawn plateau (the tiers east of it moved with the spilling
+    // block relayout, issue #398, so "ground" is relative to the spawn)...
+    CHECK(unit.position.y < spawn[unit.id].y - 1.0f);
     CHECK(unit.position.x > spawn[unit.id].x + 10.0f);  // ...and east of the plateau.
   }
 }

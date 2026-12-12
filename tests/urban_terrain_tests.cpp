@@ -194,6 +194,9 @@ void TestSeedInvariants() {
       // A set-back top floor stands on its building's base prism, not the ground.
       if (o.building >= 0 && s.buildings[o.building].upperObstacle == static_cast<int>(oi)) continue;
       for (glm::vec2 p : ObstacleFootprint(o)) {
+        // Off-map corners of spilling parcels (issue #398) settle on the
+        // continued analytic ground, which the heightfield doesn't cover.
+        if (std::max(std::fabs(p.x), std::fabs(p.y)) > s.mapHalfExtent - 1e-3f) continue;
         // Over a tunnel bore the building stands on the roof, not the road.
         float ground = s.ground.HeightAt(p.x, p.y);
         for (const TerrainTunnel& tunnel : s.terrainTunnels) {
@@ -216,8 +219,15 @@ void TestReachabilitySeed(uint32_t only) {
     nav.Build(s.obstacles, s.mapHalfExtent, constants::kAgentRadius, &s.ground, &s.walkSurfaces);
     std::vector<glm::vec3> path;
     // Every block keeps a sidewalk spot reachable from BOTH squads, over
-    // whatever stairs and ramps the route needs.
+    // whatever stairs and ramps the route needs. Blocks spilling past the
+    // playable square (issue #398) may keep all their sidewalk probes
+    // off-map, where the navmesh ends; the guarantee holds on-map only.
     for (const UrbanBlock& block : UrbanBlocks(seed, c)) {
+      bool spills = false;
+      for (const glm::vec2& v : block.vertices) {
+        spills |= std::max(std::fabs(v.x), std::fabs(v.y)) > s.mapHalfExtent - 1e-3f;
+      }
+      if (spills) continue;
       bool reachable = false, walkable = false;
       for (size_t edge = 0; edge < block.vertices.size() && !reachable; ++edge) {
         const auto a = block.vertices[edge], b = block.vertices[(edge + 1) % block.vertices.size()];

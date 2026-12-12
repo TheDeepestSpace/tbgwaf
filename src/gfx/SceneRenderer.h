@@ -72,6 +72,13 @@ struct RenderDebugOptions {
   // `thermal` (the AO view) on, only the outlines are layered on top of it.
   bool npr = false;
   NprSettings nprSettings;
+  // Simplified urban continuation (issues #397/#398): the scene's
+  // distantCity prisms (the real street grid, blocks, parcels and overpass
+  // continuing past the playable square; see BuildDistantCity) drawn through
+  // the regular lit pipeline in the playable map's own style -- same colors
+  // and thermal materials, no FoV. Off by default so the headless visual
+  // runner's goldens are unchanged; the live app turns it on.
+  bool distantCity = false;
   // Optional sink for per-frame draw counters; accumulates across panes, so
   // the caller zeroes it once per frame. Null (default) = not collected.
   RenderFrameStats* stats = nullptr;
@@ -267,6 +274,11 @@ class SceneRenderer {
   // (as caster and receiver), with no instancing or tree-specific shader.
   LitTriangleMesh treeMesh_;
   std::vector<tactics::TreeDecoration> treeKey_;
+  // Distant-city prisms (issues #397/#398) baked into one static lit mesh
+  // per prism kind (ground/road/building/deck/sidewalk), rebuilt when the
+  // scene's continuation data changes (contents, not address).
+  LitTriangleMesh distantCityMeshes_[5];
+  std::vector<tactics::DistantPrism> distantCityKey_;
   tactics::HeightField terrainKey_;
   GLuint shadowFbo_ = 0;
   GLuint shadowDepthTex_ = 0;

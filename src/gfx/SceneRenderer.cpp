@@ -53,7 +53,8 @@ PaneOverlays BuildPaneOverlays(const tactics::GameLogic& game, tactics::Team pan
     overlays.movePreviewRides = &game.MovePreviewRides();
     // A later leg is drawn at 50% alpha; the first leg is solid green.
     overlays.moveFrontierSubsequentLeg = selected->plan.type == tactics::PlannedActionType::Move &&
-                                         selected->plan.movePath.size() >= 2;
+                                         selected->plan.movePath.size() >= 2 &&
+                                         !game.AppendAwaitingAction();
     if (game.MovePreviewValid()) {
       overlays.movePreviewPath = &game.MovePreviewPath();
     } else if (hoveredGroundPoint) {
@@ -6535,6 +6536,19 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   if (planning) {
     for (const Unit& unit : game.GetScene().units) {
       if (!unit.alive || (!overlays.spectatorFov && unit.team != team)) continue;
+      // Multi-action turns (issue #399): the rest of a move frozen at last
+      // round's 5 s mark (amber: it resumes first, not editable) and moves
+      // chained earlier in this turn (the plan's green).
+      for (const tactics::PlannedAction& carried : unit.carry) {
+        if (carried.type == tactics::PlannedActionType::Move && carried.movePath.size() >= 2) {
+          drawMovePath(carried.movePath, carried.moveRides, glm::vec4(1.0f, 0.65f, 0.2f, 1.0f));
+        }
+      }
+      for (const tactics::PlannedAction& earlier : unit.planPrefix) {
+        if (earlier.type == tactics::PlannedActionType::Move && earlier.movePath.size() >= 2) {
+          drawMovePath(earlier.movePath, earlier.moveRides, glm::vec4(pathGreen, 1.0f));
+        }
+      }
       if (unit.plan.type == tactics::PlannedActionType::Move && unit.plan.movePath.size() >= 2) {
         drawMovePath(unit.plan.movePath, unit.plan.moveRides,
                      glm::vec4(pathGreen, 1.0f));

@@ -49,93 +49,133 @@ bool ApplyPlanAction(GameLogic& game, Team team, const Action& action, std::stri
   if (action.kind == ActionKind::Focus) return true;
   if (action.kind == ActionKind::Cancel) {
     unit->plan = PlannedAction{};
+    unit->planPrefix.clear();
     return true;
   }
 
   ResetInteraction(game);
   const PlannedAction saved = unit->plan;
+  const std::vector<PlannedAction> savedPrefix = unit->planPrefix;
   auto Rollback = [&](const char* why) {
     ResetInteraction(game);
     unit->plan = saved;
+    unit->planPrefix = savedPrefix;
     return Fail(why);
   };
 
-  game.ClickUnit(unit->id, team);
-  if (game.SelectedUnitId() != unit->id || game.Mode() != InputMode::ActionMenu) {
-    return Rollback("could not select unit");
-  }
-
-  switch (action.kind) {
-    case ActionKind::Pass:
-      game.ChoosePass();
-      return true;
-    case ActionKind::Peek:
-      game.ChoosePeek(action.side);
-      if (game.Mode() != InputMode::AwaitingSelection) {
-        return Rollback("cannot peek there (not a tactical cover tile with that corner open, nor low cover)");
-      }
-      return true;
-    case ActionKind::Shoot: {
-      game.ChooseShoot();
-      game.SetPlannedShotCount(action.shots, team);
-      if (action.aimPoint) {
-        game.PlaceAimPoint(*action.aimPoint, team);
-        game.ConfirmAim(team);
-      } else {
-        game.ClickUnit(action.target, team);
-      }
-      if (game.Mode() != InputMode::AwaitingSelection) {
-        return Rollback("invalid shot target (not an enemy in your team's view)");
-      }
-      return true;
+  // One step of the turn: the head replaces the figure's plan; each "then"
+  // step (issue #399) is appended through the action menu's Then...
+  auto ApplyStep = [&](const Action& step, bool append) -> const char* {
+    game.ClickUnit(unit->id, team);
+    if (game.SelectedUnitId() != unit->id || game.Mode() != InputMode::ActionMenu) {
+      return "could not select unit";
     }
-    case ActionKind::Move: {
-      game.ChooseMove();
-      for (const glm::vec3& waypoint : action.waypoints) {
-        game.ClickGround(waypoint, team);
-        if (glm::distance(game.MoveChainEnd(), waypoint) > kWaypointTolerance) {
-          return Rollback("waypoint unreachable (no path, or beyond one round's move budget)");
+    if (append) {
+      game.ChooseThen();
+      if (!game.AppendPending()) {
+        return "no room to chain another action (the turn's 5 s budget is spent)";
+      }
+    }
+    switch (step.kind) {
+      case ActionKind::Pass:
+        game.ChoosePass();
+        return nullptr;
+      case ActionKind::Peek:
+        game.ChoosePeek(step.side);
+        if (game.Mode() != InputMode::AwaitingSelection) {
+          return "cannot peek there (not a tactical cover tile with that corner open, nor low cover)";
         }
+        return nullptr;
+      case ActionKind::Shoot: {
+        game.ChooseShoot();
+        game.SetPlannedShotCount(step.shots, team);
+        if (step.aimPoint) {
+          game.PlaceAimPoint(*step.aimPoint, team);
+          game.ConfirmAim(team);
+        } else {
+          game.ClickUnit(step.target, team);
+        }
+        if (game.Mode() != InputMode::AwaitingSelection) {
+          return "invalid shot target (not an enemy in your team's view)";
+        }
+        return nullptr;
       }
-      game.FinishMovePlan();
-      if (game.Mode() != InputMode::AwaitingSelection) return Rollback("move was not accepted");
-      if (action.facing) game.SetPlannedMoveFacing(unit->id, *action.facing, team);
-      if (action.pitch) game.SetPlannedMovePitch(unit->id, *action.pitch, team);
-      return true;
+      case ActionKind::Move: {
+        game.ChooseMove();
+        for (const glm::vec3& waypoint : step.waypoints) {
+          game.ClickGround(waypoint, team);
+          if (glm::distance(game.MoveChainEnd(), waypoint) > kWaypointTolerance) {
+            return "waypoint unreachable (no path, or beyond what is left of the turn's move budget)";
+          }
+        }
+        game.FinishMovePlan();
+        if (game.Mode() != InputMode::AwaitingSelection) return "move was not accepted";
+        if (step.facing) game.SetPlannedMoveFacing(unit->id, *step.facing, team);
+        if (step.pitch) game.SetPlannedMovePitch(unit->id, *step.pitch, team);
+        return nullptr;
+      }
+      default:
+        return "unsupported action";
     }
-    default:
-      return Rollback("unsupported action");
+  };
+
+  if (const char* why = ApplyStep(action, false)) return Rollback(why);
+  for (const Action& step : action.then) {
+    // A routed move (later-round legs) can only end the chain.
+    if (const char* why = ApplyStep(step, true)) return Rollback(why);
   }
+  return true;
 }
 
-Action PlanToAction(const Unit& unit) {
+namespace {
+
+Action ActionFromPlanned(int unitId, const PlannedAction& plan) {
   Action a;
-  a.unit = unit.id;
-  switch (unit.plan.type) {
+  a.unit = unitId;
+  switch (plan.type) {
     case PlannedActionType::Move:
       a.kind = ActionKind::Move;
-      if (!unit.plan.movePath.empty()) a.waypoints.push_back(unit.plan.movePath.back());
-      for (const auto& leg : unit.plan.queuedLegs) {
+      if (!plan.movePath.empty()) a.waypoints.push_back(plan.movePath.back());
+      for (const auto& leg : plan.queuedLegs) {
         if (!leg.empty()) a.waypoints.push_back(leg.back());
       }
-      a.facing = unit.plan.endFacingYaw;
-      a.pitch = unit.plan.endFacingPitch;
+      a.facing = plan.endFacingYaw;
+      a.pitch = plan.endFacingPitch;
       if (a.waypoints.empty()) a.kind = ActionKind::Cancel;
       break;
     case PlannedActionType::Shoot:
       a.kind = ActionKind::Shoot;
-      a.target = unit.plan.shootTargetId;
-      if (unit.plan.hasAimPoint) a.aimPoint = unit.plan.aimPoint;
-      a.shots = unit.plan.shots;
+      a.target = plan.shootTargetId;
+      if (plan.hasAimPoint) a.aimPoint = plan.aimPoint;
+      a.shots = plan.shots;
       break;
     case PlannedActionType::Pass: a.kind = ActionKind::Pass; break;
     case PlannedActionType::Peek:
       a.kind = ActionKind::Peek;
-      a.side = unit.plan.peekSide;
+      a.side = plan.peekSide;
       break;
     case PlannedActionType::None: a.kind = ActionKind::Cancel; break;
   }
   return a;
+}
+
+}  // namespace
+
+Action PlanToAction(const Unit& unit) {
+  // The turn's chain (issue #399): its first action, then the rest as "then".
+  std::vector<const PlannedAction*> chain;
+  for (const PlannedAction& a : unit.planPrefix) chain.push_back(&a);
+  if (unit.plan.type != PlannedActionType::None || chain.empty()) chain.push_back(&unit.plan);
+  Action head = ActionFromPlanned(unit.id, *chain.front());
+  if (head.kind == ActionKind::Move || head.kind == ActionKind::Shoot ||
+      head.kind == ActionKind::Peek) {
+    for (size_t i = 1; i < chain.size(); ++i) {
+      Action step = ActionFromPlanned(unit.id, *chain[i]);
+      if (step.kind == ActionKind::Cancel || step.kind == ActionKind::Pass) continue;
+      head.then.push_back(std::move(step));
+    }
+  }
+  return head;
 }
 
 }  // namespace tactics::net

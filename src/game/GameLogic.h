@@ -40,6 +40,7 @@ struct InputEvent {
     ChooseShoot,
     ChoosePass,
     ChoosePeek,       // count = corner side (0 left, 1 right)
+    ChooseThen,       // Append the next action after the selected figure's plan (issue #399).
     CancelAction,
     SetMoveFacing,    // unit, value = yaw, team
     SetMovePitch,     // unit, value = pitch, team (issue #370)
@@ -180,6 +181,12 @@ struct GameSnapshot {
     uint8_t coverTileKind = 0;
     float coverYaw = 0.0f;
     float coverBlend = 0.0f;
+    // Multi-action turns (issue #399): the rest of this turn's chain ahead
+    // of `plan*` (see Unit::planPrefix) and last round's frozen remainder
+    // (Unit::carry). Serialized as an optional trailer, so snapshots of
+    // single-action matches keep their historical text.
+    std::vector<PlannedAction> planPrefix;
+    std::vector<PlannedAction> carry;
   };
   std::vector<UnitState> units;
   std::vector<Tracer> tracers;
@@ -564,6 +571,40 @@ class GameLogic {
   // on `side` (0 left / 1 right of the figure facing its wall). A no-op
   // unless the selected figure's tile offers that side (PeekOptionsForSelected).
   void ChoosePeek(int side);
+  // Multi-action turns (issue #399, see game/ActionChain.h). From the action
+  // menu of a figure that already has a Move/Shoot/Peek planned and whose
+  // chain still ends before the 5 s budget, arms "then...": the next
+  // Move/Shoot/Peek chosen is appended after the current plan (which
+  // becomes part of Unit::planPrefix) instead of replacing the turn. A move
+  // appended this way starts where the chain ends, and its range is what is
+  // left of the budget. Choosing Pass (or Cancel) just disarms it. Without
+  // it, choosing an action re-plans the figure's whole turn from scratch.
+  void ChooseThen();
+  bool CanChooseThen() const;
+  // True while "then..." is armed for the selected figure.
+  bool AppendPending() const;
+  // Seconds into the round at which the action now being planned for `unit`
+  // would start (its carry + planPrefix, plus its current plan while
+  // "then..." is armed), where the figure stands then, and how much of the
+  // 5 s budget is left from there (0 = no room).
+  float SlotStartSeconds(const Unit& unit) const;
+  glm::vec3 SlotStartPosition(const Unit& unit) const;
+  float SlotBudgetSeconds(const Unit& unit) const;
+  // Move range of the slot being planned: SlotBudgetSeconds * run speed.
+  float SlotMoveBudget(const Unit& unit) const;
+  // True while "then..." is armed and the appended action is not recorded
+  // yet (the figure's plan is still its previous action).
+  bool AppendAwaitingAction() const { return AppendPending() && !appendWritten_; }
+  // HUD budget bars (issue #399): `unit`'s turn as consecutive slices of the
+  // 5 s budget in playback order -- while planning, its carried-over
+  // remainder then the chain planned so far; while a round executes (on the
+  // simulating instance), the chain being played.
+  struct TurnSegment {
+    PlannedActionType type = PlannedActionType::None;
+    float seconds = 0.0f;
+    bool carried = false;  // Frozen remainder from the previous round.
+  };
+  std::vector<TurnSegment> TurnSegments(const Unit& unit) const;
   // The peek steps the selected figure could plan right now: non-empty only
   // in ActionMenu with the figure on a tactical cover tile whose corner
   // spots are clear. Drives the HUD's Peek buttons and the plan preview.
@@ -719,6 +760,11 @@ class GameLogic {
     float endFacingPitch = 0.0f;  // Up/down look taken with it (issue #370).
     std::vector<PathRide> rides;
     int ridingZipline = -1;  // Zipline currently occupied by this rider, else -1.
+    // Execution-clock time this move has been advanced to (<0: the current
+    // tick's start). A chained move that starts mid-tick sets it to its exact
+    // start, so the next tick catches up the slice it missed.
+    float clock = -1.0f;
+    float finishedAt = -1.0f;  // Exact time the path was consumed (<0 = not yet).
   };
 
   // One figure's executing peek (issue #291, reworked in PR #371). The
@@ -731,6 +777,9 @@ class GameLogic {
   struct ActivePeek {
     int unitId = -1;
     float returnFacingYaw = 0.0f;  // Restored when the hold ends.
+    // Execution-clock time the beat's t = 0 falls on: the action's start,
+    // minus whatever progress a carried-over peek already made.
+    float startAt = 0.0f;
   };
   // Advances/finishes every active peek at the current execution clock.
   void AdvancePeeks();
@@ -766,7 +815,47 @@ class GameLogic {
     // the normal hit odds while the target stays in view; see
     // ApplyPlaybookReactions.
     bool reaction = false;
+    // Chained shots (issue #399): the action's exact start (bullets open
+    // from here when the gates already pass on the first check), and
+    // whether a blocked first check skips the action outright (a shot with
+    // further actions queued behind it does not hold up the chain).
+    float earliest = 0.0f;
+    bool skipIfBlocked = false;
+    bool checked = false;
+    bool abandoned = false;  // Skipped: blocked on its one look.
   };
+
+  // One figure's chain playing out this round (issue #399): actions[cursor]
+  // is running (`running`) or due to start at `startAt`.
+  struct ActiveChain {
+    int unitId = -1;
+    std::vector<PlannedAction> actions;
+    size_t cursor = 0;
+    bool running = false;
+    float startAt = 0.0f;
+    size_t carried = 0;  // Leading actions resumed from the previous round.
+    // When the running action ends, once known: a peek's fixed beat, a
+    // started burst's last interval (<0 = not known yet).
+    float endsAt = -1.0f;
+  };
+  void StartChainAction(ActiveChain& chain);
+  void AdvanceChains();
+  void CaptureCarry();
+  bool ChainsStillMoving() const;
+  void AdvanceExecutingTick(float dtSeconds);
+  void TruncateChainAfterCurrent(int unitId);
+  // Actions before the slot being planned (carry, prefix, plus the plan
+  // while "then..." is armed).
+  std::vector<const PlannedAction*> SlotActions(const Unit& unit) const;
+  bool AppendArmedFor(const Unit& unit) const;
+  // Records `unit`'s edited slot: with "then..." armed the current plan is
+  // pushed onto planPrefix first, otherwise the turn starts over (the prefix
+  // is dropped). Call right before writing unit.plan.
+  void BeginSlotWrite(Unit& unit);
+  void DisarmAppend();
+  // Where `unit` stands at each kOverlapStep sample of the round, playing
+  // its chain -- with `candidate` in the slot being planned, when given.
+  std::vector<glm::vec3> UnitTrajectory(const Unit& unit, const PlannedAction* candidate) const;
 
   // One figure the free-aim ballistic trace can reach, in ray order.
   struct AimTraceCandidate {
@@ -854,12 +943,13 @@ class GameLogic {
   // against it. See UpdateCoverPoses.
   bool CoverExposedToSightedEnemy(const Unit& unit, uint8_t poseKind) const;
   // Rebuilds ziplineFrontiers_ (and their navmeshes) for a leg from `origin`.
-  void BuildZiplineFrontiers(const Unit& mover, const glm::vec3& origin);
+  void BuildZiplineFrontiers(const Unit& mover, const glm::vec3& origin, float budget);
   // Plans one leg from `from` to `goal`: a plain walk when affordable within
   // the mover's budget, otherwise walk -> ride -> walk over the cheapest
   // zipline. False if neither fits. Fills `rides` (empty for a walk).
+  // `budget` (move-cost units) is how far this leg may reach.
   bool PlanLeg(const Unit& mover, const glm::vec3& from, const glm::vec3& goal,
-               std::vector<glm::vec3>* path, std::vector<PathRide>* rides);
+               std::vector<glm::vec3>* path, std::vector<PathRide>* rides, float budget);
   // The other figures' planned movements as moving blockers for the
   // time-aware reach field (issue #267): same inclusion rules as
   // PathOverlapsFigure, sampled every kOverlapStep over the round. Empty
@@ -1003,6 +1093,7 @@ class GameLogic {
   std::vector<NavMesh> ziplineMeshes_;  // Parallel to ziplineFrontiers_: mesh around each exit.
   int ziplineUnitId_ = -1;
   glm::vec3 ziplineOrigin_{0.0f};
+  float ziplineBudget_ = -1.0f;
   std::vector<PathRide> movePreviewRides_;
 
   // Every figure's in-flight planned move / not-yet-fired planned shot for
@@ -1010,6 +1101,9 @@ class GameLogic {
   // the round finishes.
   std::vector<ActiveMove> activeMoves_;
   std::vector<ActivePeek> activePeeks_;
+  std::vector<ActiveChain> chains_;
+  std::optional<int> appendUnit_;  // "then..." armed for this (selected) figure.
+  bool appendWritten_ = false;     // ...and the appended action is already recorded.
   std::vector<PendingShot> pendingShots_;
   // Unit ids a burst opened fire on this tick (take-cover trigger queue)
   // and the ids already diverted this round (one dive per figure per round).

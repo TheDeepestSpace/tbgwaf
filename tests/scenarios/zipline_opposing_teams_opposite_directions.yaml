@@ -3,7 +3,8 @@ description: >
   Issue #166: Blue rides east while Red, starting at the far anchor, wants to
   ride west on the same line. Both reach their anchors at the same moment; the
   line is single-occupancy, so one waits for the other to land and, with rounds a
-  fixed 5 s, is cut off short of its destination.
+  fixed 5 s, freezes mid-walk at the 5 s mark and finishes its route first thing
+  next round (issue #399).
 
 map:
   half_extent: 40
@@ -25,4 +26,12 @@ script:
     destination: [-26, 0, 1]
   - action: commit
   - assert: {unit: 0, position: [20, 0, 0], tolerance: 0.05}
-  - assert: {unit: 1, position: [-21.207, 0, 0.521], tolerance: 0.05, comment: Cut off when the fixed 5 s window closes}
+  - assert: {unit: 1, position: [-21.075, 0, 0.507], tolerance: 0.05, comment: Frozen mid-walk at the 5 s mark}
+  - assert: {unit: 1, carry_type: move, needs_plan: true, comment: The rest of the route carries over}
+  - action: pass
+    actor: 0
+  - action: pass
+    actor: 1
+  - action: commit
+  - assert: {unit: 1, position: [-26, 0, 1], tolerance: 0.05, comment: Resumed first thing next round}
+  - assert: {unit: 1, carry_seconds: 0.0}

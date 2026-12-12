@@ -1,4 +1,6 @@
 #include "ai/JevPlanner.h"
+
+#include "game/ActionChain.h"
 #include "game/Geometry.h"
 #include "game/NavMesh.h"
 
@@ -11,6 +13,14 @@
 #include <sstream>
 
 namespace tactics::ai {
+namespace {
+
+// How far a move planned now can reach: what is left of the turn's 5 s
+// budget after any carried-over remainder (issue #399), at run speed.
+float ReachBudget(const Unit& unit) { return RemainingBudgetSeconds(unit) * unit.runSpeed; }
+
+}  // namespace
+
 namespace {
 
 constexpr float kPi = 3.14159265358979323846f;
@@ -106,7 +116,7 @@ bool RouteToward(const GameLogic& game, const Unit& actor, const glm::vec3& goal
   if (distance < kMinMoveProgress) return false;
 
   const Scene& scene = game.GetScene();
-  const float budget = actor.MoveBudget();
+  const float budget = ReachBudget(actor);
   const float reach = kRouteWindowBudgets * budget + 2.0f * constants::kAgentRadius;
   const float half = scene.mapHalfExtent;
   NavRegion region;
@@ -345,7 +355,13 @@ std::vector<JevCandidate> GenerateCandidateSpecs(const GameLogic& game, Team tea
     if (!unit.alive || unit.team == team || !visibility.UnitVisible(unit.id)) continue;
     JevCandidate candidate;
     candidate.id = "shoot_" + std::to_string(unit.id);
-    candidate.shots = MaxShotsPerAction(actor->weapon, constants::kRoundDuration);
+    // A burst sized to what is left of the turn (issue #399): Jev never
+    // plans an overrun of its own.
+    candidate.shots = std::max(
+        1, std::min(MaxShotsPerAction(actor->weapon, constants::kRoundDuration),
+                    static_cast<int>(std::floor(RemainingBudgetSeconds(*actor) /
+                                                    StatsOf(actor->weapon).shotIntervalSeconds +
+                                                1e-4f))));
     candidate.description = "Shoot visible enemy " + std::to_string(unit.id) + " at " +
                             PointJson(unit.position) + " with the " + WeaponName(actor->weapon) +
                             ", a burst of " + std::to_string(candidate.shots) +
@@ -366,7 +382,7 @@ std::vector<JevCandidate> GenerateCandidateSpecs(const GameLogic& game, Team tea
   for (float fraction : kDistanceFractions) {
     for (int bearing = 0; bearing < kBearings; ++bearing) {
       const float angle = 2.0f * kPi * static_cast<float>(bearing) / kBearings;
-      const float distance = actor->MoveBudget() * fraction;
+      const float distance = ReachBudget(*actor) * fraction;
       JevCandidate candidate;
       candidate.id = "move_" + std::to_string(moveIndex++);
       candidate.kind = JevActionKind::Move;
@@ -402,7 +418,7 @@ std::vector<JevCandidate> GenerateCandidateSpecs(const GameLogic& game, Team tea
     for (size_t i = 0; i < obstacles.size(); ++i) {
       const glm::vec3 c = obstacles[i].bounds.Center();
       if (obstacles[i].bounds.max.y - obstacles[i].bounds.min.y < 1.0f) continue;
-      if (XZDistance(c, actor->position) <= actor->MoveBudget()) order.push_back(i);
+      if (XZDistance(c, actor->position) <= ReachBudget(*actor)) order.push_back(i);
     }
     std::sort(order.begin(), order.end(), [&](size_t a, size_t b) {
       return XZDistance(obstacles[a].bounds.Center(), actor->position) <
@@ -441,13 +457,13 @@ std::vector<JevCandidate> GenerateCandidateSpecs(const GameLogic& game, Team tea
       candidate.kind = JevActionKind::Move;
       candidate.actorId = actorId;
       candidate.routeGoal = flag;
-      candidate.destination = dist <= actor->MoveBudget() ? flag : actor->position + dir / dist * actor->MoveBudget();
+      candidate.destination = dist <= ReachBudget(*actor) ? flag : actor->position + dir / dist * ReachBudget(*actor);
       candidate.description =
-          std::string(dist <= actor->MoveBudget() ? "Run onto the flag at " : "Run toward the flag at ") +
+          std::string(dist <= ReachBudget(*actor) ? "Run onto the flag at " : "Run toward the flag at ") +
           PointJson(flag) + " (" + std::to_string(static_cast<int>(dist + 0.5f)) +
-          " units away, move budget " + std::to_string(static_cast<int>(actor->MoveBudget())) +
+          " units away, move budget " + std::to_string(static_cast<int>(ReachBudget(*actor))) +
           (flagCarrier ? "); it is carried by an enemy, so this chases the carrier." : ").") +
-          (game.GetScene().flag.winOnGrab && dist <= actor->MoveBudget()
+          (game.GetScene().flag.winOnGrab && dist <= ReachBudget(*actor)
                ? " Touching it anywhere along the path wins the match immediately."
                : "");
       candidates.push_back(std::move(candidate));
@@ -465,7 +481,7 @@ std::vector<JevCandidate> GenerateCandidateSpecs(const GameLogic& game, Team tea
     candidate.kind = JevActionKind::Move;
     candidate.actorId = actorId;
     candidate.routeGoal = ghost.sighting->position;
-    candidate.destination = actor->position + dir / dist * std::min(dist, actor->MoveBudget() * 0.8f);
+    candidate.destination = actor->position + dir / dist * std::min(dist, ReachBudget(*actor) * 0.8f);
     candidate.description = "Move toward ghost of enemy " + std::to_string(ghost.id) +
                             " (last seen at " + PointJson(ghost.sighting->position) + ").";
     candidates.push_back(std::move(candidate));
@@ -503,7 +519,7 @@ std::vector<JevCandidate> GenerateCandidateSpecs(const GameLogic& game, Team tea
     const auto addConnector = [&](std::string id, glm::vec3 destination,
                                   std::string description) {
       const float distance = XZDistance(destination, actor->position);
-      if (distance < kMinMoveProgress || distance > actor->MoveBudget()) return;
+      if (distance < kMinMoveProgress || distance > ReachBudget(*actor)) return;
       connectors.push_back(
           {distance, std::move(id), destination, std::move(description)});
     };
@@ -812,7 +828,8 @@ std::string BuildVisibleState(const GameLogic& game, Team team,
         << std::setprecision(2) << StatsOf(unit.weapon).shotIntervalSeconds
         << ",\"scatter_half_angle_deg\":" << StatsOf(unit.weapon).scatterHalfAngleDegrees
         << ",\"max_burst\":" << MaxShotsPerAction(unit.weapon, constants::kRoundDuration)
-        << ",\"move_budget\":" << unit.MoveBudget()
+        << ",\"move_budget\":" << ReachBudget(unit)
+        << ",\"carried_over_s\":" << std::setprecision(2) << CarrySeconds(unit)
         << ",\"planned\":"
         << (unit.plan.type == PlannedActionType::None ? "false" : "true") << "}";
   }
@@ -849,7 +866,7 @@ JevRequestBuilder::JevRequestBuilder(const GameLogic& game, Team team, unsigned 
   if (!IsPlanning(game) || game.Mode() != InputMode::AwaitingSelection) return;
   std::vector<int> actors;
   for (const Unit& unit : game.GetScene().units) {
-    if (unit.team == team && unit.alive && unit.plan.type == PlannedActionType::None) {
+    if (unit.team == team && NeedsPlan(unit)) {
       actors.push_back(unit.id);
     }
   }
@@ -1022,7 +1039,7 @@ bool ApplyJevChoice(GameLogic* game, const JevRequest& request,
   // hold in place; otherwise the commit would be refused forever.
   std::vector<int> unplanned;
   for (const Unit& unit : validated.GetScene().units) {
-    if (unit.team == request.team && unit.alive && unit.plan.type == PlannedActionType::None) {
+    if (unit.team == request.team && NeedsPlan(unit)) {
       unplanned.push_back(unit.id);
     }
   }

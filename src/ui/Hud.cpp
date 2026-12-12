@@ -7,6 +7,7 @@
 
 #include <glm/gtc/matrix_transform.hpp>
 
+#include "game/ActionChain.h"
 #include "game/Unit.h"
 #include "gfx/RotationDome.h"
 
@@ -181,6 +182,118 @@ void DrawShotLevelBar(const GameLogic& game, const Unit& shooter,
 
 }  // namespace
 
+namespace {
+
+const char* WeaponShort(tactics::WeaponType weapon) {
+  switch (weapon) {
+    case tactics::WeaponType::AssaultRifle: return "AR";
+    case tactics::WeaponType::SniperRifle: return "SR";
+    case tactics::WeaponType::DesertEagle: return "DE";
+  }
+  return "?";
+}
+
+ImU32 SegmentColor(tactics::PlannedActionType type, bool carried) {
+  const int a = carried ? 150 : 235;
+  switch (type) {
+    case tactics::PlannedActionType::Move: return IM_COL32(80, 200, 110, a);
+    case tactics::PlannedActionType::Shoot: return IM_COL32(235, 95, 80, a);
+    case tactics::PlannedActionType::Peek: return IM_COL32(240, 200, 70, a);
+    default: return IM_COL32(150, 150, 150, a);
+  }
+}
+
+// Issue #399: one budget bar per own figure, pinned to the pane's right
+// edge (fixed on screen, not over the figure) so every figure's turn reads at a glance without hunting for it on
+// the map. Each bar spans the 5 s turn: carried-over remainder first
+// (dimmed, striped), then the chain planned so far, one colour per action
+// (move green, shoot red, peek yellow), with the overrun past the 5 s mark
+// drawn beyond it in a red-outlined tail and the number spelled out. While
+// a round plays, a white playhead marks the clock.
+void DrawTurnBudgets(const GameLogic& game, Team team, const PaneRect& rect, int windowHeight,
+                     const std::string& windowId) {
+  constexpr float kBarWidth = 150.0f;
+  constexpr float kBarHeight = 12.0f;
+  constexpr float kScaleSeconds = 7.5f;  // Room for a visible overrun tail.
+  // Mid-height on the right edge: clear of the Round panel (top-left), the
+  // builder panel (top-right), the timeline (bottom) and the camera dome
+  // (bottom-right).
+  ImGui::SetNextWindowPos(ImVec2(static_cast<float>(rect.x + rect.width) - 10.0f,
+                                 static_cast<float>(windowHeight) * 0.5f),
+                          ImGuiCond_Always, ImVec2(1.0f, 0.5f));
+  ImGui::SetNextWindowBgAlpha(0.6f);
+  ImGui::Begin(windowId.c_str(), nullptr,
+               ImGuiWindowFlags_NoResize | ImGuiWindowFlags_AlwaysAutoResize |
+                   ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoTitleBar |
+                   ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav);
+  ImGui::TextUnformatted("Turn budget (5 s)");
+  ImDrawList* draw = ImGui::GetWindowDrawList();
+  const float pxPerSecond = kBarWidth / kScaleSeconds;
+  for (const Unit& unit : game.GetScene().units) {
+    if (unit.team != team) continue;
+    char label[32];
+    std::snprintf(label, sizeof label, "#%d %s", unit.id, WeaponShort(unit.weapon));
+    ImGui::TextUnformatted(label);
+    ImGui::SameLine(64.0f);
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    const ImVec2 barMin(origin.x, origin.y + 2.0f);
+    const ImVec2 barMax(origin.x + kBarWidth, barMin.y + kBarHeight);
+    ImGui::Dummy(ImVec2(kBarWidth, kBarHeight + 4.0f));
+    const float budgetX = barMin.x + tactics::kTurnBudgetSeconds * pxPerSecond;
+    draw->AddRectFilled(barMin, ImVec2(budgetX, barMax.y), IM_COL32(40, 40, 48, 220));
+    float total = 0.0f;
+    if (unit.alive) {
+      for (const GameLogic::TurnSegment& seg : game.TurnSegments(unit)) {
+        const float x0 = barMin.x + std::min(total, kScaleSeconds) * pxPerSecond;
+        total += seg.seconds;
+        const float x1 = barMin.x + std::min(total, kScaleSeconds) * pxPerSecond;
+        if (x1 <= x0) continue;
+        draw->AddRectFilled(ImVec2(x0, barMin.y), ImVec2(x1, barMax.y),
+                            SegmentColor(seg.type, seg.carried));
+        if (seg.carried) {
+          for (float x = x0 + 3.0f; x < x1; x += 6.0f) {
+            draw->AddLine(ImVec2(x, barMin.y), ImVec2(std::min(x + 4.0f, x1), barMax.y),
+                          IM_COL32(30, 30, 30, 160));
+          }
+        }
+        draw->AddLine(ImVec2(x1, barMin.y), ImVec2(x1, barMax.y), IM_COL32(20, 20, 20, 200));
+      }
+      if (total > tactics::kTurnBudgetSeconds + tactics::kChainEpsilon) {
+        // Overrun: the part past the 5 s mark freezes and carries over.
+        draw->AddRect(ImVec2(budgetX, barMin.y - 1.0f),
+                      ImVec2(barMin.x + std::min(total, kScaleSeconds) * pxPerSecond,
+                             barMax.y + 1.0f),
+                      IM_COL32(255, 60, 60, 255), 0.0f, 0, 2.0f);
+      }
+      if (game.Mode() == InputMode::Executing) {
+        const float x = barMin.x + std::min(game.ExecutionElapsed(), kScaleSeconds) * pxPerSecond;
+        draw->AddLine(ImVec2(x, barMin.y - 2.0f), ImVec2(x, barMax.y + 2.0f),
+                      IM_COL32(255, 255, 255, 255), 2.0f);
+      }
+    }
+    // The 5 s mark.
+    draw->AddLine(ImVec2(budgetX, barMin.y - 3.0f), ImVec2(budgetX, barMax.y + 3.0f),
+                  IM_COL32(255, 255, 255, 200), 1.5f);
+    ImGui::SameLine();
+    char text[48];
+    if (!unit.alive) {
+      std::snprintf(text, sizeof text, "down");
+    } else if (total > tactics::kTurnBudgetSeconds + tactics::kChainEpsilon) {
+      std::snprintf(text, sizeof text, "5.0 s +%.1f", total - tactics::kTurnBudgetSeconds);
+    } else {
+      std::snprintf(text, sizeof text, "%.1f / 5 s", total);
+    }
+    if (total > tactics::kTurnBudgetSeconds + tactics::kChainEpsilon) {
+      ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.4f, 1.0f), "%s", text);
+    } else {
+      ImGui::TextUnformatted(text);
+    }
+  }
+  ImGui::End();
+}
+
+}  // namespace
+
 HudActions DrawHud(const GameLogic& game, Team team, bool planning, const PaneRect& rect,
                    int windowHeight, const gfx::OrbitCamera& camera, HudLayout* layout,
                    float* roundPanelBottom, const NetHudInfo* net) {
@@ -286,6 +399,7 @@ HudActions DrawHud(const GameLogic& game, Team team, bool planning, const PaneRe
     ImGui::End();
 
     if (playbookOpen) DrawPlaybookView(game, team, rect, windowHeight, id("Playbook"), actions);
+    DrawTurnBudgets(game, team, rect, windowHeight, id("Turn Budget"));
 
     // The shared selection belongs to one team's figure; only that team's
     // pane shows its action menu.
@@ -302,6 +416,14 @@ HudActions DrawHud(const GameLogic& game, Team team, bool planning, const PaneRe
                      ImGuiWindowFlags_NoResize | ImGuiWindowFlags_AlwaysAutoResize |
                          ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoTitleBar);
         if (game.Mode() == InputMode::ActionMenu) {
+          // Issue #399: where the turn stands, and the way to chain on.
+          const float used = game.AppendPending() ? game.SlotStartSeconds(*selected)
+                                                  : tactics::ChainSeconds(*selected);
+          if (game.AppendPending()) {
+            ImGui::Text("Then... (%.1f s of 5 s used)", used);
+          } else if (used > 0.0f) {
+            ImGui::Text("Turn: %.1f s of 5 s", used);
+          }
           if (Button("Move")) actions.move = true;
           ImGui::SameLine();
           if (Button("Shoot")) actions.shoot = true;
@@ -315,6 +437,10 @@ HudActions DrawHud(const GameLogic& game, Team team, bool planning, const PaneRe
             ImGui::SameLine();
           }
           if (Button("Pass")) actions.pass = true;
+          if (game.CanChooseThen()) {
+            ImGui::SameLine();
+            if (Button("Then...")) actions.then = true;
+          }
         } else {
           if (game.Mode() == InputMode::AwaitingMoveDestination) {
             if (Button("Done")) actions.done = true;

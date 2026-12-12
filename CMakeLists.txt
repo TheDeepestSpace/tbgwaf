@@ -82,6 +82,7 @@ set(GAME_LOGIC_SOURCES
   src/game/Cover.cpp
   src/game/Raycast.cpp
   src/game/Visibility.cpp
+  src/game/ActionChain.cpp
   src/game/GameLogic.cpp
   src/game/TurnTimeline.cpp
   src/game/Json.cpp
@@ -335,6 +336,12 @@ else()
     COMMAND tactics_scenario_tests
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
   )
+
+  # Multi-action turns (issue #399): budget, freeze/carry-over, protocol, Jev.
+  add_executable(tactics_action_chain_tests tests/action_chain_tests.cpp)
+  target_include_directories(tactics_action_chain_tests PRIVATE src tests)
+  target_link_libraries(tactics_action_chain_tests PRIVATE tactics_net tactics_logic)
+  add_test(NAME action_chain_tests COMMAND tactics_action_chain_tests)
 
   add_executable(tactics_net_tests tests/net_tests.cpp)
   target_link_libraries(tactics_net_tests PRIVATE tactics_net)

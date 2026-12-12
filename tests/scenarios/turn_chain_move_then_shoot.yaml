@@ -1,0 +1,32 @@
+name: turn_chain_move_then_shoot
+description: >
+  Multi-action turn (issue #399), happy path. Blue's assault rifle runs 8 units (2.0 s at
+  run speed 4) and *then* opens a 10-shot burst (10 x 0.16 s = 1.6 s): one turn, two
+  actions, 3.6 s of the 5 s budget. The shot only starts once the move is done, from the
+  new spot. The pinned roll makes the first bullet connect.
+
+shot_rolls: [0.0]
+
+units:
+  - {id: 0, team: blue, position: [-10, 0, 0], facing_degrees: 0}   # Assault rifle.
+  - {id: 1, team: red, position: [10, 0, 0], facing_degrees: 180}   # Sniper.
+
+script:
+  - action: move
+    actor: 0
+    destination: [-2, 0, 0]
+  - assert: {unit: 0, chain_actions: 1, budget_used: 2.0, move_range: 12.0}
+  - action: shoot
+    description: Then... shoot -- appended after the move instead of replacing it.
+    actor: 0
+    then: true
+    target: 1
+    shots: 10
+  - assert: {unit: 0, chain_actions: 2, budget_used: 3.6, move_range: 5.6}
+  - action: pass
+    actor: 1
+  - action: commit
+  - assert: {unit: 0, position: [-2, 0, 0], comment: The move ran first}
+  - assert: {unit: 1, alive: false, comment: ...then the burst landed}
+  - assert: {unit: 0, carry_seconds: 0.0, carry_type: none, comment: Fit the budget, nothing carried}
+  - assert: {winner: blue}

@@ -1,0 +1,33 @@
+name: turn_chain_window_aim_in_move_budget
+description: >
+  Window aim is part of the move (issue #399): Blue runs 3 units onto the seed-7
+  building's window attack position, aimed left of the window normal and pitched down
+  over the sill, and then chains a single shot. The aim and lean cost no time of their
+  own -- the move is priced by its path alone (0.75 s) and the shot by its interval
+  (0.16 s), 0.91 s in all.
+
+map:
+  generate: {seed: 7, type: urban, elevated: false, features: {terrain: off}}
+
+units:
+  - {id: 0, team: blue, position: [-26.0, 0, -9.5], facing_degrees: 90}
+  - {id: 1, team: red, position: [40, 0, -30], facing_degrees: 180}
+
+script:
+  - action: move
+    actor: 0
+    destination: [-26.0, 0, -6.5]
+    final_facing_degrees: 60
+    final_pitch_degrees: -20
+  - assert: {unit: 0, budget_used: 0.75}
+  - action: shoot
+    actor: 0
+    then: true
+    at: [-24.0, 0, -12.0]
+  - assert: {unit: 0, chain_actions: 2, budget_used: 0.91}
+  - action: pass
+    actor: 1
+  - action: commit
+  - assert: {unit: 0, position: [-26.0, 0, -6.5], tolerance: 0.1}
+  - assert: {unit: 0, carry_seconds: 0.0}
+  - assert: {round: 2}

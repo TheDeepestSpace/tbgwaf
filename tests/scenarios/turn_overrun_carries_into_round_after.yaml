@@ -1,0 +1,55 @@
+name: turn_overrun_carries_into_round_after
+description: >
+  A carry-over longer than most of a turn rolls on (issue #399). Blue's sniper runs 18
+  units (4.5 s) and then starts a 5-shot burst (5.0 s): 4.5 s overrun. Round 2 opens
+  with only 0.5 s of budget (a 2-unit move range -- the budget floors at zero, never
+  negative); Blue chains a 2-shot burst (2.0 s) after the carried 4.5 s, which overruns
+  in turn, so its last 1.5 s plays out in round 3 (the N+2 turn).
+
+shot_rolls: [0.99]
+
+map:
+  half_extent: 25
+
+units:
+  - {id: 0, team: blue, position: [-20, 0, -20], facing_degrees: 0}
+  - {id: 1, team: blue, position: [-20, 0, 0], facing_degrees: 0}  # Sniper.
+  - {id: 2, team: red, position: [20, 0, 0], facing_degrees: 180}
+
+script:
+  - action: pass
+    actor: 0
+  - action: move
+    actor: 1
+    destination: [-2, 0, 0]
+  - action: shoot
+    actor: 1
+    then: true
+    target: 2
+    shots: 5
+  - assert: {unit: 1, budget_used: 9.5}
+  - action: pass
+    actor: 2
+  - action: commit
+  - assert: {unit: 1, carry_type: shoot, carry_seconds: 4.5}
+  - assert: {unit: 1, move_range: 2.0, needs_plan: true, comment: 0.5 s left -- still a decision to make}
+
+  - action: pass
+    actor: 0
+  - action: shoot
+    actor: 1
+    target: 2
+    shots: 2
+  - assert: {unit: 1, budget_used: 6.5}
+  - action: shoot
+    description: The chain already runs past 5 s, so nothing more can be chained.
+    actor: 1
+    then: true
+    target: 2
+    expect_noop: true
+  - action: pass
+    actor: 2
+  - action: commit
+  - assert: {round: 3}
+  - assert: {unit: 1, carry_type: shoot, carry_seconds: 1.5, comment: The second burst rolls into round 3}
+  - assert: {unit: 1, move_range: 14.0}

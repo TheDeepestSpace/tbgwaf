@@ -1108,6 +1108,33 @@ void TestClickChainsLegsAcrossRounds() {
   CHECK(game.FindUnit(0)->plan.queuedLegs.empty());
 }
 
+void TestFutureLegOverlapRejected() {
+  GameLogic game(LegacyScene());
+  MakePassive(game);
+  // Blue1 walks to P this round and then stands there for the following ones.
+  const glm::vec3 P(0.0f, 0.0f, 0.0f);
+  game.ClickUnit(1, Team::Blue);
+  game.ChooseMove();
+  game.ClickGround(P, Team::Blue);
+  game.FinishMovePlan();
+  CHECK(game.FindUnit(1)->plan.type == PlannedActionType::Move);
+
+  // Red4 chains a first leg clear of everything, then a second leg onto P:
+  // fine on round 1 (Blue1 is not there yet when Red4 starts), but on round 2
+  // Red4 would end on top of the standing Blue1, so that leg is rejected.
+  game.ClickUnit(4, Team::Red);
+  game.ChooseMove();
+  const glm::vec3 first(4.0f, 0.0f, 0.0f);
+  game.ClickGround(first, Team::Red);
+  CHECK(game.FindUnit(4)->plan.type == PlannedActionType::Move);
+  game.ClickGround(P, Team::Red);
+  CHECK(game.FindUnit(4)->plan.queuedLegs.empty());
+  game.ClickGround(glm::vec3(4.0f, 0.0f, 3.0f), Team::Red);
+  CHECK(game.FindUnit(4)->plan.queuedLegs.size() == 1);
+  game.FinishMovePlan();
+  CHECK(!game.HasPlanOverlap());
+}
+
 void TestManualReplanClearsQueuedLegs() {
   GameLogic game(LegacyScene());
   auto planChain = [&] {
@@ -6485,6 +6512,7 @@ int main() {
   TestMoveFrontierRoutesAroundObstacle();
   TestClickChainsLegsAcrossRounds();
   TestManualReplanClearsQueuedLegs();
+  TestFutureLegOverlapRejected();
   TestQueuedLegsSnapshotRoundTrip();
   TestPendingShotFiresWhenTargetWalksIntoView();
   TestDefaultSceneSquadsStartHidden();

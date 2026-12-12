@@ -155,6 +155,41 @@ void TestPulseRules() {
   CHECK(checked > 0);
 }
 
+void TestSeenArtifactStaysAsGhost() {
+  GameLogic game(FlatScene());
+  Unit* blue = nullptr;
+  for (Unit& u : const_cast<std::vector<Unit>&>(game.GetScene().units)) {
+    if (u.team == Team::Blue) { blue = &u; break; }
+  }
+  CHECK(blue != nullptr);
+  for (Unit& u : const_cast<std::vector<Unit>&>(game.GetScene().units)) {
+    if (u.team == Team::Blue && &u != blue) u.alive = false;  // One pair of eyes.
+  }
+  // Put the ball 4 m ahead of the figure (facingYaw is measured from +X).
+  const glm::vec3 feet = blue->position;
+  blue->facingYaw = 0.0f;
+  game.AddArtifactForTest(feet + glm::vec3(4.0f, constants::kArtifactRestHeight, 0.0f));
+  const bool seen = game.ArtifactVisibleTo(Team::Blue, 0);
+  CHECK(seen);
+  CHECK(!game.ArtifactGhost(Team::Blue, 0, nullptr));  // Nothing noticed yet.
+  game.UpdateSightingMemory(0.0f);
+  glm::vec3 ghost(0.0f);
+  CHECK(game.ArtifactGhost(Team::Blue, 0, &ghost));
+  CHECK(ghost == game.Artifacts()[0].position);
+  CHECK(!game.ArtifactGhost(Team::Red, 0, nullptr));
+  // Turn away: no longer in FoV, but the ghost stays.
+  blue->facingYaw += 3.14159265f;
+  game.UpdateSightingMemory(0.0f);
+  CHECK(!game.ArtifactVisibleTo(Team::Blue, 0));
+  CHECK(game.ArtifactGhost(Team::Blue, 0, nullptr));
+  // Picked up: the memory is gone.
+  blue->position = game.Artifacts()[0].position - glm::vec3(0.0f, constants::kArtifactRestHeight, 0.0f);
+  game.Update(0.016f);
+  CHECK(game.Artifacts()[0].carrierId == blue->id);
+  game.UpdateSightingMemory(0.0f);
+  CHECK(!game.ArtifactGhost(Team::Blue, 0, nullptr));
+}
+
 void TestSnapshotRoundTrip() {
   Scene scene;
   for (uint32_t seed = 1; seed < 40; ++seed) {
@@ -176,6 +211,7 @@ int main() {
   TestNoBuildingsNoArtifacts();
   TestPickupCapacityAndScore();
   TestPulseRules();
+  TestSeenArtifactStaysAsGhost();
   TestSnapshotRoundTrip();
   if (g_failures) {
     std::fprintf(stderr, "%d failure(s)\n", g_failures);

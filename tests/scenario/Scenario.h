@@ -19,6 +19,10 @@
 // drops it and play goes on). `round_limit: N` ends the match as a draw after
 // N rounds with no winner.
 //
+// Optional `artifacts: {positions: [[x, z] | [x, y, z], ...], count: n}` places
+// loose artifacts at exact spots (`count` defaults to 0 when positions are
+// given, i.e. no seeded extras).
+//
 // `map.half_extent` sizes the ground square; units must start inside it.
 // `map.demo_scene: <id>` uses a registered demo scene (issue #240) instead
 // of an authored/generated map; its figures are the scene's unless `units`
@@ -167,6 +171,12 @@ struct ScenarioAssertion {
   std::optional<std::string> flagState;
   std::optional<glm::vec3> flagPosition;
   std::optional<Team> flagVisibleTo;
+  // Artifacts (regular mode). `artifacts_carried: {unit: id, count: n}` is a
+  // figure's backpack; `artifact_score: {team: blue, count: n}` what a team
+  // carries (living carriers only); `artifacts_loose: n` balls on the map.
+  std::optional<std::pair<int, int>> artifactsCarried;
+  std::optional<std::pair<Team, int>> artifactScore;
+  std::optional<int> artifactsLoose;
 };
 
 struct ScenarioStep {

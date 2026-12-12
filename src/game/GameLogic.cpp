@@ -221,6 +221,7 @@ void GameLogic::ResetSightingMemory() {
     sightedLastFrame_[t].assign(unitSlots, false);
     sightingTimer_[t].assign(unitSlots, 0.0f);
   }
+  for (auto& memory : artifactMemory_) memory.clear();
   lastUnitPosition_.assign(unitSlots, glm::vec3(0.0f));
   hasLastUnitPosition_ = false;
   wasExecuting_ = false;
@@ -454,6 +455,16 @@ void GameLogic::UpdateSightingMemory(float dtSeconds) {
         if (glm::length(delta) > 1e-4f) s.moveDirection = glm::normalize(delta);
       }
       sightings_[t][unit.id].push_back(s);
+    }
+    // Artifact memory: a loose ball seen once stays known (at its last seen
+    // spot) until somebody picks it up.
+    artifactMemory_[t].resize(artifacts_.size());
+    for (size_t i = 0; i < artifacts_.size(); ++i) {
+      if (artifacts_[i].carrierId >= 0) {
+        artifactMemory_[t][i].known = false;
+      } else if (ArtifactVisibleTo(viewer, i)) {
+        artifactMemory_[t][i] = {true, artifacts_[i].position};
+      }
     }
   }
   for (const Unit& unit : scene_.units) {
@@ -3721,6 +3732,10 @@ void GameLogic::PlaceArtifacts() {
   artifacts_.clear();
   for (Unit& unit : scene_.units) unit.backpack = 0;
   if (!scene_.artifacts.enabled) return;
+  for (const glm::vec3& p : scene_.artifacts.positions) {
+    AddArtifactForTest(p + glm::vec3(0.0f, constants::kArtifactRestHeight, 0.0f));
+    artifacts_.back().settled = true;
+  }
 
   std::vector<int> candidates;
   for (size_t b = 0; b < scene_.buildings.size(); ++b) {
@@ -3827,10 +3842,20 @@ int GameLogic::ArtifactsLoose() const {
   return n;
 }
 
+bool GameLogic::ArtifactGhost(Team viewer, size_t index, glm::vec3* position) const {
+  const auto& memory = artifactMemory_[static_cast<int>(viewer)];
+  if (index >= artifacts_.size() || index >= memory.size()) return false;
+  if (artifacts_[index].carrierId >= 0 || !memory[index].known) return false;
+  if (position) *position = memory[index].position;
+  return true;
+}
+
 bool GameLogic::ArtifactPulseVisible(Team viewer, int building) const {
   if (building < 0) return false;
-  for (const ArtifactState& a : artifacts_) {
+  for (size_t i = 0; i < artifacts_.size(); ++i) {
+    const ArtifactState& a = artifacts_[i];
     if (a.building != building) continue;
+    if (ArtifactGhost(viewer, i, nullptr)) continue;  // Location known: ghost instead.
     if (a.carrierId < 0) return true;
     const Unit* carrier = FindUnit(a.carrierId);
     if (carrier && carrier->team != viewer) return true;

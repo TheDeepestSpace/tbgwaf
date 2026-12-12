@@ -76,6 +76,9 @@ struct ArtifactConfig {
   bool enabled = true;
   int count = -1;
   uint32_t seed = 0;  // Placement seed; map generators set it to the map seed.
+  // Explicit loose artifacts (scenarios/tests): placed in addition to the
+  // seeded ones, so pair with `count: 0` for an exact layout.
+  std::vector<glm::vec3> positions;  // y == feet level; the ball rests above it.
 };
 
 // Generator-suggested placement (XZ). Unset hints keep a scene's own units and

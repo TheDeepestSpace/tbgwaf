@@ -566,8 +566,7 @@ std::vector<JevCandidate> GenerateCandidateSpecs(const GameLogic& game, Team tea
           "Go for the green artifact at " + PointJson(target) + " (" +
           std::to_string(static_cast<int>(bestDist + 0.5f)) + " units away, backpack " +
           std::to_string(actor->backpack) + "/" + std::to_string(constants::kBackpackCapacity) +
-          "). Each artifact carried at game end scores for your team; prefer it when no "
-          "enemy threatens the route, not at the cost of ignoring threats.";
+          "); scores if carried at game end. Prefer when no enemy threatens the route.";
       candidates.push_back(std::move(candidate));
     }
   }
@@ -820,6 +819,13 @@ std::vector<std::string> BuildGrid(const GameLogic& game, Team team,
     }
   }
   return rows;
+}
+
+// The adapter rejects candidate descriptions longer than 512 characters.
+std::string ClampDescription(const std::string& text) {
+  constexpr size_t kMax = 512;
+  if (text.size() <= kMax) return text;
+  return text.substr(0, kMax - 3) + "...";
 }
 
 const char* ObjectiveText(const GameLogic& game) {
@@ -1089,7 +1095,7 @@ std::optional<JevRequest> JevRequestBuilder::Finish() {
     if (i) out << ',';
     out << "{\"id\":" << JsonString(request_.candidates[i].id) << ",\"figure\":"
         << request_.candidates[i].actorId << ",\"description\":"
-        << JsonString(request_.candidates[i].description) << "}";
+        << JsonString(ClampDescription(request_.candidates[i].description)) << "}";
   }
   out << "]}";
   request_.json = out.str();
@@ -1133,8 +1139,14 @@ bool ApplyJevChoice(GameLogic* game, const JevRequest& request,
   std::stable_partition(picked.begin(), picked.end(), [](const JevCandidate* c) {
     return c->kind != JevActionKind::Move;
   });
+  // A mover boxed in by earlier-planned walkers (even holding is blocked)
+  // is planned first on a retry, so the others route around it instead.
   GameLogic validated = *game;
-  for (const JevCandidate* candidate : picked) {
+  for (size_t retry = 0;; ++retry) {
+  validated = *game;
+  bool restart = false;
+  for (size_t k = 0; k < picked.size(); ++k) {
+    const JevCandidate* candidate = picked[k];
     std::vector<JevCandidate> attempts{*candidate};
     if (candidate->kind == JevActionKind::Move) {
       // Squad-mates heading for the same spot: stop a little short of it.
@@ -1179,7 +1191,14 @@ bool ApplyJevChoice(GameLogic* game, const JevRequest& request,
       applied = true;
       break;
     }
-    if (!applied) return false;
+    if (!applied) {
+      if (k == 0 || retry >= picked.size()) return false;
+      std::rotate(picked.begin(), picked.begin() + k, picked.begin() + k + 1);
+      restart = true;
+      break;
+    }
+  }
+  if (!restart) break;
   }
   // Living figures that were offered nothing (so absent from the request)
   // hold in place; otherwise the commit would be refused forever.

@@ -1,0 +1,44 @@
+name: artifact_carrier_killed_drops
+description: >
+  Artifacts: the carrier is shot dead, so its artifact drops as a loose ball and the team's
+  score falls back to zero (only living carriers count).
+
+artifacts:
+  positions: [[0, 0]]
+
+shot_rolls: [0.0]
+
+units:
+  - {id: 0, team: blue, position: [-4, 0, 0], facing_degrees: 0}
+  - {id: 1, team: blue, position: [-8, 0, -8], facing_degrees: 0}
+  - {id: 2, team: red, position: [6, 0, 0], facing_degrees: 180}
+  - {id: 3, team: red, position: [0, 0, 7], facing_degrees: 270}
+
+script:
+  - action: move
+    actor: 0
+    destination: [0, 0, 0]
+  - action: pass
+    actor: 1
+  - action: pass
+    actor: 2
+  - action: pass
+    actor: 3
+  - action: commit
+  - assert: {artifacts_carried: {unit: 0, count: 1}}
+  - assert: {artifact_score: {team: blue, count: 1}}
+
+  - action: pass
+    actor: 0
+  - action: pass
+    actor: 1
+  - action: shoot
+    actor: 2
+    target: 0
+  - action: pass
+    actor: 3
+  - action: commit
+  - assert: {unit: 0, alive: false}
+  - assert: {artifacts_carried: {unit: 0, count: 0}}
+  - assert: {artifacts_loose: 1}
+  - assert: {artifact_score: {team: blue, count: 0}}

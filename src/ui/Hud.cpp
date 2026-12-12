@@ -41,6 +41,7 @@ bool& PlaybookOpen(Team team) {
 // Set while the thermal HUD style is pushed, so draw-list text (the pane
 // team label) can follow the green symbology too.
 bool g_thermalHudStyle = false;
+bool g_touchHud = false;
 
 const char* ReactionName(tactics::ReactionAction a) {
   static const char* names[] = {"Do Nothing", "Shoot", "Stop", "Continue", "Shoot + Stop",
@@ -246,7 +247,9 @@ HudActions DrawHud(const GameLogic& game, Team team, bool planning, const PaneRe
         ImGui::TextWrapped("Choose an action to plan.");
         break;
       case InputMode::AwaitingMoveDestination:
-        ImGui::TextWrapped("Click ground within reach to plan this round's leg; each further click adds a leg for the next round. Enter or Done to finish, Esc to cancel.");
+        ImGui::TextWrapped(g_touchHud
+            ? "Tap or drag the marker within reach, then press Commit to place this round's leg; the marker then moves on so you can chain the next leg. Done finishes."
+            : "Click ground within reach to plan this round's leg; each further click adds a leg for the next round. Enter to finish, Esc to cancel.");
         break;
       case InputMode::AwaitingShootTarget:
         ImGui::TextWrapped(
@@ -293,7 +296,6 @@ HudActions DrawHud(const GameLogic& game, Team team, bool planning, const PaneRe
       const Unit* selected = game.FindUnit(*selectedId);
       if (selected && selected->team == team &&
           (game.Mode() == InputMode::ActionMenu ||
-           game.Mode() == InputMode::AwaitingMoveDestination ||
            game.Mode() == InputMode::AwaitingShootTarget)) {
         const glm::vec2 pos = WorldToWindow(selected->position + glm::vec3(0.0f, 1.9f, 0.0f),
                                             camera, rect, windowHeight);
@@ -316,10 +318,6 @@ HudActions DrawHud(const GameLogic& game, Team team, bool planning, const PaneRe
           }
           if (Button("Pass")) actions.pass = true;
         } else {
-          if (game.Mode() == InputMode::AwaitingMoveDestination) {
-            if (Button("Done")) actions.done = true;
-            ImGui::SameLine();
-          }
           // Free-aim: a placed "+" gets its confirm button (the touch flow's
           // tap-to-place -> confirm) -- no hover reliance.
           if (game.Mode() == InputMode::AwaitingShootTarget &&
@@ -337,6 +335,42 @@ HudActions DrawHud(const GameLogic& game, Team team, bool planning, const PaneRe
                            actions);
         }
       }
+    }
+  }
+
+  // Move planning, touch only (issue #394): a mouse click places the leg
+  // directly, so no buttons. On touch, taps/drags only move the marker; the
+  // Commit (and Done) buttons sit mid-screen just above the timeline strip.
+  if (planning && g_touchHud && game.Mode() == InputMode::AwaitingMoveDestination) {
+    const auto selectedId = game.SelectedUnitId();
+    const Unit* selected = selectedId ? game.FindUnit(*selectedId) : nullptr;
+    const auto end = game.MovePreviewEnd();
+    // Once a leg is placed, "Done" ends the chain (touch has no Enter key).
+    const bool hasLeg = selected && selected->plan.type == tactics::PlannedActionType::Move &&
+                        !selected->plan.movePath.empty();
+    if (selected && selected->team == team && (end || hasLeg)) {
+      // Timeline strip is ~80px tall incl. its margin; sit just above it.
+      constexpr float kTimelineClearance = 92.0f;
+      ImGui::SetNextWindowPos(ImVec2(rect.x + rect.width * 0.5f, windowHeight - kTimelineClearance),
+                              ImGuiCond_Always, ImVec2(0.5f, 1.0f));
+      ImGui::Begin(id("Commit Position").c_str(), nullptr,
+                   ImGuiWindowFlags_NoResize | ImGuiWindowFlags_AlwaysAutoResize |
+                       ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoTitleBar);
+      // Touch-sized (>= 44px) target.
+      auto commitButton = [&](const char* label) {
+        const bool pressed = ImGui::Button(label, ImVec2(88.0f, 44.0f));
+        if (layout) {
+          const ImVec2 mn = ImGui::GetItemRectMin();
+          const ImVec2 mx = ImGui::GetItemRectMax();
+          layout->buttons.emplace_back(label,
+                                       glm::vec2((mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f));
+        }
+        return pressed;
+      };
+      if (end && commitButton("Commit")) actions.commitMove = true;
+      if (end && hasLeg) ImGui::SameLine();
+      if (hasLeg && commitButton("Done")) actions.done = true;
+      ImGui::End();
     }
   }
 
@@ -669,6 +703,8 @@ void DrawRotationDome(gfx::OrbitCamera& camera, const PaneRect& rect, float wind
   ImGui::PopStyleColor(2);
   ImGui::PopStyleVar();
 }
+
+void SetTouchHud(bool touch) { g_touchHud = touch; }
 
 void PushThermalHudStyle() {
   g_thermalHudStyle = true;

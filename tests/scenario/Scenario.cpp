@@ -488,6 +488,10 @@ bool ExecuteActionImpl(GameLogic& game, const Scene& scene, const ScenarioAction
     case ScenarioAction::Kind::Move: {
       NotifyMenuClick(actorTeam, "Move");
       game.ChooseMove();
+      // Issue #392: planning opens with the next-position marker auto-placed
+      // right in front of the figure (the hover preview), so the frontier
+      // hold frames below capture it just like the app.
+      std::optional<glm::vec3> marker = game.PlaceDefaultMoveMarker(actorTeam);
       if (hooks.onMoveFrontier) {
         for (int i = 0; i < std::max(1, hooks.holdFramesAfterAction); ++i) {
           hooks.onMoveFrontier(game, actorTeam);
@@ -500,12 +504,37 @@ bool ExecuteActionImpl(GameLogic& game, const Scene& scene, const ScenarioAction
           }
         }
       }
+      // The player drags the auto-placed marker to the target and drops it
+      // (issue #392): glide the hover preview there so video captures show
+      // the drag, then the drop places the leg.
+      auto dragMarkerTo = [&](const glm::vec3& target) {
+        if (hooks.onFrame && marker) {
+          constexpr int kDragFrames = 12;
+          for (int i = 1; i < kDragFrames; ++i) {
+            const float t = static_cast<float>(i) / kDragFrames;
+            glm::vec3 p = glm::mix(*marker, target, t);
+            // Keep the glide on walkable surfaces (lerping between heights
+            // would float the marker mid-air).
+            if (const auto hit = game.ResolveMoveRay(p + glm::vec3(0.0f, 8.0f, 0.0f),
+                                                     glm::vec3(0.0f, -1.0f, 0.0f))) {
+              p = *hit;
+            }
+            game.HoverGround(p, actorTeam);
+            hooks.onFrame(game);
+          }
+        }
+        game.HoverGround(target, actorTeam);  // Preview exactly the drop point.
+      };
       for (const glm::vec3& waypoint : action.waypoints) {
+        // Each leg (PC flow): the cursor glides the marker there; the click seals it.
+        dragMarkerTo(waypoint);
         NotifyClick(actorTeam, waypoint);
         game.ClickGround(waypoint, actorTeam);
         if (glm::distance(game.MoveChainEnd(), waypoint) > 0.01f) {
           return Fail("waypoint " + ToString(waypoint) + " was rejected (no path, or beyond one round's reach of the previous leg)");
         }
+        // The next leg's marker is auto-placed ahead of the new chain end.
+        marker = game.PlaceDefaultMoveMarker(actorTeam);
       }
       glm::vec3 destination = action.destination;
       if (action.moveRayFrom) {
@@ -515,8 +544,7 @@ bool ExecuteActionImpl(GameLogic& game, const Scene& scene, const ScenarioAction
             game.ResolveMoveRay(*action.moveRayFrom, *action.moveRayDir);
         if (!resolved) {
           if (action.expectUnreachable) {
-            NotifyMenuClick(actorTeam, "Cancel");
-            game.CancelAction();
+            game.CancelAction();  // Esc: back to the menu, then deselect.
             game.CancelAction();
             return true;
           }
@@ -525,6 +553,9 @@ bool ExecuteActionImpl(GameLogic& game, const Scene& scene, const ScenarioAction
         }
         destination = *resolved;
       }
+      dragMarkerTo(destination);
+      // Issue #394 (PC flow): a mouse click on the marker's spot places the
+      // leg; no Commit/Done buttons are drawn (Enter finishes the plan).
       NotifyClick(actorTeam, destination);
       game.ClickGround(destination, actorTeam);
       if (action.expectUnreachable) {
@@ -534,13 +565,11 @@ bool ExecuteActionImpl(GameLogic& game, const Scene& scene, const ScenarioAction
           return Fail("destination " + ToString(destination) +
                       " was expected to be unreachable, but a move was planned");
         }
-        NotifyMenuClick(actorTeam, "Cancel");
-        game.CancelAction();  // Back to the action menu, like a real player.
+        game.CancelAction();  // Esc: back to the action menu, like a real player.
         game.CancelAction();  // ...and deselect.
         return true;
       }
-      NotifyMenuClick(actorTeam, "Done");
-      game.FinishMovePlan();
+      game.FinishMovePlan();  // Enter.
       if (game.Mode() != InputMode::AwaitingSelection) {
         return Fail("has no path to destination " + ToString(destination) +
                     " (unreachable, or beyond the mover's round move budget)");

@@ -548,6 +548,15 @@ class GameLogic {
   // origin of the next leg.
   glm::vec3 MoveChainEnd() const;
   void HoverGround(const glm::vec3& point, Team byTeam);
+  // Auto-placed next-position marker (issue #392): points the hover preview
+  // at a default next position for the selected mover -- right in front of
+  // the chain end along its facing (the travel direction when chaining), or
+  // the closest nearby spot the move rules allow when straight ahead is
+  // blocked or out of range. Returns the marker point (the preview may still
+  // be invalid when nothing nearby is legal), nullopt outside move planning.
+  std::optional<glm::vec3> PlaceDefaultMoveMarker(Team byTeam);
+  // Where the current hover preview ends (the next-position marker), when valid.
+  std::optional<glm::vec3> MovePreviewEnd() const;
   // Camera-ray form of the move hover/click: resolves the ray to the
   // walkable surface the move selector should land on. While a move
   // frontier is up, surfaces the mover cannot stop on this leg are

@@ -1,0 +1,70 @@
+#pragma once
+
+// Plan-mode draggable next-position marker (issue #392): pure, headless
+// helpers for the touch interaction around the move selector. The marker
+// itself is the game's move hover preview (auto-placed by
+// GameLogic::PlaceDefaultMoveMarker); this only decides whether a touch
+// press grabs it (anything else pans the camera), where the dragged marker
+// sits relative to the finger, and when to edge-pan the camera. Mouse input
+// keeps the plain hover/click mechanics and never grabs the marker.
+
+#include <algorithm>
+
+#include <glm/glm.hpp>
+
+#include "gfx/Camera.h"
+
+namespace tactics::ui {
+
+// Marker grab radius in pixels: comfortably past the >= 44px touch-target
+// guideline, since the marker is the only draggable thing on the ground and
+// a miss merely pans the camera.
+constexpr float kMarkerHandleHitRadiusPx = 36.0f;
+// While dragging, the marker sits this many pixels above the pointer so the
+// finger never hides it (fat-finger offset).
+constexpr float kMarkerDragOffsetPx = 56.0f;
+// Dragging within this distance of a pane edge pans the camera.
+constexpr float kMarkerEdgePanZonePx = 48.0f;
+// Camera pan speed at the very edge, in Pan() units per second.
+constexpr float kMarkerEdgePanSpeed = 0.9f;
+
+// Projects a world point into pane pixels (origin top-left of the pane).
+// False when the point is behind the camera.
+inline bool WorldToPane(const gfx::OrbitCamera& camera, const glm::vec3& world, float paneWidth,
+                        float paneHeight, glm::vec2* out) {
+  if (paneWidth <= 0.0f || paneHeight <= 0.0f) return false;
+  const glm::vec4 clip = camera.ProjectionMatrix(paneWidth / paneHeight) *
+                         camera.ViewMatrix() * glm::vec4(world, 1.0f);
+  if (clip.w <= 1e-5f) return false;
+  const glm::vec2 ndc(clip.x / clip.w, clip.y / clip.w);
+  *out = glm::vec2((ndc.x * 0.5f + 0.5f) * paneWidth, (0.5f - ndc.y * 0.5f) * paneHeight);
+  return true;
+}
+
+// True when a touch press at `press` (pane pixels) grabs the marker drawn at
+// `handle`. Anything else pans the camera.
+inline bool HitsMarkerHandle(const glm::vec2& press, const glm::vec2& handle) {
+  return glm::length(press - handle) <= kMarkerHandleHitRadiusPx;
+}
+
+// Screen point the marker's ray should go through for a pointer at `pointer`
+// while dragging: shifted up by the fat-finger offset.
+inline glm::vec2 DragAimPoint(const glm::vec2& pointer) {
+  return glm::vec2(pointer.x, pointer.y - kMarkerDragOffsetPx);
+}
+
+// Edge-pan velocity (right, forward) in Pan() units per second for a pointer
+// at `pointer` inside a pane of the given size: zero away from the edges,
+// ramping to kMarkerEdgePanSpeed at the edge. Screen-up pans forward.
+inline glm::vec2 EdgePanVelocity(const glm::vec2& pointer, float paneWidth, float paneHeight) {
+  auto axis = [](float pos, float size) {
+    const float lo = (kMarkerEdgePanZonePx - pos) / kMarkerEdgePanZonePx;
+    const float hi = (pos - (size - kMarkerEdgePanZonePx)) / kMarkerEdgePanZonePx;
+    return std::clamp(hi, 0.0f, 1.0f) - std::clamp(lo, 0.0f, 1.0f);
+  };
+  const float x = axis(pointer.x, paneWidth);
+  const float y = axis(pointer.y, paneHeight);
+  return glm::vec2(x * kMarkerEdgePanSpeed, -y * kMarkerEdgePanSpeed);
+}
+
+}  // namespace tactics::ui

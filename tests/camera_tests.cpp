@@ -7,6 +7,7 @@
 #include "gfx/AimGizmo.h"
 #include "gfx/Camera.h"
 #include "gfx/RotationDome.h"
+#include "ui/MoveMarker.h"
 
 namespace {
 
@@ -123,7 +124,32 @@ void TestAimGizmo() {
 
 }  // namespace
 
+void TestMoveMarkerHelpers() {
+  using namespace tactics::ui;
+  gfx::OrbitCamera cam;
+  const glm::vec3 p(2.0f, 0.0f, 3.0f);
+  glm::vec2 s;
+  CHECK(WorldToPane(cam, p, 800.0f, 600.0f, &s));
+  // Round trip: the projected point's ray passes through the world point.
+  const gfx::Ray ray = cam.ScreenPointToRay(s.x, s.y, 800.0f, 600.0f);
+  glm::vec3 hit;
+  CHECK(gfx::OrbitCamera::IntersectGroundPlane(ray, &hit));
+  CHECK(std::fabs(hit.x - p.x) < 1e-2f && std::fabs(hit.z - p.z) < 1e-2f);
+  // Grab area is comfortably past the 44px touch guideline; far presses pan.
+  CHECK(HitsMarkerHandle(s + glm::vec2(22.0f, 0.0f), s));
+  CHECK(HitsMarkerHandle(s + glm::vec2(0.0f, 34.0f), s));
+  CHECK(!HitsMarkerHandle(s + glm::vec2(60.0f, 0.0f), s));
+  // Fat-finger offset puts the marker above the pointer.
+  CHECK(DragAimPoint(glm::vec2(100.0f, 300.0f)).y < 300.0f);
+  // Edge pan: none in the middle, toward the edge near it.
+  CHECK(EdgePanVelocity(glm::vec2(400.0f, 300.0f), 800.0f, 600.0f) == glm::vec2(0.0f));
+  CHECK(EdgePanVelocity(glm::vec2(799.0f, 300.0f), 800.0f, 600.0f).x > 0.5f);
+  CHECK(EdgePanVelocity(glm::vec2(1.0f, 300.0f), 800.0f, 600.0f).x < -0.5f);
+  CHECK(EdgePanVelocity(glm::vec2(400.0f, 1.0f), 800.0f, 600.0f).y > 0.5f);
+}
+
 int main() {
+  TestMoveMarkerHelpers();
   TestDomeProjection();
   TestAimGizmo();
   TestFocusOnEasesToPointAndZoom();

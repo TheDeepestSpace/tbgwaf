@@ -1,0 +1,24 @@
+name: artifact_round_limit_score
+description: >
+  Artifacts: at the round limit the match is a draw (no winner by artifacts), but the
+  carried artifact still counts toward the carrier's team score at the end.
+
+round_limit: 1
+
+artifacts:
+  positions: [[0, 0]]
+
+units:
+  - {id: 0, team: blue, position: [-4, 0, 0], facing_degrees: 0}
+  - {id: 1, team: red, position: [8, 0, 8], facing_degrees: 180}
+
+script:
+  - action: move
+    actor: 0
+    destination: [0, 0, 0]
+  - action: pass
+    actor: 1
+  - action: commit
+  - assert: {winner: none}
+  - assert: {artifact_score: {team: blue, count: 1}}
+  - assert: {artifact_score: {team: red, count: 0}}

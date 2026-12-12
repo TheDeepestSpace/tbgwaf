@@ -198,6 +198,7 @@ void GameLogic::Reset(Scene scene) {
   ClearMoveOverlays();
   flagWinner_.reset();
   InitFlag();
+  PlaceArtifacts();
   activeMoves_.clear();
   activePeeks_.clear();
   pendingShots_.clear();
@@ -220,6 +221,7 @@ void GameLogic::ResetSightingMemory() {
     sightedLastFrame_[t].assign(unitSlots, false);
     sightingTimer_[t].assign(unitSlots, 0.0f);
   }
+  for (auto& memory : artifactMemory_) memory.clear();
   lastUnitPosition_.assign(unitSlots, glm::vec3(0.0f));
   hasLastUnitPosition_ = false;
   wasExecuting_ = false;
@@ -454,6 +456,16 @@ void GameLogic::UpdateSightingMemory(float dtSeconds) {
       }
       sightings_[t][unit.id].push_back(s);
     }
+    // Artifact memory: a loose ball seen once stays known (at its last seen
+    // spot) until somebody picks it up.
+    artifactMemory_[t].resize(artifacts_.size());
+    for (size_t i = 0; i < artifacts_.size(); ++i) {
+      if (artifacts_[i].carrierId >= 0) {
+        artifactMemory_[t][i].known = false;
+      } else if (ArtifactVisibleTo(viewer, i)) {
+        artifactMemory_[t][i] = {true, artifacts_[i].position};
+      }
+    }
   }
   for (const Unit& unit : scene_.units) {
     if (unit.id >= 0 && static_cast<size_t>(unit.id) < lastUnitPosition_.size()) {
@@ -557,6 +569,7 @@ GameSnapshot GameLogic::ExportState() const {
   snap.roundNumber = roundNumber_;
   snap.executionElapsed = executionElapsed_;
   snap.winner = winner_ ? static_cast<int>(*winner_) : -1;
+  snap.artifacts = artifacts_;
   snap.flag = flag_;
   if (flag_.carrierId >= 0) snap.flag.position = FlagPosition();
   snap.world = worldLog_;
@@ -1051,6 +1064,8 @@ bool GameLogic::ImportState(const GameSnapshot& snap) {
   if (newGame) ResetSightingMemory();
   tracers_ = snap.tracers;
   flag_ = snap.flag;
+  artifacts_ = snap.artifacts;
+  for (Unit& unit : scene_.units) unit.backpack = ArtifactsCarriedBy(unit.id);
   for (Unit& unit : scene_.units) unit.carryingFlag = flag_.enabled && unit.id == flag_.carrierId;
   if (snap.winner >= 0) {
     winner_ = static_cast<Team>(snap.winner);
@@ -1159,6 +1174,16 @@ std::string SerializeSnapshot(const GameSnapshot& snap) {
   out << ' ' << (snap.flag.enabled ? 1 : 0) << ' ' << snap.flag.carrierId << ' '
       << snap.flag.position.x << ' ' << snap.flag.position.y << ' ' << snap.flag.position.z << ' '
       << snap.flag.dropElapsed;
+  // Artifacts only add tokens when present (marker "A"), so artifact-free
+  // matches keep their historical text (and hashes).
+  if (!snap.artifacts.empty()) {
+    out << " A " << snap.artifacts.size();
+    for (const ArtifactState& a : snap.artifacts) {
+      out << ' ' << a.position.x << ' ' << a.position.y << ' ' << a.position.z << ' '
+          << a.velocity.x << ' ' << a.velocity.y << ' ' << a.velocity.z << ' ' << a.carrierId << ' '
+          << a.building;
+    }
+  }
   // Only a changed world adds tokens, so unchanged matches keep their
   // historical text (and hashes).
   if (!snap.world.empty()) {
@@ -1283,7 +1308,27 @@ bool DeserializeSnapshot(const std::string& text, GameSnapshot* outSnap) {
   for (const auto& u : snap.units) carrierKnown |= u.id == snap.flag.carrierId;
   if (!carrierKnown) return false;
   size_t worldCount = 0;
-  if (in >> worldCount) {  // Optional trailing world-change log.
+  std::string token;
+  bool haveCount = false;
+  if (in >> token) {
+    if (token == "A") {
+      size_t n = 0;
+      if (!(in >> n) || n > kMaxEntries) return false;
+      snap.artifacts.resize(n);
+      for (ArtifactState& a : snap.artifacts) {
+        if (!(in >> a.position.x >> a.position.y >> a.position.z >> a.velocity.x >> a.velocity.y >>
+              a.velocity.z >> a.carrierId >> a.building)) {
+          return false;
+        }
+      }
+      haveCount = static_cast<bool>(in >> worldCount);
+    } else {
+      std::istringstream tokenIn(token);
+      haveCount = static_cast<bool>(tokenIn >> worldCount);
+      if (!haveCount) return false;
+    }
+  }
+  if (haveCount) {  // Optional trailing world-change log.
     if (worldCount > kMaxEntries) return false;
     snap.world.resize(worldCount);
     for (WorldChange& c : snap.world) {
@@ -1732,6 +1777,9 @@ void GameLogic::UpdateUnrecorded(float dtSeconds) {
     flag_.dropElapsed = std::min(flag_.dropElapsed + dtSeconds, constants::kFlagDropDuration);
   }
   SyncFlag();  // Also catches a carrier felled outside a round (direct ResolveShot).
+  SyncArtifacts();
+  StepArtifacts(dtSeconds);
+  if (mode_ != InputMode::Executing && mode_ != InputMode::GameOver) PickUpArtifacts({});
 
   for (Tracer& tracer : tracers_) tracer.age = std::min(tracer.age + dtSeconds, 60.0f);
 
@@ -1775,6 +1823,10 @@ void GameLogic::AdvanceExecutingRound(float dtSeconds) {
   if (debugBomb_ && debugBomb_->detonateAt >= 0.0f &&
       executionElapsed_ >= debugBomb_->detonateAt) {
     DebugDetonateBomb();
+  }
+  std::vector<std::pair<int, glm::vec3>> artifactStarts;
+  for (const Unit& unit : scene_.units) {
+    if (unit.alive) artifactStarts.emplace_back(unit.id, unit.position);
   }
   std::vector<FlagTouch> flagTouches;
   CollectStationaryFlagTouches(tickStart, &flagTouches);
@@ -1891,6 +1943,7 @@ void GameLogic::AdvanceExecutingRound(float dtSeconds) {
   // Grabs happen where the figures physically are, before reactions or shots
   // this tick can change anything (a grabber shot a moment later still held it).
   GrabFlagFrom(flagTouches);
+  PickUpArtifacts(artifactStarts);
 
   // Debris is lethal where it actually is: a figure under a falling chunk,
   // or walking into one that landed this round, goes down. Landed chunks
@@ -1917,6 +1970,7 @@ void GameLogic::AdvanceExecutingRound(float dtSeconds) {
   // next tick on, if their playbook says to.
   ApplyTakeCoverReactions();
   SyncFlag();
+  SyncArtifacts();
 
   // Every mover advances together above; drop whichever ones just finished
   // their path (or died to a shot this tick). Once none are left, a shot
@@ -3501,6 +3555,7 @@ void GameLogic::CommitRound() {
   std::vector<FlagTouch> startTouches;
   CollectStationaryFlagTouches(0.0f, &startTouches);
   GrabFlagFrom(startTouches);
+  PickUpArtifacts({});
 
   // Tick 0: bursts whose FOV/LOS is already valid at the pre-move positions
   // open fire the instant the round starts (simultaneously,
@@ -3511,6 +3566,7 @@ void GameLogic::CommitRound() {
   ResolvePendingShots();
   ApplyTakeCoverReactions();
   SyncFlag();
+  SyncArtifacts();
 
   // Anyone killed at tick 0 never starts walking.
   activeMoves_.erase(std::remove_if(activeMoves_.begin(), activeMoves_.end(),
@@ -3631,6 +3687,323 @@ void GameLogic::GrabFlagFrom(const std::vector<FlagTouch>& touches) {
   SyncFlag();
 }
 
+// ---------------------------------------------------------------------------
+// Artifacts (regular-mode collectibles).
+
+namespace {
+// Tiny deterministic generator (platform-independent, unlike <random>'s
+// distributions) so placement is the same for the same seed everywhere.
+struct ArtifactRng {
+  uint32_t state;
+  explicit ArtifactRng(uint32_t seed) : state(seed * 2654435761u + 0x9e3779b9u) {}
+  uint32_t Next() {
+    state ^= state << 13;
+    state ^= state >> 17;
+    state ^= state << 5;
+    return state;
+  }
+  float Unit() { return static_cast<float>(Next() >> 8) / 16777216.0f; }
+  int Below(int n) { return n <= 1 ? 0 : static_cast<int>(Next() % static_cast<uint32_t>(n)); }
+};
+
+float DistanceToPolygonEdges(const glm::vec2& p, const std::vector<glm::vec2>& poly) {
+  float best = 1e30f;
+  for (size_t i = 0; i < poly.size(); ++i) {
+    const glm::vec2 a = poly[i];
+    const glm::vec2 b = poly[(i + 1) % poly.size()];
+    const glm::vec2 ab = b - a;
+    const float len2 = glm::dot(ab, ab);
+    const float t = len2 > 1e-9f ? glm::clamp(glm::dot(p - a, ab) / len2, 0.0f, 1.0f) : 0.0f;
+    best = std::min(best, glm::length(p - (a + ab * t)));
+  }
+  return best;
+}
+}  // namespace
+
+int GameLogic::BuildingAt(const glm::vec3& point) const {
+  const std::vector<char> inside = BuildingsContainingPoints(scene_, {point});
+  for (size_t b = 0; b < inside.size(); ++b) {
+    if (inside[b]) return static_cast<int>(b);
+  }
+  return -1;
+}
+
+void GameLogic::PlaceArtifacts() {
+  artifacts_.clear();
+  for (Unit& unit : scene_.units) unit.backpack = 0;
+  if (!scene_.artifacts.enabled) return;
+  for (const glm::vec3& p : scene_.artifacts.positions) {
+    AddArtifactForTest(p + glm::vec3(0.0f, constants::kArtifactRestHeight, 0.0f));
+    artifacts_.back().settled = true;
+  }
+
+  std::vector<int> candidates;
+  for (size_t b = 0; b < scene_.buildings.size(); ++b) {
+    const Building& building = scene_.buildings[b];
+    if (building.enterable && !building.dead && !building.floors.empty() && building.obstacle >= 0 &&
+        building.obstacle < static_cast<int>(scene_.obstacles.size()) &&
+        scene_.obstacles[building.obstacle].footprint.size() >= 3) {
+      candidates.push_back(static_cast<int>(b));
+    }
+  }
+  if (candidates.empty()) return;
+
+  ArtifactRng rng(scene_.artifacts.seed);
+  const int count = scene_.artifacts.count >= 0
+                        ? scene_.artifacts.count
+                        : constants::kArtifactMinCount +
+                              rng.Below(constants::kArtifactMaxCount - constants::kArtifactMinCount + 1);
+  std::vector<int> pool = candidates;
+  constexpr float kWallMargin = 1.0f;
+  for (int n = 0; n < count; ++n) {
+    if (pool.empty()) pool = candidates;  // More artifacts than buildings: reuse.
+    const int pick = rng.Below(static_cast<int>(pool.size()));
+    const int bi = pool[pick];
+    pool.erase(pool.begin() + pick);
+    const Building& building = scene_.buildings[bi];
+    const Obstacle& roof = scene_.obstacles[building.obstacle];
+    const int floor = rng.Below(static_cast<int>(building.floors.size()));
+    // Floor 0 is the ground slab; upper floors are WalkSurface patches.
+    std::vector<int> patches;
+    if (floor > 0) {
+      // floorSurfaces lists every patch of every upper floor bottom-up; match
+      // by height to this floor's slab.
+      for (int si : building.floorSurfaces) {
+        if (si < 0 || si >= static_cast<int>(scene_.walkSurfaces.size())) continue;
+        const WalkSurface& ws = scene_.walkSurfaces[si];
+        if (ws.dead || ws.vertices.size() < 3) continue;
+        if (std::abs(ws.vertices[0].y - building.floors[floor].y0) < 0.6f) patches.push_back(si);
+      }
+    }
+    for (int attempt = 0; attempt < 64; ++attempt) {
+      glm::vec3 at(0.0f);
+      if (floor > 0 && !patches.empty()) {
+        const WalkSurface& ws = scene_.walkSurfaces[patches[rng.Below(static_cast<int>(patches.size()))]];
+        // Random point in the convex patch: a fan triangle, barycentric.
+        const int tri = rng.Below(static_cast<int>(ws.vertices.size()) - 2);
+        float u = rng.Unit(), v = rng.Unit();
+        if (u + v > 1.0f) { u = 1.0f - u; v = 1.0f - v; }
+        const glm::vec3 p = ws.vertices[0] + (ws.vertices[tri + 1] - ws.vertices[0]) * u +
+                            (ws.vertices[tri + 2] - ws.vertices[0]) * v;
+        std::vector<glm::vec2> poly;
+        for (const glm::vec3& vtx : ws.vertices) poly.emplace_back(vtx.x, vtx.z);
+        if (DistanceToPolygonEdges({p.x, p.z}, poly) < 0.5f ||
+            !PointInConvexPolygon({p.x, p.z}, poly)) {
+          continue;
+        }
+        at = glm::vec3(p.x, SurfaceHeightAt(ws, p.x, p.z) + constants::kArtifactRestHeight, p.z);
+      } else {
+        const float x = roof.bounds.min.x + rng.Unit() * (roof.bounds.max.x - roof.bounds.min.x);
+        const float z = roof.bounds.min.z + rng.Unit() * (roof.bounds.max.z - roof.bounds.min.z);
+        if (!PointInConvexPolygon({x, z}, roof.footprint) ||
+            DistanceToPolygonEdges({x, z}, roof.footprint) < kWallMargin) {
+          continue;
+        }
+        at = glm::vec3(x, scene_.ground.HeightAt(x, z) + constants::kArtifactRestHeight, z);
+        // Hollow buildings sit on their ground slab; prefer its baseY when higher.
+        at.y = std::max(at.y, building.baseY + constants::kArtifactRestHeight);
+      }
+      ArtifactState a;
+      a.position = at;
+      a.building = bi;
+      a.settled = true;
+      artifacts_.push_back(a);
+      break;
+    }
+  }
+}
+
+void GameLogic::AddArtifactForTest(const glm::vec3& position) {
+  ArtifactState a;
+  a.position = position;
+  a.building = BuildingAt(position);
+  artifacts_.push_back(a);
+}
+
+int GameLogic::ArtifactsCarriedBy(int unitId) const {
+  int n = 0;
+  for (const ArtifactState& a : artifacts_) n += a.carrierId == unitId ? 1 : 0;
+  return n;
+}
+
+int GameLogic::ArtifactScore(Team team) const {
+  int n = 0;
+  for (const ArtifactState& a : artifacts_) {
+    if (a.carrierId < 0) continue;
+    const Unit* carrier = FindUnit(a.carrierId);
+    if (carrier && carrier->alive && carrier->team == team) ++n;
+  }
+  return n;
+}
+
+int GameLogic::ArtifactsLoose() const {
+  int n = 0;
+  for (const ArtifactState& a : artifacts_) n += a.carrierId < 0 ? 1 : 0;
+  return n;
+}
+
+bool GameLogic::ArtifactGhost(Team viewer, size_t index, glm::vec3* position) const {
+  const auto& memory = artifactMemory_[static_cast<int>(viewer)];
+  if (index >= artifacts_.size() || index >= memory.size()) return false;
+  if (artifacts_[index].carrierId >= 0 || !memory[index].known) return false;
+  if (position) *position = memory[index].position;
+  return true;
+}
+
+bool GameLogic::ArtifactPulseVisible(Team viewer, int building) const {
+  if (building < 0) return false;
+  for (size_t i = 0; i < artifacts_.size(); ++i) {
+    const ArtifactState& a = artifacts_[i];
+    if (a.building != building) continue;
+    if (ArtifactGhost(viewer, i, nullptr)) continue;  // Location known: ghost instead.
+    if (a.carrierId < 0) return true;
+    const Unit* carrier = FindUnit(a.carrierId);
+    if (carrier && carrier->team != viewer) return true;
+  }
+  return false;
+}
+
+bool GameLogic::ArtifactVisibleTo(Team team, size_t index) const {
+  if (index >= artifacts_.size()) return false;
+  const ArtifactState& a = artifacts_[index];
+  if (a.carrierId >= 0) return false;
+  return IsPointVisibleToTeam(team, a.position, scene_.units, sightObstacles_, scene_.walkSurfaces,
+                              scene_.ground);
+}
+
+void GameLogic::SyncArtifacts() {
+  for (ArtifactState& a : artifacts_) {
+    if (a.carrierId < 0) continue;
+    const Unit* carrier = FindUnit(a.carrierId);
+    if (carrier && carrier->alive) {
+      a.position = carrier->position + glm::vec3(0.0f, 1.0f, 0.0f);
+      continue;
+    }
+    // Carrier down: the ball drops where it fell, tossed out in a direction
+    // hashed from the match seed and the ball's index (deterministic).
+    const size_t idx = static_cast<size_t>(&a - artifacts_.data());
+    ArtifactRng rng(scene_.artifacts.seed ^ static_cast<uint32_t>(a.carrierId * 7919 + idx * 104729 + roundNumber_));
+    const float yaw = rng.Unit() * 6.28318530718f;
+    a.position = (carrier ? carrier->position : a.position) +
+                 glm::vec3(0.0f, constants::kArtifactRestHeight + 0.6f, 0.0f);
+    a.velocity = glm::vec3(std::cos(yaw), 0.0f, std::sin(yaw)) * constants::kArtifactDropSpeed;
+    a.settled = false;
+    a.carrierId = -1;
+    a.building = BuildingAt(a.position);
+  }
+  for (Unit& unit : scene_.units) unit.backpack = ArtifactsCarriedBy(unit.id);
+}
+
+float GameLogic::ArtifactSupportY(const glm::vec3& at) const {
+  float y = scene_.ground.HeightAt(at.x, at.z);
+  for (const WalkSurface& ws : scene_.walkSurfaces) {
+    if (ws.dead || ws.vertices.size() < 3 || !SurfaceContainsXZ(ws, at.x, at.z)) continue;
+    const float h = SurfaceHeightAt(ws, at.x, at.z);
+    if (h <= at.y - constants::kArtifactRestHeight + 0.3f) y = std::max(y, h);
+  }
+  return y;
+}
+
+void GameLogic::StepArtifacts(float dtSeconds) {
+  constexpr float kStep = 1.0f / 60.0f;
+  constexpr int kMaxSteps = 600;
+  const float r = constants::kArtifactBallRadius;
+  for (ArtifactState& a : artifacts_) {
+    if (a.carrierId >= 0 || a.settled) continue;
+    float remaining = dtSeconds;
+    for (int i = 0; i < kMaxSteps && remaining > 0.0f; ++i) {
+      const float h = std::min(kStep, remaining);
+      remaining -= h;
+      const float support = ArtifactSupportY(a.position) + constants::kArtifactRestHeight;
+      const bool grounded = a.position.y <= support + 1e-4f;
+      const glm::vec2 hv(a.velocity.x, a.velocity.z);
+      if (grounded && a.velocity.y == 0.0f && glm::length(hv) < constants::kArtifactStopSpeed) {
+        a.velocity = glm::vec3(0.0f);
+        a.position.y = support;
+        a.settled = true;
+        break;  // At rest.
+      }
+      if (grounded) {
+        a.position.y = support;
+        const float damp = std::exp(-constants::kArtifactRollDamping * h);
+        a.velocity.x *= damp;
+        a.velocity.z *= damp;
+        if (a.velocity.y < 0.0f) a.velocity.y = 0.0f;
+      } else {
+        a.velocity.y -= constants::kArtifactGravity * h;
+      }
+      // Horizontal move, one axis at a time against obstacles (walls/crates).
+      for (int axis = 0; axis < 2; ++axis) {
+        glm::vec3 next = a.position;
+        (axis == 0 ? next.x : next.z) += (axis == 0 ? a.velocity.x : a.velocity.z) * h;
+        bool blocked = std::abs(next.x) > scene_.mapHalfExtent || std::abs(next.z) > scene_.mapHalfExtent;
+        for (const Obstacle& o : scene_.obstacles) {
+          if (blocked) break;
+          if (o.dead) continue;
+          if (next.y + r > o.bounds.min.y && next.y - r < o.bounds.max.y &&
+              next.x > o.bounds.min.x - r && next.x < o.bounds.max.x + r &&
+              next.z > o.bounds.min.z - r && next.z < o.bounds.max.z + r) {
+            blocked = true;
+          }
+        }
+        if (blocked) {
+          (axis == 0 ? a.velocity.x : a.velocity.z) *= -0.3f;
+        } else {
+          a.position = next;
+        }
+      }
+      a.position.y += a.velocity.y * h;
+      const float newSupport = ArtifactSupportY(a.position) + constants::kArtifactRestHeight;
+      if (a.position.y < newSupport) {
+        a.position.y = newSupport;
+        a.velocity.y = a.velocity.y < -1.0f ? -a.velocity.y * constants::kArtifactBounce : 0.0f;
+      }
+    }
+    a.building = BuildingAt(a.position);
+  }
+}
+
+void GameLogic::PickUpArtifacts(const std::vector<std::pair<int, glm::vec3>>& starts) {
+  if (artifacts_.empty()) return;
+  for (ArtifactState& a : artifacts_) {
+    if (a.carrierId >= 0) continue;
+    const Unit* best = nullptr;
+    float bestT = 0.0f;
+    for (const Unit& unit : scene_.units) {
+      if (!unit.alive || ArtifactsCarriedBy(unit.id) >= constants::kBackpackCapacity) continue;
+      glm::vec3 from = unit.position;
+      for (const auto& s : starts) {
+        if (s.first == unit.id) from = s.second;
+      }
+      // Closest approach of the figure's tick segment to the ball, in XZ.
+      const glm::vec2 f(from.x, from.z), e(unit.position.x, unit.position.z);
+      const glm::vec2 d = e - f;
+      const float len2 = glm::dot(d, d);
+      const glm::vec2 c(a.position.x, a.position.z);
+      const float t = len2 > 1e-9f ? glm::clamp(glm::dot(c - f, d) / len2, 0.0f, 1.0f) : 0.0f;
+      if (glm::length(c - (f + d * t)) > constants::kArtifactPickupRadius) continue;
+      const float y = glm::mix(from.y, unit.position.y, t);
+      // The ball's centre rides ~0.2 above the floor; compare the figure's
+      // feet with the floor beneath the ball.
+      if (std::abs(y - (a.position.y - constants::kArtifactRestHeight)) >
+          constants::kArtifactPickupHeight) {
+        continue;
+      }
+      if (!best || t < bestT - 1e-4f || (std::abs(t - bestT) <= 1e-4f && unit.id < best->id)) {
+        best = &unit;
+        bestT = t;
+      }
+    }
+    if (!best) continue;
+    a.carrierId = best->id;
+    a.velocity = glm::vec3(0.0f);
+    if (Unit* grabber = FindUnit(best->id)) grabber->grabElapsed = 0.0f;
+    // Keep per-unit counts current within this loop (capacity check above).
+    a.position = best->position + glm::vec3(0.0f, 1.0f, 0.0f);
+  }
+  for (Unit& unit : scene_.units) unit.backpack = ArtifactsCarriedBy(unit.id);
+}
+
 void GameLogic::FinishRound() {
   if (recorder_.ptr) {
     char buf[96];
@@ -3696,6 +4069,7 @@ void GameLogic::FinishRound() {
   }
 
   SyncFlag();
+  SyncArtifacts();
   if (flagWinner_) {
     // Win-on-grab beats elimination: the grab happened first.
     winner_ = flagWinner_;

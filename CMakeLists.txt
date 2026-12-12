@@ -250,6 +250,11 @@ else()
   target_link_libraries(tactics_logic_tests PRIVATE tactics_logic)
   add_test(NAME logic_tests COMMAND tactics_logic_tests)
 
+  add_executable(tactics_artifact_tests tests/artifact_tests.cpp)
+  target_include_directories(tactics_artifact_tests PRIVATE src)
+  target_link_libraries(tactics_artifact_tests PRIVATE tactics_logic)
+  add_test(NAME artifact_tests COMMAND tactics_artifact_tests)
+
   add_executable(tactics_cover_tests tests/cover_tests.cpp)
   target_include_directories(tactics_cover_tests PRIVATE src)
   target_link_libraries(tactics_cover_tests PRIVATE tactics_logic)

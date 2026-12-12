@@ -7382,6 +7382,7 @@ Scene GenerateUrbanMap(uint32_t seed, const MapGeneratorConfig& c) {
     }
     EmitTrees(&scene, emptyBlocks, seed, c);
   }
+  scene.artifacts.seed = seed;  // Artifact placement is a function of the map seed.
   SuggestSpawnHints(&scene);
   return scene;
 }
@@ -7496,6 +7497,7 @@ Scene GenerateHillyMapImpl(uint32_t seed, const HillyMapConfig& c) {
 
 Scene GenerateHillyMap(uint32_t seed, const HillyMapConfig& c) {
   Scene scene = GenerateHillyMapImpl(seed, c);
+  scene.artifacts.seed = seed;  // Artifact placement is a function of the map seed.
   SuggestSpawnHints(&scene);
   return scene;
 }

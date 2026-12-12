@@ -2042,6 +2042,58 @@ void DrawPlantedFlag(const Shader& shader, const CubeMesh& cube, const SphereMes
   }
 }
 
+// Artifacts: the green ball where this pane's team can see it, and a subtle
+// pulsing green outline (base + roof edge) on each building the team knows
+// holds one (GameLogic::ArtifactPulseVisible: stops only for the team that
+// picked it up, resumes if dropped inside a building, never outdoors).
+void DrawArtifacts(const Shader& shader, const CubeMesh& cube, const SphereMesh& sphere,
+                   const glm::mat4& viewProj, const glm::mat4& lightSpaceMatrix,
+                   const tactics::GameLogic& game, tactics::Team team, bool fogActive) {
+  const auto& artifacts = game.Artifacts();
+  if (artifacts.empty()) return;
+  const tactics::Scene& scene = game.GetScene();
+  const double seconds =
+      std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  // Slow, shallow pulse so it stays unobtrusive.
+  const float pulse = 0.5f + 0.5f * static_cast<float>(std::sin(seconds * 2.6));
+  const glm::vec4 outline(0.22f + 0.12f * pulse, 0.72f + 0.2f * pulse, 0.28f + 0.1f * pulse, 1.0f);
+  std::vector<char> done(scene.buildings.size(), 0);
+  for (const tactics::ArtifactState& a : artifacts) {
+    const int b = a.building;
+    if (b < 0 || b >= static_cast<int>(scene.buildings.size()) || done[b]) continue;
+    if (!game.ArtifactPulseVisible(team, b)) continue;
+    done[b] = 1;
+    const tactics::Building& building = scene.buildings[b];
+    if (building.obstacle < 0 || building.obstacle >= static_cast<int>(scene.obstacles.size())) {
+      continue;
+    }
+    const tactics::Obstacle& roof = scene.obstacles[building.obstacle];
+    const size_t n = roof.footprint.size();
+    for (size_t i = 0; i < n && n >= 3; ++i) {
+      const glm::vec2 p0 = roof.footprint[i];
+      const glm::vec2 p1 = roof.footprint[(i + 1) % n];
+      const glm::vec2 d = p1 - p0;
+      const float len = glm::length(d);
+      if (len < 1e-3f) continue;
+      const float yaw = std::atan2(-d.y, d.x);
+      for (const float y : {building.baseY + 0.06f, roof.bounds.max.y + 0.06f}) {
+        glm::mat4 m = glm::translate(glm::mat4(1.0f), glm::vec3((p0.x + p1.x) * 0.5f, y, (p0.y + p1.y) * 0.5f));
+        m = glm::rotate(m, yaw, glm::vec3(0.0f, 1.0f, 0.0f));
+        m = glm::scale(m, glm::vec3(len, 0.12f, 0.12f));
+        DrawLitModel(shader, cube, viewProj, lightSpaceMatrix, m, outline);
+      }
+    }
+  }
+  for (size_t i = 0; i < artifacts.size(); ++i) {
+    const tactics::ArtifactState& a = artifacts[i];
+    if (a.carrierId >= 0) continue;
+    if (fogActive && !game.ArtifactVisibleTo(team, i)) continue;
+    glm::mat4 m = glm::translate(glm::mat4(1.0f), a.position);
+    m = glm::scale(m, glm::vec3(tactics::constants::kArtifactBallRadius * 2.0f));
+    DrawLitModel(shader, sphere, viewProj, lightSpaceMatrix, m, glm::vec4(0.15f, 0.85f, 0.3f, 1.0f));
+  }
+}
+
 void DrawPlantedFlagDepth(const Shader& shader, const CubeMesh& cube, const SphereMesh& sphere,
                           const glm::mat4& lightSpaceMatrix, const GameLogic& game) {
   if (!FlagPlantedOnGround(game)) return;
@@ -4996,6 +5048,10 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   }
   thermalMaterial(ThermalMaterial::Metal);
   DrawPlantedFlag(litShader_, cubeMesh_, sphereMesh_, viewProj, lightSpaceMatrix_, game);
+  if (!debug.disableArtifacts) {
+    DrawArtifacts(litShader_, cubeMesh_, sphereMesh_, viewProj, lightSpaceMatrix_, game, team,
+                  fogActive);
+  }
 
   if (thermalAo) {
     if (nprActive) {

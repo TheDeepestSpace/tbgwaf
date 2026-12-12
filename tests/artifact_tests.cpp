@@ -1,0 +1,186 @@
+// Artifact collection (regular mode): seeded placement, pickup / capacity,
+// drop on death, end-of-game score, pulse-outline visibility rules, and the
+// snapshot round trip.
+
+#include <cmath>
+#include <cstdio>
+#include <map>
+
+#include "game/GameLogic.h"
+#include "game/MapGenerator.h"
+#include "game/Scene.h"
+#include "game/Types.h"
+
+namespace {
+int g_failures = 0;
+#define CHECK(expr)                                                        \
+  do {                                                                     \
+    if (!(expr)) {                                                         \
+      std::fprintf(stderr, "CHECK FAILED at %s:%d: %s\n", __FILE__, __LINE__, #expr); \
+      ++g_failures;                                                        \
+    }                                                                      \
+  } while (0)
+
+using namespace tactics;
+
+// Generating a city is slow; each seed is built once and shared.
+const Scene& UrbanWithBuildings(uint32_t seed) {
+  static std::map<uint32_t, Scene> cache;
+  auto it = cache.find(seed);
+  if (it == cache.end()) it = cache.emplace(seed, GenerateUrbanMap(seed)).first;
+  return it->second;
+}
+
+bool HasEnterable(const Scene& scene) {
+  for (const Building& b : scene.buildings) {
+    if (b.enterable && !b.dead) return true;
+  }
+  return false;
+}
+
+Scene FlatScene() {
+  Scene scene = BuildDefaultScene();
+  return scene;
+}
+
+void TestPlacementDeterministic() {
+  int checked = 0;
+  for (uint32_t seed = 1; seed < 40 && checked < 3; ++seed) {
+    const Scene& scene = UrbanWithBuildings(seed);
+    if (!HasEnterable(scene)) continue;
+    ++checked;
+    GameLogic a(scene), b(scene);
+    CHECK(a.Artifacts().size() >= 4 && a.Artifacts().size() <= 5);
+    CHECK(a.Artifacts().size() == b.Artifacts().size());
+    for (size_t i = 0; i < a.Artifacts().size() && i < b.Artifacts().size(); ++i) {
+      CHECK(a.Artifacts()[i].position == b.Artifacts()[i].position);
+      CHECK(a.Artifacts()[i].building >= 0);
+      CHECK(a.Artifacts()[i].carrierId < 0);
+    }
+    // Reset (same scene, same seed) re-places identically.
+    GameLogic c(scene);
+    c.Reset(scene);
+    CHECK(c.Artifacts().size() == a.Artifacts().size());
+    // A different seed moves at least one ball.
+    Scene other = scene;
+    other.artifacts.seed = seed + 1000;
+    GameLogic d(other);
+    bool differs = d.Artifacts().size() != a.Artifacts().size();
+    for (size_t i = 0; !differs && i < a.Artifacts().size(); ++i) {
+      differs = a.Artifacts()[i].position != d.Artifacts()[i].position;
+    }
+    CHECK(differs);
+  }
+  CHECK(checked > 0);
+}
+
+void TestNoBuildingsNoArtifacts() {
+  GameLogic game(FlatScene());
+  CHECK(game.Artifacts().empty());
+}
+
+void TestPickupCapacityAndScore() {
+  GameLogic game(FlatScene());
+  const Unit* blue = nullptr;
+  for (const Unit& u : game.GetScene().units) {
+    if (u.team == Team::Blue) { blue = &u; break; }
+  }
+  CHECK(blue != nullptr);
+  const int id = blue->id;
+  const glm::vec3 at = blue->position;
+  for (int i = 0; i < 4; ++i) game.AddArtifactForTest(at + glm::vec3(0.1f * i, 0.18f, 0.0f));
+  game.Update(0.016f);
+  CHECK(game.ArtifactsCarriedBy(id) == constants::kBackpackCapacity);
+  CHECK(game.ArtifactsLoose() == 4 - constants::kBackpackCapacity);
+  CHECK(game.GetScene().units[0].backpack >= 0);
+  CHECK(game.ArtifactScore(Team::Blue) == constants::kBackpackCapacity);
+  CHECK(game.ArtifactScore(Team::Red) == 0);
+  CHECK(game.FindUnit(id)->grabElapsed >= 0.0f);  // Pickup beat plays.
+  // Full backpack: standing there still leaves the 4th on the floor.
+  for (int i = 0; i < 20; ++i) game.Update(0.05f);
+  CHECK(game.ArtifactsCarriedBy(id) == constants::kBackpackCapacity);
+
+  // Carrier dies: all drop as loose balls, score goes away, they come to rest.
+  game.FindUnit(id)->alive = false;
+  game.Update(0.016f);
+  CHECK(game.ArtifactsCarriedBy(id) == 0);
+  CHECK(game.ArtifactsLoose() == 4);
+  CHECK(game.ArtifactScore(Team::Blue) == 0);
+  for (int i = 0; i < 100; ++i) game.Update(0.05f);
+  for (const ArtifactState& a : game.Artifacts()) {
+    CHECK(a.carrierId < 0);
+    CHECK(glm::length(a.velocity) < 1e-3f);
+    CHECK(a.position.y < 1.0f);
+  }
+}
+
+void TestPulseRules() {
+  int checked = 0;
+  for (uint32_t seed = 1; seed < 40 && checked < 1; ++seed) {
+    const Scene& scene = UrbanWithBuildings(seed);
+    if (!HasEnterable(scene)) continue;
+    ++checked;
+    GameLogic game(scene);
+    const int b = game.Artifacts()[0].building;
+    CHECK(game.ArtifactPulseVisible(Team::Blue, b));
+    CHECK(game.ArtifactPulseVisible(Team::Red, b));
+    CHECK(!game.ArtifactPulseVisible(Team::Red, -1));
+    // Blue picks it up: the outline stops for Blue only.
+    Unit* blue = nullptr;
+    for (Unit& u : const_cast<std::vector<Unit>&>(game.GetScene().units)) {
+      if (u.team == Team::Blue) { blue = &u; break; }
+    }
+    CHECK(blue != nullptr);
+    // Teleport the figure onto the ball (test only).
+    blue->position = game.Artifacts()[0].position - glm::vec3(0.0f, constants::kArtifactRestHeight, 0.0f);
+    game.Update(0.016f);
+    CHECK(game.Artifacts()[0].carrierId == blue->id);
+    bool others = false;
+    for (size_t i = 1; i < game.Artifacts().size(); ++i) {
+      others |= game.Artifacts()[i].building == b;
+    }
+    if (!others) {
+      CHECK(!game.ArtifactPulseVisible(Team::Blue, b));
+      CHECK(game.ArtifactPulseVisible(Team::Red, b));
+    }
+    // Dropped (dies) inside a building: the pulse resumes for Blue; outside
+    // (building -1) there is none.
+    blue->alive = false;
+    game.Update(0.016f);
+    CHECK(game.Artifacts()[0].carrierId < 0);
+    for (int i = 0; i < 100; ++i) game.Update(0.05f);
+    const int landed = game.Artifacts()[0].building;
+    CHECK(game.ArtifactPulseVisible(Team::Blue, landed) == (landed >= 0));
+  }
+  CHECK(checked > 0);
+}
+
+void TestSnapshotRoundTrip() {
+  Scene scene;
+  for (uint32_t seed = 1; seed < 40; ++seed) {
+    scene = UrbanWithBuildings(seed);
+    if (HasEnterable(scene)) break;
+  }
+  GameLogic game(scene);
+  CHECK(!game.Artifacts().empty());
+  const GameSnapshot snap = game.ExportState();
+  GameSnapshot parsed;
+  CHECK(DeserializeSnapshot(SerializeSnapshot(snap), &parsed));
+  CHECK(parsed.artifacts.size() == snap.artifacts.size());
+  CHECK(SerializeSnapshot(parsed) == SerializeSnapshot(snap));
+}
+}  // namespace
+
+int main() {
+  TestPlacementDeterministic();
+  TestNoBuildingsNoArtifacts();
+  TestPickupCapacityAndScore();
+  TestPulseRules();
+  TestSnapshotRoundTrip();
+  if (g_failures) {
+    std::fprintf(stderr, "%d failure(s)\n", g_failures);
+    return 1;
+  }
+  std::puts("artifact tests passed");
+  return 0;
+}

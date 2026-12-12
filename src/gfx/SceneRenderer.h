@@ -40,6 +40,9 @@ bool IsUnitVisibleForRender(const tactics::Unit& unit, tactics::Team viewingTeam
 struct RenderDebugOptions {
   // Existing golden suites pin the undecorated map; live rendering defaults on.
   bool disableTrees = false;
+  // Artifact balls and the green pulsing building outlines. Visual goldens
+  // switch them off (like trees) to keep their pinned images.
+  bool disableArtifacts = false;
   bool disableFov = false;
   // Cover view (issue #292): style the movement frontier by cover kind (marks
   // at tactical/flat cover). Off: only the thin boundary outline is drawn.

@@ -111,7 +111,7 @@ const glm::vec3 kDeckColor(0.44f, 0.45f, 0.48f);
 // independent of visible-light paint colors. Figures are the exception: they
 // keep their team color so sides stay readable (PR #178 review). Keep the
 // shader IDs in sync.
-enum class ThermalMaterial { Ground = 0, Concrete, Asphalt, Building, Metal, Figure };
+enum class ThermalMaterial { Ground = 0, Concrete, Asphalt, Building, Metal, Figure, Glass };
 // Issue #136 camera-occlusion see-through: map geometry (buildings, deck/
 // ramp slabs) standing between the camera and something the player needs to
 // see is drawn at this opacity instead of fully opaque. First guess per the
@@ -357,6 +357,14 @@ void main() {
       FragColor = vec4(uColor.rgb * shade, uColor.a);
       return;
     }
+    if (uThermalMaterial == 6) {
+      // Cold glass: dark in either polarity, with a faint sky-reflection
+      // gradient so panes are not dead flat.
+      float g = 0.07 + 0.05 * clamp(normal.y + 0.5 * (1.0 - max(dot(normal, viewDir), 0.0)), 0.0, 1.0) +
+                (ThermalNoise(vWorldPos.xy * 3.0 + vWorldPos.zz) - 0.5) * 0.03;
+      FragColor = vec4(vec3(g), uColor.a);
+      return;
+    }
     float heat;
     float skyFacing = clamp(normal.y, 0.0, 1.0);
     // Project onto the dominant face: walls get 2D texture too, instead
@@ -414,17 +422,25 @@ out vec4 FragColor;
 void main() {
   vec2 size = vec2(textureSize(uScene, 0));
   vec2 texel = 1.0 / size;
+  // Subtle lens distortion: mild barrel warp, pre-scaled so the warped
+  // sample stays inside the pane (no edge smear), plus a soft edge falloff.
+  const float kBarrel = 0.035;
+  vec2 c = vUV * 2.0 - 1.0;
+  float r2 = dot(c, c);
+  vec2 uv = (c * (1.0 + kBarrel * r2) / (1.0 + kBarrel * 2.0)) * 0.5 + 0.5;
+  // Toward mid-gray (not black) so polarity inversion stays exact.
+  float vignette = 0.12 * smoothstep(0.3, 2.0, r2);
   // Per channel: the world is gray, but figures carry their team color.
-  vec3 rgb = texture(uScene, vUV).rgb * 0.40;
-  rgb += texture(uScene, vUV + vec2(texel.x, 0.0)).rgb * 0.15;
-  rgb += texture(uScene, vUV - vec2(texel.x, 0.0)).rgb * 0.15;
-  rgb += texture(uScene, vUV + vec2(0.0, texel.y)).rgb * 0.15;
-  rgb += texture(uScene, vUV - vec2(0.0, texel.y)).rgb * 0.15;
+  vec3 rgb = texture(uScene, uv).rgb * 0.40;
+  rgb += texture(uScene, uv + vec2(texel.x, 0.0)).rgb * 0.15;
+  rgb += texture(uScene, uv - vec2(texel.x, 0.0)).rgb * 0.15;
+  rgb += texture(uScene, uv + vec2(0.0, texel.y)).rgb * 0.15;
+  rgb += texture(uScene, uv - vec2(0.0, texel.y)).rgb * 0.15;
   uvec2 p = uvec2(vUV * size);
   uint h = (p.x * 1664525u) ^ (p.y * 1013904223u);
   h = (h ^ (h >> 16u)) * 2246822519u;
   rgb += (float(h & 65535u) / 65535.0 - 0.5) * 0.012;
-  FragColor = vec4(clamp(rgb, 0.0, 1.0), 1.0);
+  FragColor = vec4(clamp(mix(rgb, vec3(0.5), vignette), 0.0, 1.0), 1.0);
 }
 )";
 
@@ -1180,6 +1196,28 @@ void AppendFacadeOpening(const tactics::Scene& scene, const tactics::FacadeOpeni
   }
 }
 
+// Window glazing for the thermal view only: glass reads cold, so it is drawn
+// as its own dark pane just in front of the wall (or niche back), inside the
+// frame ring. Windows only; doors and breaches keep the wall look.
+void AppendWindowGlass(const tactics::Scene& scene, const tactics::FacadeOpening& opening,
+                       LitVertices* vertices, std::vector<GLuint>* indices) {
+  if (opening.kind != tactics::FacadeOpening::Kind::Window) return;
+  const OpeningBasis f = OpeningBasisFor(scene, opening);
+  if (!f.valid) return;
+  const PaneStyle style = PaneStyleFor(scene, opening);
+  float u0 = opening.u0, u1 = opening.u1, y0 = opening.y0, y1 = opening.y1;
+  float d = 0.012f;
+  if (style.recessed && !opening.detached) {
+    d = 0.012f - style.depth;
+  } else if (!style.recessed) {
+    const float bar = std::min({style.bar, 0.25f * (y1 - y0), 0.25f * (u1 - u0)});
+    u0 += bar; u1 -= bar; y0 += bar; y1 -= bar;
+  }
+  if (u1 - u0 < 1e-3f || y1 - y0 < 1e-3f) return;
+  const glm::vec3 a = f.base + f.right * u0 + glm::vec3(0.0f, y0, 0.0f) + f.normal * d;
+  AppendQuad(a, f.right * (u1 - u0), glm::vec3(0.0f, y1 - y0, 0.0f), vertices, indices);
+}
+
 // Unnormalised polygon normal (Newell), so collinear leading vertices --
 // fracture cells have plenty -- cannot zero it the way a cross product of the
 // first three vertices does (a NaN normal made the drawn floor top vanish).
@@ -1711,16 +1749,20 @@ unsigned long long FacadeFingerprint(const tactics::Scene& scene) {
 
 // All facade opening geometry merged into a single mesh, its triangles
 // grouped by building so camera-faded buildings' openings can be skipped.
-void BuildFacadeMesh(const tactics::Scene& scene, LitTriangleMesh* mesh) {
-  LitVertices vertices;
-  std::vector<GLuint> indices;
-  std::vector<int> groups;
+void BuildFacadeMesh(const tactics::Scene& scene, LitTriangleMesh* mesh,
+                     LitTriangleMesh* glassMesh) {
+  LitVertices vertices, glassVertices;
+  std::vector<GLuint> indices, glassIndices;
+  std::vector<int> groups, glassGroups;
   for (const tactics::FacadeOpening& opening : scene.facadeOpenings) {
     if (opening.dead) continue;
     AppendFacadeOpening(scene, opening, &vertices, &indices);
     groups.resize(indices.size() / 3, opening.building);
+    AppendWindowGlass(scene, opening, &glassVertices, &glassIndices);
+    glassGroups.resize(glassIndices.size() / 3, opening.building);
   }
   mesh->SetChunkedMesh(vertices, indices, kCullGridCells, &groups);
+  glassMesh->SetChunkedMesh(glassVertices, glassIndices, kCullGridCells, &glassGroups);
 }
 
 // Opening rectangles each obstacle's wall faces must cut out (recessed
@@ -3590,6 +3632,7 @@ bool SceneRenderer::Init() {
   treeMesh_.Init();
   massingMesh_.Init();
   facadeMesh_.Init();
+  glassMesh_.Init();
   deckMesh_.Init();
   obstacleMesh_.Init();
   obstacleCasterMesh_.Init();
@@ -3675,6 +3718,7 @@ void SceneRenderer::Destroy() {
   massingMesh_.Destroy();
   massingKey_ = 0;
   facadeMesh_.Destroy();
+  glassMesh_.Destroy();
   facadeRecessHoles_.clear();
   facadeKey_ = 0;
   deckMesh_.Destroy();
@@ -4243,7 +4287,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   {
     const unsigned long long facadeKey = FacadeFingerprint(game.GetScene());
     if (facadeKey != facadeKey_) {
-      BuildFacadeMesh(game.GetScene(), &facadeMesh_);
+      BuildFacadeMesh(game.GetScene(), &facadeMesh_, &glassMesh_);
       facadeRecessHoles_ = RecessHolesByObstacle(game.GetScene());
       facadeKey_ = facadeKey;
       obstacleKey_ = 0;
@@ -4937,6 +4981,13 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   if (facadeMesh_.HasGeometry()) {
     DrawLitVisible(litShader_, facadeMesh_, viewProj, lightSpaceMatrix_,
                    glm::vec4(kObstacleColor, 1.0f), onScreen, unlessFaded(skipFadedBuilding));
+  }
+  // Thermal only: windows read as cold, dark glass.
+  if (debug.thermal && glassMesh_.HasGeometry()) {
+    thermalMaterial(ThermalMaterial::Glass);
+    DrawLitVisible(litShader_, glassMesh_, viewProj, lightSpaceMatrix_,
+                   glm::vec4(kObstacleColor, 1.0f), onScreen, unlessFaded(skipFadedBuilding));
+    thermalMaterial(ThermalMaterial::Building);  // Later draws rely on this state.
   }
 
   // Building and overpass massing: parapets, roof furniture, awnings,

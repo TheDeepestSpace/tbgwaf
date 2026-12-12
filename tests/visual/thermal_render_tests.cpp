@@ -89,6 +89,8 @@ void CheckRenderer() {
     }
     // Sensor noise/8-bit rounding may differ by a few levels; the heat
     // image itself must invert, including the off-map background.
+    // Window glass is the exception: it reads cold (dark) in both polarities.
+    if (blackHot[i] < 45 && whiteHot[i] < 45) continue;
     Require(std::abs(int(blackHot[i]) + int(whiteHot[i]) - 255) <= 5,
             "White-hot did not invert the same heat image");
     if (blackHot[i] > 240) ++paleRoofPixels;
@@ -178,7 +180,10 @@ void CheckRenderer() {
   for (size_t i = 0; i < visibleFigure.size(); i += 4) {
     const int r = visibleFigure[i], g = visibleFigure[i + 1], b = visibleFigure[i + 2];
     if (r == g && r == b) continue;
-    if (r > g + 20 && r > b + 20) ++redFigurePixels; else ++otherColoredPixels;
+    if (r > g + 20 && r > b + 20) ++redFigurePixels;
+    // Faint chroma is the figure's edge blended into gray by the sensor's
+    // blur and lens resample, not a tint of the world.
+    else if (std::max({r, g, b}) - std::min({r, g, b}) > 20) ++otherColoredPixels;
   }
   Require(redFigurePixels > 10, "Visible figure lost its team color in thermal view");
   Require(otherColoredPixels < redFigurePixels, "Thermal world has a color tint beyond the figure");

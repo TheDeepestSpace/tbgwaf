@@ -325,6 +325,7 @@ class SceneRenderer {
   // windows) also cut holes into their wall faces: the rectangles per
   // obstacle/edge are cached alongside the meshes.
   LitTriangleMesh facadeMesh_;
+  LitTriangleMesh glassMesh_;  // Window panes, thermal view only.
   std::unordered_map<int, std::vector<std::vector<glm::vec4>>> facadeRecessHoles_;
   unsigned long long facadeKey_ = 0;
   // All walk surfaces (decks, ramps, roof slabs, facade stoops/platforms)

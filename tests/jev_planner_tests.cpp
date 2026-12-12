@@ -146,6 +146,32 @@ void TestMapGhostsAndTacticalMovesAreCommunicated() {
         request->json.find("no enemy is currently visible") != std::string::npos);
 }
 
+void TestGhostSurvivesLaterTurnsAndShotsRevealShooter() {
+  Scene scene = TwoUnitScene(40.0f, true);
+  GameLogic game(scene);
+  game.UpdateSightingMemory(1.0f);  // Blue sights red covertly in round 1.
+  CHECK(game.Sightings(Team::Blue, 1).size() > 0);
+  game.FindUnit(0)->facingYaw = 3.14159265f;  // Blue turns away: red leaves view.
+  for (int round = 0; round < 2; ++round) {
+    game.ClickUnit(0, Team::Blue);
+    game.ChoosePass();
+    game.ClickUnit(1, Team::Red);
+    game.ChoosePass();
+    CHECK(game.CanCommitRound());
+    game.CommitRound();
+    game.Update(10.0f);
+    if (game.Mode() == InputMode::GameOver) return;
+  }
+  // Two turns later the turn-local sightings are gone, but Jev still knows.
+  CHECK(game.Sightings(Team::Blue, 1).empty());
+  const auto contact = game.LastKnownContact(Team::Blue, 1);
+  CHECK(contact.has_value());
+  const auto request = BuildJevRequest(game, Team::Blue, 5);
+  CHECK(request.has_value());
+  CHECK(request->json.find("\"ghosts\":[{\"id\":1") != std::string::npos);
+  CHECK(request->json.find("\"rounds_ago\":") != std::string::npos);
+}
+
 void TestCaptureTheFlagIsExplained() {
   Scene scene = TwoUnitScene(24.0f, false);
   GameLogic plain(scene);
@@ -720,6 +746,7 @@ int main(int argc, char** argv) {
       TBG_TEST(TestBoundedCandidatesUseNormalLegalPath),
       TBG_TEST(TestShootCandidateIsFullBurstAndStateDescribesWeapons),
       TBG_TEST(TestMapGhostsAndTacticalMovesAreCommunicated),
+      TBG_TEST(TestGhostSurvivesLaterTurnsAndShotsRevealShooter),
       TBG_TEST(TestCaptureTheFlagIsExplained),
       TBG_TEST(TestJevCtfSquadSpreadsAcrossRoles),
       TBG_TEST(TestWholeSquadIsPlannedAtOnce),

@@ -397,6 +397,21 @@ class GameLogic {
   // current/last turn only (cleared when the next turn starts executing).
   const std::vector<EnemySighting>& Sightings(Team viewingTeam, int targetUnitId) const;
 
+  // Where a team last learned an enemy was, kept across turns (sightings above
+  // are wiped each turn). Fed by covert sightings and by enemy shots that
+  // passed near one of the team's figures (the shooter's muzzle is known even
+  // when the shooter is unseen). `round` is the round it happened in.
+  struct LastContact {
+    glm::vec3 position{0.0f};
+    glm::vec3 moveDirection{0.0f};
+    int round = -1;
+    bool firedAtUs = false;  // The enemy has shot at this team from around here.
+    int firedRound = -1;     // Round of the latest such shot.
+  };
+  static constexpr int kContactMemoryRounds = 8;
+  // Newest contact with `enemyId` no older than kContactMemoryRounds, if any.
+  std::optional<LastContact> LastKnownContact(Team viewingTeam, int enemyId) const;
+
   // Opacity (0..1) of a ghost or tracer stamped `at` seconds into the turn.
   // Fully opaque while the turn executes; once it ends, each item fades over
   // kGhostFadeDuration starting at its own `at`, i.e. in the same order and
@@ -987,6 +1002,8 @@ class GameLogic {
 
   // Sighting memory, indexed [viewing team][target unit id].
   std::vector<std::vector<EnemySighting>> sightings_[2];
+  std::vector<LastContact> contacts_[2];  // Indexed [viewing team][enemy id]; survives turns.
+  void FoldSightingsIntoContacts();
   std::vector<Tracer> tracers_;
   void RecordTracer(const Unit& shooter, const glm::vec3& from, const glm::vec3& to,
                     float age = 0.0f);

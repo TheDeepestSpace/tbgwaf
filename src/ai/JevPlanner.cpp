@@ -251,17 +251,17 @@ glm::vec3 ExtremeEdgeCenter(const std::vector<glm::vec3>& vertices, bool highest
 // Latest remembered position of an enemy that is not currently visible.
 struct Ghost {
   int id = -1;
-  const GameLogic::EnemySighting* sighting = nullptr;
+  GameLogic::LastContact contact;  // Kept across turns, not just the last one.
 };
 
 std::vector<Ghost> HiddenEnemyGhosts(const GameLogic& game, Team team,
                                      const TeamVisibility& visibility) {
   std::vector<Ghost> ghosts;
   for (const Unit& unit : game.GetScene().units) {
-    if (unit.team == team || visibility.UnitVisible(unit.id)) continue;
-    const auto& samples = game.Sightings(team, unit.id);
-    if (samples.empty()) continue;
-    ghosts.push_back({unit.id, &samples.back()});
+    if (unit.team == team || !unit.alive || visibility.UnitVisible(unit.id)) continue;
+    const auto contact = game.LastKnownContact(team, unit.id);
+    if (!contact) continue;
+    ghosts.push_back({unit.id, *contact});
   }
   return ghosts;
 }
@@ -426,7 +426,7 @@ std::vector<JevCandidate> GenerateCandidateSpecs(const GameLogic& game, Team tea
   }
   const std::vector<Ghost> ghosts = HiddenEnemyGhosts(game, team, visibility);
   if (threats.empty()) {
-    for (const Ghost& ghost : ghosts) threats.push_back(ghost.sighting->position);
+    for (const Ghost& ghost : ghosts) threats.push_back(ghost.contact.position);
   }
   if (!threats.empty()) {
     glm::vec3 nearestThreat = threats.front();
@@ -535,7 +535,7 @@ std::vector<JevCandidate> GenerateCandidateSpecs(const GameLogic& game, Team tea
   int hunted = 0;
   for (const Ghost& ghost : ghosts) {
     if (hunted >= 2) break;
-    glm::vec3 dir = ghost.sighting->position - actor->position;
+    glm::vec3 dir = ghost.contact.position - actor->position;
     dir.y = 0.0f;
     const float dist = glm::length(dir);
     if (dist < 1.0f) continue;
@@ -543,10 +543,10 @@ std::vector<JevCandidate> GenerateCandidateSpecs(const GameLogic& game, Team tea
     candidate.id = "hunt_" + std::to_string(ghost.id);
     candidate.kind = JevActionKind::Move;
     candidate.actorId = actorId;
-    candidate.routeGoal = ghost.sighting->position;
+    candidate.routeGoal = ghost.contact.position;
     candidate.destination = actor->position + dir / dist * std::min(dist, actor->MoveBudget() * 0.8f);
     candidate.description = "Move toward ghost of enemy " + std::to_string(ghost.id) +
-                            " (last seen at " + PointJson(ghost.sighting->position) + ").";
+                            " (last seen at " + PointJson(ghost.contact.position) + ").";
     candidates.push_back(std::move(candidate));
     ++hunted;
   }
@@ -765,7 +765,7 @@ std::vector<std::string> BuildGrid(const GameLogic& game, Team team,
     rows[toCell(c.z)][toCell(c.x)] = mark;
   }
   for (const Ghost& ghost : ghosts) {
-    rows[toCell(ghost.sighting->position.z)][toCell(ghost.sighting->position.x)] = '?';
+    rows[toCell(ghost.contact.position.z)][toCell(ghost.contact.position.x)] = '?';
   }
   if (game.Flag().enabled) {
     const glm::vec3 flag = game.FlagPosition();
@@ -841,7 +841,13 @@ std::string BuildVisibleState(const GameLogic& game, Team team,
                     "missed. "
                     "Bullets can hit any figure in their path, including allies (friendly "
                     "fire). A figure that sights an enemy while idle or moving may also "
-                    "react and fire on its own. There is no ammo pool across rounds.")
+                    "react and fire on its own. There is no ammo pool across rounds. "
+                    "ghosts are enemies not in view now: last_known_position persists across "
+                    "rounds (rounds_ago says how stale it is). fired_at_us means that enemy "
+                    "has shot at your figures from about there, even if never seen. Treat "
+                    "ghosts as live threats: avoid crossing their likely lines of fire, "
+                    "prefer cover from them, close in with several figures together, or "
+                    "flank toward them, and discount positions that grow stale.")
       << ",\"flag\":" << FlagJson(game, team)
       << ",\"acting_figures\":[";
   for (size_t i = 0; i < actorIds.size(); ++i) out << (i ? "," : "") << actorIds[i];
@@ -920,8 +926,12 @@ std::string BuildVisibleState(const GameLogic& game, Team team,
   for (const Ghost& ghost : ghosts) {
     if (!first) out << ',';
     first = false;
-    const auto& g = *ghost.sighting;
+    const auto& g = ghost.contact;
     out << "{\"id\":" << ghost.id << ",\"last_known_position\":" << PointJson(g.position)
+        << ",\"rounds_ago\":" << game.RoundNumber() - g.round
+        << ",\"fired_at_us\":" << (g.firedAtUs ? "true" : "false")
+        << ",\"last_fired_rounds_ago\":"
+        << (g.firedRound >= 0 ? game.RoundNumber() - g.firedRound : -1)
         << ",\"was_moving\":"
         << (glm::length(g.moveDirection) > 0.01f ? "true" : "false")
         << ",\"move_direction_xz\":[" << std::setprecision(2) << g.moveDirection.x << ","

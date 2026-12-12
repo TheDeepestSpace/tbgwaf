@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <map>
@@ -104,6 +105,29 @@ const glm::vec3 kThermalGreenDark(0.02f, 0.45f, 0.14f);
 // sky, not a heat surface — black in both polarities (the user's preferred
 // backdrop), slightly above zero so the sensor grain stays visible on it.
 constexpr float kThermalVoidGray = 0.045f;
+
+// PR #403 review: look experiments, selectable at run time until one is
+// picked (0 = the look the goldens pin). TBGWAF_THERMAL_GLASS: 1 cool glass
+// (a shade darker than its wall), 2 inverse-lit glass (darkest on facades
+// turned away from the light), 3 deep glass. TBGWAF_THERMAL_SKY: 1/2 a gray,
+// grainy, mottled night sky (levels probed from the reference photos) and
+// no barrel warp, so overlays drawn after the sensor pass stay registered.
+int EnvLook(const char* name) {
+  const char* value = std::getenv(name);
+  return value ? std::atoi(value) : 0;
+}
+int ThermalGlassLook() {
+  static const int look = EnvLook("TBGWAF_THERMAL_GLASS");
+  return look;
+}
+int ThermalSkyLook() {
+  static const int look = EnvLook("TBGWAF_THERMAL_SKY");
+  return look;
+}
+float ThermalVoidGray() {
+  const int sky = ThermalSkyLook();
+  return sky == 1 ? 0.20f : (sky == 2 ? 0.12f : kThermalVoidGray);
+}
 // Scene geometry base colors, shared by the opaque pass and the issue #136
 // see-through pass so a faded block keeps its normal tint.
 const glm::vec3 kObstacleColor(0.55f, 0.55f, 0.6f);
@@ -260,6 +284,7 @@ uniform int uThermal;
 uniform int uThermalBlackHot;  // 1 = hot reads dark (the review reference), 0 = white-hot.
 uniform int uThermalMaterial;  // ThermalMaterial; only figures use uColor.
 uniform int uNpr;
+uniform int uThermalGlass;
 // G-buffer pass for outlining see-through geometry: 1 shell, 2 interior,
 // 3 interior drawn at the shell's opacity, 4 a stair seen through a slab.
 uniform int uFadedMark;
@@ -361,7 +386,7 @@ void main() {
       FragColor = vec4(uColor.rgb * shade, uColor.a);
       return;
     }
-    if (uThermalMaterial == 6) {
+    if (uThermalMaterial == 6 && uThermalGlass == 0) {
       // Cold glass: dark in either polarity, with a faint sky-reflection
       // gradient so panes are not dead flat.
       float g = 0.07 + 0.05 * clamp(normal.y + 0.5 * (1.0 - max(dot(normal, viewDir), 0.0)), 0.0, 1.0) +
@@ -381,7 +406,7 @@ void main() {
     float textureHeat = (ThermalNoise(p * 0.45) - 0.5) * 0.45 +
                         (ThermalNoise(p * 2.5) - 0.5) * 0.35 +
                         (ThermalNoise(p * 9.0) - 0.5) * 0.20 * fineWeight;
-    if (uThermalMaterial == 3) {
+    if (uThermalMaterial == 3 || uThermalMaterial == 6) {
       heat = mix(0.15, 0.018, skyFacing) +
              textureHeat * mix(0.035, 0.015, skyFacing);
       // Undersides retain a darker tone; never use visible-light shadows.
@@ -397,6 +422,25 @@ void main() {
     }
     heat += (1.0 - max(dot(normal, viewDir), 0.0)) * 0.018;
     float gray = uThermalBlackHot != 0 ? 1.0 - heat : heat;
+    if (uThermalMaterial == 6) {
+      // Glass takes its wall's tone and reads a shade darker (the reference
+      // photos: panes at ~0.8 of the wall, never black), varying pane to
+      // pane.
+      float grazing = 1.0 - max(dot(normal, viewDir), 0.0);
+      float pane = ThermalNoise(p * 0.9) - 0.5;
+      float k;
+      if (uThermalGlass == 1) {
+        k = mix(0.86, 0.76, grazing) + pane * 0.07;
+      } else if (uThermalGlass == 2) {
+        // Inverse lighting: facades turned away from the light hold the
+        // coldest, darkest glass.
+        float sun = max(dot(normal, -uLightDir), 0.0);
+        k = mix(0.58, 0.90, smoothstep(0.0, 0.7, sun)) + pane * 0.07;
+      } else {
+        k = mix(0.64, 0.52, grazing) + pane * 0.10;
+      }
+      gray *= k;
+    }
     FragColor = vec4(vec3(clamp(gray, 0.0, 1.0)), uColor.a);
     return;
   }
@@ -422,7 +466,22 @@ precision highp float;
 precision highp int;
 in vec2 vUV;
 uniform sampler2D uScene;
+uniform int uSky;
+uniform float uVoidGray;
 out vec4 FragColor;
+float SkyHash(vec2 q) {
+  uvec2 u = uvec2(ivec2(floor(q)));
+  uint h = (u.x * 1664525u) ^ (u.y * 1013904223u);
+  h = (h ^ (h >> 16u)) * 2246822519u;
+  return float(h & 65535u) / 65535.0;
+}
+float SkyNoise(vec2 q) {
+  vec2 i = floor(q);
+  vec2 f = fract(q);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(SkyHash(i), SkyHash(i + vec2(1.0, 0.0)), u.x),
+             mix(SkyHash(i + vec2(0.0, 1.0)), SkyHash(i + vec2(1.0, 1.0)), u.x), u.y);
+}
 void main() {
   vec2 size = vec2(textureSize(uScene, 0));
   vec2 texel = 1.0 / size;
@@ -432,7 +491,7 @@ void main() {
   // falloff is identical in both polarities, so the strict black/white
   // inversion only holds in the un-vignetted center (r2 <= 0.35; the
   // thermal render test checks exactly that region).
-  const float kBarrel = 0.035;
+  float kBarrel = uSky != 0 ? 0.0 : 0.035;
   vec2 c = vUV * 2.0 - 1.0;
   float r2 = dot(c, c);
   vec2 uv = (c * (1.0 + kBarrel * r2) / (1.0 + kBarrel * 2.0)) * 0.5 + 0.5;
@@ -446,7 +505,18 @@ void main() {
   uvec2 p = uvec2(vUV * size);
   uint h = (p.x * 1664525u) ^ (p.y * 1013904223u);
   h = (h ^ (h >> 16u)) * 2246822519u;
-  rgb += (float(h & 65535u) / 65535.0 - 0.5) * 0.022;
+  if (uSky != 0) {
+    // Reference sky: fine grain of ~2/255 std everywhere, plus soft
+    // blotches of ~7/255 std on the open sky only.
+    float lum = dot(rgb, vec3(0.299, 0.587, 0.114));
+    float sky = 1.0 - smoothstep(0.02, 0.09, abs(lum - uVoidGray));
+    vec2 q = vUV * size;
+    float blotch = (SkyNoise(q / 46.0) - 0.5) * 0.085 + (SkyNoise(q / 13.0 + 31.0) - 0.5) * 0.05;
+    rgb += blotch * sky;
+    rgb += (float(h & 65535u) / 65535.0 - 0.5) * 0.030;
+  } else {
+    rgb += (float(h & 65535u) / 65535.0 - 0.5) * 0.022;
+  }
   FragColor = vec4(clamp(rgb * (1.0 - vignette), 0.0, 1.0), 1.0);
 }
 )";
@@ -3782,6 +3852,8 @@ void SceneRenderer::ApplyThermalSensor(int x, int y, int width, int height) {
   glDepthMask(GL_FALSE);
   thermalSensorShader_.Use();
   thermalSensorShader_.SetInt("uScene", 0);
+  thermalSensorShader_.SetInt("uSky", ThermalSkyLook());
+  thermalSensorShader_.SetFloat("uVoidGray", ThermalVoidGray());
   glBindVertexArray(thermalSensorVao_);
   glDrawArrays(GL_TRIANGLES, 0, 3);
   RecordDraw(3, 1);
@@ -4470,7 +4542,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   glViewport(x, y, width, height);
   glScissor(x, y, width, height);
   if (debug.thermal) {
-    glClearColor(kThermalVoidGray, kThermalVoidGray, kThermalVoidGray, 1.0f);
+    glClearColor(ThermalVoidGray(), ThermalVoidGray(), ThermalVoidGray(), 1.0f);
   } else {
     glClearColor(0.10f, 0.11f, 0.13f, 1.0f);
   }
@@ -4494,7 +4566,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   // layers screen-space outlines over that view instead.
   const bool npr = debug.npr && !debug.thermal;
   const bool thermalAo = debug.thermal
-      ? thermalOcclusion_.Begin(width, height, kThermalVoidGray)
+      ? thermalOcclusion_.Begin(width, height, ThermalVoidGray())
       : (npr && thermalOcclusion_.Begin(width, height, 0.10f));
   if ((debug.thermal || npr) && !thermalAo) {
     glBindFramebuffer(GL_FRAMEBUFFER, targetFramebuffer);
@@ -4847,6 +4919,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   litShader_.SetInt("uMonochrome", debug.monochrome ? 1 : 0);
   litShader_.SetInt("uThermal", thermalFlag);
   litShader_.SetInt("uThermalBlackHot", debug.thermalBlackHot ? 1 : 0);
+  litShader_.SetInt("uThermalGlass", ThermalGlassLook());
   const bool nprActive = npr && thermalAo;
   litShader_.SetInt("uNpr", nprActive ? 1 : 0);
   litShader_.SetInt("uCelBands", std::clamp(debug.nprSettings.celBands, 2, 16));

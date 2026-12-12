@@ -2321,14 +2321,27 @@ int main() {
                      // Issue #399: clicking the end ghost of a figure's planned
                      // move offers the next action of its turn ("then").
                      for (const Unit& unit : game.GetScene().units) {
+                       // The chain's last ghost stands where its last move
+                       // or peek leaves the figure.
                        if (!unit.alive || (!builderHotseat && unit.team != clickTeam) ||
-                           unit.plan.type != tactics::PlannedActionType::Move ||
-                           unit.plan.movePath.empty() || !tactics::CanAppendAction(unit)) {
+                           !tactics::CanAppendAction(unit)) {
                          continue;
                        }
-                       const glm::vec3 dest = unit.plan.queuedLegs.empty()
-                                                  ? unit.plan.movePath.back()
-                                                  : unit.plan.queuedLegs.back().back();
+                       const auto ghosted = [](const tactics::PlannedAction& a) {
+                         return (a.type == tactics::PlannedActionType::Move &&
+                                 a.movePath.size() >= 2) ||
+                                a.type == tactics::PlannedActionType::Peek;
+                       };
+                       bool hasGhost = ghosted(unit.plan);
+                       for (const tactics::PlannedAction& a : unit.planPrefix) {
+                         hasGhost = hasGhost || ghosted(a);
+                       }
+                       if (!hasGhost) continue;
+                       const glm::vec3 dest =
+                           unit.plan.type == tactics::PlannedActionType::Move &&
+                                   !unit.plan.queuedLegs.empty()
+                               ? unit.plan.queuedLegs.back().back()
+                               : tactics::ChainEndPosition(unit, tactics::ChainActions(unit));
                        const float t = (dest.y + 0.9f - clickRay.origin.y) / clickRay.direction.y;
                        if (t <= 0.0f) continue;
                        const glm::vec3 hit = clickRay.origin + clickRay.direction * t;

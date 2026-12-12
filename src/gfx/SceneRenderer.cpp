@@ -294,7 +294,12 @@ float ThermalNoise(vec2 p) {
 }
 
 float ComputeShadow(vec3 normal) {
-  if (uDisableShadows != 0) return 0.0;
+  if (uDisableShadows == 1) return 0.0;
+  // 2: a see-through block. Its own shadow-map entry would darken it, so the
+  // shadow fades out as it goes translucent (alpha 1 -> 0.8) instead of
+  // vanishing the instant it starts to fade, which read as a pop.
+  float shadowScale = uDisableShadows == 2 ? clamp((uColor.a - 0.8) / 0.2, 0.0, 1.0) : 1.0;
+  if (shadowScale <= 0.0) return 0.0;
   vec3 proj = vLightSpacePos.xyz / vLightSpacePos.w;
   proj = proj * 0.5 + 0.5;
   if (proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0 || proj.z > 1.0) {
@@ -310,7 +315,7 @@ float ComputeShadow(vec3 normal) {
       shadow += (currentDepth - bias) > sampledDepth ? 1.0 : 0.0;
     }
   }
-  return shadow / 9.0;
+  return shadow / 9.0 * shadowScale;
 }
 
 void main() {
@@ -5170,7 +5175,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     glCullFace(GL_BACK);
     // The faded block would otherwise be shadowed by its own shadow-map
     // entry (it is a caster), darkening its faces into patchy slabs.
-    litShader_.SetInt("uDisableShadows", 1);
+    litShader_.SetInt("uDisableShadows", (debug.disableShadows || debug.thermal) ? 1 : 2);
     // Outlines apply to the see-through blocks in both the NPR view and the
     // NPR-over-AO view.
     const bool fadedOutlines = thermalAo && debug.npr;

@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <optional>
 #include <unordered_map>
+#include <chrono>
 #include <vector>
 
 #include <GLES3/gl3.h>
@@ -62,6 +63,10 @@ struct RenderDebugOptions {
   // Issue #136: skip the camera-occlusion see-through pass (occluding
   // blocks/decks are then always drawn fully opaque).
   bool disableOcclusionFade = false;
+  // Issue #405: ease see-through blocks in/out over wall-clock time. Off by
+  // default (snap to target) so renders and goldens stay deterministic; the
+  // interactive app turns it on.
+  bool animateOcclusionFade = false;
   // Drop all surface colour (lit geometry is drawn in greyscale); used by
   // the gallery's map-seed viewer.
   bool monochrome = false;
@@ -219,6 +224,16 @@ class SceneRenderer {
     bool anyFaded = false;
   };
   FadeCache fadeCache_[2];
+  // Eased see-through transition (0 = opaque, 1 = fully faded) per occluder,
+  // one slot per pane team. The cached fade flags above are the *targets*;
+  // these levels chase them over kFadeSeconds so a block eases in and out
+  // instead of popping. A block is drawn translucent while its level > 0.
+  struct FadeLevels {
+    bool valid = false;
+    std::chrono::steady_clock::time_point last;
+    std::vector<float> obstacle, surface, massing, building, chunk;
+  };
+  FadeLevels fadeLevels_[2];
   TriangleMesh highlightRing_;
   ColorTriangleMesh frontierFill_;
   LineMesh frontierBorder_;

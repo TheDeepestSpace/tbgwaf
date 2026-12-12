@@ -153,6 +153,7 @@ uniform float uStrength;  // Occlusion-to-darkening multiplier.
 uniform int uBlurRadius;  // Bilateral blur half-width in pixels.
 uniform float uThickness;  // NPR outline reach in pixels (0 = no outlines).
 uniform float uOutline;    // NPR outline opacity.
+uniform float uTime;       // Seconds; drifts the sky. 0 = still capture.
 out vec4 FragColor;
 
 vec3 WorldPosition(vec2 uv, float depth) {
@@ -160,18 +161,24 @@ vec3 WorldPosition(vec2 uv, float depth) {
   return p.xyz / p.w;
 }
 // Integer hash: no sin()-dependent differences across GL drivers.
-float SkyHash(vec2 q) {
-  uvec2 u = uvec2(ivec2(floor(q)));
-  uint h = (u.x * 1664525u) ^ (u.y * 1013904223u);
+float SkyHash(vec3 q) {
+  uvec3 u = uvec3(ivec3(floor(q)));
+  uint h = (u.x * 1664525u) ^ (u.y * 1013904223u) ^ (u.z * 2654435761u);
   h = (h ^ (h >> 16u)) * 2246822519u;
   return float(h & 65535u) / 65535.0;
 }
-float SkyNoise(vec2 q) {
-  vec2 i = floor(q);
-  vec2 f = fract(q);
-  vec2 u = f * f * (3.0 - 2.0 * f);
-  return mix(mix(SkyHash(i), SkyHash(i + vec2(1.0, 0.0)), u.x),
-             mix(SkyHash(i + vec2(0.0, 1.0)), SkyHash(i + vec2(1.0, 1.0)), u.x), u.y);
+// 3D value noise, sampled on the per-pixel view ray direction below: the
+// noise domain is the unit sphere's surface, so the sky blotches behave as
+// an infinite dome around the world instead of wallpaper on the pane.
+float SkyNoise(vec3 q) {
+  vec3 i = floor(q);
+  vec3 f = fract(q);
+  vec3 u = f * f * (3.0 - 2.0 * f);
+  float n00 = mix(SkyHash(i), SkyHash(i + vec3(1, 0, 0)), u.x);
+  float n10 = mix(SkyHash(i + vec3(0, 1, 0)), SkyHash(i + vec3(1, 1, 0)), u.x);
+  float n01 = mix(SkyHash(i + vec3(0, 0, 1)), SkyHash(i + vec3(1, 0, 1)), u.x);
+  float n11 = mix(SkyHash(i + vec3(0, 1, 1)), SkyHash(i + vec3(1, 1, 1)), u.x);
+  return mix(mix(n00, n10, u.y), mix(n01, n11, u.y), u.z);
 }
 //EDGE_FUNCTION
 
@@ -218,9 +225,14 @@ void main() {
     rgb = mix(rgb, rgb * 0.12, clamp(amount, 0.0, 1.0));
   } else {
     // Off-map void: the night sky. Soft blotches of ~7/255 std, like the
-    // PR #403 review's reference photos; a function of the pixel alone.
-    vec2 q = vUV * uPaneSize;
-    rgb += (SkyNoise(q / 46.0) - 0.5) * 0.085 + (SkyNoise(q / 13.0 + 31.0) - 0.5) * 0.05;
+    // PR #403 review's reference photos, sampled on the view ray direction:
+    // a sphere around the world that pans/rotates with the camera (no
+    // parallax -- it reads as infinitely far). uTime drifts the domain so
+    // the cloud blotches crawl; the headless runner's 0 keeps them put.
+    vec3 ray = normalize(WorldPosition(vUV, 1.0) - WorldPosition(vUV, 0.0));
+    vec3 drift = vec3(0.008, 0.0, 0.005) * uTime;
+    rgb += (SkyNoise(ray * 22.0 + drift) - 0.5) * 0.085 +
+           (SkyNoise(ray * 78.0 + 31.0 + drift * 2.5) - 0.5) * 0.05;
   }
   FragColor = vec4(rgb, 1.0);
   // Preserve opaque depth for see-through buildings and gameplay overlays.
@@ -483,7 +495,7 @@ bool AmbientOcclusion::Begin(int width, int height, float background) {
 void AmbientOcclusion::Composite(GLuint target, int x, int y, const glm::mat4& view,
                                  const glm::mat4& projection, bool blackHot,
                                  const AmbientOcclusionSettings& settings,
-                                 const NprSettings* outlines) {
+                                 const NprSettings* outlines, float timeSeconds) {
   const glm::mat4 inverse = glm::inverse(projection * view);
   const glm::vec2 paneSize(static_cast<float>(width_), static_cast<float>(height_));
   const glm::vec2 uvScale(paneSize.x / static_cast<float>(allocatedWidth_),
@@ -540,6 +552,7 @@ void AmbientOcclusion::Composite(GLuint target, int x, int y, const glm::mat4& v
   compositeShader_.SetFloat("uPixelScale", 2.0f / std::max(projection[1][1] * paneSize.y, 1e-4f));
   compositeShader_.SetFloat("uDetailSize",
                             outlines ? std::max(outlines->detailSize, 0.0f) : 0.0f);
+  compositeShader_.SetFloat("uTime", timeSeconds);
   glDrawArrays(GL_TRIANGLES, 0, 3);
   RecordDraw(3, 1);
   glBindVertexArray(0);

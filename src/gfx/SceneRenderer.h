@@ -58,6 +58,11 @@ struct RenderDebugOptions {
   // ambiance).
   bool thermal = false;
   bool thermalBlackHot = true;
+  // Live-sensor clock for the thermal view (issue #403): drives the detector
+  // grain re-roll, the sub-pixel scanline shimmer and the night-sky drift.
+  // At the default 0 every temporal term vanishes exactly, so still captures
+  // (headless visual runner, builder thumbnails) stay byte-stable.
+  float timeSeconds = 0.0f;
   // Alpha of the team FOV tint in thermal view (normal view uses 0.15);
   // a debug-panel slider so it can be calibrated against the pale world.
   float thermalFovAlpha = 0.25f;
@@ -187,7 +192,7 @@ class SceneRenderer {
   GLuint thermalSensorVao_ = 0;
   int thermalSceneWidth_ = 0;
   int thermalSceneHeight_ = 0;
-  void ApplyThermalSensor(int x, int y, int width, int height);
+  void ApplyThermalSensor(int x, int y, int width, int height, float timeSeconds);
   CubeMesh cubeMesh_;
   SphereMesh sphereMesh_;
   LineMesh pathLine_;

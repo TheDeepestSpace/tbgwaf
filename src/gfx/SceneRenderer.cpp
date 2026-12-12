@@ -422,7 +422,9 @@ void main() {
 
 // Optics act on the world image before symbology is drawn. A small blur
 // removes razor-sharp polygon edges; subtle detector grain follows it.
-// No temporal noise: paused frames and regression captures stay stable.
+// uTime (issue #403) animates the grain and a sub-pixel scanline shimmer so
+// a live frame reads as live; at 0 (headless runner, regression captures)
+// every temporal term vanishes and the image is the stable still.
 const char* kThermalSensorVertexShaderSrc = R"(#version 300 es
 out vec2 vUV;
 void main() {
@@ -436,6 +438,7 @@ precision highp float;
 precision highp int;
 in vec2 vUV;
 uniform sampler2D uScene;
+uniform float uTime;  // Seconds. 0 disables every temporal term exactly.
 out vec4 FragColor;
 void main() {
   vec2 size = vec2(textureSize(uScene, 0));
@@ -449,6 +452,14 @@ void main() {
   vec2 c = vUV * 2.0 - 1.0;
   float r2 = dot(c, c);
   vec2 uv = vUV;
+  if (uTime > 0.0) {
+    // Scanline shimmer: per-row horizontal readout wobble drifting with
+    // time. Sub-pixel amplitude (under half a texel) so the overlays drawn
+    // after this pass stay registered with the world they annotate.
+    float row = floor(vUV.y * size.y);
+    uv.x += (sin(row * 0.61 + uTime * 2.3) * 0.30 +
+             sin(row * 2.93 - uTime * 3.7) * 0.15) * texel.x;
+  }
   float vignette = 0.22 * smoothstep(0.35, 1.8, r2);
   // Per channel: the world is gray, but figures carry their team color.
   vec3 rgb = texture(uScene, uv).rgb * 0.40;
@@ -458,9 +469,12 @@ void main() {
   rgb += texture(uScene, uv - vec2(0.0, texel.y)).rgb * 0.15;
   uvec2 p = uvec2(vUV * size);
   uint h = (p.x * 1664525u) ^ (p.y * 1013904223u);
+  // Temporal detector grain: re-roll the noise ~24 times a second (quantized
+  // so the boil rate is framerate-independent). uTime 0 XORs in nothing and
+  // reproduces the still grain bit-exactly.
+  h ^= uint(uTime * 24.0) * 2654435761u;
   h = (h ^ (h >> 16u)) * 2246822519u;
-  // Fine detector grain, ~2/255 std like the reference photos. A function
-  // of the pixel alone (no temporal noise), so paused frames stay stable.
+  // Fine detector grain, ~2/255 std like the reference photos.
   rgb += (float(h & 65535u) / 65535.0 - 0.5) * 0.030;
   FragColor = vec4(clamp(rgb * (1.0 - vignette), 0.0, 1.0), 1.0);
 }
@@ -3903,7 +3917,7 @@ void SceneRenderer::Destroy() {
   thermalOcclusion_.Destroy();
 }
 
-void SceneRenderer::ApplyThermalSensor(int x, int y, int width, int height) {
+void SceneRenderer::ApplyThermalSensor(int x, int y, int width, int height, float timeSeconds) {
   // Copy only this pane, including on non-default caller framebuffers. Its
   // depth/stencil stay in place for the overlays that follow. Clamp sampling
   // to the pane edges so the other team's image can never bleed into it.
@@ -3933,6 +3947,7 @@ void SceneRenderer::ApplyThermalSensor(int x, int y, int width, int height) {
   glDepthMask(GL_FALSE);
   thermalSensorShader_.Use();
   thermalSensorShader_.SetInt("uScene", 0);
+  thermalSensorShader_.SetFloat("uTime", timeSeconds);
   glBindVertexArray(thermalSensorVao_);
   glDrawArrays(GL_TRIANGLES, 0, 3);
   RecordDraw(3, 1);
@@ -5273,7 +5288,8 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       thermalOcclusion_.CompositeNpr(targetFramebuffer, x, y, view, proj, debug.nprSettings);
     } else {
       thermalOcclusion_.Composite(targetFramebuffer, x, y, view, proj, debug.thermalBlackHot,
-                                  debug.thermalAo, debug.npr ? &debug.nprSettings : nullptr);
+                                  debug.thermalAo, debug.npr ? &debug.nprSettings : nullptr,
+                                  debug.timeSeconds);
     }
     litShader_.Use();
     glActiveTexture(GL_TEXTURE0);
@@ -5824,7 +5840,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     }
   }
 
-  if (debug.thermal) ApplyThermalSensor(x, y, width, height);
+  if (debug.thermal) ApplyThermalSensor(x, y, width, height, debug.timeSeconds);
 
   // Navmesh boundary debug overlay (opaque lines, depth-tested like the
   // scene geometry so cells hidden behind obstacles/hills read correctly).

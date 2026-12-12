@@ -35,8 +35,9 @@ class OrbitCamera {
   void Pan(float deltaRight, float deltaForward);
 
   // Keeps the orbit focus point inside the playable square
-  // [-halfExtent, halfExtent]^2 (and cancels a focus glide aimed outside it).
-  void ClampTarget(float halfExtent);
+  // [-halfExtent, halfExtent]^2 and, when `radius` > 0, inside the playable
+  // disc of that radius (a focus glide aimed outside is pulled back in).
+  void ClampTarget(float halfExtent, float radius = 0.0f);
 
   glm::vec3 Position() const;
   glm::mat4 ViewMatrix() const;

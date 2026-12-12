@@ -282,12 +282,17 @@ struct UrbanParcel {
   float depth = 0.0f;
   bool corner = false;
   int block = -1;
-  // Issue #398: not wholly inside the playable square (its block spills over
-  // the map edge); built as a simplified solid prism (see Building::simplified).
+  // Issue #398: not wholly inside the playable circle. `footprint` is then
+  // the full-detail part inside it (what the scene builds), or -- with
+  // `detailed` false -- the whole parcel, built as a no-detail prism (see
+  // Building::simplified).
   bool offMap = false;
+  bool detailed = true;
 };
 
-// Every parcel of GenerateUrbanMap(seed, config), in Scene::buildings order.
+// Every parcel of GenerateUrbanMap(seed, config), in Scene::buildings order
+// (the no-detail parts the playable circle cuts off follow as extra
+// simplified buildings after the last parcel's).
 // Empty for arteryCount=0 (the legacy grid has no parcel pass).
 std::vector<UrbanParcel> UrbanParcels(uint32_t seed, const MapGeneratorConfig& config = {});
 

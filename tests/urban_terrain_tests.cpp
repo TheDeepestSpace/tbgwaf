@@ -161,6 +161,11 @@ void TestSeedInvariants() {
       accessCount += wall.accesses.size();
       for (const TerrainAccess& access : wall.accesses) {
         CHECK(std::fabs(access.top.y - access.bottom.y - wall.rise) < 0.3f);
+        // A flight past the playable circle (issue #398) is backdrop.
+        if (!InsidePlayableArea(s, access.bottom.x, access.bottom.z, 1.0f) ||
+            !InsidePlayableArea(s, access.top.x, access.top.z, 1.0f)) {
+          continue;
+        }
         CHECK(nav.IsWalkable(access.bottom.x, access.bottom.z));
         CHECK(nav.IsWalkable(access.top.x, access.top.z));
         // The flight is carried by the ground: a direct route climbs it

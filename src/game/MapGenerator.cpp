@@ -2429,9 +2429,115 @@ std::vector<glm::vec3> RibbonSide(const UrbanRoad& road, bool left, float half,
 float DistanceToPolygonEdges(glm::vec2 p, const std::vector<glm::vec2>& poly);
 float RimWidth(const MapGeneratorConfig& c);
 
+// --- The round playable area (issue #398) -----------------------------------
+//
+// Generated cities play on the disc of radius Scene::mapRadius inside the
+// map square. Everything is still generated on the square exactly as before;
+// only the level of detail changes at the circle: inside it full detail
+// (hollow buildings, doorways, windows, roof dressing, sidewalks, furniture,
+// trees), outside it none (plain prisms and a flat block apron, like the
+// distant-city backdrop). Blocks and buildings the circle crosses are cut in
+// two along it.
+
+// Segments of the inscribed polygon used where a cut must follow the circle
+// over a long stretch (block sidewalks and aprons).
+constexpr int kBoundarySegments = 256;
+
+// `poly` (convex, CCW) split at the circle of radius `r` about the origin.
+struct DiscSplit {
+  std::vector<glm::vec2> inside;                // poly within the circle (convex; may be empty).
+  std::vector<std::vector<glm::vec2>> outside;  // Convex pieces past it.
+  // A chord cut (SplitAtDisc's `chord`): the inside piece is poly on the
+  // dot(n, x) >= d side. `hasChord` false for the other cases.
+  bool hasChord = false;
+  glm::vec2 chordN{0.0f};
+  float chordD = 0.0f;
+};
+
+// With `chord`, a polygon the circle crosses exactly twice (every building
+// footprint: they are small next to the circle) is cut by the one straight
+// line through those two crossings -- both halves stay convex, the inside
+// one gains a single straight party wall, and neighbours sharing an edge
+// meet at the same crossing point, so the cuts of a row of buildings join
+// into one polyline inscribed in the circle (within a few cm of it).
+// Otherwise the circle's inscribed kBoundarySegments-gon cuts it, the
+// outside remainder decomposed into convex pieces.
+DiscSplit SplitAtDisc(const std::vector<glm::vec2>& poly, float r, bool chord) {
+  DiscSplit out;
+  if (poly.size() < 3) return out;
+  float maxD2 = 0.0f;
+  for (const glm::vec2& v : poly) maxD2 = std::max(maxD2, glm::dot(v, v));
+  if (maxD2 <= r * r) {
+    out.inside = poly;
+    return out;
+  }
+  bool reaches = PointInConvexPolygon(glm::vec2(0.0f), poly);
+  for (size_t i = 0; i < poly.size() && !reaches; ++i) {
+    reaches = PointSegmentDistance(glm::vec2(0.0f), poly[i], poly[(i + 1) % poly.size()]) < r;
+  }
+  if (!reaches) {
+    out.outside.push_back(poly);
+    return out;
+  }
+  if (chord) {
+    std::vector<glm::vec2> hits;
+    for (size_t i = 0; i < poly.size(); ++i) {
+      const glm::vec2 a = poly[i], e = poly[(i + 1) % poly.size()] - a;
+      const float qa = glm::dot(e, e);
+      if (qa < 1e-10f) continue;
+      const float qb = 2.0f * glm::dot(a, e), qc = glm::dot(a, a) - r * r;
+      const float disc = qb * qb - 4.0f * qa * qc;
+      if (disc < 0.0f) continue;
+      const float root = std::sqrt(disc);
+      for (const float t : {(-qb - root) / (2.0f * qa), (-qb + root) / (2.0f * qa)}) {
+        if (t >= 0.0f && t < 1.0f) hits.push_back(a + e * t);
+      }
+    }
+    if (hits.size() == 2 && glm::distance(hits[0], hits[1]) > 1e-3f) {
+      const glm::vec2 dir = glm::normalize(hits[1] - hits[0]);
+      glm::vec2 n(-dir.y, dir.x);
+      if (glm::dot(n, hits[0]) > 0.0f) n = -n;  // Toward the origin.
+      const float d = glm::dot(n, hits[0]);
+      out.hasChord = true;
+      out.chordN = n;
+      out.chordD = d;
+      out.inside = KeepSide(poly, n, d);
+      std::vector<glm::vec2> rest = KeepSide(poly, -n, -d);
+      if (rest.size() >= 3) out.outside.push_back(std::move(rest));
+      if (out.inside.size() < 3) out.inside.clear();
+      return out;
+    }
+  }
+  const float step = 6.28318530718f / static_cast<float>(kBoundarySegments);
+  const float apothem = r * std::cos(0.5f * step);
+  std::vector<glm::vec2> remaining = poly;
+  for (int i = 0; i < kBoundarySegments && remaining.size() >= 3; ++i) {
+    const float mid = (static_cast<float>(i) + 0.5f) * step;
+    const glm::vec2 m(std::cos(mid), std::sin(mid));
+    bool past = false;
+    for (const glm::vec2& v : remaining) past |= glm::dot(m, v) > apothem + 1e-5f;
+    if (!past) continue;
+    std::vector<glm::vec2> piece = KeepSide(remaining, m, apothem);
+    if (piece.size() >= 3 && PolygonArea(piece) > 1e-3f) out.outside.push_back(std::move(piece));
+    remaining = KeepSide(remaining, -m, -apothem);
+  }
+  if (remaining.size() >= 3 && PolygonArea(remaining) > 1e-3f) out.inside = std::move(remaining);
+  return out;
+}
+
+// True when the axis-aligned rectangle [lo, hi] leaves the playable area
+// shrunk by `margin` (the square, and the circle on a round map).
+bool RectOffPlayable(const Scene& scene, glm::vec2 lo, glm::vec2 hi, float margin) {
+  for (const glm::vec2 p : {lo, glm::vec2(hi.x, lo.y), hi, glm::vec2(lo.x, hi.y)}) {
+    if (!InsidePlayableArea(scene, p.x, p.y, margin)) return true;
+  }
+  return false;
+}
+
 // A buildable lot of a block (issue #151, roadmap 3.1): the footprint plus
-// where and what it fronts. Becomes exactly one Building (and its Obstacle
-// prism(s)); see UrbanParcel for the public mirror.
+// where and what it fronts. Becomes one Building (and its Obstacle
+// prism(s)), plus a no-detail one per piece the playable circle cuts off;
+// see UrbanParcel for the public mirror.
 struct Parcel {
   std::vector<glm::vec2> footprint;  // Counter-clockwise.
   int frontageEdge = 0;
@@ -2444,10 +2550,24 @@ struct Parcel {
   // per-building height jitter used, so layouts never shift): picks the
   // BuildingKind from the weighted table.
   float kindRoll = -1.0f;  // Negative until drawn.
-  // Issue #398: the footprint is not wholly inside the playable square (its
-  // block spills over the edge, or it belongs to the off-map continuation).
-  // Its building is built simplified: a solid prism, no windows or floors.
+  // Issue #398: the footprint is not wholly inside the playable circle (its
+  // block reaches past the boundary, or it belongs to the off-map
+  // continuation). Informational: SplitParcelsAtCircle decides the detail.
   bool offMap = false;
+  // Round map (issue #398), set by SplitParcelsAtCircle after the buildings
+  // are planned on the whole footprints: `footprint` is then the full-detail
+  // part inside the circle and `plainPieces` the no-detail rest past it;
+  // `detailed` false means the whole parcel lies past the circle (and
+  // `plainPieces` is all of it). `boundaryEdge` is the footprint edge on the
+  // cut: a blank party wall against the plain piece (no windows or doors).
+  bool detailed = true;
+  int boundaryEdge = -1;
+  std::vector<std::vector<glm::vec2>> plainPieces;
+  std::vector<glm::vec2> wholeFootprint;  // Before the split; empty when unsplit.
+  // The frontage doorway would open past the circle (or onto the cut): the
+  // building keeps full detail as a solid one (painted door, windows, roof
+  // dressing) instead of a hollow shell nobody can walk into.
+  bool noDoor = false;
 };
 
 // Street class of the street a block edge `a -> b` fronts (`inward` points
@@ -2511,7 +2631,7 @@ void FinishParcel(Parcel* parcel) {
 
 UrbanParcel ToPublicParcel(const Parcel& parcel) {
   return UrbanParcel{parcel.footprint, parcel.frontageEdge, parcel.street, parcel.depth,
-                     parcel.corner,    parcel.block,        parcel.offMap};
+                     parcel.corner,    parcel.block,        parcel.offMap, parcel.detailed};
 }
 
 // Smaller footprints than this never become buildings.
@@ -2596,7 +2716,7 @@ void PlanBlockParcels(const CityPlan& city, const UrbanBlock& block, size_t bloc
     if (parcel.kindRoll < 0.0f) parcel.kindRoll = rng->Unit01();
     FinishParcel(&parcel);
     for (const glm::vec2& v : parcel.footprint) {
-      parcel.offMap |= std::max(std::fabs(v.x), std::fabs(v.y)) > mapHalf - 1e-3f;
+      parcel.offMap |= glm::length(v) > mapHalf - 1e-3f;  // Past the playable circle.
     }
     out->push_back(std::move(parcel));
   };
@@ -3224,9 +3344,6 @@ std::vector<Building> PlanBuildings(const std::vector<Parcel>& parcels,
     if (b.kind == BuildingKind::Office && b.floorCount >= 3 && rng.Chance(0.6f)) {
       b.upperObstacle = -2;  // Request; EmitBuildings resolves it (or drops it).
     }
-    // A parcel spilling past the playable edge stays a plain solid prism
-    // (issue #398): same massing, no windows, floors or doors.
-    b.simplified = parcel.offMap;
     buildings.push_back(b);
   }
 
@@ -3445,8 +3562,8 @@ void PlaceZiplines(Scene* scene, const std::vector<UrbanBlock>& blocks, uint32_t
       for (const glm::vec2& v : footprints[i]) centre += v;
       centre /= static_cast<float>(footprints[i].size());
       // A base prism carrying a set-back top floor has no free roof, and a
-      // simplified spilled-over building (issue #398) never grows a zipline:
-      // part of its roof lies past the playable edge.
+      // no-detail building past the playable circle (issue #398) never
+      // grows a zipline.
       const int building = scene->obstacles[i].building;
       const bool covered = building >= 0 &&
                            (scene->buildings[building].simplified ||
@@ -3509,10 +3626,7 @@ void PlaceZiplines(Scene* scene, const std::vector<UrbanBlock>& blocks, uint32_t
           edgeDist > kSidewalkMax) {
         continue;
       }
-      if (std::fabs(street2.x) >= scene->mapHalfExtent - 1.0f ||
-          std::fabs(street2.y) >= scene->mapHalfExtent - 1.0f) {
-        continue;
-      }
+      if (!InsidePlayableArea(*scene, street2.x, street2.y, 1.0f)) continue;
       const glm::vec3 roofFoot(anchor.x, roofY, anchor.y);
       const glm::vec3 streetFoot(street2.x, scene->ground.HeightAt(street2.x, street2.y), street2.y);
       if (!clear(roofFoot, streetFoot, building)) continue;
@@ -4779,6 +4893,79 @@ DoorSpec DoorSpecFor(BuildingKind kind) {
   return {1.2f, 2.2f, 0.3f, 0.5f};
 }
 
+// Round map (issue #398): cuts every parcel the playable circle crosses into
+// its full-detail part inside (the parcel's new footprint, frontage kept on
+// the same street edge) and its no-detail part past it (`plainPieces`).
+// Runs after PlanBuildings, so heights, kinds and every rng draw still come
+// from the whole footprints: the city is generated exactly as before.
+void SplitParcelsAtCircle(std::vector<Parcel>* parcels, float r) {
+  constexpr float kMinDetailArea = 4.0f;  // Smaller inside slivers go plain whole.
+  constexpr float kMinPlainArea = 0.5f;   // Smaller outside slivers stay detailed.
+  constexpr float kDoorApproach = 2.0f;   // Street in front of a doorway that must be on the disc.
+  // Whether the doorway on the frontage opens onto the playable disc.
+  const auto doorOnDisc = [r](const Parcel& parcel) {
+    const size_t n = parcel.footprint.size();
+    const glm::vec2 a = parcel.footprint[static_cast<size_t>(parcel.frontageEdge) % n];
+    const glm::vec2 b = parcel.footprint[(static_cast<size_t>(parcel.frontageEdge) + 1) % n];
+    if (glm::distance(a, b) < 1e-3f) return false;
+    const glm::vec2 d = glm::normalize(b - a);
+    const glm::vec2 front = (a + b) * 0.5f + glm::vec2(d.y, -d.x) * kDoorApproach;
+    return glm::length(front) < r - 1.0f;
+  };
+  for (Parcel& parcel : *parcels) {
+    const DiscSplit split = SplitAtDisc(parcel.footprint, r, /*chord=*/true);
+    float outsideArea = 0.0f;
+    for (const auto& piece : split.outside) outsideArea += PolygonArea(piece);
+    if (outsideArea < kMinPlainArea) {
+      parcel.noDoor = !doorOnDisc(parcel);
+      continue;
+    }
+    if (split.inside.size() < 3 || PolygonArea(split.inside) < kMinDetailArea) {
+      parcel.detailed = false;
+      parcel.plainPieces = {parcel.footprint};
+      continue;
+    }
+    const std::vector<glm::vec2>& whole = parcel.footprint;
+    const size_t n = whole.size();
+    const glm::vec2 fa = whole[static_cast<size_t>(parcel.frontageEdge) % n];
+    const glm::vec2 fb = whole[(static_cast<size_t>(parcel.frontageEdge) + 1) % n];
+    const glm::vec2 fd = glm::normalize(fb - fa);
+    const auto onFrontLine = [&](glm::vec2 p) {
+      const glm::vec2 d = p - fa;
+      return std::fabs(d.x * fd.y - d.y * fd.x) < 1e-3f;
+    };
+    std::vector<glm::vec2> inside = split.inside;
+    if (PolygonSignedArea(inside) < 0.0f) std::reverse(inside.begin(), inside.end());
+    const size_t m = inside.size();
+    int boundary = -1, frontage = -1, longest = -1;
+    float longestLen = 0.0f;
+    for (size_t e = 0; e < m; ++e) {
+      const glm::vec2 a = inside[e], b = inside[(e + 1) % m];
+      const float len = glm::distance(a, b);
+      if (split.hasChord && std::fabs(glm::dot(split.chordN, a) - split.chordD) < 1e-3f &&
+          std::fabs(glm::dot(split.chordN, b) - split.chordD) < 1e-3f) {
+        boundary = static_cast<int>(e);
+        continue;
+      }
+      if (len > 0.3f && onFrontLine(a) && onFrontLine(b)) frontage = static_cast<int>(e);
+      if (len > longestLen) {
+        longestLen = len;
+        longest = static_cast<int>(e);
+      }
+    }
+    // The street frontage lies wholly past the circle: front onto the
+    // longest remaining (non-cut) wall instead, but no doorway there.
+    const bool frontageLost = frontage < 0;
+    if (frontageLost) frontage = std::max(longest, 0);
+    parcel.wholeFootprint = parcel.footprint;
+    parcel.footprint = std::move(inside);
+    parcel.frontageEdge = frontage;
+    parcel.boundaryEdge = boundary;
+    parcel.plainPieces = split.outside;
+    parcel.noDoor = frontageLost || !doorOnDisc(parcel);
+  }
+}
+
 // Hollow building (issue #157): one thin wall Obstacle per footprint edge,
 // the frontage wall split around a doorway (like SplitRun's alleys) with the
 // lintel as a wall piece starting at kDoorHeight, plus a roof slab over the
@@ -4891,6 +5078,7 @@ bool EmitHollowBuilding(Scene* scene, const Parcel& parcel, const std::vector<Pa
     const glm::vec2 frontOut(fd.y, -fd.x);
     for (size_t e = 0; e < n; ++e) {
       if (e == door || static_cast<int>(e) == stairEdge) continue;
+      if (static_cast<int>(e) == parcel.boundaryEdge) continue;  // Against the plain piece.
       const glm::vec2 a = fp[e], q = fp[(e + 1) % n];
       const float len = glm::distance(a, q);
       if (len < kRearDoorWidth + 2.0f * kEndMargin) continue;
@@ -5073,10 +5261,32 @@ void EmitBuildings(Scene* scene, const CityPlan& city, const std::vector<Parcel>
                    std::vector<Building> buildings, const MapGeneratorConfig& c,
                    const GroundY& groundY, uint32_t seed) {
   Rng enterRng(seed ^ kEnterableStream);
+  const float radius = scene->mapRadius;
+  // One sidewalk slab over convex `poly`, on its block's tier.
+  const auto emitSidewalk = [&](const std::vector<glm::vec2>& poly) {
+    RoadSurface sidewalk;
+    if (city.terrain.enabled) {
+      // One plane per strip, probed inside it: a block never straddles a
+      // level or a ramp, so the strip lies on one tier top. A ring vertex
+      // exactly on a ramp corridor's edge then takes the tier's height,
+      // not the ramp's below, and the strip stays flat beside the
+      // corridor's cliff instead of twisting down into it.
+      const auto ground = [&](glm::vec2 q) {
+        return StreetGroundAt(city, c, -1, q) + kSidewalkHeight;  // On the roof over a bore.
+      };
+      if (!PlanarPatch(poly, ground, &sidewalk)) return;
+    } else {
+      for (const glm::vec2& p : poly) {
+        sidewalk.vertices.emplace_back(p.x, groundY(p.x, p.y) + kSidewalkHeight, p.y);
+      }
+    }
+    scene->sidewalkSurfaces.push_back(std::move(sidewalk));
+  };
   for (const UrbanBlock& block : city.blocks) {
     // Sidewalk ring only: the parcel interior stays at grade. Each block
     // edge owns the convex strip of the block within `sidewalkWidth` of it;
-    // strips overlap coplanar at the corners.
+    // strips overlap coplanar at the corners. On a round map the ring stops
+    // at the circle; past it the block is one flat no-detail apron.
     const std::vector<glm::vec2>& outline = block.vertices;
     glm::vec2 centroid(0.0f);
     for (const glm::vec2& p : outline) centroid += p;
@@ -5089,23 +5299,17 @@ void EmitBuildings(Scene* scene, const CityPlan& city, const std::vector<Parcel>
       const std::vector<glm::vec2> strip =
           KeepSide(outline, -inward, -(glm::dot(inward, a) + c.sidewalkWidth));
       if (strip.size() < 3 || PolygonArea(strip) < 0.5f) continue;
-      RoadSurface sidewalk;
-      if (city.terrain.enabled) {
-        // One plane per strip, probed inside it: a block never straddles a
-        // level or a ramp, so the strip lies on one tier top. A ring vertex
-        // exactly on a ramp corridor's edge then takes the tier's height,
-        // not the ramp's below, and the strip stays flat beside the
-        // corridor's cliff instead of twisting down into it.
-        const auto ground = [&](glm::vec2 q) {
-          return StreetGroundAt(city, c, -1, q) + kSidewalkHeight;  // On the roof over a bore.
-        };
-        if (!PlanarPatch(strip, ground, &sidewalk)) continue;
-      } else {
-        for (const glm::vec2& p : strip) {
-          sidewalk.vertices.emplace_back(p.x, groundY(p.x, p.y) + kSidewalkHeight, p.y);
-        }
+      if (radius <= 0.0f) {
+        emitSidewalk(strip);
+        continue;
       }
-      scene->sidewalkSurfaces.push_back(std::move(sidewalk));
+      const std::vector<glm::vec2> inside = SplitAtDisc(strip, radius, false).inside;
+      if (inside.size() >= 3 && PolygonArea(inside) >= 0.5f) emitSidewalk(inside);
+    }
+    if (radius > 0.0f) {
+      for (const auto& apron : SplitAtDisc(outline, radius, false).outside) {
+        if (PolygonArea(apron) >= 0.5f) emitSidewalk(apron);
+      }
     }
   }
   constexpr float kSetbackInset = 1.2f;
@@ -5122,21 +5326,60 @@ void EmitBuildings(Scene* scene, const CityPlan& city, const std::vector<Parcel>
   // leave a corner nearly on the block edge, where terrain ground already
   // steps toward a level wall or ramp channel. Such a parcel is dropped
   // rather than built on a slope. Flat cities are untouched.
+  // (A parcel the playable circle cut is judged whole, as it was planned.)
   const auto dropped = [&](const Parcel& parcel) {
+    const std::vector<glm::vec2>& footprint =
+        parcel.wholeFootprint.empty() ? parcel.footprint : parcel.wholeFootprint;
     for (const auto& clearance : accessClearances) {
-      if (PolygonsOverlap(parcel.footprint, clearance)) return true;
+      if (PolygonsOverlap(footprint, clearance)) return true;
     }
     if (scene->ground.Empty()) return false;
-    const glm::vec2 center = PolygonCenter(parcel.footprint);
+    const glm::vec2 center = PolygonCenter(footprint);
     const float base = groundY(center.x, center.y);
-    for (const glm::vec2& p : parcel.footprint) {
+    for (const glm::vec2& p : footprint) {
       if (std::fabs(groundY(p.x, p.y) - base) > 0.02f) return true;
     }
     return false;
   };
+  struct PlainPiece {
+    Building building;
+    std::vector<glm::vec2> footprint;
+  };
+  std::vector<PlainPiece> cutPieces;
+  const auto addPlain = [&](Building plain, const std::vector<glm::vec2>& piece) {
+    const glm::vec2 center = PolygonCenter(piece);
+    const int plainIndex = static_cast<int>(scene->buildings.size());
+    plain.obstacle = AddPolygonBuilding(scene, piece, plain.baseY - groundY(center.x, center.y),
+                                        plain.floors.back().y1 - plain.baseY, plainIndex,
+                                        groundY, 0.05f);
+    if (plain.obstacle >= 0) scene->buildings.push_back(std::move(plain));
+  };
   for (size_t i = 0; i < parcels.size(); ++i) {
     if (dropped(parcels[i])) continue;
     Building& b = buildings[i];
+    // Round map (issue #398): the parcel's no-detail part past the circle --
+    // one plain solid prism per piece at the building's full height, each
+    // its own simplified Building (no floors, openings, dressing or zipline
+    // roof), standing on the same base as the detailed part it abuts. A
+    // parcel wholly past the circle is one in its own slot; the pieces cut
+    // off a detailed part go after every parcel's building, so the first
+    // buildings stay one per (unskipped) parcel.
+    const auto emitPlainPieces = [&](float baseY, float height) {
+      for (const std::vector<glm::vec2>& piece : parcels[i].plainPieces) {
+        Building plain = b;
+        plain.simplified = true;
+        plain.enterable = false;
+        plain.upperObstacle = -1;
+        plain.baseY = baseY;
+        plain.floorSurfaces.clear();
+        plain.stairSurfaces.clear();
+        plain.rearEdge = -1;
+        plain.obstacle = -1;
+        plain.floors.clear();
+        plain.floors.push_back({baseY, baseY + height});
+        cutPieces.push_back({std::move(plain), piece});
+      }
+    };
     const int index = static_cast<int>(scene->buildings.size());
     const bool setback = b.upperObstacle == -2;
     std::vector<glm::vec2> upper;
@@ -5161,13 +5404,23 @@ void EmitBuildings(Scene* scene, const CityPlan& city, const std::vector<Parcel>
       b.floors.push_back({y0, b.baseY + b.groundFloorHeight + f * b.floorHeight});
     }
     b.floors.back().y1 = b.baseY + height;
-    if (wantEnterable && !b.simplified) {
-      // Issue #321: every building must be enterable (a spilled-over parcel
-      // is the exception: it stays a solid simplified prism, issue #398). A
-      // set-back office is built as a plain hollow shell (no inset top
-      // floor); a footprint that cannot hold the stair retries as a single
-      // storey, and one that still cannot hold a doorway is dropped rather
-      // than left as a solid, un-enterable prism.
+    if (!parcels[i].detailed) {
+      const size_t mark = cutPieces.size();
+      emitPlainPieces(b.baseY, height);
+      for (size_t k = mark; k < cutPieces.size(); ++k) {
+        addPlain(std::move(cutPieces[k].building), cutPieces[k].footprint);
+      }
+      cutPieces.resize(mark);
+      continue;
+    }
+    if (wantEnterable && !b.simplified && !parcels[i].noDoor) {
+      // Issue #321: every building must be enterable (the round map's
+      // boundary is the exception, issue #398: no-detail buildings past the
+      // circle, and detailed ones whose doorway would open past it, stay
+      // solid). A set-back office is built as a plain hollow shell (no inset
+      // top floor); a footprint that cannot hold the stair retries as a
+      // single storey, and one that still cannot hold a doorway is dropped
+      // rather than left as a solid, un-enterable prism.
       bool built = EmitHollowBuilding(scene, parcels[i], parcels, height, index, groundY,
                                       halfClosed, rearOpen, &b);
       if (!built && b.floors.size() > 1) {
@@ -5177,8 +5430,20 @@ void EmitBuildings(Scene* scene, const CityPlan& city, const std::vector<Parcel>
         built = EmitHollowBuilding(scene, parcels[i], parcels, b.Height(), index, groundY,
                                    halfClosed, rearOpen, &b);
       }
-      if (built) scene->buildings.push_back(b);
-      continue;
+      if (built) {
+        scene->buildings.push_back(b);
+        emitPlainPieces(b.baseY, b.Height());
+        continue;
+      }
+      // A cut part too small or oddly shaped for a doorway and stair keeps
+      // full detail as a solid building (painted door, windows, roof
+      // dressing) rather than leaving a hole beside its plain half.
+      if (parcels[i].plainPieces.empty()) continue;
+      b.enterable = false;
+      b.floorSurfaces.clear();
+      b.stairSurfaces.clear();
+      b.rearEdge = -1;
+      b.obstacle = -1;
     }
     b.obstacle = AddPolygonBuilding(scene, parcels[i].footprint, 0.0f, baseHeight, index, groundY);
     if (!upper.empty()) {
@@ -5186,7 +5451,9 @@ void EmitBuildings(Scene* scene, const CityPlan& city, const std::vector<Parcel>
           AddPolygonBuilding(scene, std::move(upper), baseHeight, b.floorHeight, index, groundY);
     }
     scene->buildings.push_back(b);
+    emitPlainPieces(b.baseY, height);
   }
+  for (PlainPiece& piece : cutPieces) addPlain(std::move(piece.building), piece.footprint);
 }
 
 // --- Massing details (issue #151, roadmap 3.3) ------------------------------
@@ -5207,6 +5474,9 @@ void EmitMassing(Scene* scene, const std::vector<Parcel>& parcels, uint32_t seed
 
   for (size_t bi = firstBuilding; bi < scene->buildings.size(); ++bi) {
     const Building& b = scene->buildings[bi];
+    // No-detail buildings past the playable circle (issue #398) are bare
+    // boxes: no parapet, roof furniture or awning.
+    if (b.simplified) continue;
     const Parcel& parcel = parcels[b.parcel];
     const Obstacle& roofPrism =
         scene->obstacles[b.upperObstacle >= 0 ? b.upperObstacle : b.obstacle];
@@ -5526,7 +5796,7 @@ void EmitFacades(Scene* scene, const CityPlan& city, const std::vector<Parcel>& 
   // spawn points.
   const auto clearFor = [&](const std::vector<glm::vec2>& poly, float baseY) {
     for (const glm::vec2& p : poly) {
-      if (std::max(std::fabs(p.x), std::fabs(p.y)) > scene->mapHalfExtent - 0.2f) return false;
+      if (!InsidePlayableArea(*scene, p.x, p.y, 0.2f)) return false;
       if (std::fabs(groundY(p.x, p.y) - baseY) > 0.05f) return false;
     }
     const glm::vec2 center = PolygonCenter(poly);
@@ -5569,8 +5839,8 @@ void EmitFacades(Scene* scene, const CityPlan& city, const std::vector<Parcel>& 
 
   for (size_t bi = firstBuilding; bi < scene->buildings.size(); ++bi) {
     const Building& b = scene->buildings[bi];
-    // Spilled-over buildings are simplified (issue #398): bare walls, no
-    // windows, doors, stoops or platforms.
+    // No-detail buildings past the playable circle (issue #398): bare
+    // walls, no windows, doors, stoops or platforms.
     if (b.simplified) continue;
     // Enterable buildings have a real doorway (no painted door, stoop or rear
     // platform) but still get window panes on their walls.
@@ -5595,7 +5865,11 @@ void EmitFacades(Scene* scene, const CityPlan& city, const std::vector<Parcel>& 
     // their selected long edge is still the principal, windowed facade.
     if (parcel.forceResidential) street[frontage] = true;
     // ...and so is the opposite long face: slabs are glazed on both sides.
-    const int backEdge = parcel.forceResidential ? static_cast<int>((frontage + 2) % n) : -1;
+    int backEdge = parcel.forceResidential ? static_cast<int>((frontage + 2) % n) : -1;
+    if (backEdge == parcel.boundaryEdge) backEdge = -1;  // The cut wall stays blank.
+    if (parcel.boundaryEdge >= 0 && parcel.boundaryEdge < static_cast<int>(n)) {
+      street[parcel.boundaryEdge] = 0;
+    }
     // Rear edge: the longest non-street edge facing away from the frontage.
     const glm::vec2 fa = fp[frontage], fb = fp[(frontage + 1) % n];
     const glm::vec2 frontDir = glm::normalize(fb - fa);
@@ -5838,9 +6112,22 @@ void EmitSpawns(Scene* scene, const CityPlan& city, const MapGeneratorConfig& c,
   // where an elevated layout runs off-map), facing each other down it.
   const float spawnInset = std::max(c.streetWidth, c.localStreetWidth) * 0.8f;
   const float yawBlue = std::atan2(plan.artery.dir.y, plan.artery.dir.x);
+  // On a round map the artery's ends are where it meets the circle (the
+  // outer lanes, 4 m either side of the centre line, too).
+  float sMin = plan.artery.sMin, sMax = plan.artery.sMax;
+  if (scene->mapRadius > 0.0f) {
+    const float r = scene->mapRadius - 1.0f;
+    const float off = std::fabs(glm::dot(plan.artery.origin, plan.artery.normal)) + 4.0f;
+    if (r > off) {
+      const float mid = -glm::dot(plan.artery.origin, plan.artery.dir);
+      const float halfChord = std::sqrt(r * r - off * off);
+      sMin = std::max(sMin, mid - halfChord);
+      sMax = std::min(sMax, mid + halfChord);
+    }
+  }
   for (int i = 0; i < 6; ++i) {
     const bool blueTeam = i < 3;
-    const float s = blueTeam ? plan.artery.sMin + spawnInset : plan.artery.sMax - spawnInset;
+    const float s = blueTeam ? sMin + spawnInset : sMax - spawnInset;
     const float lane = static_cast<float>(i % 3 - 1) * 4.0f;
     const glm::vec2 p = plan.artery.origin + plan.artery.dir * s + plan.artery.normal * lane;
     Unit unit;
@@ -5925,9 +6212,7 @@ void EmitStreetFurniture(Scene* scene, const CityPlan& city, const MapGeneratorC
         const FurnitureSpec& spec = kFurnitureSpecs[kind];
         const float halfOut = 0.5f * std::max(spec.sx, spec.sz);
         const glm::vec2 center = curb + inward * (kEdgeInset + halfOut);
-        if (std::max(std::fabs(center.x), std::fabs(center.y)) > scene->mapHalfExtent - 0.6f) {
-          continue;
-        }
+        if (!InsidePlayableArea(*scene, center.x, center.y, 0.6f)) continue;
         // Only in front of a building, with the clear-sidewalk gap behind:
         // alleys, courtyard openings and park blocks keep their full width.
         const glm::vec2 probe = curb + inward * (c.sidewalkWidth + 0.5f * c.buildingDepth);
@@ -6080,7 +6365,7 @@ void EmitCoachBuses(Scene* scene, const CityPlan& city, const MapGeneratorConfig
         bool facing = false;
         for (float d = 0.5f; d <= maxStreet; d += 0.25f) {
           const glm::vec2 q = curb - axisIn * d;
-          if (std::max(std::fabs(q.x), std::fabs(q.y)) > half) break;
+          if (!InsidePlayableArea(*scene, q.x, q.y)) break;
           bool inBlock = false;
           for (const UrbanBlock& other : city.blocks) {
             inBlock |= PointInConvexPolygon(q, other.vertices);
@@ -6101,7 +6386,8 @@ void EmitCoachBuses(Scene* scene, const CityPlan& city, const MapGeneratorConfig
         const glm::vec2 pad = alongX ? glm::vec2(kEndClearance, lane) : glm::vec2(lane, kEndClearance);
         const glm::vec2 plo = lo - pad, phi = hi + pad;
         if (std::max(std::max(std::fabs(plo.x), std::fabs(phi.x)),
-                     std::max(std::fabs(plo.y), std::fabs(phi.y))) > half + 0.01f) {
+                     std::max(std::fabs(plo.y), std::fabs(phi.y))) > half + 0.01f ||
+            RectOffPlayable(*scene, plo, phi, -0.01f)) {
           continue;
         }
         const std::vector<glm::vec2> padded = {plo, {phi.x, plo.y}, phi, {plo.x, phi.y}};
@@ -6257,7 +6543,8 @@ void EmitArteryWrecks(Scene* scene, const CityPlan& city, const MapGeneratorConf
       hi = glm::max(hi, p);
     }
     if (std::max(std::max(std::fabs(lo.x), std::fabs(hi.x)),
-                 std::max(std::fabs(lo.y), std::fabs(hi.y))) > half - 0.6f) {
+                 std::max(std::fabs(lo.y), std::fabs(hi.y))) > half - 0.6f ||
+        RectOffPlayable(*scene, lo, hi, 0.6f)) {
       return false;
     }
     // Level ground under the footprint, or a flat stretch of deck: wholly on
@@ -6516,7 +6803,8 @@ void EmitCoverItems(Scene* scene, const CityPlan& city, const std::vector<Parcel
                                         : glm::vec2(spec.Depth(), spec.Along());
           const glm::vec2 lo = center - size * 0.5f, hi = center + size * 0.5f;
           if (std::max(std::max(std::fabs(lo.x), std::fabs(hi.x)),
-                       std::max(std::fabs(lo.y), std::fabs(hi.y))) > half - 0.6f) {
+                       std::max(std::fabs(lo.y), std::fabs(hi.y))) > half - 0.6f ||
+              RectOffPlayable(*scene, lo, hi, 0.6f)) {
             continue;
           }
 
@@ -6650,7 +6938,8 @@ void EmitCoverItems(Scene* scene, const CityPlan& city, const std::vector<Parcel
               if (end.y > 0.0f) { rlo.y = hi.y; rhi.y = hi.y + run; }
               if (end.y < 0.0f) { rhi.y = lo.y; rlo.y = lo.y - run; }
               if (std::max(std::max(std::fabs(rlo.x), std::fabs(rhi.x)),
-                           std::max(std::fabs(rlo.y), std::fabs(rhi.y))) > half - 0.6f) {
+                           std::max(std::fabs(rlo.y), std::fabs(rhi.y))) > half - 0.6f ||
+                  RectOffPlayable(*scene, rlo, rhi, 0.6f)) {
                 continue;
               }
               const std::vector<glm::vec2> rect = {rlo, {rhi.x, rlo.y}, rhi, {rlo.x, rhi.y}};
@@ -6767,7 +7056,7 @@ void EmitTrafficControl(Scene* scene, const CityPlan& city, const MapGeneratorCo
   };
   auto add = [&](StreetPropKind kind, glm::vec2 p, float yaw, float secondaryYaw) {
     if (kind != StreetPropKind::StreetNameSign && !snapToCorner(p, &p)) return;
-    if (std::max(std::fabs(p.x), std::fabs(p.y)) > half - 0.5f) return;
+    if (!InsidePlayableArea(*scene, p.x, p.y, 0.5f)) return;
     if (TunnelBoreAt(city.terrain, p)) return;  // The sampled ground there is the road below.
     for (const Obstacle& o : scene->obstacles) {
       if (p.x < o.bounds.min.x - 0.4f || p.x > o.bounds.max.x + 0.4f ||
@@ -7070,9 +7359,9 @@ void EmitTrees(Scene* scene, const std::vector<UrbanBlock>& blocks,
       const float z = rng.Float(block.z0, block.z1);
       const glm::vec2 p(x, z);
       if (!PointInConvexPolygon(p, polygon)) continue;
-      // A spilling block (issue #398) keeps its trees on the playable map:
-      // trees are gameplay occluders, and the sampled ground ends there.
-      if (std::max(std::fabs(p.x), std::fabs(p.y)) + radius > scene->mapHalfExtent) continue;
+      // Trees stay on the playable disc (issue #398): they are detail, and
+      // gameplay occluders.
+      if (!InsidePlayableArea(*scene, p.x, p.y, radius)) continue;
       bool clear = true;
       // Measure the original edges directly: offset-line intersections can
       // fold back inside a very narrow/sliver block when the inset is too large.
@@ -7109,10 +7398,49 @@ void EmitTrees(Scene* scene, const std::vector<UrbanBlock>& blocks,
   }
 }
 
+// Round map (issue #398): nav-only walls just past the playable circle --
+// one quad per segment of a ring (R, R + 1], tall enough for any deck -- so
+// figures stay on the disc. Never drawn, never cover; sightlines between
+// two points on the (convex) disc never reach them.
+void EmitBoundaryRing(Scene* scene) {
+  const float r = scene->mapRadius;
+  if (r <= 0.0f) return;
+  constexpr int kSegments = 128;
+  constexpr float kDepth = 1.0f;
+  // The segment chords cut inside the circle by r * (1 - cos(pi / N)), so
+  // the ring's inner radius sits that far out: the circle itself stays free.
+  const float step = 6.28318530718f / static_cast<float>(kSegments);
+  const float inner = r / std::cos(0.5f * step);
+  for (int i = 0; i < kSegments; ++i) {
+    const float a0 = static_cast<float>(i) * step, a1 = a0 + step;
+    const glm::vec2 u0(std::cos(a0), std::sin(a0)), u1(std::cos(a1), std::sin(a1));
+    Obstacle wall;
+    wall.footprint = {u0 * inner, u0 * (inner + kDepth), u1 * (inner + kDepth), u1 * inner};
+    if (PolygonSignedArea(wall.footprint) < 0.0f) {
+      std::reverse(wall.footprint.begin(), wall.footprint.end());
+    }
+    wall.bounds.min = glm::vec3(std::numeric_limits<float>::infinity(), -50.0f,
+                                std::numeric_limits<float>::infinity());
+    wall.bounds.max = glm::vec3(-std::numeric_limits<float>::infinity(), 200.0f,
+                                -std::numeric_limits<float>::infinity());
+    for (const glm::vec2& p : wall.footprint) {
+      wall.bounds.min.x = std::min(wall.bounds.min.x, p.x);
+      wall.bounds.max.x = std::max(wall.bounds.max.x, p.x);
+      wall.bounds.min.z = std::min(wall.bounds.min.z, p.y);
+      wall.bounds.max.z = std::max(wall.bounds.max.z, p.y);
+    }
+    wall.kind = ObstacleKind::Generic;
+    wall.navOnly = true;
+    scene->obstacles.push_back(std::move(wall));
+  }
+}
+
 Scene GenerateArterialUrbanMap(uint32_t seed, const MapGeneratorConfig& c) {
   Rng rng(seed);
   Scene scene;
   scene.mapHalfExtent = UrbanMapHalfExtent(c);
+  // Round map (issue #398): the playable disc inscribed in the square.
+  scene.mapRadius = scene.mapHalfExtent;
   CityPlan city = BuildCityPlan(seed, c);
   BuildUrbanTerrain(&scene, &city, seed, c);
   // The sampled heightfield covers the playable square; blocks that spill
@@ -7132,7 +7460,7 @@ Scene GenerateArterialUrbanMap(uint32_t seed, const MapGeneratorConfig& c) {
   EmitPiers(&scene, city, c, pierForm, groundY, streetBegin, scene.roads.size());
   DedupeRoadOverlaps(&scene);
   std::vector<float> characterRolls;
-  const std::vector<Parcel> parcels = PlanParcels(city, c, &rng, &characterRolls);
+  std::vector<Parcel> parcels = PlanParcels(city, c, &rng, &characterRolls);
   // Buildings over a tunnel bore stand on its roof, not on the road below.
   const GroundY blockGroundY = [&](float x, float z) {
     if (const TerrainTunnelSpec* tunnel = TunnelBoreAt(city.terrain, glm::vec2(x, z))) {
@@ -7140,14 +7468,18 @@ Scene GenerateArterialUrbanMap(uint32_t seed, const MapGeneratorConfig& c) {
     }
     return groundY(x, z);
   };
-  EmitBuildings(&scene, city, parcels, PlanBuildings(parcels, characterRolls, seed, c, &rng), c,
-                blockGroundY, seed);
+  // Planned on the whole parcels, then cut at the playable circle: the
+  // inside part keeps full detail, the rest is a plain prism.
+  std::vector<Building> planned = PlanBuildings(parcels, characterRolls, seed, c, &rng);
+  SplitParcelsAtCircle(&parcels, scene.mapRadius);
+  EmitBuildings(&scene, city, parcels, std::move(planned), c, blockGroundY, seed);
   EmitSpawns(&scene, city, c, groundY);
   // Facades go before the ziplines so an anchor or cable never lands on a
   // stoop or rear platform (their clearance pass checks the walk surfaces).
   EmitFacades(&scene, city, parcels, seed, c, blockGroundY);
   const size_t roofCount = scene.obstacles.size();
   EmitTerrainCliffs(&scene, city, c);
+  EmitBoundaryRing(&scene);
   // Furniture before ziplines: anchors and cables then keep clear of it.
   EmitStreetFurniture(&scene, city, c, seed, groundY);
   EmitTrafficControl(&scene, city, c, seed, groundY);
@@ -7225,9 +7557,9 @@ std::vector<UrbanParcel> UrbanParcels(uint32_t seed, const MapGeneratorConfig& c
   const CityPlan city = BuildCityPlan(seed, c);
   std::vector<float> characterRolls;
   std::vector<UrbanParcel> out;
-  for (const Parcel& parcel : PlanParcels(city, c, &rng, &characterRolls)) {
-    out.push_back(ToPublicParcel(parcel));
-  }
+  std::vector<Parcel> parcels = PlanParcels(city, c, &rng, &characterRolls);
+  SplitParcelsAtCircle(&parcels, UrbanMapHalfExtent(c));  // As the scene's buildings.
+  for (const Parcel& parcel : parcels) out.push_back(ToPublicParcel(parcel));
   return out;
 }
 

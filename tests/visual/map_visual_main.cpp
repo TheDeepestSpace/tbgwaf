@@ -169,6 +169,34 @@ int main(int argc, char** argv) {
     distant.distantCity = true;
     cases.push_back(std::move(distant));
   }
+  // Issue #398: the round map's boundary up close -- a building the circle
+  // cuts in two (windows, doorway and roof dressing on the inside half, a
+  // plain box past it) with the dark boundary line running along the
+  // street, up its wall and over its roof.
+  {
+    const tactics::Scene round = tactics::GenerateUrbanMap(7, gradeConfig);
+    const size_t parcels = tactics::UrbanParcels(7, gradeConfig).size();
+    glm::vec3 target(0.0f);
+    float yaw = 0.0f;
+    for (size_t i = parcels; i < round.buildings.size(); ++i) {
+      const tactics::Building& cut = round.buildings[i];
+      if (!cut.simplified || cut.obstacle < 0) continue;
+      const tactics::Obstacle& prism = round.obstacles[cut.obstacle];
+      glm::vec2 centre(0.0f);
+      for (const glm::vec2& v : prism.footprint) {
+        centre += v / static_cast<float>(prism.footprint.size());
+      }
+      if (prism.bounds.max.y - prism.bounds.min.y < 8.0f) continue;  // A tall one reads best.
+      const glm::vec2 onCircle = glm::normalize(centre) * round.mapRadius;
+      target = glm::vec3(onCircle.x, prism.bounds.min.y, onCircle.y);
+      yaw = std::atan2(centre.y, centre.x);
+      break;
+    }
+    MapCase boundary{"city_round_boundary_seed_7", round, 60.0f, /*showNavMesh=*/false,
+                     /*pitchOffset=*/0.1f, /*yawOffset=*/yaw + 3.1416f};
+    boundary.cameraTarget = target;
+    cases.push_back(std::move(boundary));
+  }
   // Terrain under an overpass (issue #155): the deck starts on one level,
   // flies over the walls it crosses and settles onto the level at its far
   // end; the branch ramps between its own level and the deck.
@@ -208,9 +236,10 @@ int main(int argc, char** argv) {
   cases.push_back({"city_furniture_seed_7", tactics::GenerateUrbanMap(7, furnitureConfig),
                    45.0f, /*showNavMesh=*/false, /*pitchOffset=*/-0.45f});
   {
-    // Seed 1 (not 7) since the issue #398 spill relayout: it draws all three
+    // Seed 12 since the issue #398 round map (benches are rare, and the
+    // furniture past the playable circle is gone): it draws all three
     // models, and the coach-bus closeup below samples the same scene.
-    const tactics::Scene street = tactics::GenerateUrbanMap(1, furnitureConfig);
+    const tactics::Scene street = tactics::GenerateUrbanMap(12, furnitureConfig);
     using Model = tactics::StreetFixtureModel;
     for (const auto& [model, name] : {
              std::pair{Model::Bench, "bench"}, std::pair{Model::Dumpster, "dumpster"},
@@ -218,10 +247,10 @@ int main(int argc, char** argv) {
       const auto item = std::find_if(street.obstacles.begin(), street.obstacles.end(),
                                      [&](const auto& o) { return o.fixtureModel == model; });
       if (item == street.obstacles.end()) {
-        std::fprintf(stderr, "Missing street fixture in seed 1: %s\n", name);
+        std::fprintf(stderr, "Missing street fixture in seed 12: %s\n", name);
         return 1;
       }
-      MapCase closeup{std::string("city_") + name + "_seed_1", street, -8.0f,
+      MapCase closeup{std::string("city_") + name + "_seed_12", street, -8.0f,
                        /*showNavMesh=*/false, /*pitchOffset=*/-0.3f,
                        /*yawOffset=*/item->fixtureYaw - 0.4f};
       closeup.cameraTarget = item->bounds.Center();
@@ -229,19 +258,19 @@ int main(int argc, char** argv) {
       cases.push_back(std::move(closeup));
     }
   }
-  // A coach bus stopped mid-street (seed 1 draws one): pins that it stands
+  // A coach bus stopped mid-street (seed 12 draws two): pins that it stands
   // square in the lane with parked vehicles kept clear of it.
   {
-    const tactics::Scene street = tactics::GenerateUrbanMap(1, furnitureConfig);
+    const tactics::Scene street = tactics::GenerateUrbanMap(12, furnitureConfig);
     using Model = tactics::StreetFixtureModel;
     const auto bus = std::find_if(street.obstacles.begin(), street.obstacles.end(),
                                   [&](const auto& o) { return o.fixtureModel == Model::CoachBus; });
     if (bus == street.obstacles.end()) {
-      std::fprintf(stderr, "Missing coach bus in seed 1\n");
+      std::fprintf(stderr, "Missing coach bus in seed 12\n");
       return 1;
     }
     // Looking down the street from above, so no frontage hides the bus.
-    MapCase closeup{"city_coach_bus_seed_1", street, 10.0f, /*showNavMesh=*/false,
+    MapCase closeup{"city_coach_bus_seed_12", street, 10.0f, /*showNavMesh=*/false,
                      /*pitchOffset=*/0.25f, /*yawOffset=*/bus->fixtureYaw + 0.35f};
     closeup.cameraTarget = bus->bounds.Center();
     cases.push_back(std::move(closeup));

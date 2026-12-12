@@ -162,6 +162,13 @@ struct Scene {
   // Playable area is [-mapHalfExtent, mapHalfExtent]^2 in XZ. Defaults to the
   // hand-authored scene's size; MapGenerator sets a much larger value.
   float mapHalfExtent = constants::kMapHalfExtent;
+  // Round maps (generated cities): > 0 narrows the playable area to the disc
+  // of this radius about the origin, inside the square above. Everything
+  // past the circle is the no-detail backdrop (plain prisms, no furniture);
+  // a ring of nav-only walls just outside it keeps figures in, and the
+  // renderer draws the circle as a dark boundary line over the world.
+  // 0 (hand-authored, legacy-grid and hilly scenes) keeps the square.
+  float mapRadius = 0.0f;
   // Sampled ground elevation. Empty (the default) means flat ground at
   // y = 0; hilly and terrain-enabled urban maps fill it in. Navigation, placement and
   // rendering all sample it (see HeightField).
@@ -215,6 +222,10 @@ int AddClimbableBox(Scene* scene, const AABB& box, glm::vec2 rampSide);
 
 // True when a figure can stand at (x, z): on the map and clear of obstacles.
 bool IsFreeSpot(const Scene& scene, float x, float z);
+
+// True when (x, z) lies in the playable area -- the square, and the disc when
+// Scene::mapRadius is set -- at least `margin` in from its edge.
+bool InsidePlayableArea(const Scene& scene, float x, float z, float margin = 0.0f);
 
 // Nearest free spot to `target` (expanding square rings, deterministic), or
 // `target` itself if nothing within the map is free.

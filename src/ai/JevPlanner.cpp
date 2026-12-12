@@ -480,8 +480,16 @@ std::vector<JevCandidate> GenerateCandidateSpecs(const GameLogic& game, Team tea
     candidate.kind = JevActionKind::Move;
     candidate.actorId = actorId;
     candidate.destination = actor->position;  // No straight-line fallback: dropped if unroutable.
-    candidate.routeGoal = glm::vec3(sign * (game.GetScene().mapHalfExtent - 4.0f),
-                                    actor->position.y, actor->position.z);
+    // On a round map the deployment edge is the circle at this row.
+    const Scene& goalScene = game.GetScene();
+    float edge = goalScene.mapHalfExtent;
+    if (goalScene.mapRadius > 0.0f) {
+      const float r = std::min(goalScene.mapRadius, goalScene.mapHalfExtent);
+      const float z = std::min(std::fabs(actor->position.z), r);
+      edge = std::min(edge, std::sqrt(r * r - z * z));
+    }
+    candidate.routeGoal = glm::vec3(sign * std::max(edge - 4.0f, 0.0f), actor->position.y,
+                                    actor->position.z);
     candidate.description = "Advance toward the opposing deployment edge.";
     candidates.push_back(std::move(candidate));
   }

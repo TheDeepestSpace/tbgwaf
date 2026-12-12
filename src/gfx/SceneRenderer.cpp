@@ -112,6 +112,10 @@ const glm::vec3 kDeckColor(0.44f, 0.45f, 0.48f);
 // keep their team color so sides stay readable (PR #178 review). Keep the
 // shader IDs in sync.
 enum class ThermalMaterial { Ground = 0, Concrete, Asphalt, Building, Metal, Figure };
+
+// Issue #398: half the width of the dark line drawn along a round map's
+// playable circle (Scene::mapRadius).
+constexpr float kBoundaryLineHalfWidth = 1.5f;
 // Issue #136 camera-occlusion see-through: map geometry (buildings, deck/
 // ramp slabs) standing between the camera and something the player needs to
 // see is drawn at this opacity instead of fully opaque. First guess per the
@@ -261,6 +265,11 @@ uniform int uNpr;
 uniform int uFadedMark;
 uniform int uCelBands;
 uniform float uCelSoftness;
+// Round maps (issue #398): the playable circle drawn as a thick dark line
+// over every surface it crosses -- along the ground, up a wall and across
+// the roof of a building on the boundary. x = radius (0 = none), y = half
+// the line's width.
+uniform vec2 uBoundary;
 layout(location = 0) out vec4 FragColor;
 // Thermal G-buffer normal. Alpha 1 = grayscale heat surface; alpha 0 = a
 // surface drawn in its own color (figures), which the AO composite leaves
@@ -281,6 +290,16 @@ float ThermalNoise(vec2 p) {
   vec2 u = f * f * (3.0 - 2.0 * f);
   return mix(mix(ThermalHash(i), ThermalHash(i + vec2(1.0, 0.0)), u.x),
              mix(ThermalHash(i + vec2(0.0, 1.0)), ThermalHash(i + vec2(1.0, 1.0)), u.x), u.y);
+}
+
+vec4 WithBoundary(vec4 color) {
+  if (uBoundary.x <= 0.0) return color;
+  float d = abs(length(vWorldPos.xz) - uBoundary.x);
+  float aa = max(fwidth(d), 1e-3);
+  // Never thinner than a few pixels, so it still reads zoomed far out.
+  float halfWidth = max(uBoundary.y, 2.0 * aa);
+  float line = 1.0 - smoothstep(halfWidth - aa, halfWidth + aa, d);
+  return vec4(mix(color.rgb, vec3(0.2, 0.2, 0.21), line * 0.95), color.a);
 }
 
 float ComputeShadow(vec3 normal) {
@@ -341,7 +360,7 @@ void main() {
     float gray = dot(uColor.rgb, vec3(0.299, 0.587, 0.114));
     // Lift toward mid-gray so the comic palette stays soft, not harsh.
     gray = mix(0.55, gray, 0.6);
-    FragColor = vec4(vec3(gray * (kAmbient + cel * 0.65)), uColor.a);
+    FragColor = WithBoundary(vec4(vec3(gray * (kAmbient + cel * 0.65)), uColor.a));
     return;
   }
   if (uThermal != 0) {
@@ -385,12 +404,12 @@ void main() {
     }
     heat += (1.0 - max(dot(normal, viewDir), 0.0)) * 0.018;
     float gray = uThermalBlackHot != 0 ? 1.0 - heat : heat;
-    FragColor = vec4(vec3(clamp(gray, 0.0, 1.0)), uColor.a);
+    FragColor = WithBoundary(vec4(vec3(clamp(gray, 0.0, 1.0)), uColor.a));
     return;
   }
   vec3 base = uColor.rgb;
   if (uMonochrome != 0) base = vec3(dot(base, vec3(0.299, 0.587, 0.114)));
-  FragColor = vec4(base * lit, uColor.a);
+  FragColor = WithBoundary(vec4(base * lit, uColor.a));
 }
 )";
 
@@ -4878,6 +4897,9 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   litShader_.SetInt("uNpr", nprActive ? 1 : 0);
   litShader_.SetInt("uCelBands", std::clamp(debug.nprSettings.celBands, 2, 16));
   litShader_.SetFloat("uCelSoftness", std::clamp(debug.nprSettings.celSoftness, 0.0f, 1.0f));
+  // Issue #398: the round map's boundary line (figures excepted, below).
+  const glm::vec2 boundaryLine(game.GetScene().mapRadius, kBoundaryLineHalfWidth);
+  litShader_.SetVec2("uBoundary", boundaryLine);
   const auto thermalMaterial = [&](ThermalMaterial material) {
     if (debug.thermal || nprActive) {
       litShader_.SetInt("uThermalMaterial", static_cast<int>(material));
@@ -5097,12 +5119,14 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     }
   }
   thermalMaterial(ThermalMaterial::Figure);
+  litShader_.SetVec2("uBoundary", glm::vec2(0.0f));  // The line paints the world, not figures.
   for (const Unit& unit : game.GetScene().units) {
     if (!IsUnitVisibleForRender(unit, team, fogActive, visibility, game.GetScene())) continue;
     DrawUnit(litShader_, cubeMesh_, sphereMesh_, viewProj, lightSpaceMatrix_, unit);
   }
   thermalMaterial(ThermalMaterial::Metal);
   DrawPlantedFlag(litShader_, cubeMesh_, sphereMesh_, viewProj, lightSpaceMatrix_, game);
+  litShader_.SetVec2("uBoundary", boundaryLine);
 
   if (thermalAo) {
     if (nprActive) {

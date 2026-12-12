@@ -1892,7 +1892,7 @@ int main() {
     game.UpdateSightingMemory(dt);
     for (auto& camera : cameras) {
       camera.Update(dt);
-      camera.ClampTarget(game.GetScene().mapHalfExtent);
+      camera.ClampTarget(game.GetScene().mapHalfExtent, game.GetScene().mapRadius);
     }
 
 #ifdef __EMSCRIPTEN__

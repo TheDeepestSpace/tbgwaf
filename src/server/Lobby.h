@@ -114,6 +114,9 @@ class Lobby {
   void StartMatch(Room& room);
   // my_games: the token's own stored games.
   void HandleMyGames(int conn, const net::Json& message);
+  // Replays a stored active game into a room (false if the room name is taken or
+  // the replay fails).
+  bool LoadStoredRoom(const GameStore::Game& game);
   // Join by stored game id + token: reseats a player in an active game, or
   // sends a finished game's final state and full reveal for replay.
   void Resume(int conn, const std::string& gameId, const std::string& token);

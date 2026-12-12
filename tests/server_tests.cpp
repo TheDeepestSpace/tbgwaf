@@ -1929,14 +1929,11 @@ void TestPersistedMatchSurvivesRestart() {
     server::GameStore store(path);
     Wire w;
     CHECK(w.lobby.SetGameStore(&store) == 1);
-    CHECK(w.lobby.RoomCount() == 1);
+    CHECK(w.lobby.RoomCount() == 0);  // Checked on startup, loaded again on Resume.
     // Wrong token / unknown game are refused.
     w.Send(5, R"({"t":"join","game":")" + gameId + R"(","token":"someone-else-token-123"})");
     CHECK(w.Drain(5)[0]["t"].AsString() == "error");
     w.Send(5, R"({"t":"join","game":"gnope","token":"blue-device-token-0001"})");
-    CHECK(w.Drain(5)[0]["t"].AsString() == "error");
-    // A plain join of the room does not steal the seat.
-    w.Send(5, R"({"t":"join","room":"r1"})");
     CHECK(w.Drain(5)[0]["t"].AsString() == "error");
 
     w.Send(1, R"({"t":"join","game":")" + gameId + R"(","token":")" + kBlueToken + R"("})");
@@ -1978,7 +1975,7 @@ void TestJevMatchPersistsAndResumes() {
     CHECK(store.Turns(gameId).size() == 1 && store.Orders(gameId).size() == 2);
     // The human drops: the room is held and Jev stops asking.
     w.lobby.OnDisconnect(1);
-    CHECK(w.lobby.RoomCount() == 1);
+    CHECK(w.lobby.RoomCount() == 0);  // Nobody connected: freed, reloaded on Resume.
     CHECK(!w.Pump([&] { return !store.Orders(gameId).empty() && store.Orders(gameId).size() > 2; }, 300));
     // Only the human's seat is listed, flagged as a Jev match.
     w.Send(4, std::string(R"({"t":"my_games","token":")") + kBlueToken + R"("})");

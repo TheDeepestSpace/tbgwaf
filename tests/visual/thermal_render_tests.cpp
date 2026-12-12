@@ -76,6 +76,26 @@ void CheckRenderer() {
   Require(Capture(0, 0, 1, 1) == std::vector<unsigned char>({255, 0, 255, 255}),
           "Thermal filtering wrote outside its viewport");
   int paleRoofPixels = 0, midtonePixels = 0, coloredPixels = 0;
+  // The night-sky void (issue #402) is the same dark, mottled gray in either
+  // polarity (0.20 plus blotches and grain, under 80/255), so it is exempt
+  // from the polarity-inversion check — as are the pixels the sensor blur
+  // mixes with it (the map/void boundary). No heat surface is that dark in
+  // both polarities.
+  std::vector<char> darkInBoth(width * height, 0);
+  for (int p = 0; p < width * height; ++p) {
+    darkInBoth[p] = blackHot[p * 4] < 80 && whiteHot[p * 4] < 80;
+  }
+  const auto nearDarkInBoth = [&](int p) {
+    const int px = p % width, py = p / width;
+    for (int dy = -4; dy <= 4; ++dy) {
+      for (int dx = -4; dx <= 4; ++dx) {
+        const int nx = px + dx, ny = py + dy;
+        if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
+        if (darkInBoth[ny * width + nx]) return true;
+      }
+    }
+    return false;
+  };
   for (size_t i = 0; i < blackHot.size(); i += 4) {
     // Figures keep their team color (PR #178 review) in both polarities;
     // everything else is gray and must invert with the polarity switch.
@@ -87,12 +107,22 @@ void CheckRenderer() {
               "White-hot lost a figure's team color");
       continue;
     }
-    // Sensor noise/8-bit rounding may differ by a few levels; the heat
-    // image itself must invert, including the off-map background.
-    Require(std::abs(int(blackHot[i]) + int(whiteHot[i]) - 255) <= 5,
-            "White-hot did not invert the same heat image");
+    const int pixel = int(i / 4);
+    if (darkInBoth[pixel]) continue;
     if (blackHot[i] > 240) ++paleRoofPixels;
     if (blackHot[i] > 100 && blackHot[i] < 225) ++midtonePixels;
+    if (nearDarkInBoth(pixel)) continue;
+    // The lens falloff darkens pane corners identically in both polarities,
+    // so the strict inversion only holds in the sensor shader's un-vignetted
+    // center (r2 <= 0.35; checked with a small margin for the edge blur).
+    const float cx = (float(pixel % width) + 0.5f) / width * 2.0f - 1.0f;
+    const float cy = (float(pixel / width) + 0.5f) / height * 2.0f - 1.0f;
+    if (cx * cx + cy * cy > 0.33f) continue;
+    // Sensor noise/8-bit rounding may differ by a few levels (the grain is
+    // added after the polarity flip, so it shifts both captures the same
+    // way); the heat image itself must invert.
+    Require(std::abs(int(blackHot[i]) + int(whiteHot[i]) - 255) <= 8,
+            "White-hot did not invert the same heat image");
   }
   Require(paleRoofPixels > 20 && midtonePixels > 100,
           "Thermal scene lost its roof/surroundings contrast");
@@ -178,7 +208,10 @@ void CheckRenderer() {
   for (size_t i = 0; i < visibleFigure.size(); i += 4) {
     const int r = visibleFigure[i], g = visibleFigure[i + 1], b = visibleFigure[i + 2];
     if (r == g && r == b) continue;
-    if (r > g + 20 && r > b + 20) ++redFigurePixels; else ++otherColoredPixels;
+    if (r > g + 20 && r > b + 20) ++redFigurePixels;
+    // Faint chroma is the figure's edge blended into gray by the sensor's
+    // blur, not a tint of the world.
+    else if (std::max({r, g, b}) - std::min({r, g, b}) > 20) ++otherColoredPixels;
   }
   Require(redFigurePixels > 10, "Visible figure lost its team color in thermal view");
   Require(otherColoredPixels < redFigurePixels, "Thermal world has a color tint beyond the figure");

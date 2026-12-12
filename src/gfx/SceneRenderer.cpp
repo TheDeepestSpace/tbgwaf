@@ -100,6 +100,16 @@ const glm::vec3 kThermalGreen(0.30f, 0.90f, 0.40f);
 // Black-hot (light) view: the bright green washes out on the pale background,
 // so overlays use a darker shade of it.
 const glm::vec3 kThermalGreenDark(0.02f, 0.45f, 0.14f);
+// Issue #402 ambiance: in the thermal view the off-map void is the night
+// sky, not a heat surface — the same dark gray in both polarities. The level
+// is probed from the PR #403 review's reference photos (sky 27-58/255, never
+// pure black); the thermal composite mottles it and the sensor pass adds
+// grain.
+constexpr float kThermalVoidGray = 0.20f;
+// Building interiors read a shade darker than the same surface outdoors, in
+// both polarities (PR #403 review: openings are unglazed, so the view goes
+// straight in; ~0.8 is the reference photos' window-to-wall ratio).
+constexpr float kThermalInteriorTone = 0.80f;
 // Scene geometry base colors, shared by the opaque pass and the issue #136
 // see-through pass so a faded block keeps its normal tint.
 const glm::vec3 kObstacleColor(0.55f, 0.55f, 0.6f);
@@ -111,7 +121,9 @@ const glm::vec3 kDeckColor(0.44f, 0.45f, 0.48f);
 // independent of visible-light paint colors. Figures are the exception: they
 // keep their team color so sides stay readable (PR #178 review). Keep the
 // shader IDs in sync.
-enum class ThermalMaterial { Ground = 0, Concrete, Asphalt, Building, Metal, Figure };
+// OpeningBack: what shows through a solid (non-enterable) building's window
+// or door — a Building surface in the interior tone.
+enum class ThermalMaterial { Ground = 0, Concrete, Asphalt, Building, Metal, Figure, OpeningBack };
 // Issue #136 camera-occlusion see-through: map geometry (buildings, deck/
 // ramp slabs) standing between the camera and something the player needs to
 // see is drawn at this opacity instead of fully opaque. First guess per the
@@ -256,6 +268,11 @@ uniform int uThermal;
 uniform int uThermalBlackHot;  // 1 = hot reads dark (the review reference), 0 = white-hot.
 uniform int uThermalMaterial;  // ThermalMaterial; only figures use uColor.
 uniform int uNpr;
+// Top-down map of the enterable buildings' interiors over the whole map
+// (see BuildInteriorMap): r coverage, g/b the y range that is indoors.
+uniform sampler2D uInteriorMap;
+uniform float uInteriorHalfExtent;  // Map half extent; 0 = no interior map.
+uniform float uInteriorTone;
 // G-buffer pass for outlining see-through geometry: 1 shell, 2 interior,
 // 3 interior drawn at the shell's opacity, 4 a stair seen through a slab.
 uniform int uFadedMark;
@@ -369,7 +386,7 @@ void main() {
     float textureHeat = (ThermalNoise(p * 0.45) - 0.5) * 0.45 +
                         (ThermalNoise(p * 2.5) - 0.5) * 0.35 +
                         (ThermalNoise(p * 9.0) - 0.5) * 0.20 * fineWeight;
-    if (uThermalMaterial == 3) {
+    if (uThermalMaterial == 3 || uThermalMaterial == 6) {
       heat = mix(0.15, 0.018, skyFacing) +
              textureHeat * mix(0.035, 0.015, skyFacing);
       // Undersides retain a darker tone; never use visible-light shadows.
@@ -385,6 +402,15 @@ void main() {
     }
     heat += (1.0 - max(dot(normal, viewDir), 0.0)) * 0.018;
     float gray = uThermalBlackHot != 0 ? 1.0 - heat : heat;
+    // Indoors reads a shade darker in either polarity: every surface under
+    // an enterable building's roof (seen through its unglazed windows and
+    // doorways), and the back of a solid building's openings.
+    float indoors = uThermalMaterial == 6 ? 1.0 : 0.0;
+    if (uInteriorHalfExtent > 0.0) {
+      vec4 m = texture(uInteriorMap, vWorldPos.xz / (2.0 * uInteriorHalfExtent) + 0.5);
+      indoors = max(indoors, m.r * step(m.g, vWorldPos.y) * step(vWorldPos.y, m.b));
+    }
+    gray *= mix(1.0, uInteriorTone, indoors);
     FragColor = vec4(vec3(clamp(gray, 0.0, 1.0)), uColor.a);
     return;
   }
@@ -396,7 +422,9 @@ void main() {
 
 // Optics act on the world image before symbology is drawn. A small blur
 // removes razor-sharp polygon edges; subtle detector grain follows it.
-// No temporal noise: paused frames and regression captures stay stable.
+// uTime (issue #403) animates the grain and a sub-pixel scanline shimmer so
+// a live frame reads as live; at 0 (headless runner, regression captures)
+// every temporal term vanishes and the image is the stable still.
 const char* kThermalSensorVertexShaderSrc = R"(#version 300 es
 out vec2 vUV;
 void main() {
@@ -410,21 +438,45 @@ precision highp float;
 precision highp int;
 in vec2 vUV;
 uniform sampler2D uScene;
+uniform float uTime;  // Seconds. 0 disables every temporal term exactly.
 out vec4 FragColor;
 void main() {
   vec2 size = vec2(textureSize(uScene, 0));
   vec2 texel = 1.0 / size;
+  // Lens falloff: darkens toward the pane corners (issue #402). No
+  // geometric warp — overlays (FOV, cones) are drawn after this pass and
+  // must stay registered with the world. The falloff is identical in both
+  // polarities, so the strict black/white inversion only holds in the
+  // un-vignetted center (r2 <= 0.35; the thermal render test checks
+  // exactly that region).
+  vec2 c = vUV * 2.0 - 1.0;
+  float r2 = dot(c, c);
+  vec2 uv = vUV;
+  if (uTime > 0.0) {
+    // Scanline shimmer: per-row horizontal readout wobble drifting with
+    // time. Sub-pixel amplitude (under half a texel) so the overlays drawn
+    // after this pass stay registered with the world they annotate.
+    float row = floor(vUV.y * size.y);
+    uv.x += (sin(row * 0.61 + uTime * 2.3) * 0.30 +
+             sin(row * 2.93 - uTime * 3.7) * 0.15) * texel.x;
+  }
+  float vignette = 0.22 * smoothstep(0.35, 1.8, r2);
   // Per channel: the world is gray, but figures carry their team color.
-  vec3 rgb = texture(uScene, vUV).rgb * 0.40;
-  rgb += texture(uScene, vUV + vec2(texel.x, 0.0)).rgb * 0.15;
-  rgb += texture(uScene, vUV - vec2(texel.x, 0.0)).rgb * 0.15;
-  rgb += texture(uScene, vUV + vec2(0.0, texel.y)).rgb * 0.15;
-  rgb += texture(uScene, vUV - vec2(0.0, texel.y)).rgb * 0.15;
+  vec3 rgb = texture(uScene, uv).rgb * 0.40;
+  rgb += texture(uScene, uv + vec2(texel.x, 0.0)).rgb * 0.15;
+  rgb += texture(uScene, uv - vec2(texel.x, 0.0)).rgb * 0.15;
+  rgb += texture(uScene, uv + vec2(0.0, texel.y)).rgb * 0.15;
+  rgb += texture(uScene, uv - vec2(0.0, texel.y)).rgb * 0.15;
   uvec2 p = uvec2(vUV * size);
   uint h = (p.x * 1664525u) ^ (p.y * 1013904223u);
+  // Temporal detector grain: re-roll the noise ~24 times a second (quantized
+  // so the boil rate is framerate-independent). uTime 0 XORs in nothing and
+  // reproduces the still grain bit-exactly.
+  h ^= uint(uTime * 24.0) * 2654435761u;
   h = (h ^ (h >> 16u)) * 2246822519u;
-  rgb += (float(h & 65535u) / 65535.0 - 0.5) * 0.012;
-  FragColor = vec4(clamp(rgb, 0.0, 1.0), 1.0);
+  // Fine detector grain, ~2/255 std like the reference photos.
+  rgb += (float(h & 65535u) / 65535.0 - 0.5) * 0.030;
+  FragColor = vec4(clamp(rgb * (1.0 - vignette), 0.0, 1.0), 1.0);
 }
 )";
 
@@ -486,10 +538,10 @@ void main() {
 }
 )";
 
-const char* kFovMaskFragmentShaderSrc = R"(#version 300 es
-precision highp float;
-in vec3 vWorldPos;
-in vec3 vWorldNormal;
+// Shared by the two mask fragment shaders below: the per-figure depth-map
+// visibility test. The geometry variant rasterizes the receiver meshes; the
+// deferred variant runs once per pane pixel off the AO G-buffer instead.
+const char* kFovMaskSharedSrc = R"(
 uniform int uCount;            // Figures in this pass, at most 4.
 uniform vec3 uEye[4];
 uniform vec3 uFacing[4];       // Unit forward, horizontal, normalized.
@@ -515,7 +567,6 @@ uniform float uFar;
 uniform float uTexelPerDepth;  // World size of one map texel per unit of map depth.
 uniform float uProbeHeight;
 uniform vec4 uColor;
-out vec4 FragColor;
 
 // Perspective depth-buffer value -> distance along the map's view axis.
 float LinearDepth(float bufferDepth) {
@@ -550,9 +601,9 @@ float SampleMap(highp sampler2D map, mat4 matrix, vec3 p, float slope) {
   return lit / 9.0;
 }
 
-// Whether figure i (depth maps map0/map1) sees this fragment.
-bool Tinted(int i, highp sampler2D map0, highp sampler2D map1, vec3 n) {
-  vec3 toEye = uEye[i] - vWorldPos;
+// Whether figure i (depth maps map0/map1) sees world point p with normal n.
+bool Tinted(int i, highp sampler2D map0, highp sampler2D map1, vec3 worldPos, vec3 n) {
+  vec3 toEye = uEye[i] - worldPos;
   float dist = length(toEye);
   if (dist > uRange) return false;
   vec3 dir = toEye / dist;
@@ -575,7 +626,7 @@ bool Tinted(int i, highp sampler2D map0, highp sampler2D map1, vec3 n) {
   // above upward-facing surfaces.
   float sinTheta = sqrt(max(1.0 - ndotl * ndotl, 0.0));
   float slope = sinTheta / max(ndotl, 1e-3);
-  vec3 p = vWorldPos + n * (2.0 * uTexelPerDepth * dist * sinTheta);
+  vec3 p = worldPos + n * (2.0 * uTexelPerDepth * dist * sinTheta);
   if (n.y > 0.7) p.y += uProbeHeight;
   float lit = SampleMap(map0, uFovMatrix0[i], p, slope);
   if (lit < 0.0) lit = SampleMap(map1, uFovMatrix1[i], p, slope);
@@ -584,13 +635,64 @@ bool Tinted(int i, highp sampler2D map0, highp sampler2D map1, vec3 n) {
   return lit >= 0.5;
 }
 
+bool AnyTinted(vec3 p, vec3 n) {
+  return Tinted(0, uFovMap0, uFovMap1, p, n) ||
+         (uCount > 1 && Tinted(1, uFovMap2, uFovMap3, p, n)) ||
+         (uCount > 2 && Tinted(2, uFovMap4, uFovMap5, p, n)) ||
+         (uCount > 3 && Tinted(3, uFovMap6, uFovMap7, p, n));
+}
+)";
+
+// Geometry (forward) variant: rasterizes the receiver meshes, used when no
+// pane G-buffer exists (the plain non-thermal view).
+const char* kFovMaskGeometryPrologueSrc = R"(#version 300 es
+precision highp float;
+in vec3 vWorldPos;
+in vec3 vWorldNormal;
+out vec4 FragColor;
+)";
+
+const char* kFovMaskGeometryMainSrc = R"(
 void main() {
-  vec3 n = normalize(vWorldNormal);
-  bool tinted = Tinted(0, uFovMap0, uFovMap1, n) ||
-                (uCount > 1 && Tinted(1, uFovMap2, uFovMap3, n)) ||
-                (uCount > 2 && Tinted(2, uFovMap4, uFovMap5, n)) ||
-                (uCount > 3 && Tinted(3, uFovMap6, uFovMap7, n));
-  if (!tinted) discard;
+  if (!AnyTinted(vWorldPos, normalize(vWorldNormal))) discard;
+  FragColor = uColor;
+}
+)";
+
+// Deferred variant (thermal and NPR views): one full-screen pass per group
+// of figures off the AO G-buffer, instead of re-rasterizing every receiver
+// mesh (terrain, buildings, facades, trees) per group with this fragment
+// shader -- that re-render roughly doubled the frame's geometry work.
+const char* kFovMaskDeferredVertexSrc = R"(#version 300 es
+out vec2 vUV;
+void main() {
+  vUV = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+  gl_Position = vec4(vUV * 2.0 - 1.0, 0.0, 1.0);
+}
+)";
+
+const char* kFovMaskDeferredPrologueSrc = R"(#version 300 es
+precision highp float;
+in vec2 vUV;
+out vec4 FragColor;
+)";
+
+const char* kFovMaskDeferredMainSrc = R"(
+uniform highp sampler2D uSceneDepth;   // The pane's AO G-buffer.
+uniform highp sampler2D uSceneNormal;
+uniform mat4 uInverseViewProjection;
+uniform vec2 uUvScale;  // Pane size / G-buffer texture size.
+void main() {
+  float depth = texture(uSceneDepth, vUV * uUvScale).r;
+  if (depth >= 1.0) discard;  // Off-map void.
+  vec4 normalSample = texture(uSceneNormal, vUV * uUvScale);
+  // Alpha 0 marks team-colored figures: not receivers, exactly as the
+  // geometry variant never rasterized them. (Faded-geometry tags are
+  // 0.375..0.75 and world surfaces 1.0: both receive the tint.)
+  if (normalSample.a < 0.2) discard;
+  vec3 n = normalize(normalSample.xyz * 2.0 - 1.0);
+  vec4 h = uInverseViewProjection * vec4(vUV * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
+  if (!AnyTinted(h.xyz / h.w, n)) discard;
   FragColor = uColor;
 }
 )";
@@ -1180,6 +1282,100 @@ void AppendFacadeOpening(const tactics::Scene& scene, const tactics::FacadeOpeni
   }
 }
 
+// Thermal view only: a solid (non-enterable) building has no interior to
+// look into, so the wall inside its window frames and the back of its door
+// and window niches are covered with a quad the thermal shader draws in the
+// interior tone. Enterable buildings get none: their windows and doorways
+// are real gaps onto the actual interior, darkened through the interior map.
+void AppendOpeningBack(const tactics::Scene& scene, const tactics::FacadeOpening& opening,
+                       LitVertices* vertices, std::vector<GLuint>* indices) {
+  if (opening.building >= 0 && opening.building < static_cast<int>(scene.buildings.size()) &&
+      scene.buildings[opening.building].enterable) {
+    return;
+  }
+  const OpeningBasis f = OpeningBasisFor(scene, opening);
+  if (!f.valid) return;
+  const PaneStyle style = PaneStyleFor(scene, opening);
+  float u0 = opening.u0, u1 = opening.u1, y0 = opening.y0, y1 = opening.y1;
+  float d = 0.012f;
+  if (style.recessed) {
+    // Just in front of the niche back (or of the flush pane a fractured
+    // prism's opening falls back to).
+    d = opening.detached ? 0.027f : 0.012f - style.depth;
+  } else {
+    const float bar = std::min({style.bar, 0.25f * (y1 - y0), 0.25f * (u1 - u0)});
+    u0 += bar; u1 -= bar; y0 += bar; y1 -= bar;
+  }
+  if (u1 - u0 < 1e-3f || y1 - y0 < 1e-3f) return;
+  const glm::vec3 a = f.base + f.right * u0 + glm::vec3(0.0f, y0, 0.0f) + f.normal * d;
+  AppendQuad(a, f.right * (u1 - u0), glm::vec3(0.0f, y1 - y0, 0.0f), vertices, indices);
+}
+
+// Top-down map of the enterable buildings' interiors for the thermal shader,
+// `size` x `size` RGBA texels over [-halfExtent, halfExtent]^2 in XZ: r is
+// the coverage (0 at the walls' outer faces, 1 from mid-wall inwards, so
+// outer faces keep the outdoor tone and inner ones get the interior's), g/b
+// the y range that counts as indoors — ground to the roof slab's underside,
+// so the roof top and whatever stands on it stay outdoors. A building whose
+// roof slab is gone is open to the sky and drops out.
+std::vector<float> BuildInteriorMap(const tactics::Scene& scene, float halfExtent, int size) {
+  std::vector<float> texels(static_cast<size_t>(size) * size * 4, 0.0f);
+  const float texel = 2.0f * halfExtent / static_cast<float>(size);
+  constexpr float kCoverFrom = 0.10f, kCoverFull = 0.25f;  // Into the 0.3 walls.
+  constexpr float kSpill = 0.5f;  // Heights reach past the footprint for filtering.
+  for (const tactics::Building& b : scene.buildings) {
+    if (!b.enterable || b.obstacle < 0 || b.obstacle >= static_cast<int>(scene.obstacles.size())) {
+      continue;
+    }
+    const tactics::Obstacle& roof = scene.obstacles[b.obstacle];
+    if (roof.dead) continue;
+    std::vector<glm::vec2> fp = roof.footprint;
+    if (fp.size() < 3) {
+      fp = {{roof.bounds.min.x, roof.bounds.min.z}, {roof.bounds.max.x, roof.bounds.min.z},
+            {roof.bounds.max.x, roof.bounds.max.z}, {roof.bounds.min.x, roof.bounds.max.z}};
+    }
+    float area = 0.0f;
+    for (size_t i = 0; i < fp.size(); ++i) {
+      const glm::vec2 p = fp[i], q = fp[(i + 1) % fp.size()];
+      area += p.x * q.y - q.x * p.y;
+    }
+    const float winding = area >= 0.0f ? 1.0f : -1.0f;
+    glm::vec2 lo = fp[0], hi = fp[0];
+    for (const glm::vec2& p : fp) {
+      lo = glm::min(lo, p);
+      hi = glm::max(hi, p);
+    }
+    const auto cell = [&](float v) {
+      return std::clamp(static_cast<int>(std::floor((v + halfExtent) / texel)), 0, size - 1);
+    };
+    const float y0 = b.baseY - 0.3f, y1 = roof.bounds.min.y + 0.02f;
+    for (int z = cell(lo.y - kSpill); z <= cell(hi.y + kSpill); ++z) {
+      for (int x = cell(lo.x - kSpill); x <= cell(hi.x + kSpill); ++x) {
+        const glm::vec2 p((static_cast<float>(x) + 0.5f) * texel - halfExtent,
+                          (static_cast<float>(z) + 0.5f) * texel - halfExtent);
+        // Depth inside the (convex) footprint: distance to the nearest edge.
+        float depth = std::numeric_limits<float>::max();
+        for (size_t i = 0; i < fp.size(); ++i) {
+          const glm::vec2 e = fp[(i + 1) % fp.size()] - fp[i];
+          const float len = glm::length(e);
+          if (len < 1e-5f) continue;
+          depth = std::min(depth, winding * (e.x * (p.y - fp[i].y) - e.y * (p.x - fp[i].x)) / len);
+        }
+        if (depth < -kSpill) continue;
+        const float cover = glm::smoothstep(kCoverFrom, kCoverFull, depth);
+        float* t = &texels[(static_cast<size_t>(z) * size + x) * 4];
+        if (cover > t[0] || (t[0] == 0.0f && t[3] == 0.0f)) {
+          t[0] = std::max(t[0], cover);
+          t[1] = y0;
+          t[2] = y1;
+          t[3] = 1.0f;
+        }
+      }
+    }
+  }
+  return texels;
+}
+
 // Unnormalised polygon normal (Newell), so collinear leading vertices --
 // fracture cells have plenty -- cannot zero it the way a cross product of the
 // first three vertices does (a NaN normal made the drawn floor top vanish).
@@ -1711,16 +1907,20 @@ unsigned long long FacadeFingerprint(const tactics::Scene& scene) {
 
 // All facade opening geometry merged into a single mesh, its triangles
 // grouped by building so camera-faded buildings' openings can be skipped.
-void BuildFacadeMesh(const tactics::Scene& scene, LitTriangleMesh* mesh) {
-  LitVertices vertices;
-  std::vector<GLuint> indices;
-  std::vector<int> groups;
+void BuildFacadeMesh(const tactics::Scene& scene, LitTriangleMesh* mesh,
+                     LitTriangleMesh* backMesh) {
+  LitVertices vertices, backVertices;
+  std::vector<GLuint> indices, backIndices;
+  std::vector<int> groups, backGroups;
   for (const tactics::FacadeOpening& opening : scene.facadeOpenings) {
     if (opening.dead) continue;
     AppendFacadeOpening(scene, opening, &vertices, &indices);
     groups.resize(indices.size() / 3, opening.building);
+    AppendOpeningBack(scene, opening, &backVertices, &backIndices);
+    backGroups.resize(backIndices.size() / 3, opening.building);
   }
   mesh->SetChunkedMesh(vertices, indices, kCullGridCells, &groups);
+  backMesh->SetChunkedMesh(backVertices, backIndices, kCullGridCells, &backGroups);
 }
 
 // Opening rectangles each obstacle's wall faces must cut out (recessed
@@ -3548,10 +3748,19 @@ bool SceneRenderer::Init() {
     std::fprintf(stderr, "Failed to compile the shot-cone surface shader\n");
     return false;
   }
-  if (!fovMaskShader_.Compile(kFovMaskVertexShaderSrc, kFovMaskFragmentShaderSrc)) {
+  const std::string geometryMaskSrc =
+      std::string(kFovMaskGeometryPrologueSrc) + kFovMaskSharedSrc + kFovMaskGeometryMainSrc;
+  if (!fovMaskShader_.Compile(kFovMaskVertexShaderSrc, geometryMaskSrc.c_str())) {
     std::fprintf(stderr, "Failed to compile the FOV mask shader\n");
     return false;
   }
+  const std::string deferredMaskSrc =
+      std::string(kFovMaskDeferredPrologueSrc) + kFovMaskSharedSrc + kFovMaskDeferredMainSrc;
+  if (!fovMaskDeferredShader_.Compile(kFovMaskDeferredVertexSrc, deferredMaskSrc.c_str())) {
+    std::fprintf(stderr, "Failed to compile the deferred FOV mask shader\n");
+    return false;
+  }
+  glGenVertexArrays(1, &fovMaskVao_);
   if (!thermalSensorShader_.Compile(kThermalSensorVertexShaderSrc,
                                     kThermalSensorFragmentShaderSrc)) {
     std::fprintf(stderr, "Failed to compile the thermal sensor shader\n");
@@ -3590,6 +3799,7 @@ bool SceneRenderer::Init() {
   treeMesh_.Init();
   massingMesh_.Init();
   facadeMesh_.Init();
+  openingBackMesh_.Init();
   deckMesh_.Init();
   obstacleMesh_.Init();
   obstacleCasterMesh_.Init();
@@ -3675,6 +3885,10 @@ void SceneRenderer::Destroy() {
   massingMesh_.Destroy();
   massingKey_ = 0;
   facadeMesh_.Destroy();
+  openingBackMesh_.Destroy();
+  if (interiorMapTex_ != 0) glDeleteTextures(1, &interiorMapTex_);
+  interiorMapTex_ = 0;
+  interiorMapKey_ = 0;
   facadeRecessHoles_.clear();
   facadeKey_ = 0;
   deckMesh_.Destroy();
@@ -3694,6 +3908,8 @@ void SceneRenderer::Destroy() {
   shadowFbo_ = 0;
   for (FovMapSlot& slot : fovMaps_) DestroyFovMaps(&slot);
   fovMaps_.clear();
+  if (fovMaskVao_) glDeleteVertexArrays(1, &fovMaskVao_);
+  fovMaskVao_ = 0;
   if (thermalSceneTex_) glDeleteTextures(1, &thermalSceneTex_);
   if (thermalSensorVao_) glDeleteVertexArrays(1, &thermalSensorVao_);
   thermalSceneTex_ = thermalSensorVao_ = 0;
@@ -3701,7 +3917,7 @@ void SceneRenderer::Destroy() {
   thermalOcclusion_.Destroy();
 }
 
-void SceneRenderer::ApplyThermalSensor(int x, int y, int width, int height) {
+void SceneRenderer::ApplyThermalSensor(int x, int y, int width, int height, float timeSeconds) {
   // Copy only this pane, including on non-default caller framebuffers. Its
   // depth/stencil stay in place for the overlays that follow. Clamp sampling
   // to the pane edges so the other team's image can never bleed into it.
@@ -3731,6 +3947,7 @@ void SceneRenderer::ApplyThermalSensor(int x, int y, int width, int height) {
   glDepthMask(GL_FALSE);
   thermalSensorShader_.Use();
   thermalSensorShader_.SetInt("uScene", 0);
+  thermalSensorShader_.SetFloat("uTime", timeSeconds);
   glBindVertexArray(thermalSensorVao_);
   glDrawArrays(GL_TRIANGLES, 0, 3);
   RecordDraw(3, 1);
@@ -3862,7 +4079,7 @@ int SceneRenderer::AcquireFovMaps(const Unit& unit, int sector, float facingYaw,
 
 void SceneRenderer::DrawFovMasks(const std::vector<FovMask>& masks, const glm::vec4& color,
                                  const glm::mat4& viewProj, bool drawTerrain,
-                                 float mapHalfExtent, bool drawTrees) {
+                                 float mapHalfExtent, bool drawTrees, bool deferred) {
   std::vector<FovMask> live;
   for (const FovMask& mask : masks) {
     if (mask.slot >= 0) live.push_back(mask);
@@ -3870,29 +4087,48 @@ void SceneRenderer::DrawFovMasks(const std::vector<FovMask>& masks, const glm::v
   if (live.empty()) return;
   // Same blend/stencil/no-depth-write state as the CPU overlay, with the
   // mask drawn over the already-lit geometry (LEQUAL plus a small offset so
-  // the identical surfaces pass their own depth).
+  // the identical surfaces pass their own depth). The deferred pass reads
+  // the pane's top-most surface from the G-buffer, so it needs no depth
+  // test (or offset) at all.
   glEnable(GL_BLEND);
   glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
   glDepthMask(GL_FALSE);
-  glDepthFunc(GL_LEQUAL);
   glEnable(GL_STENCIL_TEST);
   glStencilFunc(GL_EQUAL, 0, 0xFF);
   glStencilOp(GL_KEEP, GL_KEEP, GL_INCR);
-  glEnable(GL_POLYGON_OFFSET_FILL);
-  glPolygonOffset(-1.0f, -2.0f);
+  if (deferred) {
+    glDisable(GL_DEPTH_TEST);
+  } else {
+    glDepthFunc(GL_LEQUAL);
+    glEnable(GL_POLYGON_OFFSET_FILL);
+    glPolygonOffset(-1.0f, -2.0f);
+  }
 
-  fovMaskShader_.Use();
-  fovMaskShader_.SetFloat("uRange", tactics::constants::kFovConeVisualRange);
-  fovMaskShader_.SetFloat("uNear", kFovMapNear);
-  fovMaskShader_.SetFloat("uFar", tactics::constants::kFovConeVisualRange);
+  Shader& maskShader = deferred ? fovMaskDeferredShader_ : fovMaskShader_;
+  maskShader.Use();
+  maskShader.SetFloat("uRange", tactics::constants::kFovConeVisualRange);
+  maskShader.SetFloat("uNear", kFovMapNear);
+  maskShader.SetFloat("uFar", tactics::constants::kFovConeVisualRange);
   // The larger of the two texel footprints (vertical: the whole elevation
   // range over the map's height) per unit of map depth.
-  fovMaskShader_.SetFloat(
+  maskShader.SetFloat(
       "uTexelPerDepth",
       std::max(2.0f * std::tan(glm::radians(kFovMapHalfElevationDegrees)) / kFovMapHeight,
                2.0f * std::tan(glm::radians(kFovMapHalfAzimuthDegrees)) / kFovMapWidth));
-  fovMaskShader_.SetFloat("uProbeHeight", fovProbeHeight_);
-  fovMaskShader_.SetVec4("uColor", color);
+  maskShader.SetFloat("uProbeHeight", fovProbeHeight_);
+  maskShader.SetVec4("uColor", color);
+  if (deferred) {
+    // The pane's depth and normals, on units past the figures' maps (1..8).
+    glActiveTexture(GL_TEXTURE9);
+    glBindTexture(GL_TEXTURE_2D, thermalOcclusion_.DepthTexture());
+    glActiveTexture(GL_TEXTURE10);
+    glBindTexture(GL_TEXTURE_2D, thermalOcclusion_.NormalTexture());
+    glActiveTexture(GL_TEXTURE0);
+    maskShader.SetInt("uSceneDepth", 9);
+    maskShader.SetInt("uSceneNormal", 10);
+    maskShader.SetMat4("uInverseViewProjection", glm::inverse(viewProj));
+    maskShader.SetVec2("uUvScale", thermalOcclusion_.UvScale());
+  }
   const Frustum cameraFrustum(viewProj);
   // Up to kFovMasksPerPass figures per pass; a larger team takes several
   // passes, kept from stacking by the stencil cap.
@@ -3931,7 +4167,16 @@ void SceneRenderer::DrawFovMasks(const std::vector<FovMask>& masks, const glm::v
       }
       shader.SetInt("uCount", count);
     };
-    setPassUniforms(fovMaskShader_);
+    setPassUniforms(maskShader);
+    if (deferred) {
+      // One full-screen triangle per group: every pane pixel tests its
+      // G-buffer surface against the group's maps, no receiver geometry.
+      glBindVertexArray(fovMaskVao_);
+      glDrawArrays(GL_TRIANGLES, 0, 3);
+      RecordDraw(3, 1);
+      glBindVertexArray(0);
+      continue;
+    }
 
     // A fragment outside every figure's maps is always discarded, so only
     // chunks on screen and inside some map can be tinted.
@@ -3972,6 +4217,16 @@ void SceneRenderer::DrawFovMasks(const std::vector<FovMask>& masks, const glm::v
     // is in the depth maps, so self-occlusion works the regular way (only
     // when drawn -- tinting undrawn trees would paint mid-air ghosts).
     if (drawTrees && treeMesh_.HasGeometry()) drawReceiver(treeMesh_);
+  }
+  if (deferred) {
+    // The G-buffer textures must not stay bound when the next pane's Begin()
+    // attaches them for rendering.
+    glActiveTexture(GL_TEXTURE9);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glActiveTexture(GL_TEXTURE10);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glActiveTexture(GL_TEXTURE0);
+    glEnable(GL_DEPTH_TEST);
   }
   glDepthFunc(GL_LESS);
 }
@@ -4243,7 +4498,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   {
     const unsigned long long facadeKey = FacadeFingerprint(game.GetScene());
     if (facadeKey != facadeKey_) {
-      BuildFacadeMesh(game.GetScene(), &facadeMesh_);
+      BuildFacadeMesh(game.GetScene(), &facadeMesh_, &openingBackMesh_);
       facadeRecessHoles_ = RecessHolesByObstacle(game.GetScene());
       facadeKey_ = facadeKey;
       obstacleKey_ = 0;
@@ -4257,7 +4512,24 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       BuildObstacleMeshes(game.GetScene(), facadeRecessHoles_, &obstacleMesh_,
                           &obstacleCasterMesh_);
       obstacleKey_ = obstacleKey;
+      interiorMapKey_ = 0;
     }
+  }
+  // Interior map for the thermal view, rebuilt when the obstacles (roof
+  // slabs) change; only ever built once thermal is on.
+  if (debug.thermal && interiorMapKey_ != (obstacleKey_ | 1ULL)) {
+    const int size = std::clamp(
+        static_cast<int>(std::ceil(2.0f * mapHalfExtent / 0.07f / 256.0f)) * 256, 256, 2048);
+    const std::vector<float> texels = BuildInteriorMap(game.GetScene(), mapHalfExtent, size);
+    if (interiorMapTex_ == 0) glGenTextures(1, &interiorMapTex_);
+    glBindTexture(GL_TEXTURE_2D, interiorMapTex_);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, size, size, 0, GL_RGBA, GL_FLOAT, texels.data());
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    interiorMapKey_ = obstacleKey_ | 1ULL;
   }
   // Batched walk-surface slabs, rebuilt when the surfaces change.
   {
@@ -4419,10 +4691,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   glViewport(x, y, width, height);
   glScissor(x, y, width, height);
   if (debug.thermal) {
-    // Off-map void matches the scene's overall tone: washed-out bright for
-    // black-hot (the review's reference footage), near-black for white-hot.
-    const float voidGray = debug.thermalBlackHot ? 0.86f : 0.14f;
-    glClearColor(voidGray, voidGray, voidGray, 1.0f);
+    glClearColor(kThermalVoidGray, kThermalVoidGray, kThermalVoidGray, 1.0f);
   } else {
     glClearColor(0.10f, 0.11f, 0.13f, 1.0f);
   }
@@ -4446,7 +4715,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   // layers screen-space outlines over that view instead.
   const bool npr = debug.npr && !debug.thermal;
   const bool thermalAo = debug.thermal
-      ? thermalOcclusion_.Begin(width, height, debug.thermalBlackHot ? 0.86f : 0.14f)
+      ? thermalOcclusion_.Begin(width, height, kThermalVoidGray)
       : (npr && thermalOcclusion_.Begin(width, height, 0.10f));
   if ((debug.thermal || npr) && !thermalAo) {
     glBindFramebuffer(GL_FRAMEBUFFER, targetFramebuffer);
@@ -4799,6 +5068,16 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   litShader_.SetInt("uMonochrome", debug.monochrome ? 1 : 0);
   litShader_.SetInt("uThermal", thermalFlag);
   litShader_.SetInt("uThermalBlackHot", debug.thermalBlackHot ? 1 : 0);
+  litShader_.SetInt("uInteriorMap", 7);
+  litShader_.SetFloat("uInteriorHalfExtent",
+                      debug.thermal && interiorMapTex_ != 0 ? mapHalfExtent : 0.0f);
+  litShader_.SetFloat("uInteriorTone", kThermalInteriorTone);
+  if (debug.thermal && interiorMapTex_ != 0) {
+    // Unit 7: clear of the shadow map and the occlusion passes' units.
+    glActiveTexture(GL_TEXTURE7);
+    glBindTexture(GL_TEXTURE_2D, interiorMapTex_);
+    glActiveTexture(GL_TEXTURE0);
+  }
   const bool nprActive = npr && thermalAo;
   litShader_.SetInt("uNpr", nprActive ? 1 : 0);
   litShader_.SetInt("uCelBands", std::clamp(debug.nprSettings.celBands, 2, 16));
@@ -4938,6 +5217,13 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     DrawLitVisible(litShader_, facadeMesh_, viewProj, lightSpaceMatrix_,
                    glm::vec4(kObstacleColor, 1.0f), onScreen, unlessFaded(skipFadedBuilding));
   }
+  // Thermal only: what shows through a solid building's openings.
+  if (debug.thermal && openingBackMesh_.HasGeometry()) {
+    thermalMaterial(ThermalMaterial::OpeningBack);
+    DrawLitVisible(litShader_, openingBackMesh_, viewProj, lightSpaceMatrix_,
+                   glm::vec4(kObstacleColor, 1.0f), onScreen, unlessFaded(skipFadedBuilding));
+    thermalMaterial(ThermalMaterial::Building);  // Later draws rely on this state.
+  }
 
   // Building and overpass massing: parapets, roof furniture, awnings,
   // support bars and deck sides (issues #151 and #223).
@@ -5002,7 +5288,8 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       thermalOcclusion_.CompositeNpr(targetFramebuffer, x, y, view, proj, debug.nprSettings);
     } else {
       thermalOcclusion_.Composite(targetFramebuffer, x, y, view, proj, debug.thermalBlackHot,
-                                  debug.thermalAo, debug.npr ? &debug.nprSettings : nullptr);
+                                  debug.thermalAo, debug.npr ? &debug.nprSettings : nullptr,
+                                  debug.timeSeconds);
     }
     litShader_.Use();
     glActiveTexture(GL_TEXTURE0);
@@ -5553,7 +5840,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     }
   }
 
-  if (debug.thermal) ApplyThermalSensor(x, y, width, height);
+  if (debug.thermal) ApplyThermalSensor(x, y, width, height, debug.timeSeconds);
 
   // Navmesh boundary debug overlay (opaque lines, depth-tested like the
   // scene geometry so cells hidden behind obstacles/hills read correctly).
@@ -5637,7 +5924,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       const glm::vec4 teamColor = fovTeam == Team::Blue ? glm::vec4(0.2f, 0.45f, 0.95f, fovAlpha)
                                                         : glm::vec4(0.9f, 0.25f, 0.22f, fovAlpha);
       DrawFovMasks(fovTeam == team ? teamFovMasks : otherFovMasks, teamColor, viewProj,
-                   drawTerrain, mapHalfExtent, !debug.disableTrees);
+                   drawTerrain, mapHalfExtent, !debug.disableTrees, thermalAo);
       colorShader_.Use();
     } else {
       const auto build = [&](const Unit& unit) {
@@ -5684,7 +5971,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     glStencilMask(0xFF);
     glClear(GL_STENCIL_BUFFER_BIT);
     DrawFovMasks(aimFovMasks, glm::vec4(aimColor, 0.22f), viewProj, drawTerrain, mapHalfExtent,
-                 !debug.disableTrees);
+                 !debug.disableTrees, thermalAo);
     colorShader_.Use();
   }
   // Planned-move ghosts' preview FOV, in the highlight green of the ghost
@@ -5697,7 +5984,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     glStencilMask(0xFF);
     glClear(GL_STENCIL_BUFFER_BIT);
     DrawFovMasks(ghostFovMasks, glm::vec4(ghostFovColor, 0.11f), viewProj, drawTerrain,
-                 mapHalfExtent, !debug.disableTrees);
+                 mapHalfExtent, !debug.disableTrees, thermalAo);
     colorShader_.Use();
   }
   glDisable(GL_STENCIL_TEST);

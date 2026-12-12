@@ -2,8 +2,11 @@ name: thermal_urban_black_hot
 description: >
   Aerial black-hot reference on the generated city: pale roofs, darker asphalt,
   concrete sidewalks, roof furniture, soft ambient contact shading, and dark
-  figures. Exercises the default shadow-map FOV overlay and building fade
-  alongside sensor filtering in both panes.
+  figures, with the issue #402 ambiance — dark gray grainy night-sky void,
+  building interiors a shade darker through the unglazed windows and
+  doorways, and lens corner falloff. Exercises the
+  default shadow-map FOV overlay and building fade alongside sensor filtering
+  in both panes.
 map:
   generate: {seed: 7, type: urban, elevated: false, features: {terrain: off}}
 units:

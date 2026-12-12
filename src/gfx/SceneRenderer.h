@@ -51,9 +51,18 @@ struct RenderDebugOptions {
   // skipped. Gameplay overlays keep their in-game colors (only the HUD goes
   // green). `thermalBlackHot` picks the polarity, like the toggle on a real
   // FLIR: true renders a washed-out bright world (matching the PR #178
-  // review's aerial reference footage), false is classic white-hot.
+  // review's aerial reference footage), false is classic white-hot. In both
+  // polarities the off-map void is the dark gray, grainy night sky, building
+  // interiors (seen through the unglazed windows and doorways) read a shade
+  // darker, and the sensor pass adds grain and a corner falloff (issue #402
+  // ambiance).
   bool thermal = false;
   bool thermalBlackHot = true;
+  // Live-sensor clock for the thermal view (issue #403): drives the detector
+  // grain re-roll, the sub-pixel scanline shimmer and the night-sky drift.
+  // At the default 0 every temporal term vanishes exactly, so still captures
+  // (headless visual runner, builder thumbnails) stay byte-stable.
+  float timeSeconds = 0.0f;
   // Alpha of the team FOV tint in thermal view (normal view uses 0.15);
   // a debug-panel slider so it can be calibrated against the pale world.
   float thermalFovAlpha = 0.25f;
@@ -183,7 +192,7 @@ class SceneRenderer {
   GLuint thermalSensorVao_ = 0;
   int thermalSceneWidth_ = 0;
   int thermalSceneHeight_ = 0;
-  void ApplyThermalSensor(int x, int y, int width, int height);
+  void ApplyThermalSensor(int x, int y, int width, int height, float timeSeconds);
   CubeMesh cubeMesh_;
   SphereMesh sphereMesh_;
   LineMesh pathLine_;
@@ -281,6 +290,10 @@ class SceneRenderer {
   FovOverlayMode fovOverlayMode_ = FovOverlayMode::CpuAnalytic;
   float fovProbeHeight_ = 0.0f;
   Shader fovMaskShader_;
+  // Deferred variant of the mask (see DrawFovMasks) and the attribute-less
+  // VAO its full-screen triangle binds.
+  Shader fovMaskDeferredShader_;
+  GLuint fovMaskVao_ = 0;
   LitTriangleMesh fovSceneMesh_;
   // Pavement (sidewalk slabs/patches, roads) receives the tint but does not
   // cast into the depth maps: gameplay LOS ignores it, and a 0.12 curb as a
@@ -325,6 +338,11 @@ class SceneRenderer {
   // windows) also cut holes into their wall faces: the rectangles per
   // obstacle/edge are cached alongside the meshes.
   LitTriangleMesh facadeMesh_;
+  // Thermal view only: the backs of solid buildings' openings, and the
+  // top-down map of enterable buildings' interiors (see BuildInteriorMap).
+  LitTriangleMesh openingBackMesh_;
+  GLuint interiorMapTex_ = 0;
+  unsigned long long interiorMapKey_ = 0;
   std::unordered_map<int, std::vector<std::vector<glm::vec4>>> facadeRecessHoles_;
   unsigned long long facadeKey_ = 0;
   // All walk surfaces (decks, ramps, roof slabs, facade stoops/platforms)
@@ -373,9 +391,12 @@ class SceneRenderer {
   // `color` wherever any of `masks`' figures sees it. Leaves the pane
   // framebuffer, viewport, scissor and the FOV-overlay blend/stencil state
   // as it found them.
+  // `deferred`: compute the mask per pane pixel from the AO G-buffer
+  // (thermal/NPR views, where thermalOcclusion_ holds this pane's depth and
+  // normals) instead of re-rasterizing every receiver mesh per figure group.
   void DrawFovMasks(const std::vector<FovMask>& masks, const glm::vec4& color,
                     const glm::mat4& viewProj, bool drawTerrain, float mapHalfExtent,
-                    bool drawTrees);
+                    bool drawTrees, bool deferred);
   void DestroyFovMaps(FovMapSlot* slot);
 };
 

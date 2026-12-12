@@ -220,6 +220,7 @@ void GameLogic::ResetSightingMemory() {
   const size_t unitSlots = scene_.units.size();
   for (int t = 0; t < 2; ++t) {
     sightings_[t].assign(unitSlots, {});
+    contacts_[t].assign(unitSlots, {});
     sightedLastFrame_[t].assign(unitSlots, false);
     sightingTimer_[t].assign(unitSlots, 0.0f);
   }
@@ -304,6 +305,65 @@ void GameLogic::RecordTracer(const Unit& shooter, const glm::vec3& from, const g
                              float age) {
   const float at = mode_ == InputMode::Executing ? std::max(0.0f, executionElapsed_ - age) : 0.0f;
   tracers_.push_back(Tracer{shooter.team, from, to, at, age});
+
+  // A shot passing close to an opposing figure tells that team where the
+  // shooter is, even if the shooter was never seen.
+  const int t = 1 - static_cast<int>(shooter.team);
+  if (shooter.id < 0 || static_cast<size_t>(shooter.id) >= contacts_[t].size()) return;
+  const glm::vec3 seg = to - from;
+  const float segLen2 = glm::dot(seg, seg);
+  for (const Unit& unit : scene_.units) {
+    if (!unit.alive || unit.team == shooter.team) continue;
+    const float u = segLen2 > 1e-6f
+                        ? std::clamp(glm::dot(unit.position - from, seg) / segLen2, 0.0f, 1.0f)
+                        : 0.0f;
+    if (glm::length(unit.position - (from + seg * u)) > 2.0f) continue;
+    LastContact& m = contacts_[t][shooter.id];
+    if (m.round < roundNumber_) {
+      m.position = from;
+      m.moveDirection = glm::vec3(0.0f);
+      m.round = roundNumber_;
+    }
+    m.firedAtUs = true;
+    m.firedRound = roundNumber_;
+    break;
+  }
+}
+
+void GameLogic::FoldSightingsIntoContacts() {
+  // Called when a turn starts, before sightings are wiped: the sightings belong
+  // to the round that just finished.
+  const int round = roundNumber_ - 1;
+  for (int t = 0; t < 2; ++t) {
+    for (size_t id = 0; id < sightings_[t].size() && id < contacts_[t].size(); ++id) {
+      if (sightings_[t][id].empty()) continue;
+      const EnemySighting& s = sightings_[t][id].back();
+      LastContact& m = contacts_[t][id];
+      if (m.round > round) continue;
+      m.position = s.position;
+      m.moveDirection = s.moveDirection;
+      m.round = round;
+    }
+  }
+}
+
+std::optional<GameLogic::LastContact> GameLogic::LastKnownContact(Team viewingTeam,
+                                                                  int enemyId) const {
+  const int t = static_cast<int>(viewingTeam);
+  if (enemyId < 0 || static_cast<size_t>(enemyId) >= contacts_[t].size()) return std::nullopt;
+  std::optional<LastContact> best;
+  if (contacts_[t][enemyId].round >= 0) best = contacts_[t][enemyId];
+  const auto& samples = sightings_[t][enemyId];
+  const int sightRound = mode_ == InputMode::Executing ? roundNumber_ : roundNumber_ - 1;
+  if (!samples.empty() && (!best || best->round <= sightRound)) {
+    LastContact c = best.value_or(LastContact{});
+    c.position = samples.back().position;
+    c.moveDirection = samples.back().moveDirection;
+    c.round = sightRound;
+    best = c;
+  }
+  if (!best || roundNumber_ - best->round > kContactMemoryRounds) return std::nullopt;
+  return best;
 }
 
 const std::vector<GameLogic::EnemySighting>& GameLogic::Sightings(Team viewingTeam,
@@ -1382,6 +1442,36 @@ bool GameLogic::PathOverlapsFigure(const Unit& mover, const std::vector<glm::vec
   return false;
 }
 
+bool GameLogic::FutureLegOverlapsFigure(const Unit& mover, const std::vector<glm::vec3>& path,
+                                        const std::vector<PathRide>& rides,
+                                        size_t roundsAhead) const {
+  if (!overlapCheckEnabled_ || roundsAhead == 0) return false;
+  static const std::vector<PathRide> kNoRides;
+  for (const Unit& other : scene_.units) {
+    if (other.id == mover.id || !other.alive) continue;
+    if (other.team == mover.team && other.plan.type == PlannedActionType::None) continue;
+    const PlannedAction& plan = other.plan;
+    const bool moves = plan.type == PlannedActionType::Move && plan.movePath.size() >= 2;
+    const std::vector<glm::vec3>* leg = nullptr;
+    const std::vector<PathRide>* legRides = &kNoRides;
+    std::vector<glm::vec3> standing{other.position};
+    if (moves) {
+      if (roundsAhead <= plan.queuedLegs.size()) {
+        leg = &plan.queuedLegs[roundsAhead - 1];
+        if (roundsAhead - 1 < plan.queuedLegRides.size()) legRides = &plan.queuedLegRides[roundsAhead - 1];
+      } else {
+        standing = {plan.queuedLegs.empty() ? plan.movePath.back() : plan.queuedLegs.back().back()};
+      }
+    }
+    if (!leg || leg->size() < 2) {
+      leg = &standing;
+      legRides = &kNoRides;
+    }
+    if (PathsOverlap(path, rides, mover.runSpeed, *leg, *legRides, other.runSpeed)) return true;
+  }
+  return false;
+}
+
 MovingBlockers GameLogic::BuildMovingBlockers(const Unit& mover, const glm::vec3& origin,
                                               float distanceOffset) const {
   MovingBlockers blockers;
@@ -1541,6 +1631,13 @@ void GameLogic::ClickGround(const glm::vec3& point, Team byTeam) {
   // such route (e.g. onto a spot a figure will occupy) is ignored.
   if (!chaining && PathOverlapsFigure(*mover, path, rides)) {
     if (!rides.empty() || !PlanDodgeLeg(*mover, point, &path)) return;
+  }
+
+  // A chained leg is walked in a later round; the same no-overlap rule holds
+  // for it against the other figures' plans at that round.
+  if (chaining &&
+      FutureLegOverlapsFigure(*mover, path, rides, mover->plan.queuedLegs.size() + 1)) {
+    return;
   }
 
   // NavMesh::FindPath always returns at least [start, goal] on success.
@@ -3735,6 +3832,7 @@ void GameLogic::CommitRound() {
   executionElapsed_ = 0.0f;
   RefreshGrenadeViews();  // In-flight grenades show from the release point on.
   tracers_.clear();  // Last turn's shot lines and ghosts are gone.
+  FoldSightingsIntoContacts();  // ...but what they taught each team is kept.
   ClearSightings();
   // Ghosts made by this commit's tick-0 shots must survive the first sighting
   // update, so don't let it see a fresh "turn started" edge and clear them.

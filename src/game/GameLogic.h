@@ -343,6 +343,11 @@ class GameLogic {
   bool PathOverlapsFigure(const Unit& mover, const std::vector<glm::vec3>& path,
                           const std::vector<PathRide>& rides) const;
   bool HasPlanOverlap() const;
+  // Same no-overlap rule for a chained leg that runs `roundsAhead` (>= 1)
+  // rounds from now: every other figure is taken at that round's planned leg,
+  // or standing at the end of its chain once the chain has run out.
+  bool FutureLegOverlapsFigure(const Unit& mover, const std::vector<glm::vec3>& path,
+                               const std::vector<PathRide>& rides, size_t roundsAhead) const;
   // True when a planned walk crosses settled rubble (a blast landed on it
   // after it was planned). Such a move is dropped with its queued legs, the
   // same as one that now runs into another figure.
@@ -433,6 +438,21 @@ class GameLogic {
   // Oldest-first samples of `targetUnitId` as seen by `viewingTeam`, from the
   // current/last turn only (cleared when the next turn starts executing).
   const std::vector<EnemySighting>& Sightings(Team viewingTeam, int targetUnitId) const;
+
+  // Where a team last learned an enemy was, kept across turns (sightings above
+  // are wiped each turn). Fed by covert sightings and by enemy shots that
+  // passed near one of the team's figures (the shooter's muzzle is known even
+  // when the shooter is unseen). `round` is the round it happened in.
+  struct LastContact {
+    glm::vec3 position{0.0f};
+    glm::vec3 moveDirection{0.0f};
+    int round = -1;
+    bool firedAtUs = false;  // The enemy has shot at this team from around here.
+    int firedRound = -1;     // Round of the latest such shot.
+  };
+  static constexpr int kContactMemoryRounds = 8;
+  // Newest contact with `enemyId` no older than kContactMemoryRounds, if any.
+  std::optional<LastContact> LastKnownContact(Team viewingTeam, int enemyId) const;
 
   // Opacity (0..1) of a ghost or tracer stamped `at` seconds into the turn.
   // Fully opaque while the turn executes; once it ends, each item fades over
@@ -1158,6 +1178,8 @@ class GameLogic {
 
   // Sighting memory, indexed [viewing team][target unit id].
   std::vector<std::vector<EnemySighting>> sightings_[2];
+  std::vector<LastContact> contacts_[2];  // Indexed [viewing team][enemy id]; survives turns.
+  void FoldSightingsIntoContacts();
   std::vector<Tracer> tracers_;
   void RecordTracer(const Unit& shooter, const glm::vec3& from, const glm::vec3& to,
                     float age = 0.0f);

@@ -164,7 +164,7 @@ struct BombPanelState {
 };
 
 void DrawDebugPanel(bool& disableFov, bool& coverView, bool& disableShadows, bool& thermal, bool& thermalBlackHot,
-                    float& thermalFovAlpha,
+                    float& thermalFovAlpha, bool& thermalDistortion, float& thermalDistortionStrength,
                     float& aoRadius, float& aoStrength, int& aoQuality, int& aoSoftness,
                     bool& disableOcclusionFade, bool& npr, gfx::NprSettings& nprSettings,
                     bool& showFps, bool& showRotationDome, float fps, float frameMs,

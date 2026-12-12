@@ -63,6 +63,13 @@ struct RenderDebugOptions {
   // At the default 0 every temporal term vanishes exactly, so still captures
   // (headless visual runner, builder thumbnails) stay byte-stable.
   float timeSeconds = 0.0f;
+  // Live sensor distortion (issue #403): the detector grain's temporal
+  // re-roll and the sub-pixel scanline shimmer. Debug-panel toggle, on by
+  // default; the strength slider scales the shimmer amplitude (1 = the
+  // tuned look, 2 = the slider's max, still sub-pixel so overlays stay
+  // registered). Both are inert while `timeSeconds` is 0.
+  bool thermalDistortion = true;
+  float thermalDistortionStrength = 1.0f;
   // Alpha of the team FOV tint in thermal view (normal view uses 0.15);
   // a debug-panel slider so it can be calibrated against the pale world.
   float thermalFovAlpha = 0.25f;
@@ -192,7 +199,8 @@ class SceneRenderer {
   GLuint thermalSensorVao_ = 0;
   int thermalSceneWidth_ = 0;
   int thermalSceneHeight_ = 0;
-  void ApplyThermalSensor(int x, int y, int width, int height, float timeSeconds);
+  void ApplyThermalSensor(int x, int y, int width, int height, float timeSeconds,
+                          float distortion);
   CubeMesh cubeMesh_;
   SphereMesh sphereMesh_;
   LineMesh pathLine_;
@@ -290,10 +298,6 @@ class SceneRenderer {
   FovOverlayMode fovOverlayMode_ = FovOverlayMode::CpuAnalytic;
   float fovProbeHeight_ = 0.0f;
   Shader fovMaskShader_;
-  // Deferred variant of the mask (see DrawFovMasks) and the attribute-less
-  // VAO its full-screen triangle binds.
-  Shader fovMaskDeferredShader_;
-  GLuint fovMaskVao_ = 0;
   LitTriangleMesh fovSceneMesh_;
   // Pavement (sidewalk slabs/patches, roads) receives the tint but does not
   // cast into the depth maps: gameplay LOS ignores it, and a 0.12 curb as a
@@ -391,12 +395,9 @@ class SceneRenderer {
   // `color` wherever any of `masks`' figures sees it. Leaves the pane
   // framebuffer, viewport, scissor and the FOV-overlay blend/stencil state
   // as it found them.
-  // `deferred`: compute the mask per pane pixel from the AO G-buffer
-  // (thermal/NPR views, where thermalOcclusion_ holds this pane's depth and
-  // normals) instead of re-rasterizing every receiver mesh per figure group.
   void DrawFovMasks(const std::vector<FovMask>& masks, const glm::vec4& color,
                     const glm::mat4& viewProj, bool drawTerrain, float mapHalfExtent,
-                    bool drawTrees, bool deferred);
+                    bool drawTrees);
   void DestroyFovMaps(FovMapSlot* slot);
 };
 

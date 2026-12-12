@@ -2372,6 +2372,7 @@ int main() {
     ui::DrawDebugPanel(debugOptions.disableFov, debugOptions.coverView,
                        debugOptions.disableShadows, debugOptions.thermal,
                        debugOptions.thermalBlackHot, debugOptions.thermalFovAlpha,
+                       debugOptions.thermalDistortion, debugOptions.thermalDistortionStrength,
                        debugOptions.thermalAo.radius,
                        debugOptions.thermalAo.strength, debugOptions.thermalAo.quality,
                        debugOptions.thermalAo.softness,

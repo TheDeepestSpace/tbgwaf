@@ -1,0 +1,39 @@
+name: round_edge_split_building_blast
+description: >
+  Issue #398: destruction stops at the playable circle. A miniature round map (r = 12) where the
+  circle cuts one generated building in two: the part inside keeps full detail and is
+  destructible, the part past the line is a plain solid. A bomb goes off in the inside part,
+  right against the cut: the inside walls blow open, the outer part stands untouched however
+  close the blast, and every shard stays on the disc.
+
+camera:
+  target: [0, 7]
+  zoom: 24
+
+map:
+  half_extent: 20
+  radius: 12
+  buildings:
+    - {seed: 3, center: [0, 11], half_extent: [5, 5]}
+
+units:
+  - {id: 0, team: blue, position: [-8, 0, -6], facing_degrees: 90}
+  - {id: 1, team: red, position: [8, 0, -6], facing_degrees: 90}
+
+script:
+  - assert: {solid_at: [0, 1.5, 14.5], solid: true}
+  - assert: {solid_at: [-4.9, 1.5, 6.1], solid: true}
+  - assert: {solid_at: [0, 1.5, 11.0], solid: true}
+  - action: pass
+    actor: 0
+  - action: pass
+    actor: 1
+  - action: bomb
+    position: [0, 1.2, 9.5]
+    radius: 4.5
+    at: 1.0
+  - action: commit
+  - assert: {solid_at: [0, 1.5, 14.5], solid: true}
+  - assert: {solid_at: [0, 1.5, 11.0], solid: true}
+  - assert: {solid_at: [-4.9, 1.5, 6.1], solid: false}
+  - assert: {debris_inside_circle: true}

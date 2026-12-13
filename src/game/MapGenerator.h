@@ -314,11 +314,19 @@ constexpr float kGeneratedBuildingMargin = 4.0f;
 // Runs the city generator's building passes (hollow enterable shell with
 // floors and stairs when it fits, else a solid prism; sidewalk ring, facade
 // windows/doors/stoops, parapets and roof furniture) on one parcel and
-// appends the result to `*scene` (flat ground assumed). Returns false and
+// appends the result to `*scene` (flat ground assumed). On a round scene
+// (mapRadius > 0) the parcel is cut at the circle like a city's: the part
+// inside keeps full detail, the rest is a plain simplified Building (issue
+// #398). Returns false and
 // leaves `*scene` untouched when the parcel is too small. Deterministic in
 // the spec. Call after the scene's units are placed: stoops keep clear of
 // them. Buildings appended by separate calls do not interact.
 bool AppendGeneratedBuilding(Scene* scene, const GeneratedBuildingSpec& spec);
+
+// Round scenes (issue #398): appends the ring of nav-only walls just past
+// the playable circle (Scene::mapRadius) that keeps figures on the disc.
+// No-op when mapRadius is 0.
+void EmitBoundaryRing(Scene* scene);
 
 // Half-extent of the generated map for `config` (independent of seed). For
 // arterial cities this is also the playable circle's radius, sized so the

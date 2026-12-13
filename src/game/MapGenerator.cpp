@@ -7440,6 +7440,8 @@ void EmitTrees(Scene* scene, const std::vector<UrbanBlock>& blocks,
   }
 }
 
+}  // namespace
+
 // Round map (issue #398): nav-only walls just past the playable circle --
 // one quad per segment of a ring (R, R + 1], tall enough for any deck -- so
 // figures stay on the disc. Never drawn, never cover; sightlines between
@@ -7476,6 +7478,8 @@ void EmitBoundaryRing(Scene* scene) {
     scene->obstacles.push_back(std::move(wall));
   }
 }
+
+namespace {
 
 Scene GenerateArterialUrbanMap(uint32_t seed, const MapGeneratorConfig& c) {
   Rng rng(seed);
@@ -7553,7 +7557,7 @@ bool AppendGeneratedBuilding(Scene* scene, const GeneratedBuildingSpec& spec) {
   parcel.depth = 2.0f * (parcel.frontageEdge % 2 == 0 ? spec.hz : spec.hx);
   parcel.block = 0;
   parcel.kindRoll = rng.Unit01();
-  const std::vector<Parcel> parcels = {parcel};
+  std::vector<Parcel> parcels = {parcel};
   // The parcel's own block: the footprint plus the sidewalk ring, so every
   // footprint edge lies on the building line (like a city parcel's street edge).
   const float sw = c.sidewalkWidth;
@@ -7564,8 +7568,11 @@ bool AppendGeneratedBuilding(Scene* scene, const GeneratedBuildingSpec& spec) {
   const std::vector<float> characterRolls = {rng.Unit01()};
   const GroundY groundY = [](float, float) { return 0.0f; };
   const size_t first = scene->buildings.size();
-  EmitBuildings(scene, city, parcels, PlanBuildings(parcels, characterRolls, spec.seed, c, &rng), c,
-                groundY, spec.seed);
+  std::vector<Building> planned = PlanBuildings(parcels, characterRolls, spec.seed, c, &rng);
+  // A round scene (issue #398) cuts the parcel at its circle like a city's:
+  // full detail inside, one plain solid past it.
+  if (scene->mapRadius > 0.0f) SplitParcelsAtCircle(&parcels, scene->mapRadius);
+  EmitBuildings(scene, city, parcels, std::move(planned), c, groundY, spec.seed);
   EmitFacades(scene, city, parcels, spec.seed, c, groundY, first);
   EmitMassing(scene, parcels, spec.seed, first);
   return scene->buildings.size() > first;

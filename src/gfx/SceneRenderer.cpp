@@ -545,6 +545,7 @@ uniform float uNear;
 uniform float uFar;
 uniform float uTexelPerDepth;  // World size of one map texel per unit of map depth.
 uniform float uProbeHeight;
+uniform float uMapRadius;      // Round map's radius; 0 = no clip.
 uniform vec4 uColor;
 out vec4 FragColor;
 
@@ -616,6 +617,8 @@ bool Tinted(int i, highp sampler2D map0, highp sampler2D map1, vec3 n) {
 }
 
 void main() {
+  // Issue #398: nothing past the round map's edge is ever tinted.
+  if (uMapRadius > 0.0 && length(vWorldPos.xz) > uMapRadius) discard;
   vec3 n = normalize(vWorldNormal);
   bool tinted = Tinted(0, uFovMap0, uFovMap1, n) ||
                 (uCount > 1 && Tinted(1, uFovMap2, uFovMap3, n)) ||
@@ -2849,17 +2852,30 @@ bool FootprintSpan(const glm::vec3& eye, const glm::vec2& dir,
   return true;
 }
 
-// `range` clipped to where the ray leaves the playable map footprint, so the
-// FOV cone stops at the boundary. Zero if the eye stands outside the map and
-// the ray never enters it.
-float ClipToMap(const glm::vec3& eye, const glm::vec2& dir, float range, float half) {
+// `range` clipped to where the ray leaves the playable map footprint (the
+// square, and the round map's circle when `radius` > 0), so the FOV cone
+// stops at the boundary. Zero if the eye stands outside the map and the ray
+// never enters it.
+float ClipToMap(const glm::vec3& eye, const glm::vec2& dir, float range, float half,
+                float radius) {
   AABB map;
   map.min = glm::vec3(-half, 0.0f, -half);
   map.max = glm::vec3(half, 0.0f, half);
   float enter = 0.0f;
   float exit = 0.0f;
   if (!FootprintSpan(eye, dir, map, &enter, &exit)) return 0.0f;
-  return std::min(range, exit);
+  float clipped = std::min(range, exit);
+  if (radius > 0.0f) {
+    // Exit of the ray eye.xz + t*dir from the circle |p| = radius.
+    const glm::vec2 o(eye.x, eye.z);
+    const float b = glm::dot(o, dir);
+    const float disc = b * b - (glm::dot(o, o) - radius * radius);
+    if (disc <= 0.0f) return 0.0f;
+    const float circleExit = -b + std::sqrt(disc);
+    if (circleExit <= 0.0f) return 0.0f;
+    clipped = std::min(clipped, circleExit);
+  }
+  return clipped;
 }
 
 // The stretch of ground along one sight ray that the eye cannot see, i.e.
@@ -3078,7 +3094,7 @@ void AppendTerrainOverlay(const tactics::HeightField& terrain,
 std::vector<glm::vec3> BuildFovCone(const Unit& unit,
                                     const std::vector<tactics::Obstacle>& obstacles,
                                     const std::vector<AABB>& sidewalks, float mapHalfExtent,
-                                    const tactics::HeightField& terrain,
+                                    float mapRadius, const tactics::HeightField& terrain,
                                     const std::vector<tactics::RoadSurface>& polygonSidewalks,
                                     const std::vector<tactics::WalkSurface>& walkSurfaces) {
   constexpr int kArcSegments = 24;
@@ -3151,7 +3167,7 @@ std::vector<glm::vec3> BuildFovCone(const Unit& unit,
     const float angle = unit.VisualYaw() + offset;
     const glm::vec2 dir(std::cos(angle), std::sin(angle));
     dirs.push_back(dir);
-    const float clippedRange = ClipToMap(eye, dir, range, mapHalfExtent);
+    const float clippedRange = ClipToMap(eye, dir, range, mapHalfExtent, mapRadius);
     deckTopsPerRay.emplace_back();
     spansPerRay.push_back(VisibleGroundSpans(eye, dir, obstacles, decks, clippedRange,
                                              &deckTopsPerRay.back()));
@@ -3968,7 +3984,7 @@ int SceneRenderer::AcquireFovMaps(const Unit& unit, int sector, float facingYaw,
 
 void SceneRenderer::DrawFovMasks(const std::vector<FovMask>& masks, const glm::vec4& color,
                                  const glm::mat4& viewProj, bool drawTerrain,
-                                 float mapHalfExtent, bool drawTrees) {
+                                 float mapHalfExtent, float mapRadius, bool drawTrees) {
   std::vector<FovMask> live;
   for (const FovMask& mask : masks) {
     if (mask.slot >= 0) live.push_back(mask);
@@ -3998,6 +4014,7 @@ void SceneRenderer::DrawFovMasks(const std::vector<FovMask>& masks, const glm::v
       std::max(2.0f * std::tan(glm::radians(kFovMapHalfElevationDegrees)) / kFovMapHeight,
                2.0f * std::tan(glm::radians(kFovMapHalfAzimuthDegrees)) / kFovMapWidth));
   fovMaskShader_.SetFloat("uProbeHeight", fovProbeHeight_);
+  fovMaskShader_.SetFloat("uMapRadius", mapRadius);
   fovMaskShader_.SetVec4("uColor", color);
   const Frustum cameraFrustum(viewProj);
   // Up to kFovMasksPerPass figures per pass; a larger team takes several
@@ -5784,11 +5801,12 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       const glm::vec4 teamColor = fovTeam == Team::Blue ? glm::vec4(0.2f, 0.45f, 0.95f, fovAlpha)
                                                         : glm::vec4(0.9f, 0.25f, 0.22f, fovAlpha);
       DrawFovMasks(fovTeam == team ? teamFovMasks : otherFovMasks, teamColor, viewProj,
-                   drawTerrain, mapHalfExtent, !debug.disableTrees);
+                   drawTerrain, mapHalfExtent, game.GetScene().mapRadius, !debug.disableTrees);
       colorShader_.Use();
     } else {
       const auto build = [&](const Unit& unit) {
-        return BuildFovCone(unit, game.SightObstacles(), sidewalks, mapHalfExtent, terrain,
+        return BuildFovCone(unit, game.SightObstacles(), sidewalks, mapHalfExtent,
+                            game.GetScene().mapRadius, terrain,
                             game.GetScene().sidewalkSurfaces, game.GetScene().walkSurfaces);
       };
       for (const Unit& unit : game.GetScene().units) {
@@ -5831,7 +5849,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     glStencilMask(0xFF);
     glClear(GL_STENCIL_BUFFER_BIT);
     DrawFovMasks(aimFovMasks, glm::vec4(aimColor, 0.22f), viewProj, drawTerrain, mapHalfExtent,
-                 !debug.disableTrees);
+                 game.GetScene().mapRadius, !debug.disableTrees);
     colorShader_.Use();
   }
   // Planned-move ghosts' preview FOV, in the highlight green of the ghost
@@ -5844,7 +5862,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     glStencilMask(0xFF);
     glClear(GL_STENCIL_BUFFER_BIT);
     DrawFovMasks(ghostFovMasks, glm::vec4(ghostFovColor, 0.11f), viewProj, drawTerrain,
-                 mapHalfExtent, !debug.disableTrees);
+                 mapHalfExtent, game.GetScene().mapRadius, !debug.disableTrees);
     colorShader_.Use();
   }
   glDisable(GL_STENCIL_TEST);

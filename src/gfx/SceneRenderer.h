@@ -387,7 +387,7 @@ class SceneRenderer {
   // as it found them.
   void DrawFovMasks(const std::vector<FovMask>& masks, const glm::vec4& color,
                     const glm::mat4& viewProj, bool drawTerrain, float mapHalfExtent,
-                    bool drawTrees);
+                    float mapRadius, bool drawTrees);
   void DestroyFovMaps(FovMapSlot* slot);
 };
 

@@ -167,9 +167,17 @@ void DrawDebugPanel(bool& disableFov, bool& coverView, bool& disableShadows, boo
                     float& thermalFovAlpha,
                     float& aoRadius, float& aoStrength, int& aoQuality, int& aoSoftness,
                     bool& disableOcclusionFade, bool& npr, gfx::NprSettings& nprSettings,
-                    bool& showFps, bool& showRotationDome, float fps, float frameMs,
+                    bool& showFps, bool& showRotationDome, bool& showServerMemory,
+                    float fps, float frameMs,
                     float fovMs, const gfx::RenderFrameStats& stats, BombPanelState* bomb,
                     float top);
+
+// Server memory graph (debug-panel flag `showServerMemory`): a draggable
+// window that opens in the top-right corner of the `windowWidth`-wide window
+// and plots `rssMib`, the server's resident set size sampled once a second
+// (oldest first), with the current / min / peak values. `note` replaces the
+// plot while there are no samples (e.g. "No server connection").
+void DrawServerMemoryPanel(const std::vector<float>& rssMib, float windowWidth, const char* note);
 
 // Camera-rotation dome (issue #298): small corner widget in the bottom-right
 // of `rect`. A wireframe half-sphere with a compass circle at its base, drawn

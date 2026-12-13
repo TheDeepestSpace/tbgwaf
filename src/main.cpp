@@ -1061,6 +1061,10 @@ int main() {
   debugOptions.npr = true;
   debugOptions.nprSettings = gfx::DefaultAppNprSettings();
   bool showFps = true;
+  // Server memory graph (debug-panel flag, on by default): 1 Hz server RSS
+  // samples in a draggable top-right panel, remote matches only.
+  bool showServerMemory = true;
+  std::vector<float> serverMemoryMib;
   float smoothedFps = 0.0f;
   float frameMs = 0.0f;
   float fovMs = 0.0f;
@@ -2370,8 +2374,21 @@ int main() {
                        debugOptions.thermalAo.softness,
                        debugOptions.disableOcclusionFade, debugOptions.npr,
                        debugOptions.nprSettings, showFps, showRotationDome,
-                       smoothedFps, frameMs, fovMs, frameStats, &bombPanel,
+                       showServerMemory, smoothedFps, frameMs, fovMs, frameStats, &bombPanel,
                        roundPanelBottom + 6.0f);
+    if (remoteMode) {
+      remote->SetMemoryWatch(showServerMemory);
+      if (showServerMemory) {
+        serverMemoryMib.clear();
+        for (const auto& sample : remote->serverMemory()) serverMemoryMib.push_back(sample.rssMib);
+        const bool connected =
+            remote->status() != tactics::net::RemoteClient::Status::Disconnected &&
+            remote->status() != tactics::net::RemoteClient::Status::Rejected;
+        ui::DrawServerMemoryPanel(serverMemoryMib, static_cast<float>(windowWidth),
+                                  connected ? "Waiting for server samples..."
+                                            : "Not connected to the server");
+      }
+    }
     // Debug bomb (issue #350): the panel edits the bomb's world coordinates
     // and its requests act on the local game. In a server-backed match the
     // mirror must not fork the world: the requests go to the server, which

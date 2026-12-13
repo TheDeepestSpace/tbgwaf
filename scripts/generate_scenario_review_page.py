@@ -66,6 +66,8 @@ PAGE_TEMPLATE = """<!DOCTYPE html>
   .frametimes {{ margin-top: 0.8rem; }}
   .frametimes canvas {{ width: 100%; height: 140px; display: block; cursor: pointer;
                        background: #1a1d22; border: 1px solid #3a3f47; }}
+  .frametimes canvas.mem {{ height: 110px; border-top: none; }}
+  .frametimes canvas[hidden] {{ display: none; }}
   video {{ width: 100%; background: #000; border: 1px solid #3a3f47; }}
   .note {{ color: #d0a24a; }}
   .empty {{ color: #8a919c; font-style: italic; }}
@@ -130,7 +132,7 @@ function init(sc) {
   const btn = sc.querySelector(".playpause");
   const seek = sc.querySelector(".seek");
   const clock = sc.querySelector(".clock");
-  const chart = sc.querySelector(".frametimes canvas");
+  const chart = sc.querySelector(".frametimes canvas.fps");
   const master = vids[0];
   if (!master || !btn || !seek || !clock) return;
   const followers = vids.slice(1);
@@ -138,8 +140,8 @@ function init(sc) {
   // frames: [{frame, ms, client_mib?, server_mib?}]} (frames optional: no
   // chart without it), `time` being the exclusive end of that action's video
   // segment (index 0 = initial state). client_mib/server_mib are the RSS of
-  // the client (runner) and server processes sampled at that frame, drawn on
-  // a second right-hand MiB axis when present.
+  // the client (runner) and server processes sampled at that frame, drawn in
+  // a separate memory chart below the frame-time chart when present.
   let timing = null;
   fetch("media/" + sc.dataset.stem + "/timing.json")
     .then(r => (r.ok ? r.json() : null))
@@ -190,57 +192,59 @@ function init(sc) {
       s.classList.toggle("active", active);
     });
   }
-  // Frame-production cost (ms) vs video time, action boundaries as vertical
-  // lines and the playhead on top. Plain canvas, no libraries.
+  // Two stacked canvases sharing one timeline: frame-production cost (ms)
+  // on top, process RSS (MiB) below it with client on the left axis and
+  // server on the right (server RSS is tiny next to the client's, so a shared
+  // scale would flatten it). Action boundaries as vertical lines and the
+  // playhead on both. Plain canvas, no libraries.
+  const memChart = sc.querySelector(".frametimes canvas.mem");
+  const charts = [chart, memChart].filter(Boolean);
+  const seriesMax = key => {
+    const v = timing.frames.filter(f => f[key] != null).map(f => f[key]);
+    return v.length ? Math.max(1, ...v) * 1.1 : 0;
+  };
   function chartDims() {
     if (!chart || !timing || !timing.frames || !timing.frames.length || !timing.fps) return null;
     const dur = master.duration || timing.frames[timing.frames.length - 1].frame / timing.fps;
     const max = Math.max(1, ...timing.frames.map(f => f.ms),
                          ...(baseline ? baseline.frames.map(f => f.ms) : [])) * 1.1;
-    // Memory axis (right side, MiB): only when the runner sampled RSS.
-    const mem = timing.frames.filter(f => f.client_mib != null || f.server_mib != null);
-    const memMax = mem.length
-        ? Math.max(1, ...mem.map(f => Math.max(f.client_mib || 0, f.server_mib || 0))) * 1.1
-        : 0;
-    return dur > 0 ? { dur, max, memMax } : null;
+    // Memory axes (MiB): only when the runner sampled RSS.
+    const clientMax = seriesMax("client_mib"), serverMax = seriesMax("server_mib");
+    return dur > 0 ? { dur, max, clientMax, serverMax } : null;
   }
   // Plot area spans exactly the seek slider: the left gutter (under the
-  // play button) holds the axis labels, the right gutter (under the clock) is empty.
-  function chartPads() {
-    const cr = chart.getBoundingClientRect(), sr = seek.getBoundingClientRect();
-    const padL = Math.max(36, sr.left - cr.left - chart.clientLeft);
-    const padR = Math.max(0, cr.right - chart.clientLeft - sr.right);
+  // play button) holds the left axis labels, the right gutter (under the
+  // clock) the right axis labels of the memory chart.
+  function chartPads(cv) {
+    const cr = cv.getBoundingClientRect(), sr = seek.getBoundingClientRect();
+    const padL = Math.max(36, sr.left - cr.left - cv.clientLeft);
+    const padR = Math.max(36, cr.right - cv.clientLeft - sr.right);
     return { padL, padR };
   }
-  function drawChart(t) {
-    const d = chartDims();
-    if (!d) return;
-    chart.parentElement.hidden = false;
+  // Sets up `cv`, draws gridlines, axis labels (left: fmtL(i/4 of range),
+  // right: optional fmtR), action markers, calls `series(c, X, ph)` and the
+  // legend, then the playhead on top.
+  function drawPlot(cv, d, t, fmtL, fmtR, series, legend) {
     const dpr = window.devicePixelRatio || 1;
-    const w = chart.clientWidth, h = chart.clientHeight;
+    const w = cv.clientWidth, h = cv.clientHeight;
     if (!w || !h) return;
-    if (chart.width !== Math.round(w * dpr)) { chart.width = Math.round(w * dpr); chart.height = Math.round(h * dpr); }
-    const c = chart.getContext("2d");
+    if (cv.width !== Math.round(w * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
+    const c = cv.getContext("2d");
     c.setTransform(dpr, 0, 0, dpr, 0, 0);
     c.clearRect(0, 0, w, h);
-    const { padL, padR } = chartPads();
+    const { padL, padR } = chartPads(cv);
     const padB = 16, pw = w - padL - padR, ph = h - padB;
-    const X = s => padL + (s / d.dur) * pw, Y = ms => ph - (ms / d.max) * ph;
-    const YM = mib => ph - (mib / d.memMax) * ph;
+    const X = s => padL + (s / d.dur) * pw;
     c.font = "10px system-ui, sans-serif";
-    c.fillStyle = "#8a919c";
     c.strokeStyle = "#2a2f37";
     c.lineWidth = 1;
     for (let i = 0; i <= 4; i++) {
-      const ms = (d.max / 4) * i, y = Math.round(Y(ms)) + 0.5;
+      const y = Math.round(ph - (i / 4) * ph) + 0.5, ly = Math.min(y + 3, ph);
       c.beginPath(); c.moveTo(padL, y); c.lineTo(w - padR, y); c.stroke();
-      c.fillText(ms.toFixed(ms < 10 ? 1 : 0) + "ms", 2, Math.min(y + 3, ph));
-      if (d.memMax) {
-        // Same gridlines label the right-hand memory axis in MiB.
-        c.textAlign = "right";
-        c.fillText(((d.memMax / 4) * i).toFixed(0) + "M", w - 2, Math.min(y + 3, ph));
-        c.textAlign = "left";
-      }
+      const l = fmtL(i / 4);
+      if (l) { c.fillStyle = l[1]; c.fillText(l[0], 2, ly); }
+      const r = fmtR && fmtR(i / 4);
+      if (r) { c.fillStyle = r[1]; c.textAlign = "right"; c.fillText(r[0], w - 2, ly); c.textAlign = "left"; }
     }
     ((timing.actions) || []).forEach(a => {
       const x = Math.round(X(a.time)) + 0.5;
@@ -249,44 +253,11 @@ function init(sc) {
       c.fillStyle = "#d0a24a";
       c.fillText(String(a.index), x + 2, h - 4);
     });
-    const line = (tm, color) => {
-      c.strokeStyle = color;
-      c.lineWidth = 1.5;
-      c.beginPath();
-      tm.frames.forEach((f, i) => {
-        const x = X((f.frame - 1) / tm.fps), y = Y(f.ms);
-        if (i) c.lineTo(x, y); else c.moveTo(x, y);
-      });
-      c.stroke();
-    };
-    // RSS series (right-hand MiB axis); frames missing a sample are skipped,
-    // so the line simply bridges them.
-    const memLine = (key, color) => {
-      c.strokeStyle = color;
-      c.lineWidth = 1.5;
-      c.beginPath();
-      let started = false;
-      timing.frames.forEach(f => {
-        if (f[key] == null) return;
-        const x = X((f.frame - 1) / timing.fps), y = YM(f[key]);
-        if (started) c.lineTo(x, y); else c.moveTo(x, y);
-        started = true;
-      });
-      if (started) c.stroke();
-    };
-    const haveClientMem = d.memMax && timing.frames.some(f => f.client_mib != null);
-    const haveServerMem = d.memMax && timing.frames.some(f => f.server_mib != null);
-    if (baseline) line(baseline, "#e05a5a");
-    line(timing, "#4fc36b");
-    if (haveClientMem) memLine("client_mib", "#5aa0e0");
-    if (haveServerMem) memLine("server_mib", "#c678dd");
+    series(c, X, ph);
     c.font = "10px system-ui, sans-serif";
     c.textAlign = "right";
     let lx = w - padR - 4;
-    [["this PR", "#4fc36b"],
-     ...(baseline ? [["master", "#e05a5a"]] : []),
-     ...(haveClientMem ? [["client MiB", "#5aa0e0"]] : []),
-     ...(haveServerMem ? [["server MiB", "#c678dd"]] : [])].forEach(([name, col]) => {
+    legend.forEach(([name, col]) => {
       c.fillStyle = col;
       c.fillText(name, lx, 10);
       lx -= c.measureText(name).width + 12;
@@ -297,17 +268,56 @@ function init(sc) {
     const px = Math.round(X(Math.min(t, d.dur))) + 0.5;
     c.beginPath(); c.moveTo(px, 0); c.lineTo(px, ph); c.stroke();
   }
-  if (chart) {
-    chart.addEventListener("click", e => {
-      const d = chartDims();
-      if (!d) return;
-      const r = chart.getBoundingClientRect(), { padL, padR } = chartPads();
-      const f = Math.min(1, Math.max(0, (e.clientX - r.left - chart.clientLeft - padL) /
-                                         (r.width - 2 * chart.clientLeft - padL - padR)));
-      seekAll(f * d.dur);
+  // Polyline of `key` over video time; frames missing a sample are skipped,
+  // so the line simply bridges them.
+  function polyline(c, X, Ytop, frames, fps, key, color) {
+    c.strokeStyle = color;
+    c.lineWidth = 1.5;
+    c.beginPath();
+    let started = false;
+    frames.forEach(f => {
+      if (f[key] == null) return;
+      const x = X((f.frame - 1) / fps), y = Ytop(f[key]);
+      if (started) c.lineTo(x, y); else c.moveTo(x, y);
+      started = true;
     });
-    window.addEventListener("resize", () => update());
+    if (started) c.stroke();
   }
+  const CLIENT = "#5aa0e0", SERVER = "#c678dd", GREY = "#8a919c";
+  function drawChart(t) {
+    const d = chartDims();
+    if (!d) return;
+    chart.parentElement.hidden = false;
+    drawPlot(chart, d, t, f => {
+      const ms = d.max * f;
+      return [ms.toFixed(ms < 10 ? 1 : 0) + "ms", GREY];
+    }, null, (c, X, ph) => {
+      const Y = ms => ph - (ms / d.max) * ph;
+      if (baseline) polyline(c, X, Y, baseline.frames, baseline.fps, "ms", "#e05a5a");
+      polyline(c, X, Y, timing.frames, timing.fps, "ms", "#4fc36b");
+    }, [["this PR", "#4fc36b"], ...(baseline ? [["master", "#e05a5a"]] : [])]);
+    if (!memChart) return;
+    memChart.hidden = !(d.clientMax || d.serverMax);
+    if (memChart.hidden) return;
+    const mib = (max, col) => max ? (f => [(max * f).toFixed(0) + "M", col]) : null;
+    drawPlot(memChart, d, t, mib(d.clientMax, CLIENT) || (() => null),
+             mib(d.serverMax, SERVER), (c, X, ph) => {
+      if (d.clientMax)
+        polyline(c, X, v => ph - (v / d.clientMax) * ph, timing.frames, timing.fps, "client_mib", CLIENT);
+      if (d.serverMax)
+        polyline(c, X, v => ph - (v / d.serverMax) * ph, timing.frames, timing.fps, "server_mib", SERVER);
+    }, [...(d.serverMax ? [["server MiB (right)", SERVER]] : []),
+        ...(d.clientMax ? [["client MiB (left)", CLIENT]] : [])]);
+  }
+  charts.forEach(cv => cv.addEventListener("click", e => {
+    const d = chartDims();
+    if (!d) return;
+    const r = cv.getBoundingClientRect(), { padL, padR } = chartPads(cv);
+    const f = Math.min(1, Math.max(0, (e.clientX - r.left - cv.clientLeft - padL) /
+                                       (r.width - 2 * cv.clientLeft - padL - padR)));
+    seekAll(f * d.dur);
+  }));
+  if (chart) window.addEventListener("resize", () => update());
   master.addEventListener("timeupdate", update);
   master.addEventListener("seeked", update);
   master.addEventListener("loadedmetadata", update);
@@ -853,10 +863,12 @@ def scenario_entry(path: str, info: dict | None,
             '<input class="seek" type="range" min="0" max="1000" value="0" step="1" '
             'aria-label="Seek both views">'
             '<span class="clock">0:00 / 0:00</span></div>'
-            '<div class="frametimes" hidden><canvas role="img" aria-label="Per-frame '
-            'render time in ms over video time (this PR in green, master baseline in red) '
-            'and resident memory in MiB on the right axis (client process in blue, server '
-            'process in purple), with action markers"></canvas></div>')
+            '<div class="frametimes" hidden><canvas class="fps" role="img" aria-label="Per-frame '
+            'render time in ms over video time (this PR in green, master baseline in red), '
+            'with action markers"></canvas>'
+            '<canvas class="mem" hidden role="img" aria-label="Resident memory in MiB over '
+            'video time: client process in blue on the left axis, server process in purple '
+            'on the right axis, with action markers"></canvas></div>')
     else:
         lines.append('<p class="note">⚠ No video could be recorded.</p>')
     lines.append("</div>")

@@ -4292,6 +4292,13 @@ void EmitDeckRail(Scene* scene, WalkSurface* span, const HighwayPlan& plan,
     SimplifyPolygon(&footprint);
     if (footprint.size() < 3 || PolygonArea(footprint) < 1e-5f) return;
     if (PolygonSignedArea(footprint) < 0.0f) std::reverse(footprint.begin(), footprint.end());
+    // Round map: the parapet is detail, so it stops at the circle and the
+    // plain deck (same width and height) carries on past it.
+    if (scene->mapRadius > 0.0f) {
+      footprint = SplitAtDisc(footprint, scene->mapRadius, false).inside;
+      SimplifyPolygon(&footprint);
+      if (footprint.size() < 3 || PolygonArea(footprint) < 1e-5f) return;
+    }
     std::vector<glm::vec3> top;
     float yLo = std::numeric_limits<float>::infinity(), yHi = -yLo;
     for (const glm::vec2 corner : footprint) {
@@ -8042,12 +8049,16 @@ std::vector<DistantPrism> BuildDistantCity(uint32_t seed, const MapGeneratorConf
 
   // --- The artery and branch continuing off-map: sloped slabs at grade, a
   // deck on piers where the profile leaves the map elevated.
+  const bool twinForm = ResolvePierForm(seed, c) == PierForm::Twin;
   const auto emitRibbon = [&](glm::vec2 origin, glm::vec2 dir, float width, float from, float to,
                               const std::function<float(float)>& worldTop) {
     if (to <= from + 0.5f) return;
     const glm::vec2 n(-dir.y, dir.x);
     const int segments = std::max(1, static_cast<int>(std::ceil((to - from) / 6.0f)));
     float sincePier = c.supportSpacing * 0.6f;  // First pier shortly past the edge.
+    const bool twinWiden = city.highway.elevated && twinForm && c.twinDeckExtraWidth > 0.0f;
+    const float deckLift =
+        (city.terrain.enabled ? city.terrain.deckCruise : c.highwayElevation) - kGradeY;
     for (int i = 0; i < segments; ++i) {
       const float s0 = from + (to - from) * static_cast<float>(i) / static_cast<float>(segments);
       const float s1 =
@@ -8056,13 +8067,27 @@ std::vector<DistantPrism> BuildDistantCity(uint32_t seed, const MapGeneratorConf
       const float y0 = worldTop(s0), y1 = worldTop(s1);
       const float g0 = groundAt(a), g1 = groundAt(b);
       const bool deck = y0 - g0 > 0.8f || y1 - g1 > 0.8f;
-      const float w = width * 0.5f;
+      // Same half-width as the playable map's deck at this lift (twin-column
+      // seeds widen it), so the band does not step at the seam.
+      const auto halfAt = [&](float lift) {
+        float h = width * 0.5f;
+        if (twinWiden) {
+          h += 0.5f * c.twinDeckExtraWidth *
+               std::clamp((lift - kGradeY) / std::max(1.0f, deckLift), 0.0f, 1.0f);
+        }
+        return h;
+      };
+      const float w0 = halfAt(y0 - g0 - 0.1f), w1 = halfAt(y1 - g1 - 0.1f);
+      // The playable deck's top is exactly grade + lift; only pavement at
+      // grade gets the small lift that keeps it off the ground slab.
+      const float t0 = y0 + (y0 - g0 > 0.3f ? -0.1f : 0.0f);
+      const float t1 = y1 + (y1 - g1 > 0.3f ? -0.1f : 0.0f);
       DistantPrism prism;
       // Always the outlined deck style: the highway must read as one
       // continuous band whether it rides a deck or the grade.
       prism.kind = DistantPrism::Kind::Deck;
-      prism.footprint = {a - n * w, b - n * w, b + n * w, a + n * w};
-      prism.top = {y0, y1, y1, y0};
+      prism.footprint = {a - n * w0, b - n * w1, b + n * w1, a + n * w0};
+      prism.top = {t0, t1, t1, t0};
       prism.base = deck ? std::min(y0, y1) - c.highwayThickness : std::min(y0, y1) - 2.0f;
       if (PolygonSignedArea(prism.footprint) < 0.0f) {
         std::reverse(prism.footprint.begin(), prism.footprint.end());

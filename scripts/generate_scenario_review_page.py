@@ -134,9 +134,12 @@ function init(sc) {
   const master = vids[0];
   if (!master || !btn || !seek || !clock) return;
   const followers = vids.slice(1);
-  // timing.json: {fps, actions: [{index, frame, time}], frames: [{frame, ms}]}
-  // (frames optional: no chart without it), `time` being the
-  // exclusive end of that action's video segment (index 0 = initial state).
+  // timing.json: {fps, actions: [{index, frame, time}],
+  // frames: [{frame, ms, client_mib?, server_mib?}]} (frames optional: no
+  // chart without it), `time` being the exclusive end of that action's video
+  // segment (index 0 = initial state). client_mib/server_mib are the RSS of
+  // the client (runner) and server processes sampled at that frame, drawn on
+  // a second right-hand MiB axis when present.
   let timing = null;
   fetch("media/" + sc.dataset.stem + "/timing.json")
     .then(r => (r.ok ? r.json() : null))
@@ -194,7 +197,12 @@ function init(sc) {
     const dur = master.duration || timing.frames[timing.frames.length - 1].frame / timing.fps;
     const max = Math.max(1, ...timing.frames.map(f => f.ms),
                          ...(baseline ? baseline.frames.map(f => f.ms) : [])) * 1.1;
-    return dur > 0 ? { dur, max } : null;
+    // Memory axis (right side, MiB): only when the runner sampled RSS.
+    const mem = timing.frames.filter(f => f.client_mib != null || f.server_mib != null);
+    const memMax = mem.length
+        ? Math.max(1, ...mem.map(f => Math.max(f.client_mib || 0, f.server_mib || 0))) * 1.1
+        : 0;
+    return dur > 0 ? { dur, max, memMax } : null;
   }
   // Plot area spans exactly the seek slider: the left gutter (under the
   // play button) holds the axis labels, the right gutter (under the clock) is empty.
@@ -218,6 +226,7 @@ function init(sc) {
     const { padL, padR } = chartPads();
     const padB = 16, pw = w - padL - padR, ph = h - padB;
     const X = s => padL + (s / d.dur) * pw, Y = ms => ph - (ms / d.max) * ph;
+    const YM = mib => ph - (mib / d.memMax) * ph;
     c.font = "10px system-ui, sans-serif";
     c.fillStyle = "#8a919c";
     c.strokeStyle = "#2a2f37";
@@ -226,6 +235,12 @@ function init(sc) {
       const ms = (d.max / 4) * i, y = Math.round(Y(ms)) + 0.5;
       c.beginPath(); c.moveTo(padL, y); c.lineTo(w - padR, y); c.stroke();
       c.fillText(ms.toFixed(ms < 10 ? 1 : 0) + "ms", 2, Math.min(y + 3, ph));
+      if (d.memMax) {
+        // Same gridlines label the right-hand memory axis in MiB.
+        c.textAlign = "right";
+        c.fillText(((d.memMax / 4) * i).toFixed(0) + "M", w - 2, Math.min(y + 3, ph));
+        c.textAlign = "left";
+      }
     }
     ((timing.actions) || []).forEach(a => {
       const x = Math.round(X(a.time)) + 0.5;
@@ -244,12 +259,34 @@ function init(sc) {
       });
       c.stroke();
     };
+    // RSS series (right-hand MiB axis); frames missing a sample are skipped,
+    // so the line simply bridges them.
+    const memLine = (key, color) => {
+      c.strokeStyle = color;
+      c.lineWidth = 1.5;
+      c.beginPath();
+      let started = false;
+      timing.frames.forEach(f => {
+        if (f[key] == null) return;
+        const x = X((f.frame - 1) / timing.fps), y = YM(f[key]);
+        if (started) c.lineTo(x, y); else c.moveTo(x, y);
+        started = true;
+      });
+      if (started) c.stroke();
+    };
+    const haveClientMem = d.memMax && timing.frames.some(f => f.client_mib != null);
+    const haveServerMem = d.memMax && timing.frames.some(f => f.server_mib != null);
     if (baseline) line(baseline, "#e05a5a");
     line(timing, "#4fc36b");
+    if (haveClientMem) memLine("client_mib", "#5aa0e0");
+    if (haveServerMem) memLine("server_mib", "#c678dd");
     c.font = "10px system-ui, sans-serif";
     c.textAlign = "right";
     let lx = w - padR - 4;
-    [["this PR", "#4fc36b"], ...(baseline ? [["master", "#e05a5a"]] : [])].forEach(([name, col]) => {
+    [["this PR", "#4fc36b"],
+     ...(baseline ? [["master", "#e05a5a"]] : []),
+     ...(haveClientMem ? [["client MiB", "#5aa0e0"]] : []),
+     ...(haveServerMem ? [["server MiB", "#c678dd"]] : [])].forEach(([name, col]) => {
       c.fillStyle = col;
       c.fillText(name, lx, 10);
       lx -= c.measureText(name).width + 12;
@@ -817,8 +854,9 @@ def scenario_entry(path: str, info: dict | None,
             'aria-label="Seek both views">'
             '<span class="clock">0:00 / 0:00</span></div>'
             '<div class="frametimes" hidden><canvas role="img" aria-label="Per-frame '
-            'render time in ms over video time (this PR in green, master baseline in red), '
-            'with action markers"></canvas></div>')
+            'render time in ms over video time (this PR in green, master baseline in red) '
+            'and resident memory in MiB on the right axis (client process in blue, server '
+            'process in purple), with action markers"></canvas></div>')
     else:
         lines.append('<p class="note">⚠ No video could be recorded.</p>')
     lines.append("</div>")

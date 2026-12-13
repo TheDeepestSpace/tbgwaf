@@ -236,4 +236,16 @@ bool OnStairSurface(const Scene& scene, const glm::vec3& position);
 std::vector<char> BuildingsContainingPoints(const Scene& scene,
                                             const std::vector<glm::vec3>& points);
 
+// Index of the roof-access building (Building::roofSurfaces non-empty) whose
+// walkable roof `point` stands on -- inside the footprint, at or above the
+// top of the roof slab, below the next storey's worth of height -- or -1.
+// The camera see-through view keeps a building whose roof the player's
+// figure stands on solid: its rooftop parts (parapets, bulkhead) fade only
+// on their own, and the floors under the figure's feet are not x-rayed.
+int BuildingRoofUnder(const Scene& scene, const glm::vec3& point);
+
+// Top of a building's roof slab (Building::obstacle's bounds.max.y), or
+// -infinity when it has none.
+float RoofSlabTop(const Scene& scene, const Building& building);
+
 }  // namespace tactics

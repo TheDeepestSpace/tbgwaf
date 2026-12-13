@@ -5356,6 +5356,7 @@ void EmitMassing(Scene* scene, const std::vector<Parcel>& parcels, uint32_t seed
                  size_t firstBuilding = 0) {
   Rng rng(seed ^ kMassingStream);
   constexpr float kParapetThickness = 0.25f;
+  constexpr float kWalkableRoofParapet = 1.0f;  // Elbow height over the roof walk.
   constexpr float kAwningDepth = 1.1f;  // Over the 1.5 sidewalk, short of the curb.
   constexpr float kAwningThickness = 0.15f;
   struct Fixture { float along, across, height; };
@@ -5420,6 +5421,11 @@ void EmitMassing(Scene* scene, const std::vector<Parcel>& parcels, uint32_t seed
         case BuildingKind::Civic: parapet = 1.0f; break;
         case BuildingKind::Garage: parapet = 1.1f; break;  // Deck guard wall.
       }
+      // A walkable roof (issue #160) is always wrapped, by a parapet tall
+      // enough to lean on and fire over (an attack position, issue #369):
+      // the 0.5-0.7 dressing kerbs sit below tactics::kAttackMinHeight.
+      const bool walkableRoof = !b.roofSurfaces.empty();
+      if (walkableRoof) parapet = std::max(parapet, kWalkableRoofParapet);
       // Exact miters from the inset outline; a roof too small or too sharp
       // for a valid inset (collapsed or flipped edges) gets no parapet.
       const std::vector<glm::vec2> coping = InsetConvexPolygon(roof, kParapetThickness);
@@ -5429,7 +5435,7 @@ void EmitMassing(Scene* scene, const std::vector<Parcel>& parcels, uint32_t seed
         copingUsable = glm::dot(roof[next] - roof[e], coping[next] - coping[e]) > 0.0f &&
                        PointInConvexPolygon(coping[e], roof);
       }
-      for (size_t e = 0; wrapAround && copingUsable && e < roof.size(); ++e) {
+      for (size_t e = 0; (wrapAround || walkableRoof) && copingUsable && e < roof.size(); ++e) {
         const size_t next = (e + 1) % roof.size();
         if (glm::distance(roof[e], roof[next]) < 2.0f * kParapetThickness) continue;
         // Leave a gap where a zipline leaves the roof.

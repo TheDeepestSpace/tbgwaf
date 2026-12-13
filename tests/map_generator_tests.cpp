@@ -7,6 +7,7 @@
 #include <set>
 #include <vector>
 
+#include "game/Cover.h"
 #include "game/GameLogic.h"
 #include "test_shard.h"
 #include "game/Geometry.h"
@@ -3600,6 +3601,7 @@ void TestRoofReachableByStairs() {
   for (uint32_t seed : kSeeds) {
     const Scene scene = GenerateUrbanMap(seed, c);
     const std::vector<UrbanParcel> parcels = UrbanParcels(seed, c);
+    const std::vector<Obstacle> sightObstacles = SightObstacles(scene);
     NavMesh mesh;
     mesh.Build(scene.obstacles, scene.mapHalfExtent, constants::kAgentRadius, &scene.ground,
                &scene.walkSurfaces);
@@ -3657,6 +3659,33 @@ void TestRoofReachableByStairs() {
           CHECK(PointInConvexPolygon({v.x, v.z}, b.footprint, 1e-3f));
         }
       }
+      // The walkable roof is always wrapped by a parapet at elbow height
+      // (issue #160 review): standing at the roof's edge, mid-side, is an
+      // attack position facing out over that side.
+      int parapets = 0;
+      for (const MassingDetail& d : scene.massing) {
+        if (d.building != static_cast<int>(bi) || d.kind != MassingDetail::Kind::Parapet) continue;
+        ++parapets;
+        CHECK(d.y1 - roofY >= kAttackMinHeight && d.y1 - roofY <= kAttackMaxHeight);
+      }
+      CHECK(parapets == static_cast<int>(b.footprint.size()));
+      int edgeSpots = 0;
+      for (size_t e = 0; e < b.footprint.size(); ++e) {
+        const glm::vec2 a = b.footprint[e], q = b.footprint[(e + 1) % b.footprint.size()];
+        const glm::vec2 d = glm::normalize(q - a);
+        const glm::vec2 in(-d.y, d.x);  // CCW outline: left of the edge is inside.
+        const glm::vec2 spot = 0.5f * (a + q) + in * 0.6f;  // Just inside the walk edge.
+        bool onRoof = false;
+        for (int si : b.roofSurfaces) onRoof |= SurfaceContainsXZ(scene.walkSurfaces[si], spot.x, spot.y);
+        if (!onRoof) continue;  // The hatch / bulkhead side.
+        ++edgeSpots;
+        float yaw = 0.0f;
+        const bool attack =
+            ClassifyAttackPosition(sightObstacles, glm::vec3(spot.x, roofY, spot.y), &yaw);
+        CHECK(attack);
+        if (attack) CHECK(glm::dot(glm::vec2(std::cos(yaw), std::sin(yaw)), -in) > 0.99f);
+      }
+      CHECK(edgeSpots >= 2);
       // Every third roof: full-city path searches are slow.
       if (sampled++ % 3 != 0) continue;
       const auto& fp = b.footprint;

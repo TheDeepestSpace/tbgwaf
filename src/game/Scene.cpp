@@ -387,7 +387,11 @@ std::vector<Obstacle> SightObstacles(const Scene& scene) {
       prism.bounds.max.z = std::max(prism.bounds.max.z, p.y);
     }
     prism.building = d.building;
-    prism.leanable = d.kind == MassingDetail::Kind::DeckRail;
+    // Deck rails and roof parapets (the wraparound a figure on a walkable
+    // roof leans on) are elbow rests; ClassifyAttackPosition still checks
+    // the height against the feet.
+    prism.leanable =
+        d.kind == MassingDetail::Kind::DeckRail || d.kind == MassingDetail::Kind::Parapet;
     out.push_back(std::move(prism));
   }
   return out;
@@ -446,6 +450,29 @@ std::vector<char> BuildingsContainingPoints(const Scene& scene,
     }
   }
   return inside;
+}
+
+float RoofSlabTop(const Scene& scene, const Building& building) {
+  if (building.obstacle < 0 || building.obstacle >= static_cast<int>(scene.obstacles.size())) {
+    return -std::numeric_limits<float>::infinity();
+  }
+  return scene.obstacles[building.obstacle].bounds.max.y;
+}
+
+int BuildingRoofUnder(const Scene& scene, const glm::vec3& point) {
+  // Roof walk pieces float a few cm over the slab; the band above covers a
+  // figure's feet, its probes and the frontier nodes on the roof.
+  constexpr float kBelow = 0.1f, kAbove = 2.5f;
+  for (size_t b = 0; b < scene.buildings.size(); ++b) {
+    const Building& building = scene.buildings[b];
+    if (building.roofSurfaces.empty() || building.footprint.size() < 3) continue;
+    const float top = RoofSlabTop(scene, building);
+    if (point.y < top - kBelow || point.y > top + kAbove) continue;
+    if (PointInConvexPolygon(glm::vec2(point.x, point.z), building.footprint)) {
+      return static_cast<int>(b);
+    }
+  }
+  return -1;
 }
 
 void FillLevelEdgeDistances(const Scene& scene, ReachField* field) {

@@ -4292,13 +4292,6 @@ void EmitDeckRail(Scene* scene, WalkSurface* span, const HighwayPlan& plan,
     SimplifyPolygon(&footprint);
     if (footprint.size() < 3 || PolygonArea(footprint) < 1e-5f) return;
     if (PolygonSignedArea(footprint) < 0.0f) std::reverse(footprint.begin(), footprint.end());
-    // Round map: the parapet is detail, so it stops at the circle and the
-    // plain deck (same width and height) carries on past it.
-    if (scene->mapRadius > 0.0f) {
-      footprint = SplitAtDisc(footprint, scene->mapRadius, false).inside;
-      SimplifyPolygon(&footprint);
-      if (footprint.size() < 3 || PolygonArea(footprint) < 1e-5f) return;
-    }
     std::vector<glm::vec3> top;
     float yLo = std::numeric_limits<float>::infinity(), yHi = -yLo;
     for (const glm::vec2 corner : footprint) {
@@ -7762,15 +7755,15 @@ void SplitRegions(std::vector<std::vector<glm::vec2>>* regions, glm::vec2 origin
 // artificial cut), else up to four pieces (west/east bands first, then the
 // north/south remainders in between).
 std::vector<std::vector<glm::vec2>> OutsideSquare(const std::vector<glm::vec2>& region,
-                                                  float half) {
+                                                  float half, float minArea = 0.5f) {
   std::vector<glm::vec2> inside = KeepSide(region, {1.0f, 0.0f}, -half);
   inside = KeepSide(inside, {-1.0f, 0.0f}, -half);
   inside = KeepSide(inside, {0.0f, 1.0f}, -half);
   inside = KeepSide(inside, {0.0f, -1.0f}, -half);
   if (inside.size() < 3 || PolygonArea(inside) < 1e-3f) return {region};
   std::vector<std::vector<glm::vec2>> pieces;
-  const auto keep = [&pieces](std::vector<glm::vec2> piece) {
-    if (piece.size() >= 3 && PolygonArea(piece) > 0.5f) pieces.push_back(std::move(piece));
+  const auto keep = [&pieces, minArea](std::vector<glm::vec2> piece) {
+    if (piece.size() >= 3 && PolygonArea(piece) > minArea) pieces.push_back(std::move(piece));
   };
   keep(KeepSide(region, {-1.0f, 0.0f}, half));  // x <= -half.
   keep(KeepSide(region, {1.0f, 0.0f}, half));   // x >= half.
@@ -8050,15 +8043,43 @@ std::vector<DistantPrism> BuildDistantCity(uint32_t seed, const MapGeneratorConf
   // --- The artery and branch continuing off-map: sloped slabs at grade, a
   // deck on piers where the profile leaves the map elevated.
   const bool twinForm = ResolvePierForm(seed, c) == PierForm::Twin;
+  // The playable map's deck and rails stop exactly on the square's edge, so
+  // the off-map band starts a little inside it and every piece is clipped to
+  // the square's outside: on a road crossing the edge at a slant, a cut
+  // square to the road would leave a wedge-shaped hole on one side of the
+  // seam and an overlap on the other.
+  const float ribbonOverlap = (std::max(c.arteryWidth, branch.width) + c.twinDeckExtraWidth) * 1.5f;
   const auto emitRibbon = [&](glm::vec2 origin, glm::vec2 dir, float width, float from, float to,
-                              const std::function<float(float)>& worldTop) {
+                              bool outward, const std::function<float(float)>& worldTop) {
     if (to <= from + 0.5f) return;
+    if (outward) {
+      from -= ribbonOverlap;
+    } else {
+      to += ribbonOverlap;
+    }
     const glm::vec2 n(-dir.y, dir.x);
     const int segments = std::max(1, static_cast<int>(std::ceil((to - from) / 6.0f)));
-    float sincePier = c.supportSpacing * 0.6f;  // First pier shortly past the edge.
+    // First pier shortly past the edge.
+    float sincePier = c.supportSpacing * 0.6f - (outward ? ribbonOverlap : 0.0f);
     const bool twinWiden = city.highway.elevated && twinForm && c.twinDeckExtraWidth > 0.0f;
     const float deckLift =
         (city.terrain.enabled ? city.terrain.deckCruise : c.highwayElevation) - kGradeY;
+    // Emits the parts of `footprint` (CCW) past the playable square, each
+    // vertex's top interpolated along the road between (s0, t0) and (s1, t1).
+    const auto emitClipped = [&](DistantPrism::Kind kind, const std::vector<glm::vec2>& footprint,
+                                 float s0, float s1, float t0, float t1, float base) {
+      for (auto& piece : OutsideSquare(footprint, half, 1e-4f)) {
+        DistantPrism prism;
+        prism.kind = kind;
+        prism.base = base;
+        for (const glm::vec2& p : piece) {
+          const float f = std::clamp((glm::dot(p - origin, dir) - s0) / (s1 - s0), 0.0f, 1.0f);
+          prism.top.push_back(glm::mix(t0, t1, f));
+        }
+        prism.footprint = std::move(piece);
+        out.push_back(std::move(prism));
+      }
+    };
     for (int i = 0; i < segments; ++i) {
       const float s0 = from + (to - from) * static_cast<float>(i) / static_cast<float>(segments);
       const float s1 =
@@ -8082,24 +8103,32 @@ std::vector<DistantPrism> BuildDistantCity(uint32_t seed, const MapGeneratorConf
       // grade gets the small lift that keeps it off the ground slab.
       const float t0 = y0 + (y0 - g0 > 0.3f ? -0.1f : 0.0f);
       const float t1 = y1 + (y1 - g1 > 0.3f ? -0.1f : 0.0f);
-      DistantPrism prism;
       // Always the outlined deck style: the highway must read as one
       // continuous band whether it rides a deck or the grade.
-      prism.kind = DistantPrism::Kind::Deck;
-      prism.footprint = {a - n * w0, b - n * w1, b + n * w1, a + n * w0};
-      prism.top = {t0, t1, t1, t0};
-      prism.base = deck ? std::min(y0, y1) - c.highwayThickness : std::min(y0, y1) - 2.0f;
-      if (PolygonSignedArea(prism.footprint) < 0.0f) {
-        std::reverse(prism.footprint.begin(), prism.footprint.end());
-        std::reverse(prism.top.begin(), prism.top.end());
+      std::vector<glm::vec2> band = {a - n * w0, b - n * w1, b + n * w1, a + n * w0};
+      if (PolygonSignedArea(band) < 0.0f) std::reverse(band.begin(), band.end());
+      emitClipped(DistantPrism::Kind::Deck, band, s0, s1, t0, t1,
+                  deck ? std::min(y0, y1) - c.highwayThickness : std::min(y0, y1) - 2.0f);
+      // The guard parapets carry on along both edges of the lifted deck
+      // (same thickness and height as the playable map's rails), so they
+      // run on past the circle and the seam instead of ending in a cut.
+      if (c.deckRailHeight > 0.0f && std::max(y0 - g0, y1 - g1) > 0.6f) {
+        for (const float side : {-1.0f, 1.0f}) {
+          const glm::vec2 outA = a + n * (side * w0), outB = b + n * (side * w1);
+          const glm::vec2 in = -n * (side * kDeckRailThickness);
+          std::vector<glm::vec2> rail = {outA, outB, outB + in, outA + in};
+          if (PolygonSignedArea(rail) < 0.0f) std::reverse(rail.begin(), rail.end());
+          emitClipped(DistantPrism::Kind::Deck, rail, s0, s1, t0 + c.deckRailHeight,
+                      t1 + c.deckRailHeight, std::min(t0, t1) - 0.25f);
+        }
       }
-      out.push_back(std::move(prism));
       // Piers carry the deck at the generator's bent spacing.
       sincePier += s1 - s0;
       while (sincePier >= c.supportSpacing) {
         sincePier -= c.supportSpacing;
         const float s = s1 - sincePier;
         const glm::vec2 p = origin + dir * s;
+        if (std::max(std::fabs(p.x), std::fabs(p.y)) < half + width * 0.5f) continue;
         const float top = worldTop(s) - c.highwayThickness;
         const float ground = groundAt(p);
         if (top - ground < 2.0f) continue;
@@ -8126,8 +8155,8 @@ std::vector<DistantPrism> BuildDistantCity(uint32_t seed, const MapGeneratorConf
       return ArteryElevationAt(city.highway, city.terrain, c, s) +
              HighwayGradeAt(city.terrain, p, artery.dir, false) + 0.1f;
     };
-    emitRibbon(artery.origin, artery.dir, c.arteryWidth, artery.s1, oMax, arteryTop);
-    emitRibbon(artery.origin, artery.dir, c.arteryWidth, oMin, artery.s0, arteryTop);
+    emitRibbon(artery.origin, artery.dir, c.arteryWidth, artery.s1, oMax, true, arteryTop);
+    emitRibbon(artery.origin, artery.dir, c.arteryWidth, oMin, artery.s0, false, arteryTop);
   }
   if (city.highway.hasBranch) {
     float oMin = 0.0f, oMax = 0.0f;
@@ -8137,7 +8166,7 @@ std::vector<DistantPrism> BuildDistantCity(uint32_t seed, const MapGeneratorConf
       return BranchElevationAt(city.highway, city.terrain, c, u) +
              HighwayGradeAt(city.terrain, p, branch.dir, true) + 0.1f;
     };
-    emitRibbon(branch.start, branch.dir, branch.width, oMin, branch.u0, branchTop);
+    emitRibbon(branch.start, branch.dir, branch.width, oMin, branch.u0, false, branchTop);
   }
   return out;
 }

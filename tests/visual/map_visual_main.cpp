@@ -236,10 +236,10 @@ int main(int argc, char** argv) {
   cases.push_back({"city_furniture_seed_7", tactics::GenerateUrbanMap(7, furnitureConfig),
                    45.0f, /*showNavMesh=*/false, /*pitchOffset=*/-0.45f});
   {
-    // Seed 12 since the issue #398 round map (benches are rare, and the
+    // Seed 1 on the issue #398 round map (benches are rare, and the
     // furniture past the playable circle is gone): it draws all three
     // models, and the coach-bus closeup below samples the same scene.
-    const tactics::Scene street = tactics::GenerateUrbanMap(12, furnitureConfig);
+    const tactics::Scene street = tactics::GenerateUrbanMap(1, furnitureConfig);
     using Model = tactics::StreetFixtureModel;
     for (const auto& [model, name] : {
              std::pair{Model::Bench, "bench"}, std::pair{Model::Dumpster, "dumpster"},
@@ -247,10 +247,10 @@ int main(int argc, char** argv) {
       const auto item = std::find_if(street.obstacles.begin(), street.obstacles.end(),
                                      [&](const auto& o) { return o.fixtureModel == model; });
       if (item == street.obstacles.end()) {
-        std::fprintf(stderr, "Missing street fixture in seed 12: %s\n", name);
+        std::fprintf(stderr, "Missing street fixture in seed 1: %s\n", name);
         return 1;
       }
-      MapCase closeup{std::string("city_") + name + "_seed_12", street, -8.0f,
+      MapCase closeup{std::string("city_") + name + "_seed_1", street, -8.0f,
                        /*showNavMesh=*/false, /*pitchOffset=*/-0.3f,
                        /*yawOffset=*/item->fixtureYaw - 0.4f};
       closeup.cameraTarget = item->bounds.Center();
@@ -258,19 +258,19 @@ int main(int argc, char** argv) {
       cases.push_back(std::move(closeup));
     }
   }
-  // A coach bus stopped mid-street (seed 12 draws two): pins that it stands
+  // A coach bus stopped mid-street (seed 1 draws one): pins that it stands
   // square in the lane with parked vehicles kept clear of it.
   {
-    const tactics::Scene street = tactics::GenerateUrbanMap(12, furnitureConfig);
+    const tactics::Scene street = tactics::GenerateUrbanMap(1, furnitureConfig);
     using Model = tactics::StreetFixtureModel;
     const auto bus = std::find_if(street.obstacles.begin(), street.obstacles.end(),
                                   [&](const auto& o) { return o.fixtureModel == Model::CoachBus; });
     if (bus == street.obstacles.end()) {
-      std::fprintf(stderr, "Missing coach bus in seed 12\n");
+      std::fprintf(stderr, "Missing coach bus in seed 1\n");
       return 1;
     }
     // Looking down the street from above, so no frontage hides the bus.
-    MapCase closeup{"city_coach_bus_seed_12", street, 10.0f, /*showNavMesh=*/false,
+    MapCase closeup{"city_coach_bus_seed_1", street, 10.0f, /*showNavMesh=*/false,
                      /*pitchOffset=*/0.25f, /*yawOffset=*/bus->fixtureYaw + 0.35f};
     closeup.cameraTarget = bus->bounds.Center();
     cases.push_back(std::move(closeup));

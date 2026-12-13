@@ -115,7 +115,10 @@ enum class ThermalMaterial { Ground = 0, Concrete, Asphalt, Building, Metal, Fig
 
 // Issue #398: half the width of the dark line drawn along a round map's
 // playable circle (Scene::mapRadius).
-constexpr float kBoundaryLineHalfWidth = 1.5f;
+constexpr float kBoundaryLineHalfWidth = 0.5f;
+// Issue #398: past the playable circle the city fades into haze (the clear
+// colour), fully hidden this far beyond the line -- about two blocks.
+constexpr float kBoundaryHazeDepth = 70.0f;
 // Issue #136 camera-occlusion see-through: map geometry (buildings, deck/
 // ramp slabs) standing between the camera and something the player needs to
 // see is drawn at this opacity instead of fully opaque. First guess per the
@@ -268,8 +271,10 @@ uniform float uCelSoftness;
 // Round maps (issue #398): the playable circle drawn as a thick dark line
 // over every surface it crosses -- along the ground, up a wall and across
 // the roof of a building on the boundary. x = radius (0 = none), y = half
-// the line's width.
-uniform vec2 uBoundary;
+// the line's width, z = depth of the haze past it (uHazeColor, the clear
+// colour, reached at z beyond the circle).
+uniform vec3 uBoundary;
+uniform vec3 uHazeColor;
 layout(location = 0) out vec4 FragColor;
 // Thermal G-buffer normal. Alpha 1 = grayscale heat surface; alpha 0 = a
 // surface drawn in its own color (figures), which the AO composite leaves
@@ -294,12 +299,19 @@ float ThermalNoise(vec2 p) {
 
 vec4 WithBoundary(vec4 color) {
   if (uBoundary.x <= 0.0) return color;
-  float d = abs(length(vWorldPos.xz) - uBoundary.x);
+  float past = length(vWorldPos.xz) - uBoundary.x;
+  float d = abs(past);
   float aa = max(fwidth(d), 1e-3);
-  // Never thinner than a few pixels, so it still reads zoomed far out.
-  float halfWidth = max(uBoundary.y, 2.0 * aa);
+  // Never thinner than a pixel or so, so it still reads zoomed far out.
+  float halfWidth = max(uBoundary.y, 0.67 * aa);
   float line = 1.0 - smoothstep(halfWidth - aa, halfWidth + aa, d);
-  return vec4(mix(color.rgb, vec3(0.2, 0.2, 0.21), line * 0.95), color.a);
+  vec3 rgb = mix(color.rgb, vec3(0.2, 0.2, 0.21), line * 0.95);
+  // The surrounding city fades out into the haze past the line: thick
+  // exponential fog, normalised to be opaque uBoundary.z beyond it.
+  float haze = uBoundary.z > 0.0 && past > 0.0
+                   ? clamp((1.0 - exp(-3.0 * past / uBoundary.z)) / 0.950213, 0.0, 1.0)
+                   : 0.0;
+  return vec4(mix(rgb, uHazeColor, haze), color.a);
 }
 
 float ComputeShadow(vec3 normal) {
@@ -4512,14 +4524,14 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   glEnable(GL_SCISSOR_TEST);
   glViewport(x, y, width, height);
   glScissor(x, y, width, height);
+  // Off-map void; the city past a round map's circle fades into it too.
+  glm::vec3 voidColor(0.10f, 0.11f, 0.13f);
   if (debug.thermal) {
-    // Off-map void matches the scene's overall tone: washed-out bright for
-    // black-hot (the review's reference footage), near-black for white-hot.
-    const float voidGray = debug.thermalBlackHot ? 0.86f : 0.14f;
-    glClearColor(voidGray, voidGray, voidGray, 1.0f);
-  } else {
-    glClearColor(0.10f, 0.11f, 0.13f, 1.0f);
+    // Matches the scene's overall tone: washed-out bright for black-hot
+    // (the review's reference footage), near-black for white-hot.
+    voidColor = glm::vec3(debug.thermalBlackHot ? 0.86f : 0.14f);
   }
+  glClearColor(voidColor.r, voidColor.g, voidColor.b, 1.0f);
   glClearStencil(0);
   glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
 
@@ -4897,9 +4909,13 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   litShader_.SetInt("uNpr", nprActive ? 1 : 0);
   litShader_.SetInt("uCelBands", std::clamp(debug.nprSettings.celBands, 2, 16));
   litShader_.SetFloat("uCelSoftness", std::clamp(debug.nprSettings.celSoftness, 0.0f, 1.0f));
-  // Issue #398: the round map's boundary line (figures excepted, below).
-  const glm::vec2 boundaryLine(game.GetScene().mapRadius, kBoundaryLineHalfWidth);
-  litShader_.SetVec2("uBoundary", boundaryLine);
+  // Issue #398: the round map's boundary line and the haze past it
+  // (figures excepted, below).
+  const glm::vec3 boundaryLine(game.GetScene().mapRadius, kBoundaryLineHalfWidth,
+                               kBoundaryHazeDepth);
+  litShader_.SetVec3("uBoundary", boundaryLine);
+  litShader_.SetVec3("uHazeColor", voidColor);
+  thermalOcclusion_.SetHaze(game.GetScene().mapRadius, kBoundaryHazeDepth);
   const auto thermalMaterial = [&](ThermalMaterial material) {
     if (debug.thermal || nprActive) {
       litShader_.SetInt("uThermalMaterial", static_cast<int>(material));
@@ -5119,14 +5135,14 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     }
   }
   thermalMaterial(ThermalMaterial::Figure);
-  litShader_.SetVec2("uBoundary", glm::vec2(0.0f));  // The line paints the world, not figures.
+  litShader_.SetVec3("uBoundary", glm::vec3(0.0f));  // The line paints the world, not figures.
   for (const Unit& unit : game.GetScene().units) {
     if (!IsUnitVisibleForRender(unit, team, fogActive, visibility, game.GetScene())) continue;
     DrawUnit(litShader_, cubeMesh_, sphereMesh_, viewProj, lightSpaceMatrix_, unit);
   }
   thermalMaterial(ThermalMaterial::Metal);
   DrawPlantedFlag(litShader_, cubeMesh_, sphereMesh_, viewProj, lightSpaceMatrix_, game);
-  litShader_.SetVec2("uBoundary", boundaryLine);
+  litShader_.SetVec3("uBoundary", boundaryLine);
 
   if (thermalAo) {
     if (nprActive) {

@@ -2603,6 +2603,7 @@ UrbanStreetClass FrontageClass(const CityPlan& city, glm::vec2 a, glm::vec2 b, g
   for (const StreetCut& cut : city.streets.cuts) {
     if (cut.cls == UrbanStreetClass::Highway || cut.side != side) continue;
     if (std::fabs(glm::dot(edgeDir, cut.dir)) < kParallel) continue;
+    if (cut.InGap(glm::dot(probe - cut.origin, cut.dir))) continue;  // Not paved here.
     const glm::vec2 n(-cut.dir.y, cut.dir.x);
     const float d = std::fabs(glm::dot(probe - cut.origin, n)) - cut.width * 0.5f;
     if (d < best) {
@@ -4893,6 +4894,24 @@ DoorSpec DoorSpecFor(BuildingKind kind) {
   return {1.2f, 2.2f, 0.3f, 0.5f};
 }
 
+// Narrowest extent of a convex polygon across any of its edges.
+float ConvexMinWidth(const std::vector<glm::vec2>& poly) {
+  float width = std::numeric_limits<float>::infinity();
+  for (size_t i = 0; i < poly.size(); ++i) {
+    const glm::vec2 e = poly[(i + 1) % poly.size()] - poly[i];
+    const float len = glm::length(e);
+    if (len < 1e-4f) continue;
+    const glm::vec2 n(-e.y / len, e.x / len);
+    float lo = std::numeric_limits<float>::infinity(), hi = -lo;
+    for (const glm::vec2& p : poly) {
+      lo = std::min(lo, glm::dot(p, n));
+      hi = std::max(hi, glm::dot(p, n));
+    }
+    width = std::min(width, hi - lo);
+  }
+  return width;
+}
+
 // Round map (issue #398): cuts every parcel the playable circle crosses into
 // its full-detail part inside (the parcel's new footprint, frontage kept on
 // the same street edge) and its no-detail part past it (`plainPieces`).
@@ -4901,6 +4920,10 @@ DoorSpec DoorSpecFor(BuildingKind kind) {
 void SplitParcelsAtCircle(std::vector<Parcel>* parcels, float r) {
   constexpr float kMinDetailArea = 4.0f;  // Smaller inside slivers go plain whole.
   constexpr float kMinPlainArea = 0.5f;   // Smaller outside slivers stay detailed.
+  // Thinner pieces are slivers too: no building that narrow, and an inside
+  // part narrower than a room is no detailed (enterable) building.
+  constexpr float kMinPieceWidth = 1.5f;
+  constexpr float kMinDetailWidth = 3.5f;
   constexpr float kDoorApproach = 2.0f;   // Street in front of a doorway that must be on the disc.
   // Whether the doorway on the frontage opens onto the playable disc.
   const auto doorOnDisc = [r](const Parcel& parcel) {
@@ -4915,12 +4938,17 @@ void SplitParcelsAtCircle(std::vector<Parcel>* parcels, float r) {
   for (Parcel& parcel : *parcels) {
     const DiscSplit split = SplitAtDisc(parcel.footprint, r, /*chord=*/true);
     float outsideArea = 0.0f;
-    for (const auto& piece : split.outside) outsideArea += PolygonArea(piece);
+    std::vector<std::vector<glm::vec2>> plain;  // The outside pieces worth a building.
+    for (const auto& piece : split.outside) {
+      outsideArea += PolygonArea(piece);
+      if (ConvexMinWidth(piece) >= kMinPieceWidth) plain.push_back(piece);
+    }
     if (outsideArea < kMinPlainArea) {
       parcel.noDoor = !doorOnDisc(parcel);
       continue;
     }
-    if (split.inside.size() < 3 || PolygonArea(split.inside) < kMinDetailArea) {
+    if (split.inside.size() < 3 || PolygonArea(split.inside) < kMinDetailArea ||
+        ConvexMinWidth(split.inside) < kMinDetailWidth) {
       parcel.detailed = false;
       parcel.plainPieces = {parcel.footprint};
       continue;
@@ -4961,7 +4989,7 @@ void SplitParcelsAtCircle(std::vector<Parcel>* parcels, float r) {
     parcel.footprint = std::move(inside);
     parcel.frontageEdge = frontage;
     parcel.boundaryEdge = boundary;
-    parcel.plainPieces = split.outside;
+    parcel.plainPieces = std::move(plain);  // A thin wedge past the cut is left open.
     parcel.noDoor = frontageLost || !doorOnDisc(parcel);
   }
 }
@@ -5498,6 +5526,17 @@ void EmitMassing(Scene* scene, const std::vector<Parcel>& parcels, uint32_t seed
     }
     constexpr float kLandingClearance = 1.5f;
     const bool wrapAround = rng.Float(0.0f, 1.0f) < 0.75f;
+    // The footprint wall the playable circle cut along, if any.
+    const auto onCut = [&](glm::vec2 p) {
+      if (parcel.boundaryEdge < 0) return false;
+      const size_t n = parcel.footprint.size();
+      const glm::vec2 a = parcel.footprint[static_cast<size_t>(parcel.boundaryEdge) % n];
+      const glm::vec2 b = parcel.footprint[(static_cast<size_t>(parcel.boundaryEdge) + 1) % n];
+      const float len = glm::distance(a, b);
+      if (len < 1e-4f) return false;
+      const glm::vec2 d = (b - a) / len, q = p - a;
+      return std::fabs(q.x * d.y - q.y * d.x) < 0.05f;
+    };
     auto push = [&](MassingDetail::Kind kind, std::vector<glm::vec2> footprint, float y0,
                     float y1) {
       if (PolygonSignedArea(footprint) < 0.0f) std::reverse(footprint.begin(), footprint.end());
@@ -5549,6 +5588,9 @@ void EmitMassing(Scene* scene, const std::vector<Parcel>& parcels, uint32_t seed
           landingEdge |= PointSegmentDistance(landing, roof[e], roof[next]) < 0.6f;
         }
         if (landingEdge) continue;
+        // Cut by the playable circle (issue #398): the parapet stops open at
+        // the cut instead of running along it.
+        if (onCut(roof[e]) && onCut(roof[next])) continue;
         push(MassingDetail::Kind::Parapet, {roof[e], roof[next], coping[next], coping[e]},
              roofTop, roofTop + parapet);
       }
@@ -7677,7 +7719,12 @@ std::vector<UrbanLot> UrbanLots(uint32_t seed, const MapGeneratorConfig& c) {
 float UrbanMapHalfExtent(const MapGeneratorConfig& c) {
   const float width = c.blocksX * c.blockSize + (c.blocksX + 1) * c.streetWidth;
   const float depth = c.blocksZ * c.blockSize + (c.blocksZ + 1) * c.streetWidth;
-  return std::max(width, depth) * 0.5f;
+  const float square = std::max(width, depth) * 0.5f;
+  // Arterial cities play on the disc inscribed in this square (issue #398,
+  // Scene::mapRadius). Its radius is chosen so the disc has the area the
+  // block grid's square used to: pi r^2 = (2 square)^2, r = 2 square / sqrt(pi).
+  if (c.arteryCount > 0) return square * 1.1283792f;
+  return square;
 }
 
 // --- Distant-city continuation (issues #397/#398). ---

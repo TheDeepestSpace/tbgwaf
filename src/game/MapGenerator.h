@@ -320,7 +320,9 @@ constexpr float kGeneratedBuildingMargin = 4.0f;
 // them. Buildings appended by separate calls do not interact.
 bool AppendGeneratedBuilding(Scene* scene, const GeneratedBuildingSpec& spec);
 
-// Half-extent of the generated map for `config` (independent of seed).
+// Half-extent of the generated map for `config` (independent of seed). For
+// arterial cities this is also the playable circle's radius, sized so the
+// disc's area matches the square the block grid alone would span.
 float UrbanMapHalfExtent(const MapGeneratorConfig& config);
 
 // Simplified continuation of GenerateUrbanMap(seed, config)'s city past the

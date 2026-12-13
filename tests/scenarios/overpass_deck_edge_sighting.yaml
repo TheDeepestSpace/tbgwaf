@@ -16,12 +16,12 @@ map:
   generate: {type: urban, seed: 7, arteries: 2, elevated: true, elevated_layout: ramp-up-ramp-down, features: {furniture: off, terrain: off}}
 
 units:
-  - {id: 0, team: blue, position: [22.58, 0, 13.23], facing_degrees: -105.4}
-  - {id: 1, team: red, position: [19.21, 5.0, 0.99], facing_degrees: 74.6}
+  - {id: 0, team: blue, position: [16.76, 0, 14.87], facing_degrees: -105.4}
+  - {id: 1, team: red, position: [13.39, 5.0, 2.63], facing_degrees: 74.6}
   - {id: 2, team: red, position: [-66, 0, 17], facing_degrees: 0}
 
 camera:
-  target: [19, 5]
+  target: [13, 5]
   zoom: -128
 
 script:

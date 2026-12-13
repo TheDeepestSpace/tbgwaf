@@ -488,10 +488,11 @@ tactics::MapGeneratorConfig Seed7Config() {
 
 // Seed 7 with Blue on its western high plateau. The issue #245 spawn corner
 // (and the graded road beside it) lies past the round map's playable circle
-// (issue #398), so Blue now starts further in on the same plateau.
+// (issue #398), so Blue starts further in on the same plateau, beside the
+// terrain stairs at (-28.7, 29.3).
 Scene Seed7PlateauScene() {
   Scene scene = tactics::GenerateUrbanMap(7, Seed7Config());
-  scene.spawnHints.blue = glm::vec2(-40.0f, -30.0f);
+  scene.spawnHints.blue = glm::vec2(-36.0f, 31.0f);
   tactics::ApplySpawnHints(&scene);
   return scene;
 }
@@ -574,8 +575,10 @@ void TestJevRoutesOffTerrainIslandTowardFlag() {
       }
       CHECK(!waitOffered);
       CHECK(flagMove->description.find("route") != std::string::npos);
-      // The first leg already enters the graded road, below the plateau.
-      if (round == 1) CHECK(flagMove->destination.y < actor->position.y - 1.0f);
+      // (Off the plateau by the stairs: a squad-mate queued behind another at
+      // the stair head may only descend next round, so the descent is
+      // checked after the walk, below.)
+      (void)actor;
       const float distance =
           std::hypot(flagMove->destination.x - flag.x, flagMove->destination.z - flag.z);
       // A squad-mate held up behind another in the corridor (#267) may stop

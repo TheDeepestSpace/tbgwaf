@@ -6,6 +6,7 @@
 // ImGui::Render(). Const w.r.t. the game: button presses are reported back
 // via HudActions for the caller to apply.
 
+#include <cstddef>
 #include <optional>
 #include <string>
 #include <utility>
@@ -163,6 +164,8 @@ struct BombPanelState {
   bool requestArm = false;
 };
 
+// `wasmHeapBytes` is the WASM linear-memory size (nullopt on native builds,
+// shown as N/A). WASM memory never shrinks, so this is also the peak.
 void DrawDebugPanel(bool& disableFov, bool& coverView, bool& disableShadows, bool& thermal, bool& thermalBlackHot,
                     float& thermalFovAlpha,
                     float& aoRadius, float& aoStrength, int& aoQuality, int& aoSoftness,
@@ -170,7 +173,8 @@ void DrawDebugPanel(bool& disableFov, bool& coverView, bool& disableShadows, boo
                     bool& showFps, bool& showRotationDome, bool& showServerMemory,
                     float fps, float frameMs,
                     float fovMs, const gfx::RenderFrameStats& stats, BombPanelState* bomb,
-                    float top);
+                    float top,
+                    std::optional<size_t> wasmHeapBytes);
 
 // Server memory graph (debug-panel flag `showServerMemory`): a draggable
 // window that opens in the top-right corner of the `windowWidth`-wide window

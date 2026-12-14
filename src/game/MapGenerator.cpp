@@ -4935,6 +4935,45 @@ void SplitParcelsAtCircle(std::vector<Parcel>* parcels, float r) {
     const glm::vec2 front = (a + b) * 0.5f + glm::vec2(d.y, -d.x) * kDoorApproach;
     return glm::length(front) < r - 1.0f;
   };
+  // When the street doorway would open past the circle, the door moves to
+  // the longest other wall (never the cut) whose doorway opens onto the disc
+  // with open ground in front -- the part inside stays a real, enterable
+  // building rather than a solid prism with painted windows. False (and
+  // the frontage unchanged) when no wall qualifies.
+  constexpr float kMinDoorWall = 3.5f;
+  const auto relocateDoor = [&](Parcel& parcel) {
+    const std::vector<glm::vec2>& fp = parcel.footprint;
+    const size_t n = fp.size();
+    int best = -1;
+    float bestLen = 0.0f;
+    for (size_t e = 0; e < n; ++e) {
+      if (static_cast<int>(e) == parcel.boundaryEdge) continue;
+      const glm::vec2 a = fp[e], b = fp[(e + 1) % n];
+      const float len = glm::distance(a, b);
+      if (len < kMinDoorWall || len <= bestLen) continue;
+      const glm::vec2 d = (b - a) / len;
+      const glm::vec2 out(d.y, -d.x);
+      if (glm::length((a + b) * 0.5f + out * kDoorApproach) >= r - 1.0f) continue;
+      const glm::vec2 s0 = a + d * 0.8f + out * 0.05f, s1 = b - d * 0.8f + out * 0.05f;
+      const std::vector<glm::vec2> strip = {s0, s1, s1 + out * kDoorApproach,
+                                            s0 + out * kDoorApproach};
+      bool open = true;
+      for (const Parcel& other : *parcels) {
+        if (&other == &parcel) continue;
+        const auto& otherFp = other.wholeFootprint.empty() ? other.footprint : other.wholeFootprint;
+        if (otherFp.size() >= 3 && PolygonsOverlap(strip, otherFp)) {
+          open = false;
+          break;
+        }
+      }
+      if (!open) continue;
+      best = static_cast<int>(e);
+      bestLen = len;
+    }
+    if (best < 0) return false;
+    parcel.frontageEdge = best;
+    return true;
+  };
   for (Parcel& parcel : *parcels) {
     const DiscSplit split = SplitAtDisc(parcel.footprint, r, /*chord=*/true);
     float outsideArea = 0.0f;
@@ -4944,7 +4983,7 @@ void SplitParcelsAtCircle(std::vector<Parcel>* parcels, float r) {
       if (ConvexMinWidth(piece) >= kMinPieceWidth) plain.push_back(piece);
     }
     if (outsideArea < kMinPlainArea) {
-      parcel.noDoor = !doorOnDisc(parcel);
+      parcel.noDoor = !doorOnDisc(parcel) && !relocateDoor(parcel);
       continue;
     }
     if (split.inside.size() < 3 || PolygonArea(split.inside) < kMinDetailArea ||
@@ -4982,7 +5021,8 @@ void SplitParcelsAtCircle(std::vector<Parcel>* parcels, float r) {
       }
     }
     // The street frontage lies wholly past the circle: front onto the
-    // longest remaining (non-cut) wall instead, but no doorway there.
+    // longest remaining (non-cut) wall instead; relocateDoor below then
+    // picks the wall that gets the doorway.
     const bool frontageLost = frontage < 0;
     if (frontageLost) frontage = std::max(longest, 0);
     parcel.wholeFootprint = parcel.footprint;
@@ -4990,7 +5030,7 @@ void SplitParcelsAtCircle(std::vector<Parcel>* parcels, float r) {
     parcel.frontageEdge = frontage;
     parcel.boundaryEdge = boundary;
     parcel.plainPieces = std::move(plain);  // A thin wedge past the cut is left open.
-    parcel.noDoor = frontageLost || !doorOnDisc(parcel);
+    parcel.noDoor = (frontageLost || !doorOnDisc(parcel)) && !relocateDoor(parcel);
   }
 }
 
@@ -5444,8 +5484,8 @@ void EmitBuildings(Scene* scene, const CityPlan& city, const std::vector<Parcel>
     if (wantEnterable && !b.simplified && !parcels[i].noDoor) {
       // Issue #321: every building must be enterable (the round map's
       // boundary is the exception, issue #398: no-detail buildings past the
-      // circle, and detailed ones whose doorway would open past it, stay
-      // solid). A set-back office is built as a plain hollow shell (no inset
+      // circle, and detailed ones with no wall whose doorway could open onto
+      // the disc, stay solid). A set-back office is built as a plain hollow shell (no inset
       // top floor); a footprint that cannot hold the stair retries as a
       // single storey, and one that still cannot hold a doorway is dropped
       // rather than left as a solid, un-enterable prism.

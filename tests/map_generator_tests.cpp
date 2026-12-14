@@ -3917,6 +3917,32 @@ void TestCircleSplitsDetail() {
   CHECK(anyWhollyPlain);
 }
 
+// Issue #398 review: a building the circle cuts keeps a real, enterable
+// building inside it (hollow walls, floors, stair) even when its street
+// frontage -- and so its doorway -- falls past the circle: the door moves to
+// a wall that opens onto the disc instead of the part going solid.
+void TestCutBuildingInsideStaysEnterable() {
+  for (uint32_t seed = 0; seed < 31; ++seed) {
+    Scene scene;
+    scene.mapHalfExtent = 20.0f;
+    scene.mapRadius = 12.0f;
+    GeneratedBuildingSpec spec;
+    spec.seed = seed;
+    spec.cx = 0.0f;
+    spec.cz = 11.0f;
+    spec.hx = spec.hz = 5.0f;
+    CHECK(AppendGeneratedBuilding(&scene, spec));
+    CHECK(scene.buildings.size() == 2);
+    if (scene.buildings.size() != 2) continue;
+    const Building& inside = scene.buildings[0];
+    CHECK(!inside.simplified);
+    CHECK(inside.enterable);
+    CHECK(inside.floorSurfaces.size() + 1 >= inside.floors.size());
+    CHECK(inside.floors.size() < 2 || !inside.stairSurfaces.empty());
+    CHECK(scene.buildings[1].simplified);
+  }
+}
+
 int main(int argc, char** argv) {
   const std::vector<TestCase> cases = {
       TBG_TEST(TestNavMeshIgnoresOverheadObstacles),
@@ -3938,6 +3964,7 @@ int main(int argc, char** argv) {
       TBG_TEST(TestDeterminismAndVariety),
       TBG_TEST(TestDistantCityContinuation),
       TBG_TEST(TestCircleSplitsDetail),
+      TBG_TEST(TestCutBuildingInsideStaysEnterable),
       TBG_TEST(TestZiplinesAreDeterministicBoundedAndValid),
       TBG_TEST(TestZiplineStreetEndsReachableRoofsOnlyByLine),
       TBG_TEST(TestPinnedSeedFingerprints),

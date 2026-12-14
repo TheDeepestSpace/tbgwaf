@@ -63,9 +63,25 @@ void RemoteClient::OnOpen() {
   if (!token_.empty()) join.Set("token", token_);
   if (!resumeGame_.empty()) join.Set("game", resumeGame_);
   Queue(join);
+  socketOpen_ = true;
+  if (memWatch_) {
+    memWatch_ = false;
+    SetMemoryWatch(true);
+  }
+}
+
+void RemoteClient::SetMemoryWatch(bool on) {
+  if (on == memWatch_) return;
+  memWatch_ = on;
+  if (!socketOpen_) return;  // OnOpen() sends it after the join.
+  Json m;
+  m.Set("t", "mem_watch");
+  m.Set("on", Json(on));
+  Queue(m);
 }
 
 void RemoteClient::OnClose() {
+  socketOpen_ = false;
   if (status_ != Status::OpponentLeft && status_ != Status::Rejected) status_ = Status::Disconnected;
   playback_.reset();
 }
@@ -130,6 +146,10 @@ void RemoteClient::OnMessage(const std::string& text) {
     peerAway_ = true;
   } else if (type == "opponent_back") {
     peerAway_ = false;
+  } else if (type == "mem") {
+    serverMemory_.push_back({static_cast<float>(m["uptime_s"].AsNumber(0)),
+                             static_cast<float>(m["rss_kb"].AsNumber(0) / 1024.0)});
+    while (serverMemory_.size() > kMaxMemorySamples) serverMemory_.pop_front();
   } else if (type == "opponent_left") {
     status_ = Status::OpponentLeft;
     playback_.reset();

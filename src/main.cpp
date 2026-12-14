@@ -9,6 +9,7 @@
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
+#include <emscripten/heap.h>
 #include <functional>
 #endif
 
@@ -1118,6 +1119,10 @@ int main() {
   debugOptions.npr = true;
   debugOptions.nprSettings = gfx::DefaultAppNprSettings();
   bool showFps = true;
+  // Server memory graph (debug-panel flag, on by default): 1 Hz server RSS
+  // samples in a draggable top-right panel, remote matches only.
+  bool showServerMemory = true;
+  std::vector<float> serverMemoryMib;
   float smoothedFps = 0.0f;
   float frameMs = 0.0f;
   float fovMs = 0.0f;
@@ -2513,6 +2518,12 @@ int main() {
                              pane, debugOptions.thermal && debugOptions.thermalBlackHot);
     }
     // Anchored under the Round panel so it follows collapse/expand.
+    // emscripten_get_heap_size() just reads the current memory size, so it is
+    // cheap enough to call every frame.
+    std::optional<size_t> wasmHeapBytes;
+#ifdef __EMSCRIPTEN__
+    wasmHeapBytes = emscripten_get_heap_size();
+#endif
     const bool hudWasThermal = debugOptions.thermal;
     if (remoteMode) {
       // An armed bomb is spent once its blast arrives, or the round it was
@@ -2541,8 +2552,21 @@ int main() {
                        debugOptions.thermalAo.softness,
                        debugOptions.disableOcclusionFade, debugOptions.npr,
                        debugOptions.nprSettings, showFps, showRotationDome,
-                       smoothedFps, frameMs, fovMs, frameStats, &bombPanel,
-                       roundPanelBottom + 6.0f);
+                       showServerMemory, smoothedFps, frameMs, fovMs, frameStats, &bombPanel,
+                       roundPanelBottom + 6.0f, wasmHeapBytes);
+    if (remoteMode) {
+      remote->SetMemoryWatch(showServerMemory);
+      if (showServerMemory) {
+        serverMemoryMib.clear();
+        for (const auto& sample : remote->serverMemory()) serverMemoryMib.push_back(sample.rssMib);
+        const bool connected =
+            remote->status() != tactics::net::RemoteClient::Status::Disconnected &&
+            remote->status() != tactics::net::RemoteClient::Status::Rejected;
+        ui::DrawServerMemoryPanel(serverMemoryMib, static_cast<float>(windowWidth),
+                                  connected ? "Waiting for server samples..."
+                                            : "Not connected to the server");
+      }
+    }
     // Debug bomb (issue #350): the panel edits the bomb's world coordinates
     // and its requests act on the local game. In a server-backed match the
     // mirror must not fork the world: the requests go to the server, which

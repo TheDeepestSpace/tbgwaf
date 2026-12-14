@@ -1,5 +1,6 @@
 #pragma once
 
+#include <deque>
 #include <map>
 #include <optional>
 #include <string>
@@ -33,7 +34,8 @@ class RemoteClient {
   // `intent` is "create", "join" or empty (see Lobby::Join). With "create" and
   // no room, the server picks the code (room_code() once waiting).
   // `spectate` attaches read-only to an existing room: every figure and both
-  // teams' plans are mirrored, and nothing is ever sent but the join.
+  // teams' plans are mirrored, and nothing is ever sent but the join (and
+  // the transport-level mem_watch, see SetMemoryWatch).
   RemoteClient(tactics::GameLogic* game, std::string room, std::string intent = "",
                bool spectate = false);
 
@@ -111,6 +113,17 @@ class RemoteClient {
   // `at` >= 0 arms it for that time in the next round instead.
   void SendPlaceBomb(const glm::vec3& pos, float radius, float impulse = 1.0f);
   void SendDetonateBomb(float at = -1.0f);
+  // Debug memory graph: asks the server for (or stops) its once-a-second RSS
+  // samples. Safe before OnOpen() (sent with the join) and while spectating.
+  void SetMemoryWatch(bool on);
+  struct MemorySample {
+    float uptimeS = 0.0f;  // Server uptime when sampled.
+    float rssMib = 0.0f;
+  };
+  // Oldest first; the last kMaxMemorySamples received.
+  const std::deque<MemorySample>& serverMemory() const { return serverMemory_; }
+  static constexpr size_t kMaxMemorySamples = 600;  // 10 minutes at 1 Hz.
+
   // The server sent a world change this mirror could not apply: its map is
   // not the server's, and no later change is shown.
   bool worldOutOfSync() const { return worldOutOfSync_; }
@@ -220,6 +233,10 @@ class RemoteClient {
   int commitSeq_ = 0;
   std::string lastError_;
   std::string botError_;  // Server-reported Jev failure (human-v-Jev).
+
+  bool memWatch_ = false;
+  bool socketOpen_ = false;
+  std::deque<MemorySample> serverMemory_;
 };
 
 // Where unseen enemies are parked in the local mirror (beyond any shot range).

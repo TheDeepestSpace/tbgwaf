@@ -308,6 +308,7 @@ void Server::ProcessFrames(int id, Conn& c, int64_t now) {
           return;
         }
         ++c.messages;
+        if (HandleTransportMessage(c, msg->payload)) break;
         try {
           lobby_.OnMessage(id, msg->payload);
         } catch (const std::exception& e) {
@@ -330,6 +331,34 @@ void Server::ProcessFrames(int id, Conn& c, int64_t now) {
     log::Warn("conn %d sent a bad frame (code %d)", id, static_cast<int>(c.parser->failure_code()));
     Queue(c, ws::EncodeClose(c.parser->failure_code()));
     BeginClose(c, "protocol-error");
+  }
+}
+
+bool Server::HandleTransportMessage(Conn& c, const std::string& text) {
+  // Cheap pre-check so ordinary game messages are not parsed twice.
+  if (text.find("\"mem_watch\"") == std::string::npos) return false;
+  net::Json message;
+  if (!net::Json::Parse(text, &message) || !message.IsObject() || !message["t"].IsString() ||
+      message["t"].AsString() != "mem_watch") {
+    return false;
+  }
+  c.memWatch = message["on"].AsBool(true);
+  return true;
+}
+
+void Server::PushMemory(int64_t now) {
+  if (now - lastMemPushMs_ < 1000) return;
+  bool any = false;
+  for (const auto& [id, c] : conns_) any |= c.open && !c.closing && c.memWatch;
+  if (!any) return;
+  lastMemPushMs_ = now;
+  net::Json m;
+  m.Set("t", "mem");
+  m.Set("rss_kb", static_cast<double>(RssKb()));
+  m.Set("uptime_s", static_cast<double>(now - startMs_) / 1000.0);
+  const std::string frame = ws::EncodeFrame(ws::Opcode::Text, m.Dump());
+  for (auto& [id, c] : conns_) {
+    if (c.open && !c.closing && c.memWatch) Queue(c, frame);
   }
 }
 
@@ -425,6 +454,8 @@ void Server::RunOnce(int timeoutMs) {
   } catch (const std::exception& e) {
     log::Error("exception in lobby tick: %s", e.what());
   }
+  phase_ = "mem-push";
+  PushMemory(now);
   phase_ = "flush";
 
   // Lobby callbacks may have queued output on any connection: flush all,

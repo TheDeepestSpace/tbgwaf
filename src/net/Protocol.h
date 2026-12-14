@@ -72,6 +72,9 @@
 //   {"t":"scene_put","id":"..","scene":"<json>"} -> {"t":"scene_saved","id":".."} (create or replace)
 //   {"t":"scene_delete","id":".."}              -> {"t":"scene_deleted","id":".."} (also if absent)
 //                              failures answer {"t":"error","error":".."}
+//   {"t":"mem_watch","on":bool}   debug memory graph: handled by the transport (server/Server.cpp),
+//                                 never the lobby, so it is valid at any time (spectators too)
+//                                 and is not acked
 //
 // Server -> client:
 //   {"t":"waiting","room":"<name>"}
@@ -93,6 +96,8 @@
 //                                                  ids are gapless from 0, re-applying a known id is a no-op)
 //   {"t":"bots","mode":..,"running":bool,"thinking":["red"],"error":"..","fallback":bool}
 //                                                  Jev rooms: status after every change
+//   {"t":"mem","rss_kb":N,"uptime_s":s}   once a second to connections with mem_watch on:
+//                                                  the server process's resident set size
 //   {"t":"opponent_left"}   {"t":"error","error":"..."}
 namespace tactics::net {
 

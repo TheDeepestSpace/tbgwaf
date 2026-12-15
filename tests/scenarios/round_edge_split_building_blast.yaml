@@ -4,7 +4,7 @@ description: >
   circle cuts one generated building in two: the part inside is a real enterable building (its
   street door falls past the circle, so the door moves to a wall facing the disc; walls, floors
   and stair) and is destructible, the part past the line is a plain solid. A bomb goes off
-  inside it, right against the cut: the cut wall blows open, the roof, the walls out of reach and
+  inside it (blast radius 5.5, big enough to reach well into the outer part), right against the cut: the cut wall blows open, the roof, the walls out of reach and
   the outer part stand untouched however close the blast, and every shard stays on the disc.
 
 camera:
@@ -33,7 +33,7 @@ script:
     actor: 1
   - action: bomb
     position: [0, 1.2, 9.5]
-    radius: 4.5
+    radius: 5.5
     at: 1.0
   - action: commit
   - assert: {solid_at: [0, 1.5, 14.5], solid: true}

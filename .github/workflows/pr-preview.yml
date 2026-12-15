@@ -255,10 +255,12 @@ jobs:
           repo="${GITHUB_REPOSITORY#*/}"
           url="https://${owner}.github.io/${repo}/pr-preview/pr-${PR_NUMBER}/scenarios/"
           gallery_url="https://${owner}.github.io/${repo}/pr-preview/pr-${PR_NUMBER}/gallery/"
+          integration_url="https://github.com/${GITHUB_REPOSITORY}/tree/${HEAD_SHA}/tests/integration"
           performance_url="https://${owner}.github.io/${repo}/performance/"
           pr_performance_url="https://${owner}.github.io/${repo}/pr-preview/pr-${PR_NUMBER}/performance/"
           body="$(printf '%s\n%s\n\n%s' "$marker" "🎬 [Gameplay scenario review page](${url}) — per-team videos of every scenario, grouped by how this PR changes it, refreshed at commit \`${HEAD_SHA:0:7}\` (generated after the playable build is live, so it may take several minutes to appear after each push)." "🖼️ [Asset gallery](${gallery_url}) — browse models and animations, including this PR's changes.")"
           body="$(printf '%s\n\n%s' "$body" "📈 [PR performance](${pr_performance_url}) — pinned-map rendering measurements at \`${HEAD_SHA:0:7}\` (also published after the build), compared with the master baselines when available.")"
+          body="$(printf '%s\n\n%s' "$body" "🧪 [Integration test suite](${integration_url}) — server-restart, rejoin, and replay scenarios run by the \`integration_tests\` CI shards at \`${HEAD_SHA:0:7}\`.")"
           # The master page only exists once the Performance suite has run on master.
           if curl -fsSIo /dev/null "$performance_url"; then
             body="$(printf '%s\n\n%s' "$body" "📊 [Master performance history](${performance_url})")"

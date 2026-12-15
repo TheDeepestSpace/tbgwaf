@@ -125,7 +125,7 @@ void TestPinnedTerrainFingerprints() {
   struct Expected { uint32_t seed; size_t walls; float minHeight, maxHeight; };
   for (const Expected& e : {Expected{7, 2, 0.000000f, 4.680593f},
                             Expected{42, 1, 0.000000f, 5.304327f},
-                            Expected{2024, 2, 0.000000f, 8.247633f}}) {
+                            Expected{2024, 3, 0.000000f, 8.750013f}}) {
     currentSeed = e.seed;
     const Scene s = GenerateUrbanMap(e.seed, TerrainConfig());
     const auto range = std::minmax_element(s.ground.heights.begin(), s.ground.heights.end());
@@ -161,6 +161,11 @@ void TestSeedInvariants() {
       accessCount += wall.accesses.size();
       for (const TerrainAccess& access : wall.accesses) {
         CHECK(std::fabs(access.top.y - access.bottom.y - wall.rise) < 0.3f);
+        // A flight past the playable circle (issue #398) is backdrop.
+        if (!InsidePlayableArea(s, access.bottom.x, access.bottom.z, 1.0f) ||
+            !InsidePlayableArea(s, access.top.x, access.top.z, 1.0f)) {
+          continue;
+        }
         CHECK(nav.IsWalkable(access.bottom.x, access.bottom.z));
         CHECK(nav.IsWalkable(access.top.x, access.top.z));
         // The flight is carried by the ground: a direct route climbs it
@@ -194,6 +199,12 @@ void TestSeedInvariants() {
       // A set-back top floor stands on its building's base prism, not the ground.
       if (o.building >= 0 && s.buildings[o.building].upperObstacle == static_cast<int>(oi)) continue;
       for (glm::vec2 p : ObstacleFootprint(o)) {
+        // Off-map corners of spilling parcels (issue #398) settle on the
+        // continued analytic ground, which the heightfield doesn't cover.
+        if (std::max(std::fabs(p.x), std::fabs(p.y)) > s.mapHalfExtent - 1e-3f) continue;
+        // A corner the playable circle's cut made lies mid-way along a
+        // parcel edge, which may pass over a level band's blend.
+        if (s.mapRadius > 0.0f && std::fabs(glm::length(p) - s.mapRadius) < 0.05f) continue;
         // Over a tunnel bore the building stands on the roof, not the road.
         float ground = s.ground.HeightAt(p.x, p.y);
         for (const TerrainTunnel& tunnel : s.terrainTunnels) {
@@ -216,8 +227,15 @@ void TestReachabilitySeed(uint32_t only) {
     nav.Build(s.obstacles, s.mapHalfExtent, constants::kAgentRadius, &s.ground, &s.walkSurfaces);
     std::vector<glm::vec3> path;
     // Every block keeps a sidewalk spot reachable from BOTH squads, over
-    // whatever stairs and ramps the route needs.
+    // whatever stairs and ramps the route needs. Blocks spilling past the
+    // playable square (issue #398) may keep all their sidewalk probes
+    // off-map, where the navmesh ends; the guarantee holds on-map only.
     for (const UrbanBlock& block : UrbanBlocks(seed, c)) {
+      bool spills = false;
+      for (const glm::vec2& v : block.vertices) {
+        spills |= std::max(std::fabs(v.x), std::fabs(v.y)) > s.mapHalfExtent - 1e-3f;
+      }
+      if (spills) continue;
       bool reachable = false, walkable = false;
       for (size_t edge = 0; edge < block.vertices.size() && !reachable; ++edge) {
         const auto a = block.vertices[edge], b = block.vertices[(edge + 1) % block.vertices.size()];
@@ -438,7 +456,15 @@ void TestStreetsKeepClearOfLevels() {
         // Both ends on one side: the band (3.2) plus the street's half width.
         CHECK(std::min(std::fabs(da), std::fabs(db)) >= 3.2f + street.width * 0.5f - 0.05f);
       }
-      CHECK(std::fabs((street.b.y - street.a.y) - expectedRise) < 0.3f);
+      // A street bored under a level climbs inside the tunnel, between the
+      // tiers either side of the bore, not over the level above it.
+      bool bored = false;
+      for (const TerrainTunnel& tunnel : s.terrainTunnels) {
+        for (int i = 0; i <= 20 && !bored; ++i) {
+          bored = PointInConvexPolygon(glm::mix(a, b, static_cast<float>(i) / 20.0f), tunnel.bore);
+        }
+      }
+      if (!bored) CHECK(std::fabs((street.b.y - street.a.y) - expectedRise) < 0.3f);
     }
   }
 }
@@ -601,17 +627,21 @@ void TestTerrainTunnels() {
         CHECK(std::fabs(y - last) / (length / 100.0f) <= 0.32f);
         last = y;
       }
+      // A portal past the round map's playable circle (issue #398) is
+      // backdrop: the boundary ring keeps figures out of it.
+      const bool portalsOnDisc = glm::length(a) < s.mapRadius - 1.5f &&
+                                 glm::length(b) < s.mapRadius - 1.5f;
       std::vector<glm::vec3> path;
       glm::vec3 start = tunnel.entrance, goal = tunnel.exit;
       start.y -= 0.025f;
       goal.y -= 0.025f;
-      CHECK(nav.FindPath(start, goal, &path));
+      if (portalsOnDisc) CHECK(nav.FindPath(start, goal, &path));
       bool inBore = false;
       for (const glm::vec3& p : path) {
         inBore |= PointInConvexPolygon({p.x, p.z}, tunnel.bore) &&
                   p.y < roofY - constants::kMinDeckHeadroom;
       }
-      CHECK(inBore);
+      if (portalsOnDisc) CHECK(inBore);
 
       // The bore's own centerline stays walkable the whole way: a building
       // or cover item standing on the roof above must not block the road
@@ -619,6 +649,7 @@ void TestTerrainTunnels() {
       for (int i = 0; i <= 100; ++i) {
         const glm::vec2 p = glm::mix(a, b, static_cast<float>(i) / 100.0f);
         if (!PointInConvexPolygon(p, tunnel.bore, -0.3f)) continue;
+        if (glm::length(p) > s.mapRadius - 1.0f) continue;  // Past the circle.
         CHECK(nav.IsWalkable(p.x, p.y));
       }
 
@@ -898,14 +929,15 @@ void TestLevelEdgeDistances() {
   CHECK(std::fabs(at(6.0f, 0.0f) - 1.0f) < 0.02f);
 }
 
-// Seed 87 raises a stair-and-shell building over a tunnel bore: its ground
+// Seed 21 raises stair-and-shell buildings over a tunnel bore (seed 87 did before
+// the round map's square grew, issue #398): its ground
 // floor is the roof level and its stair foot stands on the roof, not on the
 // road in the bore. A route to the upper floor must climb the stair from the
 // roof (never hop up from the road below), and a figure on the roof must not
 // walk through the building's walls.
 void TestBuildingOverTunnelRoof() {
-  currentSeed = 87;
-  const Scene s = GenerateUrbanMap(87, TerrainConfig());
+  currentSeed = 21;
+  const Scene s = GenerateUrbanMap(21, TerrainConfig());
   NavMesh nav;
   nav.Build(s.obstacles, s.mapHalfExtent, constants::kAgentRadius, &s.ground,
             &s.walkSurfaces, &s.terrainTunnels);

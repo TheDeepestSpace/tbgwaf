@@ -8,6 +8,7 @@
 
 #include <yaml-cpp/yaml.h>
 
+#include "game/Geometry.h"
 #include "game/MapGenerator.h"
 #include "net/SceneSpec.h"
 #include "game/GameLogic.h"
@@ -294,6 +295,17 @@ ScenarioAssertion ParseAssertion(const YAML::Node& node) {
   if (node["flag_visible_to"]) {
     assertion.flagVisibleTo =
         ParseTeam(node["flag_visible_to"].as<std::string>(), "assert.flag_visible_to");
+  }
+  if (node["solid_at"]) assertion.solidAt = ParseVec3(node["solid_at"], "assert.solid_at");
+  if (node["solid"]) assertion.solid = node["solid"].as<bool>();
+  if (assertion.solidAt.has_value() != assertion.solid.has_value()) {
+    throw std::runtime_error("assert 'solid_at' and 'solid' must be set together");
+  }
+  if (node["debris_inside_circle"]) {
+    assertion.debrisInsideCircle = node["debris_inside_circle"].as<bool>();
+    if (!assertion.debrisInsideCircle) {
+      throw std::runtime_error("assert.debris_inside_circle only takes 'true'");
+    }
   }
   if (node["winner"]) {
     assertion.checkWinner = true;
@@ -805,6 +817,58 @@ void CheckAssertionImpl(const GameLogic& game, const ScenarioAssertion& a, int s
   }
   if (a.flagVisibleTo && !game.FlagVisibleTo(*a.flagVisibleTo)) {
     Fail("expected the flag to be visible to " + ToString(a.flagVisibleTo));
+  }
+
+  if (a.solidAt) {
+    const glm::vec3 p = *a.solidAt;
+    const glm::vec2 xz(p.x, p.z);
+    int hit = -1;
+    const std::vector<Obstacle>& obstacles = game.GetScene().obstacles;
+    for (size_t i = 0; i < obstacles.size() && hit < 0; ++i) {
+      const Obstacle& o = obstacles[i];
+      if (o.dead || o.navOnly || o.kind == ObstacleKind::Rubble) continue;
+      if (p.y < o.bounds.min.y || p.y > o.bounds.max.y) continue;
+      const std::vector<glm::vec2> f = ObstacleFootprint(o);
+      if (f.size() < 3 || !PointInConvexPolygon(xz, f)) continue;
+      if (o.profile.size() >= 3 && glm::distance(f[0], f[1]) > 1e-5f) {
+        const glm::vec2 d = glm::normalize(f[1] - f[0]);
+        if (!PointInConvexPolygon(glm::vec2(glm::dot(xz - f[0], d), p.y), o.profile)) continue;
+      }
+      hit = static_cast<int>(i);
+    }
+    if ((hit >= 0) != *a.solid) {
+      Fail(std::string("expected ") + (*a.solid ? "solid" : "open") + " at " + ToString(p) +
+           (hit >= 0 ? " but obstacle " + std::to_string(hit) + " stands there"
+                     : " but nothing stands there"));
+    }
+  }
+
+  if (a.debrisInsideCircle) {
+    const Scene& scene = game.GetScene();
+    if (scene.mapRadius <= 0.0f) {
+      Fail("'debris_inside_circle' needs a round map (map.radius)");
+    } else {
+      const float limit = scene.mapRadius + a.tolerance;
+      int pieces = 0;
+      const auto check = [&](const Obstacle& o, const char* what, size_t i) {
+        ++pieces;
+        for (const glm::vec2& v : ObstacleFootprint(o)) {
+          if (glm::length(v) > limit) {
+            Fail(std::string(what) + " " + std::to_string(i) + " lies past the circle (r = " +
+                 std::to_string(glm::length(v)) + " > " + std::to_string(scene.mapRadius) + ")");
+            return;
+          }
+        }
+      };
+      for (size_t i = 0; i < scene.obstacles.size(); ++i) {
+        const Obstacle& o = scene.obstacles[i];
+        if (!o.dead && o.kind == ObstacleKind::Rubble) check(o, "rubble", i);
+      }
+      for (size_t i = 0; i < scene.litter.size(); ++i) {
+        if (!scene.litter[i].dead) check(scene.litter[i], "litter", i);
+      }
+      if (pieces == 0) Fail("'debris_inside_circle': no debris at all (did the blast reach?)");
+    }
   }
 
   if (a.round && game.RoundNumber() != *a.round) {

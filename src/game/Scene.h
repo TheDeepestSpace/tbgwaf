@@ -102,6 +102,27 @@ constexpr float kTreeCanopyRadius = 2.4f;
 // mesh instead, so the overlay follows the visual silhouette.
 Obstacle TreeOccluder(const TreeDecoration& tree);
 
+// One prism of the simplified city continuation beyond the playable square
+// (issues #397/#398): a convex footprint extruded from the flat `base` up to
+// a per-vertex `top` (roads/decks ride their grade, so their tops can
+// slope). Visual-only: BuildDistantCity (MapGenerator) emits them by running
+// the same seed's street, block and parcel passes past the edge, and the
+// renderer draws them through the regular lit pipeline in the playable
+// map's own style -- just simplified: no windows, floors, FoV or gameplay.
+// Hand-authored scenes leave Scene::distantCity empty.
+struct DistantPrism {
+  enum class Kind : uint8_t { Ground = 0, Road = 1, Building = 2, Deck = 3, Sidewalk = 4 };
+  std::vector<glm::vec2> footprint;  // Convex, CCW.
+  std::vector<float> top;            // One height per footprint vertex.
+  float base = 0.0f;
+  Kind kind = Kind::Building;
+
+  bool operator==(const DistantPrism& other) const {
+    return kind == other.kind && base == other.base && footprint == other.footprint &&
+           top == other.top;
+  }
+};
+
 struct Scene {
   std::vector<Obstacle> obstacles;
   // Typology of the generated buildings (issue #151): one record per
@@ -134,10 +155,20 @@ struct Scene {
   // Rendered street fixtures (issue #150); see StreetProp.
   std::vector<StreetProp> props;
   std::vector<TreeDecoration> trees;
+  // Simplified continuation of the city past the map edge (issue #397); see
+  // DistantPrism. Visual-only; filled by the app via BuildDistantCity.
+  std::vector<DistantPrism> distantCity;
   std::vector<Unit> units;  // 3 Blue + 3 Red, in this order.
   // Playable area is [-mapHalfExtent, mapHalfExtent]^2 in XZ. Defaults to the
   // hand-authored scene's size; MapGenerator sets a much larger value.
   float mapHalfExtent = constants::kMapHalfExtent;
+  // Round maps (generated cities): > 0 narrows the playable area to the disc
+  // of this radius about the origin, inside the square above. Everything
+  // past the circle is the no-detail backdrop (plain prisms, no furniture);
+  // a ring of nav-only walls just outside it keeps figures in, and the
+  // renderer draws the circle as a dark boundary line over the world.
+  // 0 (hand-authored, legacy-grid and hilly scenes) keeps the square.
+  float mapRadius = 0.0f;
   // Sampled ground elevation. Empty (the default) means flat ground at
   // y = 0; hilly and terrain-enabled urban maps fill it in. Navigation, placement and
   // rendering all sample it (see HeightField).
@@ -191,6 +222,10 @@ int AddClimbableBox(Scene* scene, const AABB& box, glm::vec2 rampSide);
 
 // True when a figure can stand at (x, z): on the map and clear of obstacles.
 bool IsFreeSpot(const Scene& scene, float x, float z);
+
+// True when (x, z) lies in the playable area -- the square, and the disc when
+// Scene::mapRadius is set -- at least `margin` in from its edge.
+bool InsidePlayableArea(const Scene& scene, float x, float z, float margin = 0.0f);
 
 // Nearest free spot to `target` (expanding square rings, deterministic), or
 // `target` itself if nothing within the map is free.

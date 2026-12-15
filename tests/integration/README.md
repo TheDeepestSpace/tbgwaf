@@ -18,3 +18,26 @@ A scenario is `name`, `description`, optional `round_limit: N` (the server ends 
 | `reload: app` | the app is killed / the tab closed: socket dropped, back to the splash (token and last game stay) |
 | `snapshot: {app, name}` | remember the app's visible state |
 | `assert: {app, ...}` | `screen`, `status`, `round`, `self_ready`, `peer_ready`, `peer_away`, `game_over`, `has_reveal`, `error`, `games_total/active/finished`, `same_as` (a snapshot), `game_id_differs_from` (another app) |
+
+## Filmed review page
+
+`tactics_integration_visual` runs the same scenarios through the same runner
+(`tests/net/IntegrationRunner.*`) and films every app as the browser client
+draws it — menus through `ui::DrawMenu`, the match through the scene renderer
+and HUD — one WebM per app, all on one clock. Clicks (menu buttons, figures,
+ground points, HUD buttons) get a cursor marker; rounds play back at 2x.
+Per scenario it writes `<out>/<stem>/{<app>.webm, timeline.json}` (steps with
+their sidebar text and frame spans; per-frame render time, cumulative
+WebSocket bytes per app, RSS of the filming process and the server).
+`scripts/generate_integration_review_page.py` builds the page; the PR preview
+workflow publishes it at `pr-preview/pr-<N>/integration/`.
+
+```sh
+xvfb-run --auto-servernum --server-args='-screen 0 1280x1024x24' \
+  build/tactics_integration_visual --server build/tbgwaf_server_testctl \
+    --out site/integration/media --only restart_rejoin_same_state
+python3 scripts/generate_integration_review_page.py --out site/integration
+```
+
+The sidebar text of each step comes from `DescribeStep` in
+`IntegrationRunner.cpp`; a new step verb should get a phrase there.

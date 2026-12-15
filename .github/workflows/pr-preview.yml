@@ -74,7 +74,7 @@ jobs:
         run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 
       - name: Build visual scenario runner
-        run: cmake --build build --target tactics_visual_tests tbgwaf_server_testctl
+        run: cmake --build build --target tactics_visual_tests tactics_integration_visual tbgwaf_server_testctl
 
       # The runner reads its assets from the checkout (cwd), so the binary
       # alone is enough for the shards.
@@ -84,6 +84,7 @@ jobs:
           name: visual-runner
           path: |
             build/tactics_visual_tests
+            build/tactics_integration_visual
             build/tbgwaf_server_testctl
           if-no-files-found: error
           retention-days: 1
@@ -95,6 +96,8 @@ jobs:
     outputs:
       count: ${{ steps.plan.outputs.count }}
       matrix: ${{ steps.plan.outputs.matrix }}
+      integration_count: ${{ steps.plan_integration.outputs.count }}
+      integration_matrix: ${{ steps.plan_integration.outputs.matrix }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -110,6 +113,15 @@ jobs:
             --plan \
             --target-per-shard "$SCENARIO_TARGET_PER_SHARD" \
             --max-shards "$SCENARIO_MAX_SHARDS")"
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo "count=$(jq -r .count <<<"$matrix")" >> "$GITHUB_OUTPUT"
+          echo "$matrix"
+
+      # One filming job per integration scenario (each films every actor).
+      - name: Plan integration videos
+        id: plan_integration
+        run: |
+          matrix="$(python3 scripts/generate_integration_review_page.py --plan)"
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
           echo "count=$(jq -r .count <<<"$matrix")" >> "$GITHUB_OUTPUT"
           echo "$matrix"
@@ -169,6 +181,60 @@ jobs:
           name: scenario-shard-${{ matrix.shard }}
           path: scenarios-out
           if-no-files-found: error
+          retention-days: 1
+
+  # --- Integration scenario review page: every tests/integration scenario
+  # filmed with one video per app (actor), plus FPS / memory / network
+  # samples, by tactics_integration_visual (same runner as integration_tests).
+  integration_video:
+    needs: [build_runner, plan_shards]
+    if: needs.plan_shards.outputs.integration_count != '0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    container:
+      image: ghcr.io/thedeepestspace/tbgwaf-dev:pr-${{ github.event.pull_request.number }}
+      options: --user root
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: ${{ fromJSON(needs.plan_shards.outputs.integration_matrix).scenario }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download runner
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: visual-runner
+          path: build
+
+      # A scenario that fails its checks is still filmed (and marked failed
+      # on the page); only a recording error fails this step.
+      - name: Film ${{ matrix.scenario }}
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          SDL_VIDEODRIVER: x11
+        run: |
+          chmod +x build/tactics_integration_visual build/tbgwaf_server_testctl
+          xvfb-run --auto-servernum --server-args='-screen 0 1280x1024x24' \
+            build/tactics_integration_visual \
+              --server build/tbgwaf_server_testctl \
+              --out integration-out/media \
+              --only "${{ matrix.scenario }}"
+
+      - name: Upload recording
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: integration-video-${{ matrix.scenario }}
+          path: integration-out
+          if-no-files-found: warn
           retention-days: 1
 
   # Deploys the playable WASM build first; this creates pr-preview/pr-N (the
@@ -255,12 +321,12 @@ jobs:
           repo="${GITHUB_REPOSITORY#*/}"
           url="https://${owner}.github.io/${repo}/pr-preview/pr-${PR_NUMBER}/scenarios/"
           gallery_url="https://${owner}.github.io/${repo}/pr-preview/pr-${PR_NUMBER}/gallery/"
-          integration_url="https://github.com/${GITHUB_REPOSITORY}/tree/${HEAD_SHA}/tests/integration"
+          integration_url="https://${owner}.github.io/${repo}/pr-preview/pr-${PR_NUMBER}/integration/"
           performance_url="https://${owner}.github.io/${repo}/performance/"
           pr_performance_url="https://${owner}.github.io/${repo}/pr-preview/pr-${PR_NUMBER}/performance/"
           body="$(printf '%s\n%s\n\n%s' "$marker" "🎬 [Gameplay scenario review page](${url}) — per-team videos of every scenario, grouped by how this PR changes it, refreshed at commit \`${HEAD_SHA:0:7}\` (generated after the playable build is live, so it may take several minutes to appear after each push)." "🖼️ [Asset gallery](${gallery_url}) — browse models and animations, including this PR's changes.")"
           body="$(printf '%s\n\n%s' "$body" "📈 [PR performance](${pr_performance_url}) — pinned-map rendering measurements at \`${HEAD_SHA:0:7}\` (also published after the build), compared with the master baselines when available.")"
-          body="$(printf '%s\n\n%s' "$body" "🧪 [Integration test suite](${integration_url}) — server-restart, rejoin, and replay scenarios run by the \`integration_tests\` CI shards at \`${HEAD_SHA:0:7}\`.")"
+          body="$(printf '%s\n\n%s' "$body" "🧪 [Integration scenario review](${integration_url}) — every \`tests/integration\` scenario filmed per actor (menu flow, moves, server restarts) with a step sidebar and FPS / memory / network-per-second charts, at \`${HEAD_SHA:0:7}\` (published after the build).")"
           # The master page only exists once the Performance suite has run on master.
           if curl -fsSIo /dev/null "$performance_url"; then
             body="$(printf '%s\n\n%s' "$body" "📊 [Master performance history](${performance_url})")"
@@ -400,6 +466,46 @@ jobs:
             --baseline-url ../../../scenario-baseline \
             --performance-url ../../../performance/
           rm -f site/scenarios/shard-*.json
+
+      - name: Publish into the PR preview
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: scripts/publish_to_preview.sh "pr-preview/pr-${PR_NUMBER}" site
+
+  publish_integration:
+    needs: [preview, plan_shards, integration_video]
+    if: ${{ !cancelled() && github.event.action != 'closed' && needs.preview.result == 'success' && needs.plan_shards.result == 'success' && needs.integration_video.result != 'cancelled' }}
+    concurrency:
+      group: gh-pages-publish
+      cancel-in-progress: false
+      queue: max
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/thedeepestspace/tbgwaf-dev:pr-${{ github.event.pull_request.number }}
+      options: --user root
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download recordings
+        # Nothing to download when every filming job failed: still publish
+        # the page (it lists those scenarios as "not filmed").
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: integration-video-*
+          path: site/integration
+          merge-multiple: true
+
+      # Scenarios whose filming job failed are listed as "not filmed".
+      - name: Generate integration review page
+        run: python3 scripts/generate_integration_review_page.py --out site/integration
 
       - name: Publish into the PR preview
         env:

@@ -6,7 +6,9 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <exception>
+#include <fstream>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -14,6 +16,15 @@
 #include "scenario/Scenario.h"
 
 namespace fs = std::filesystem;
+
+// Opt-in profiling (TACTICS_PROFILE=1): resident set size in KiB sampled after
+// every executed action, reported per scenario. Off by default => zero cost.
+static long RssKiB() {
+  std::ifstream f("/proc/self/statm");
+  long pages = 0, rss = 0;
+  if (!(f >> pages >> rss)) return 0;
+  return rss * 4;  // 4 KiB pages on Linux CI
+}
 
 int main(int argc, char** argv) {
   const fs::path scenarioDir = argc > 1 ? fs::path(argv[1]) : fs::path("tests/scenarios");
@@ -36,6 +47,9 @@ int main(int argc, char** argv) {
     return 1;
   }
 
+  const char* profEnv = std::getenv("TACTICS_PROFILE");
+  const bool profile = profEnv && *profEnv && std::string(profEnv) != "0";
+  std::vector<std::string> rows;
   int scenarioFailures = 0;
   for (const auto& file : files) {
     tactics::scenario::Scenario scenario;
@@ -47,7 +61,20 @@ int main(int argc, char** argv) {
       continue;
     }
 
-    const auto result = tactics::scenario::RunScenario(scenario);
+    std::vector<long> rss;
+    tactics::scenario::PlaybackHooks hooks;
+    if (profile) {
+      hooks.onActionComplete = [&](const tactics::GameLogic&, int) { rss.push_back(RssKiB()); };
+    }
+    const auto result =
+        profile ? tactics::scenario::RunScenario(scenario, hooks) : tactics::scenario::RunScenario(scenario);
+    if (profile && !rss.empty()) {
+      const long first = rss.front(), last = rss.back();
+      const long peak = *std::max_element(rss.begin(), rss.end());
+      rows.push_back("| " + scenario.name + " | " + std::to_string(rss.size()) + " | " +
+                     std::to_string(first / 1024) + " | " + std::to_string(peak / 1024) + " | " +
+                     std::to_string((last - first) / 1024) + " |");
+    }
     if (result.Passed()) {
       std::printf("PASS %s (%s)\n", scenario.name.c_str(), file.string().c_str());
     } else {
@@ -57,6 +84,13 @@ int main(int argc, char** argv) {
       }
       ++scenarioFailures;
     }
+  }
+
+  if (profile) {
+    std::string md = "| scenario | actions | start MiB | peak MiB | growth MiB |\n|---|---|---|---|---|\n";
+    for (const auto& r : rows) md += r + "\n";
+    std::printf("\n## Scenario RSS profile\n%s", md.c_str());
+    if (const char* out = std::getenv("TACTICS_PROFILE_OUT")) std::ofstream(out) << md;
   }
 
   if (scenarioFailures == 0) {

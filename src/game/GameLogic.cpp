@@ -2331,7 +2331,7 @@ void CollectWalkableHits(const glm::vec3& origin, const glm::vec3& dir, const Sc
       const float t = -origin.y / dir.y;
       if (t >= 0.0f) {
         const glm::vec3 p = origin + dir * t;
-        if (std::fabs(p.x) <= scene.mapHalfExtent && std::fabs(p.z) <= scene.mapHalfExtent) {
+        if (InsidePlayableArea(scene, p.x, p.z)) {
           hits->push_back({t, p});
         }
       }
@@ -2353,7 +2353,7 @@ void CollectWalkableHits(const glm::vec3& origin, const glm::vec3& dir, const Sc
         }
         const float hitT = 0.5f * (lo + hi);
         const glm::vec3 hit = origin + dir * hitT;
-        if (std::fabs(hit.x) <= scene.mapHalfExtent && std::fabs(hit.z) <= scene.mapHalfExtent) {
+        if (InsidePlayableArea(scene, hit.x, hit.z)) {
           hits->push_back({hitT, hit});
         }
         break;
@@ -3031,7 +3031,7 @@ bool IntersectAimSurface(const glm::vec3& origin, const glm::vec3& dir, const Sc
       const float t = -origin.y / dir.y;
       if (t >= 0.0f) {
         const glm::vec3 p = origin + dir * t;
-        if (std::fabs(p.x) <= scene.mapHalfExtent && std::fabs(p.z) <= scene.mapHalfExtent) {
+        if (InsidePlayableArea(scene, p.x, p.z)) {
           consider(t);
         }
       }
@@ -3053,7 +3053,7 @@ bool IntersectAimSurface(const glm::vec3& origin, const glm::vec3& dir, const Sc
         }
         const float hitT = 0.5f * (lo + hi);
         const glm::vec3 hit = origin + dir * hitT;
-        if (std::fabs(hit.x) <= scene.mapHalfExtent && std::fabs(hit.z) <= scene.mapHalfExtent) {
+        if (InsidePlayableArea(scene, hit.x, hit.z)) {
           consider(hitT);
         }
         break;

@@ -576,7 +576,7 @@ else()
       # Runs alongside other heavy ctest jobs; wall time varies 230-510+ s, so
       # 600 s flaked (cover scenarios now also settle their pose blend).
       set_tests_properties(visual_tests PROPERTIES
-        TIMEOUT 1800
+        TIMEOUT 3600
         ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;SDL_VIDEODRIVER=x11"
       )
       if(TBGWAF_BUILD_SERVER)

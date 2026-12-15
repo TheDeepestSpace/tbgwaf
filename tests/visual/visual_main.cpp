@@ -23,6 +23,8 @@
 #include <imgui.h>
 #include <backends/imgui_impl_opengl3.h>
 
+#include <unistd.h>
+
 #include <algorithm>
 #include <optional>
 #include <array>
@@ -159,6 +161,26 @@ struct ScenarioRunStats {
   int comparedImages = 0;
   int updatedImages = 0;
 };
+
+// Resident set size in MiB of `pid` (-1 = this process), from /proc statm.
+// Best-effort: returns -1 when unavailable (non-Linux, process gone), and the
+// timing sidecar then simply omits the memory fields for that frame.
+double RssMiB(pid_t pid) {
+  char path[64];
+  if (pid < 0) {
+    std::snprintf(path, sizeof(path), "/proc/self/statm");
+  } else {
+    std::snprintf(path, sizeof(path), "/proc/%d/statm", static_cast<int>(pid));
+  }
+  FILE* f = std::fopen(path, "r");
+  if (!f) return -1.0;
+  long pages = 0, rss = 0;
+  const bool ok = std::fscanf(f, "%ld %ld", &pages, &rss) == 2;
+  std::fclose(f);
+  if (!ok) return -1.0;
+  static const double pageMiB = static_cast<double>(sysconf(_SC_PAGESIZE)) / (1024.0 * 1024.0);
+  return static_cast<double>(rss) * pageMiB;
+}
 
 // Test-control server shared by all scenarios of a --server run.
 struct NetSession {
@@ -398,6 +420,12 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
   // Wall-clock ms spent producing each captured frame (render + readback), in
   // frame order: the encoded rate is constant, this is what varies.
   std::vector<double> frameMs;
+  // RSS sampled at each captured frame (parallel to frameMs), separating the
+  // client side (this process: the game mirrors plus the renderer/encoder,
+  // i.e. what a player's app carries) from the spawned server process in
+  // --server runs. -1 marks a failed sample.
+  std::vector<double> clientMiB;
+  std::vector<double> serverMiB;
   tactics::scenario::PlaybackHooks hooks;
   // Declared outside the `if`: the hooks below outlive its scope.
   auto writePaneFrames = [&](const PaneGames& games, const ClickMarker* marker) {
@@ -406,6 +434,8 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
     const Image frame = CaptureFramebuffer(kWindowWidth, kWindowHeight);
     frameMs.push_back(1000.0 * static_cast<double>(SDL_GetPerformanceCounter() - t0) /
                       static_cast<double>(SDL_GetPerformanceFrequency()));
+    clientMiB.push_back(RssMiB(-1));
+    if (net) serverMiB.push_back(RssMiB(net->server.pid));
     for (int pane = 0; pane < 2; ++pane) {
       if (!encoders[pane].WriteFrame(CropColumns(frame, pane * paneWidth, paneWidth))) {
         videoOk = false;
@@ -696,6 +726,17 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
                   p.totalMs / p.frames, static_cast<double>(p.unitCones) / p.frames);
     }
   }
+  if (!clientMiB.empty()) {
+    auto peak = [](const std::vector<double>& v) {
+      double m = 0.0;
+      for (double x : v) m = std::max(m, x);
+      return m;
+    };
+    std::printf("MEMORY %s frames=%zu client_peak_mib=%.1f", stem.c_str(), clientMiB.size(),
+                peak(clientMiB));
+    if (!serverMiB.empty()) std::printf(" server_peak_mib=%.1f", peak(serverMiB));
+    std::printf("\n");
+  }
   renderer.SetFovOverlayMode(gfx::FovOverlayMode::CpuAnalytic);
   renderer.SetFovProbeHeight(0.0f);
 
@@ -720,10 +761,20 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
                        actionFrames[i].first, actionFrames[i].second,
                        static_cast<double>(actionFrames[i].second) / kVideoFps);
         }
-        // Per-frame production cost for the review page's timing graph.
+        // Per-frame production cost for the review page's timing graph, plus
+        // the RSS sampled at that frame: client_mib is this (client) process,
+        // server_mib the spawned server of a --server run. Fields are omitted
+        // where sampling failed; readers treat them as optional.
         std::fprintf(f, "], \"frames\": [");
         for (size_t i = 0; i < frameMs.size(); ++i) {
-          std::fprintf(f, "%s{\"frame\": %zu, \"ms\": %.2f}", i ? ", " : "", i + 1, frameMs[i]);
+          std::fprintf(f, "%s{\"frame\": %zu, \"ms\": %.2f", i ? ", " : "", i + 1, frameMs[i]);
+          if (i < clientMiB.size() && clientMiB[i] >= 0.0) {
+            std::fprintf(f, ", \"client_mib\": %.1f", clientMiB[i]);
+          }
+          if (i < serverMiB.size() && serverMiB[i] >= 0.0) {
+            std::fprintf(f, ", \"server_mib\": %.1f", serverMiB[i]);
+          }
+          std::fprintf(f, "}");
         }
         std::fprintf(f, "]}\n");
         std::fclose(f);

@@ -178,8 +178,16 @@ Scene BuildDefaultScene() {
   return scene;
 }
 
+bool InsidePlayableArea(const Scene& scene, float x, float z, float margin) {
+  const float half = scene.mapHalfExtent - margin;
+  if (std::abs(x) > half || std::abs(z) > half) return false;
+  if (scene.mapRadius <= 0.0f) return true;
+  const float r = scene.mapRadius - margin;
+  return r > 0.0f && x * x + z * z <= r * r;
+}
+
 bool IsFreeSpot(const Scene& scene, float x, float z) {
-  if (std::abs(x) > scene.mapHalfExtent || std::abs(z) > scene.mapHalfExtent) return false;
+  if (!InsidePlayableArea(scene, x, z)) return false;
   const float m = constants::kAgentRadius;
   for (const Obstacle& o : scene.obstacles) {
     if (o.dead) continue;
@@ -231,7 +239,10 @@ glm::vec2 NearestFreeSpot(const Scene& scene, glm::vec2 target) {
 }
 
 void SuggestSpawnHints(Scene* scene) {
-  const float corner = scene->mapHalfExtent * 0.8f;
+  // Round maps keep the corners inside the circle (0.85 of the radius out).
+  const float corner = scene->mapRadius > 0.0f
+                           ? std::min(scene->mapHalfExtent, scene->mapRadius) * 0.85f * 0.70710678f
+                           : scene->mapHalfExtent * 0.8f;
   scene->spawnHints.blue = glm::vec2(-corner, -corner);
   scene->spawnHints.red = glm::vec2(corner, corner);
   scene->spawnHints.flag = glm::vec2(0.0f, 0.0f);

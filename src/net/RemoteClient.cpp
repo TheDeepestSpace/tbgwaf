@@ -183,6 +183,8 @@ void RemoteClient::HandleStart(const Json& m) {
     scene.flag.enabled = m["ctf"].IsBool() && m["ctf"].AsBool();
     game_->Reset(scene);
   }
+  finishedStart_.reset();
+  if (gameFinished_) finishedStart_ = game_->ExportState();
   playback_.reset();
   pendingPlans_.reset();
   syncedPlan_.clear();
@@ -558,7 +560,10 @@ std::optional<RemoteClient::RevealedHistory> RemoteClient::TakeRevealedHistory(
   const Json reveal = *reveal_;
   reveal_.reset();
   RevealedHistory history;
-  GameSnapshot snap = start;
+  // A finished match opened from "My games" was never watched here: the
+  // timeline's first frame is the final state (dead figures and all), which
+  // would show every casualty already down on the Start tick.
+  GameSnapshot snap = finishedStart_ ? *finishedStart_ : start;
   // `start` is this player's fogged view, so enemies are still hidden in it.
   // Place them where the first unfogged round frame has them, otherwise the
   // Start tick shows no opponents until playback moves off it.

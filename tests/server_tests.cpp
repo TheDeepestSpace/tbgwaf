@@ -2178,6 +2178,19 @@ void TestFinishedGameReplay() {
   again.Pump(w);
   CHECK(again.client.gameFinished() && again.client.hasReveal());
   CHECK(again.game.Mode() == InputMode::GameOver);
+  // The replay's Start tick is the opening state, not the final one the
+  // client's own timeline begins at: a figure that died must stand there.
+  GameSnapshot finalState = again.game.ExportState();
+  CHECK(!finalState.units.empty());
+  finalState.units[0].alive = false;
+  finalState.units[0].knockdownElapsed = constants::kKnockdownMaxSeconds;
+  const auto history = again.client.TakeRevealedHistory(finalState);
+  CHECK(history && !history->frames.empty());
+  if (history) {
+    const GameSnapshot& first = history->frames.front().snapshot;
+    CHECK(first.mode != InputMode::GameOver);
+    for (const auto& u : first.units) CHECK(u.alive && u.knockdownElapsed < 0.0f);
+  }
   for (const char* suffix : {"", "-wal", "-shm"}) std::remove((path + suffix).c_str());
 }
 

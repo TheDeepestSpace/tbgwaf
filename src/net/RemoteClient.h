@@ -84,8 +84,11 @@ class RemoteClient {
     std::vector<tactics::TurnTimeline::Tick> ticks;
   };
   // Consumes the reveal and rebuilds the match as full-information timeline
-  // frames, starting from `start` (the all-alive initial snapshot). Empty if
-  // there is no usable reveal.
+  // frames, starting from `start` (the all-alive initial snapshot). A
+  // resumed finished match ignores `start` -- the client never saw that
+  // match live, so its timeline begins at the final state -- and starts from
+  // the opening state rebuilt at "start" instead. Empty if there is no
+  // usable reveal.
   std::optional<RevealedHistory> TakeRevealedHistory(const GameSnapshot& start);
   bool selfReady() const { return selfReady_; }
   bool peerReady() const { return peerReady_; }
@@ -204,6 +207,9 @@ class RemoteClient {
   std::string resumeGame_;
   std::string gameId_;
   bool gameFinished_ = false;
+  // A finished match's opening state, captured at "start" (before the final
+  // "state" overwrites it): the replay's Start tick (TakeRevealedHistory).
+  std::optional<tactics::GameSnapshot> finishedStart_;
   bool peerAway_ = false;
   std::string mapKind_;
   std::optional<uint32_t> mapSeed_;

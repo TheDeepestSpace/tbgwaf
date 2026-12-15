@@ -211,6 +211,12 @@ void GatherImpacts(const Scene& scene, int sourceBuilding, const Obstacle& piece
           o.kind == ObstacleKind::Rubble) {
         continue;
       }
+      // Past the playable circle a building is solid scenery (issue #398):
+      // a chunk bounces off it but never cuts it.
+      if (o.building < static_cast<int>(scene.buildings.size()) &&
+          scene.buildings[o.building].simplified) {
+        continue;
+      }
       if (at.x < o.bounds.min.x - radius - 0.4f || at.x > o.bounds.max.x + radius + 0.4f ||
           at.z < o.bounds.min.z - radius - 0.4f || at.z > o.bounds.max.z + radius + 0.4f ||
           at.y < o.bounds.min.y - radius - 0.4f || at.y > o.bounds.max.y + radius + 0.4f) {

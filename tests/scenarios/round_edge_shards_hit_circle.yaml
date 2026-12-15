@@ -1,0 +1,36 @@
+name: round_edge_shards_hit_circle
+description: >
+  Issue #398: the playable circle is an invisible wall for debris. On a miniature round map
+  (r = 10) a concrete wall stands just inside the line with nothing beyond it. A strong blast
+  against its inner face throws the chunks outward: they hit the circle, bounce back and come
+  to rest on the disc -- none lands past the line.
+
+camera:
+  target: [0, 6]
+  zoom: 22
+
+map:
+  half_extent: 16
+  radius: 10
+  obstacles:
+    - {center: [0, 8.6], half_extent: [2.5, 0.25], height: 3}
+
+units:
+  - {id: 0, team: blue, position: [-6, 0, -5], facing_degrees: 90}
+  - {id: 1, team: red, position: [6, 0, -5], facing_degrees: 90}
+
+script:
+  - assert: {solid_at: [0, 1.5, 8.6], solid: true}
+  - action: pass
+    actor: 0
+  - action: pass
+    actor: 1
+  - action: bomb
+    position: [0, 1.2, 7.6]
+    radius: 3.5
+    impulse: 4
+    at: 1.0
+    comment: Inside face of the wall; the chunks fly out at the circle.
+  - action: commit
+  - assert: {solid_at: [0, 1.5, 8.6], solid: false}
+  - assert: {debris_inside_circle: true}

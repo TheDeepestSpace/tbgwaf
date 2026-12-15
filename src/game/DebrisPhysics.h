@@ -55,6 +55,9 @@ struct DebrisWorldDesc {
   std::vector<DebrisShape> statics;           // Standing geometry (immovable prisms).
   std::vector<const WalkSurface*> decks;      // Floors, roofs, ramps (slabs of kDeckThickness).
   float extent = 1.0e9f;                      // Map half-extent: chunks stay inside it.
+  // Round maps (issue #398): > 0 walls chunks in on the disc of this radius
+  // about the origin -- an invisible cylinder they bounce off, never past.
+  float radius = 0.0f;
 };
 
 constexpr float kDeckThickness = 0.45f;       // Solid below a walk surface.

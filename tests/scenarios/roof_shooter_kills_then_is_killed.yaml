@@ -1,0 +1,42 @@
+name: roof_shooter_kills_then_is_killed
+description: >
+  PR #390 roof combat, end to end: Blue stands on the roof of a 6-high
+  building and shoots Red2 on the street below, killing it. Red1, on the
+  street to the east, answers the next round and kills Blue on the roof.
+  Rolls are pinned to hits, so every shot lands.
+
+map:
+  half_extent: 40
+  obstacles:
+    - {center: [6, 0], half_extent: [4, 4], height: 6, roof_slab: true}
+
+shot_rolls: [0.0, 0.0]
+
+units:
+  - {id: 0, team: blue, position: [9, 6.05, 2], facing_degrees: 90}
+  - {id: 1, team: red, position: [20, 0, 2], facing_degrees: 180}
+  - {id: 2, team: red, position: [5, 0, 14], facing_degrees: -90}
+
+script:
+  - action: shoot
+    actor: 0
+    target: 2
+    comment: Blue fires down from the roof edge.
+  - action: pass
+    actor: 1
+  - action: pass
+    actor: 2
+  - action: commit
+  - assert: {unit: 2, alive: false}
+  - assert: {unit: 0, alive: true}
+  - assert: {unit: 1, alive: true}
+
+  - action: shoot
+    actor: 1
+    target: 0
+    comment: Red1 returns fire up at the roof.
+  - action: pass
+    actor: 0
+  - action: commit
+  - assert: {unit: 0, alive: false}
+  - assert: {unit: 1, alive: true}

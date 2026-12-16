@@ -208,7 +208,8 @@ ImU32 SegmentColor(tactics::PlannedActionType type, bool carried) {
 // the map. Each bar spans the 5 s turn: carried-over remainder first
 // (dimmed, striped), then the chain planned so far, one colour per action
 // (move green, shoot red, peek yellow), with the overrun past the 5 s mark
-// drawn beyond it in a red-outlined tail and the number spelled out. While
+// drawn beyond it in the same colours, hatched, and repeated hatched at the
+// start of a "next" bar. While
 // a round plays, a white playhead marks the clock.
 void DrawTurnBudgets(const GameLogic& game, Team team, const PaneRect& rect, int windowHeight,
                      const std::string& windowId) {
@@ -229,6 +230,11 @@ void DrawTurnBudgets(const GameLogic& game, Team team, const PaneRect& rect, int
   ImGui::TextUnformatted("Turn budget (5 s)");
   ImDrawList* draw = ImGui::GetWindowDrawList();
   const float pxPerSecond = kBarWidth / kScaleSeconds;
+  auto hatch = [&](float x0, float x1, float y0, float y1) {
+    for (float x = x0 + 3.0f; x < x1; x += 6.0f) {
+      draw->AddLine(ImVec2(x, y0), ImVec2(std::min(x + 4.0f, x1), y1), IM_COL32(30, 30, 30, 160));
+    }
+  };
   for (const Unit& unit : game.GetScene().units) {
     if (unit.team != team) continue;
     char label[32];
@@ -250,20 +256,11 @@ void DrawTurnBudgets(const GameLogic& game, Team team, const PaneRect& rect, int
         if (x1 <= x0) continue;
         draw->AddRectFilled(ImVec2(x0, barMin.y), ImVec2(x1, barMax.y),
                             SegmentColor(seg.type, seg.carried));
-        if (seg.carried) {
-          for (float x = x0 + 3.0f; x < x1; x += 6.0f) {
-            draw->AddLine(ImVec2(x, barMin.y), ImVec2(std::min(x + 4.0f, x1), barMax.y),
-                          IM_COL32(30, 30, 30, 160));
-          }
-        }
+        if (seg.carried) hatch(x0, x1, barMin.y, barMax.y);
+        // Overflow keeps the action's colour, hatched past the 5 s mark.
+        const float ox0 = std::max(x0, budgetX);
+        if (x1 > ox0) hatch(ox0, x1, barMin.y, barMax.y);
         draw->AddLine(ImVec2(x1, barMin.y), ImVec2(x1, barMax.y), IM_COL32(20, 20, 20, 200));
-      }
-      if (total > tactics::kTurnBudgetSeconds + tactics::kChainEpsilon) {
-        // Overrun: the part past the 5 s mark freezes and carries over.
-        draw->AddRect(ImVec2(budgetX, barMin.y - 1.0f),
-                      ImVec2(barMin.x + std::min(total, kScaleSeconds) * pxPerSecond,
-                             barMax.y + 1.0f),
-                      IM_COL32(255, 60, 60, 255), 0.0f, 0, 2.0f);
       }
       if (game.Mode() == InputMode::Executing) {
         const float x = barMin.x + std::min(game.ExecutionElapsed(), kScaleSeconds) * pxPerSecond;
@@ -287,6 +284,30 @@ void DrawTurnBudgets(const GameLogic& game, Team team, const PaneRect& rect, int
       ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.4f, 1.0f), "%s", text);
     } else {
       ImGui::TextUnformatted(text);
+    }
+    if (unit.alive && total > tactics::kTurnBudgetSeconds + tactics::kChainEpsilon) {
+      // Next turn: the overflow resumes first, hatched at the bar's start.
+      ImGui::TextDisabled("next");
+      ImGui::SameLine(64.0f);
+      const ImVec2 o = ImGui::GetCursorScreenPos();
+      const ImVec2 nMin(o.x, o.y + 2.0f);
+      const ImVec2 nMax(o.x + kBarWidth, nMin.y + kBarHeight);
+      ImGui::Dummy(ImVec2(kBarWidth, kBarHeight + 4.0f));
+      draw->AddRectFilled(nMin, ImVec2(o.x + tactics::kTurnBudgetSeconds * pxPerSecond, nMax.y),
+                          IM_COL32(40, 40, 48, 220));
+      float t = 0.0f;
+      for (const GameLogic::TurnSegment& seg : game.TurnSegments(unit)) {
+        const float s0 = std::max(t, tactics::kTurnBudgetSeconds);
+        t += seg.seconds;
+        if (t <= s0) continue;
+        const float nx0 = nMin.x + (s0 - tactics::kTurnBudgetSeconds) * pxPerSecond;
+        const float nx1 = std::min(nMin.x + (t - tactics::kTurnBudgetSeconds) * pxPerSecond,
+                                   nMin.x + kBarWidth);
+        if (nx1 <= nx0) continue;
+        draw->AddRectFilled(ImVec2(nx0, nMin.y), ImVec2(nx1, nMax.y),
+                            SegmentColor(seg.type, false));
+        hatch(nx0, nx1, nMin.y, nMax.y);
+      }
     }
   }
   ImGui::End();

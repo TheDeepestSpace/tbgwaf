@@ -67,8 +67,9 @@ one, so they behave as before.
   re-plans the whole turn.
 - The **Turn budget** panel is pinned top-right in each pane. It shows one
   bar per own figure, segmented by action: move green, shoot red, peek
-  yellow, carried remainder dimmed and striped. It has a 5 s mark, a red
-  overrun tail with "+x.x", and a playhead while the round runs. The action
+  yellow, carried remainder dimmed and striped. It has a 5 s mark, the
+  overrun in the same colours, hatched, beyond the mark ("+x.x") and again at
+  the start of a "next" bar, and a playhead while the round runs. The action
   menu shows time used. Carried moves are drawn in amber on the map, and
   earlier chained moves in the plan green.
 - Scenario YAML: `then: true` on move/shoot/peek/pass steps. Assertions:

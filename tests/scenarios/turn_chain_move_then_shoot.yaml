@@ -28,5 +28,5 @@ script:
   - action: commit
   - assert: {unit: 0, position: [-2, 0, 0], comment: The move ran first}
   - assert: {unit: 1, alive: false, comment: ...then the burst landed}
-  - assert: {unit: 0, carry_seconds: 0.0, carry_type: none, comment: Fit the budget, nothing carried}
+  - assert: {unit: 0, carry_seconds: 0.0, carry_type: none, comment: "Fit the budget; nothing carried"}
   - assert: {winner: blue}

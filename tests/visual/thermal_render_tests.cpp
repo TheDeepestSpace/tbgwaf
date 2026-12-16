@@ -87,11 +87,22 @@ void CheckRenderer() {
               "White-hot lost a figure's team color");
       continue;
     }
-    // Sensor noise/8-bit rounding may differ by a few levels; the heat
-    // image itself must invert, including the off-map background.
-    Require(std::abs(int(blackHot[i]) + int(whiteHot[i]) - 255) <= 5,
-            "White-hot did not invert the same heat image");
-    if (blackHot[i] > 240) ++paleRoofPixels;
+    // White-hot is not a strict inversion of black-hot (issue #420): its
+    // heat ramp is lifted onto a gray floor and its contact shading runs
+    // softer, so the view reads gray rather than mostly black. Polarity
+    // must still flip -- black-hot's pale surfaces are white-hot's dark end
+    // and vice versa -- and no gray surface may stay near-black.
+    Require(whiteHot[i] > 25, "White-hot left a near-black pixel");
+    if (blackHot[i] > 200)
+      Require(whiteHot[i] < 140, "White-hot did not flip a pale black-hot pixel dark");
+    if (blackHot[i] < 60)
+      Require(whiteHot[i] > 140, "White-hot did not flip a dark black-hot pixel pale");
+    if (blackHot[i] > 240) {
+      ++paleRoofPixels;
+      // The coldest surfaces (roofs) gain the most from the lift: mid-dark
+      // gray, never the near-black of the pre-#420 look.
+      Require(whiteHot[i] > 60, "White-hot roof was not lifted to gray");
+    }
     if (blackHot[i] > 100 && blackHot[i] < 225) ++midtonePixels;
   }
   Require(paleRoofPixels > 20 && midtonePixels > 100,

@@ -193,15 +193,18 @@ void main() {
     }
     float ao = total / max(weightSum, 0.001);
     float clear = HazeClear(p);
-    float shade = 1.0 - min(ao * uStrength, 0.78) * clear;
+    float occ = min(ao * uStrength, 0.78) * clear;
     if (keepsColor) {
       // Contact shading darkens a figure's color in both polarities.
-      rgb *= shade;
+      rgb *= 1.0 - occ;
     } else {
-      // Work in black-hot space so switching polarity inverts the complete
-      // gray image, including contact shading.
+      // Work in black-hot space so the contact shading inverts with the
+      // polarity (black-hot: dark crevices; white-hot: heat pooled in
+      // corners). White-hot runs it softer (issue #420): at full strength
+      // the inverted shading blew out to white against the lifted gray
+      // ramp, reading as a black-and-white image instead of a gray one.
       float black = uBlackHot != 0 ? rgb.r : 1.0 - rgb.r;
-      black *= shade;
+      black *= 1.0 - occ * (uBlackHot != 0 ? 1.0 : 0.6);
       rgb = vec3(uBlackHot != 0 ? black : 1.0 - black);
     }
     // NPR outlines over the AO view (no-op unless enabled).

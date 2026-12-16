@@ -415,7 +415,12 @@ void main() {
       heat = 0.09 + textureHeat * 0.05;
     }
     heat += (1.0 - max(dot(normal, viewDir), 0.0)) * 0.018;
-    float gray = uThermalBlackHot != 0 ? 1.0 - heat : heat;
+    // Black-hot uses the full ramp (pale city on a 0.86 void). Plain
+    // inversion left white-hot almost black -- roofs (the coldest surfaces)
+    // read as pure black (issue #420) -- so white-hot lifts the ramp onto a
+    // gray floor instead: the coldest surfaces gain the most, material
+    // contrast and the AO's depth cue stay.
+    float gray = uThermalBlackHot != 0 ? 1.0 - heat : mix(0.32, 1.0, heat);
     FragColor = WithBoundary(vec4(vec3(clamp(gray, 0.0, 1.0)), uColor.a));
     return;
   }

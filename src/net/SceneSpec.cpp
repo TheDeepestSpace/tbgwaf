@@ -140,6 +140,16 @@ bool SceneFromSpec(const Json& spec, tactics::Scene* out, std::string* error) {
   if (map["half_extent"].IsNumber()) {
     scene.mapHalfExtent = static_cast<float>(map["half_extent"].AsNumber());
   }
+  // `radius: R` (issue #398) makes a hand-authored map round like a
+  // generated city: the playable disc of radius R inside the square, a ring
+  // of nav-only walls just past it, and `buildings` the circle crosses cut
+  // in two (full detail inside, a plain indestructible solid outside).
+  if (map["radius"].IsNumber()) {
+    if (generated) return Fail(error, "map.radius only applies to hand-authored maps");
+    scene.mapRadius = static_cast<float>(map["radius"].AsNumber());
+    if (!(scene.mapRadius > 0.0f)) return Fail(error, "map.radius must be > 0");
+    EmitBoundaryRing(&scene);
+  }
   // `ziplines: [{from: [x, y, z], to: [x, y, z]}, ...]`: pre-built two-way
   // ziplines (anchor foot positions), on top of any generated map's own.
   for (const Json& z : map["ziplines"].AsArray()) {

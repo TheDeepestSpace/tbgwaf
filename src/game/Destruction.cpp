@@ -480,6 +480,7 @@ class DebrisWorld {
     desc.ground = &scene_.ground;
     desc.statics = shapes_;
     desc.extent = scene_.mapHalfExtent - 0.1f;
+    if (scene_.mapRadius > 0.0f) desc.radius = scene_.mapRadius - 0.1f;
     for (const WalkSurface& w : scene_.walkSurfaces) {
       if (!w.dead && !w.climbProxy && w.vertices.size() >= 3) desc.decks.push_back(&w);
     }
@@ -772,6 +773,27 @@ RestingDebris WakeRestingDebris(const Scene& scene,
   return out;
 }
 
+bool Indestructible(const Scene& scene, int building, const std::vector<glm::vec2>& outline) {
+  if (building >= 0 && building < static_cast<int>(scene.buildings.size()) &&
+      scene.buildings[building].simplified) {
+    return true;
+  }
+  if (scene.mapRadius <= 0.0f || outline.empty()) return false;
+  // The outline reaches into the disc unless its nearest point to the
+  // centre (the centre itself when it lies inside) is on or past the circle.
+  const size_t n = outline.size();
+  if (n >= 3 && PointInConvexPolygon(glm::vec2(0.0f), outline)) return false;
+  float nearest = 1e30f;
+  for (size_t k = 0; k < n; ++k) {
+    const glm::vec2 a = outline[k], b = outline[(k + 1) % n];
+    const glm::vec2 ab = b - a;
+    const float len2 = glm::dot(ab, ab);
+    const float t = len2 > 1e-12f ? std::clamp(-glm::dot(a, ab) / len2, 0.0f, 1.0f) : 0.0f;
+    nearest = std::min(nearest, glm::length(a + t * ab));
+  }
+  return nearest >= scene.mapRadius - 0.05f;
+}
+
 std::vector<WorldChange> PlanExplosion(const Scene& scene, const BombSpec& bomb) {
   std::vector<WorldChange> plan;
   if (!(bomb.radius > 0.1f)) return plan;
@@ -874,6 +896,18 @@ std::vector<WorldChange> PlanExplosion(const Scene& scene, const BombSpec& bomb)
   // is woken too and resettles from rest -- so a pile never hangs in the air
   // after what held it up is gone.
   const size_t baseObstacles = scene.obstacles.size();
+  // Past the playable circle nothing breaks (issue #398).
+  const auto solidScenery = [&](size_t i) {
+    const Obstacle& o = scene.obstacles[i];
+    int building = o.building;
+    for (int b = 0; building < 0 && b < static_cast<int>(scene.buildings.size()); ++b) {
+      if (scene.buildings[b].obstacle == static_cast<int>(i) ||
+          scene.buildings[b].upperObstacle == static_cast<int>(i)) {
+        building = b;
+      }
+    }
+    return Indestructible(scene, building, ObstacleFootprint(o));
+  };
   // A chunk still in flight on the round clock (an earlier blast's, or an
   // earlier wave's of this very collapse) is not lying anywhere yet: the scene
   // holds it at its rest pose, but throwing it "from there" would snap it out
@@ -891,6 +925,7 @@ std::vector<WorldChange> PlanExplosion(const Scene& scene, const BombSpec& bomb)
     const Obstacle& o = scene.obstacles[i];
     if (o.dead || !(IsStreetFixture(o.kind) || o.kind == ObstacleKind::Rubble)) continue;
     if (o.kind == ObstacleKind::Rubble && airborne(o)) continue;
+    if (solidScenery(i)) continue;
     const bool inBlast = DistanceToPrism(bomb.position, o) < bomb.radius;
     if (!inBlast && !woken[i]) continue;
     WorldChange remove;
@@ -934,6 +969,7 @@ std::vector<WorldChange> PlanExplosion(const Scene& scene, const BombSpec& bomb)
     Upright frame;
     if (!UprightOf(wall, &frame)) continue;
     if (DistanceToPrism(bomb.position, wall) >= bomb.radius) continue;
+    if (solidScenery(i)) continue;
     const glm::vec2 normal = Perp(frame.d);
     const glm::vec2 midA = frame.a + 0.5f * frame.tv;
     const float side = glm::dot(bombXZ - midA, normal);
@@ -1010,6 +1046,7 @@ std::vector<WorldChange> PlanExplosion(const Scene& scene, const BombSpec& bomb)
     const Obstacle& slab = scene.obstacles[i];
     if (!SlabLike(slab)) continue;
     if (DistanceToPrism(bomb.position, slab) >= bomb.radius) continue;
+    if (solidScenery(i)) continue;
     const float midY = 0.5f * (slab.bounds.min.y + slab.bounds.max.y);
     if (std::fabs(bomb.position.y - midY) >= removedRadius) continue;
     const float level = findLevel(midY, midY);
@@ -1050,6 +1087,7 @@ std::vector<WorldChange> PlanExplosion(const Scene& scene, const BombSpec& bomb)
     const float y0 = solid.bounds.min.y, y1 = solid.bounds.max.y;
     if (y1 - y0 < 0.05f) continue;
     if (DistanceToPrism(bomb.position, solid) >= bomb.radius) continue;
+    if (solidScenery(i)) continue;
     const Poly footprint = ObstacleFootprint(solid);
     if (footprint.size() < 3) continue;
     const float lo = std::max(y0, bomb.position.y - removedRadius);
@@ -1145,6 +1183,7 @@ std::vector<WorldChange> PlanExplosion(const Scene& scene, const BombSpec& bomb)
     prism.bounds.min = glm::vec3(0.0f, detail.y0, 0.0f);
     prism.bounds.max = glm::vec3(0.0f, detail.y1, 0.0f);
     if (DistanceToPrism(bomb.position, prism) >= bomb.radius) continue;
+    if (Indestructible(scene, detail.building, detail.footprint)) continue;
     const float dy = bomb.position.y < detail.y0   ? detail.y0 - bomb.position.y
                      : bomb.position.y > detail.y1 ? bomb.position.y - detail.y1
                                                    : 0.0f;
@@ -1198,6 +1237,7 @@ std::vector<WorldChange> PlanExplosion(const Scene& scene, const BombSpec& bomb)
       outline.emplace_back(v.x, v.z);
     }
     const bool flat = yMax - yMin <= 0.5f;
+    if (Indestructible(scene, floor.building, outline)) continue;
     const float floorY = 0.5f * (yMin + yMax);
     float reach;
     if (flat) {
@@ -1275,6 +1315,7 @@ std::vector<WorldChange> PlanExplosion(const Scene& scene, const BombSpec& bomb)
     if (!(opening.u1 > opening.u0) || !(opening.y1 > opening.y0)) continue;
     glm::vec2 a, b;
     if (!FacadeOpeningEdge(scene, opening, &a, &b)) continue;
+    if (Indestructible(scene, opening.building, {a, b})) continue;
     const glm::vec2 d = glm::normalize(b - a);
     const glm::vec2 inward = Perp(d);  // The facade faces -inward.
     const float bombU = glm::dot(bombXZ - a, d);

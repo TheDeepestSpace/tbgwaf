@@ -14,19 +14,19 @@ render:
   fov_overlay: shadow_map
 
 units:
-  - {id: 0, team: blue, position: [-62.4210, 0, 15.8678], facing_degrees: -15}
+  - {id: 0, team: blue, position: [-66.0800, 0, 16.7100], facing_degrees: -15}
   - {id: 1, team: red, position: [60, 0, -18], facing_degrees: 180}
 
 camera:
-  target: [-52, 13]
+  target: [-58, 14]
   zoom: 26
 
 script:
   - action: move
     actor: 0
-    destination: [-44.6400, 1.40745, 10.9775]
+    destination: [-51.3100, 1.25864, 12.6500]
   - action: pass
     actor: 1
   - action: commit
-  - assert: {unit: 0, position: [-44.6400, 1.40745, 10.9775], tolerance: 0.05}
+  - assert: {unit: 0, position: [-51.3100, 1.25864, 12.6500], tolerance: 0.05}
   - assert: {round: 2}

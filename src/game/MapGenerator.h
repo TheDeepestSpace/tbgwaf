@@ -141,7 +141,7 @@ struct MapGeneratorConfig {
   PierForm pierForm = PierForm::Auto;
   float pierColumnWidth = 1.6f;     // Twin shaft width; the T-bent shaft is twice this across the road.
   float pierBaseExtra = 0.45f;      // Footing (plinth) margin outside the shaft, each side.
-  float pierBaseHeight = 0.8f;      // Footing height above its ground.
+  float pierBaseHeight = 0.95f;     // Footing height: over kCoverMinHeight (0.805), under kCoverStandHeight (1.4) = crouch cover.
   float pierCapDepth = 0.9f;        // Hammerhead/crossbeam cap depth under the deck slab.
   float twinDeckExtraWidth = 2.4f;  // Total extra deck width at full elevation on twin seeds.
   float deckRailHeight = 0.9f;      // Guard parapet above the deck top along its sides; 0 disables.

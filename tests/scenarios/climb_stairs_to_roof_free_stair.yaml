@@ -1,7 +1,7 @@
 name: climb_stairs_to_roof_free_stair
 description: >
   Issue #160: companion to climb_stairs_to_roof covering the other roof
-  stair variant. This two-storey mixed-use building (seed 1) could not fit
+  stair variant. This three-storey building (seed 1) could not fit
   the roof flight above its interior staircase cascade, so the stair stands
   free along another wall of the top floor and the hatch is completely
   open: no bulkhead, the figure simply emerges onto the roof. Blue walks in
@@ -14,32 +14,44 @@ map:
   generate: {seed: 1, type: urban, elevated: false, features: {terrain: off}}
 
 units:
-  - {id: 0, team: blue, position: [56.99, 0, 26.46], facing_degrees: 0}
+  - {id: 0, team: blue, position: [-36.65, 0, -28.76], facing_degrees: 0}
   - {id: 1, team: red, position: [60, 0, 10], facing_degrees: 180}
 
 camera:
-  target: [49.9, 28.2]
+  target: [-34.0, -24.5]
   zoom: -145
 
 script:
   - action: move
     actor: 0
     waypoints:
-      - [53.63, 0, 27.01]
-      - [49.31, 4, 38.30]
-    destination: [49.21, 6.75, 27.98]
+      - [-36.06, 0, -26.33]
+      - [-29.9, 2.7, -22.9]
+      - [-29.9, 5.4, -22.9]
+      - [-30.24, 5.4, -20.9]
+    destination: [-31.2, 8.15, -24.9]
   - action: pass
     actor: 1
   - action: commit
-  - assert: {unit: 0, position: [53.63, 0, 27.01], tolerance: 0.1}
+  - assert: {unit: 0, position: [-36.06, 0, -26.33], tolerance: 0.1}
   - assert: {round: 2}
   - action: pass
     actor: 1
   - action: commit
-  - assert: {unit: 0, position: [49.31, 4, 38.30], tolerance: 0.1}
+  - assert: {unit: 0, position: [-29.9, 2.7, -22.9], tolerance: 0.1}
   - assert: {round: 3}
   - action: pass
     actor: 1
   - action: commit
-  - assert: {unit: 0, position: [49.21, 6.75, 27.98], tolerance: 0.1}
+  - assert: {unit: 0, position: [-29.9, 5.4, -22.9], tolerance: 0.1}
   - assert: {round: 4}
+  - action: pass
+    actor: 1
+  - action: commit
+  - assert: {unit: 0, position: [-30.24, 5.4, -20.9], tolerance: 0.1}
+  - assert: {round: 5}
+  - action: pass
+    actor: 1
+  - action: commit
+  - assert: {unit: 0, position: [-31.2, 8.15, -24.9], tolerance: 0.1}
+  - assert: {round: 6}

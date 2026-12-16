@@ -33,10 +33,16 @@ def list_stems(repo_root: Path) -> list[str]:
 def classify(base: str, head: str, repo_root: Path) -> dict[str, str]:
     """{stem: 'new'|'changed'} for scenario YAMLs touched base...head.
     Anything absent is pre-existing."""
-    out = subprocess.run(
-        ["git", "diff", "--name-status", "--no-renames", f"{base}...{head}", "--",
-         f"{SCENARIO_DIR}/*.yaml"],
-        cwd=repo_root, check=True, capture_output=True, text=True).stdout
+    r = subprocess.run(
+        ["git", "-c", "safe.directory=*", "diff", "--name-status", "--no-renames",
+         f"{base}...{head}", "--", f"{SCENARIO_DIR}/*.yaml"],
+        cwd=repo_root, capture_output=True, text=True)
+    if r.returncode != 0:
+        # Pills are decoration: never fail the publish over them.
+        print(f"warning: git diff failed ({r.returncode}): {r.stderr.strip()}",
+              file=sys.stderr)
+        return {}
+    out = r.stdout
     kinds = {}
     for line in out.splitlines():
         status, _, path = line.partition("\t")

@@ -101,6 +101,14 @@ const char* kEdgeFunction = R"(
 uniform float uPixelScale;  // World size of one pixel at unit view distance.
 uniform float uDetailSize;  // World size of the finest outlined detail (0 = no LOD).
 
+// 1 on the playable map, falling to 0 as `p` sinks into the haze past a
+// round map's circle (uHaze; the lit shader's fade).
+float HazeClear(vec3 p) {
+  if (uHaze.x <= 0.0 || uHaze.y <= 0.0) return 1.0;
+  float past = max(length(p.xz) - uHaze.x, 0.0);
+  return 1.0 - clamp((1.0 - exp(-3.0 * past / uHaze.y)) / 0.950213, 0.0, 1.0);
+}
+
 float OutlineEdge(vec3 p, vec3 n) {
   float edge = 0.0;
   if (uThickness > 0.0 && uOutline > 0.0) {
@@ -154,6 +162,10 @@ uniform int uBlurRadius;  // Bilateral blur half-width in pixels.
 uniform float uThickness;  // NPR outline reach in pixels (0 = no outlines).
 uniform float uOutline;    // NPR outline opacity.
 uniform float uTime;       // Seconds; drifts the sky. 0 = still capture.
+// Round maps (issue #398): x = playable radius (0 = none), y = haze depth.
+// The lit pass already faded the city past the circle into the haze; its
+// contact shading and outlines fade out with it.
+uniform vec2 uHaze;
 out vec4 FragColor;
 
 vec3 WorldPosition(vec2 uv, float depth) {
@@ -209,7 +221,8 @@ void main() {
       }
     }
     float ao = total / max(weightSum, 0.001);
-    float shade = 1.0 - min(ao * uStrength, 0.78);
+    float clear = HazeClear(p);
+    float shade = 1.0 - min(ao * uStrength, 0.78) * clear;
     if (keepsColor) {
       // Contact shading darkens a figure's color in both polarities.
       rgb *= shade;
@@ -221,7 +234,7 @@ void main() {
       rgb = vec3(uBlackHot != 0 ? black : 1.0 - black);
     }
     // NPR outlines over the AO view (no-op unless enabled).
-    float amount = OutlineEdge(p, n) * uOutline * (keepsColor ? 0.5 : 1.0);
+    float amount = OutlineEdge(p, n) * uOutline * (keepsColor ? 0.5 : 1.0) * clear;
     rgb = mix(rgb, rgb * 0.12, clamp(amount, 0.0, 1.0));
   } else {
     // Off-map void: the night sky. Soft blotches of ~7/255 std, like the
@@ -260,6 +273,7 @@ uniform float uStrength;
 uniform int uBlurRadius;
 uniform float uThickness;  // Pixels.
 uniform float uOutline;    // Opacity.
+uniform vec2 uHaze;        // As the thermal composite's.
 out vec4 FragColor;
 
 vec3 WorldPosition(vec2 uv, float depth) {
@@ -292,11 +306,12 @@ void main() {
       }
     }
     float ao = total / max(weightSum, 0.001);
-    float shade = 1.0 - min(ao * uStrength, 0.7);
+    float clear = HazeClear(p);
+    float shade = 1.0 - min(ao * uStrength, 0.7) * clear;
     rgb *= shade;
 
     // Figures keep their saturated team color: a lighter outline.
-    float amount = OutlineEdge(p, n) * uOutline * (keepsColor ? 0.5 : 1.0);
+    float amount = OutlineEdge(p, n) * uOutline * (keepsColor ? 0.5 : 1.0) * clear;
     rgb = mix(rgb, rgb * 0.12, clamp(amount, 0.0, 1.0));
   }
   FragColor = vec4(rgb, 1.0);
@@ -553,6 +568,7 @@ void AmbientOcclusion::Composite(GLuint target, int x, int y, const glm::mat4& v
   compositeShader_.SetFloat("uDetailSize",
                             outlines ? std::max(outlines->detailSize, 0.0f) : 0.0f);
   compositeShader_.SetFloat("uTime", timeSeconds);
+  compositeShader_.SetVec2("uHaze", haze_);
   glDrawArrays(GL_TRIANGLES, 0, 3);
   RecordDraw(3, 1);
   glBindVertexArray(0);
@@ -615,6 +631,7 @@ void AmbientOcclusion::CompositeNpr(GLuint target, int x, int y, const glm::mat4
   nprShader_.SetFloat("uOutline", std::clamp(settings.outlineStrength, 0.0f, 1.0f));
   nprShader_.SetFloat("uPixelScale", 2.0f / std::max(projection[1][1] * paneSize.y, 1e-4f));
   nprShader_.SetFloat("uDetailSize", std::max(settings.detailSize, 0.0f));
+  nprShader_.SetVec2("uHaze", haze_);
   glDrawArrays(GL_TRIANGLES, 0, 3);
   RecordDraw(3, 1);
   glBindVertexArray(0);

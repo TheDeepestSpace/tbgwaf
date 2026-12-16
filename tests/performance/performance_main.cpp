@@ -282,10 +282,17 @@ void WriteAggregates(std::ostream& out, const std::vector<Sample>& samples, int 
   out << pad << "}";
 }
 
+// Kill scenario: a figure is downed mid-run and the sim keeps ticking, so the
+// ragdoll start, death effects and post-kill playback show up as per-frame
+// spikes. Kills land at fixed frames of a fixed-length window.
+constexpr int kKillFrames = 150;
+constexpr int kKillAtFrames[] = {20, 60};
+
 bool WriteResults(const Options& options, const std::vector<uint32_t>& seeds,
                   const std::vector<MapResult>& maps, const std::string& platform,
                   const std::string& glVendor, const std::string& glRenderer,
-                  const std::string& glVersion) {
+                  const std::string& glVersion,
+                  const std::vector<std::vector<Sample>>& killRuns) {
   if (!options.outputPath.parent_path().empty()) {
     std::error_code error;
     fs::create_directories(options.outputPath.parent_path(), error);
@@ -359,6 +366,23 @@ bool WriteResults(const Options& options, const std::vector<uint32_t>& seeds,
          "\"triangles\", \"vertices\"],\n"
       << "  \"aggregate\": ";
   WriteAggregates(out, allSamples, 2);
+  // Kill scenario (issue #413): every seed's kill window pooled, plus the
+  // per-seed worst frame so a post-kill spike is not averaged away.
+  {
+    std::vector<Sample> pooled;
+    for (const auto& run : killRuns) pooled.insert(pooled.end(), run.begin(), run.end());
+    out << ",\n  \"kill_scenario\": {\n    \"frames_per_seed\": " << kKillFrames
+        << ",\n    \"kill_at_frames\": [" << kKillAtFrames[0] << ", " << kKillAtFrames[1]
+        << "],\n    \"aggregate\": ";
+    WriteAggregates(out, pooled, 4);
+    out << ",\n    \"worst_frame_ms_per_seed\": [";
+    for (size_t i = 0; i < killRuns.size(); ++i) {
+      double worst = 0.0;
+      for (const Sample& x : killRuns[i]) worst = std::max(worst, x.frameMs);
+      out << (i ? ", " : "") << worst;
+    }
+    out << "]\n  }";
+  }
   out << ",\n  \"maps\": [\n";
   for (size_t mapIndex = 0; mapIndex < maps.size(); ++mapIndex) {
     const MapResult& map = maps[mapIndex];
@@ -414,6 +438,39 @@ Sample RenderFrame(gfx::SceneRenderer* renderer, const tactics::GameLogic& game,
           stats.drawCalls,
           stats.triangles,
           stats.vertices};
+}
+
+
+void KillUnit(tactics::GameLogic* game, int id, float dirZ) {
+  tactics::Unit* unit = game->FindUnit(id);
+  if (!unit || !unit->alive) return;
+  unit->alive = false;
+  unit->knockdownAxis = glm::vec3(0.0f, 0.0f, dirZ);
+  unit->knockdownElapsed = 0.0f;
+}
+
+std::vector<Sample> RunKillScenario(gfx::SceneRenderer* renderer, uint32_t seed) {
+  tactics::GameLogic game(tactics::GenerateUrbanMap(seed));
+  gfx::OrbitCamera cameras[kPaneCount];
+  for (gfx::OrbitCamera& camera : cameras) camera.FitToExtent(game.GetScene().mapHalfExtent);
+  for (int frame = 0; frame < 30; ++frame) {
+    SDL_PumpEvents();
+    RenderFrame(renderer, game, cameras, false);
+  }
+  std::vector<int> ids;
+  for (const tactics::Unit& u : game.GetScene().units) ids.push_back(u.id);
+  std::vector<Sample> samples;
+  size_t next = 0;
+  for (int frame = 0; frame < kKillFrames; ++frame) {
+    SDL_PumpEvents();
+    if (next < std::size(kKillAtFrames) && frame == kKillAtFrames[next] && next < ids.size()) {
+      KillUnit(&game, ids[next], next ? -1.0f : 1.0f);
+      ++next;
+    }
+    game.Update(1.0f / 60.0f);
+    samples.push_back(RenderFrame(renderer, game, cameras, true));
+  }
+  return samples;
 }
 
 }  // namespace
@@ -510,7 +567,15 @@ int main(int argc, char** argv) {
     results.push_back(std::move(result));
   }
 
-  const bool wrote = WriteResults(options, seeds, results, platform, glVendor, glRenderer, glVersion);
+  std::vector<std::vector<Sample>> killRuns;
+  for (const uint32_t seed : seeds) {
+    killRuns.push_back(RunKillScenario(&renderer, seed));
+    const Summary frame =
+        SummarizeSamples(killRuns.back(), [](const Sample& x) { return x.frameMs; });
+    std::fprintf(stderr, "[kill] seed %u: p50 %.2f ms, p95 %.2f ms, worst %.2f ms\n", seed,
+                 frame.median, frame.p95, frame.maximum);
+  }
+  const bool wrote = WriteResults(options, seeds, results, platform, glVendor, glRenderer, glVersion, killRuns);
   renderer.Destroy();
   SDL_GL_DeleteContext(context);
   SDL_DestroyWindow(window);

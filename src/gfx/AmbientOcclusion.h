@@ -71,6 +71,9 @@ class AmbientOcclusion {
   // just those pixels onto `target`, scaled by `opacity` or
   // `interiorOpacity` per tag.
   void BeginFaded();
+  // Round maps (issue #398): contact shading and outlines fade out with the
+  // lit pass's haze past the playable circle (radius 0 = none).
+  void SetHaze(float radius, float depth) { haze_ = glm::vec2(radius, depth); }
   void CompositeFadedOutlines(GLuint target, int x, int y, const glm::mat4& view,
                               const glm::mat4& projection, const NprSettings& settings,
                               float opacity, float interiorOpacity);
@@ -79,6 +82,7 @@ class AmbientOcclusion {
   Shader occlusionShader_, compositeShader_, nprShader_, fadedOutlineShader_;
   GLuint sceneFbo_ = 0, occlusionFbo_ = 0, vao_ = 0;
   GLuint color_ = 0, normal_ = 0, depth_ = 0, occlusion_ = 0;
+  glm::vec2 haze_{0.0f};
   int width_ = 0, height_ = 0;                    // Current pane.
   int allocatedWidth_ = 0, allocatedHeight_ = 0;  // Target textures.
   bool warned_ = false;

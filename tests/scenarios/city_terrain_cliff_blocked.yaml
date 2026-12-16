@@ -12,23 +12,23 @@ map:
     features: {terrain: on}
     terrain_levels: -1
 units:
-  - {id: 0, team: blue, position: [-32.3, 0, -20.5], facing_degrees: 270}
+  - {id: 0, team: blue, position: [-41.8, 0, -45.0], facing_degrees: 270}
   - {id: 1, team: red, position: [-65, 0, 10], facing_degrees: 0}
 camera:
-  target: [-35, -20]
+  target: [-43.5, -50]
   zoom: -120
 script:
   - action: move
     actor: 0
-    destination: [-37.0, 4.681, -20.5]
+    destination: [-46.89, 4.681, -44.18]
     expect_unreachable: true
-    comment: 5 away across the cliff; the stair is 12+ away.
+    comment: 5 away across the cliff; the stair foot is 12+ away, back past the landing.
   - action: move
     actor: 0
-    destination: [-30.9, 0, -9.0]
+    destination: [-44.2, 0, -56.91]
     comment: Along the foot of the cliff to the stair foot.
   - action: pass
     actor: 1
   - action: commit
-  - assert: {unit: 0, position: [-30.9, 0, -9.0], tolerance: 0.3}
+  - assert: {unit: 0, position: [-44.2, 0, -56.91], tolerance: 0.3}
   - assert: {round: 2}

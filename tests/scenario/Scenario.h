@@ -167,6 +167,16 @@ struct ScenarioAssertion {
   std::optional<std::string> flagState;
   std::optional<glm::vec3> flagPosition;
   std::optional<Team> flagVisibleTo;
+
+  // Destruction at the round map's edge (issue #398). `solid_at` + `solid`:
+  // the point lies (true) / does not lie (false) inside a live, drawn
+  // obstacle -- a building's still-standing wall or solid, honouring a
+  // fractured piece's torn profile. `debris_inside_circle: true`: every
+  // rubble obstacle and litter chunk lies on the playable disc
+  // (Scene::mapRadius, within `tolerance`) -- no shard got past the circle.
+  std::optional<glm::vec3> solidAt;
+  std::optional<bool> solid;
+  bool debrisInsideCircle = false;
 };
 
 struct ScenarioStep {

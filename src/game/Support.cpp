@@ -122,6 +122,8 @@ std::vector<SupportCluster> SolveSupport(const Scene& scene,
   const auto wanted = [&](int b) {
     if (b < 0 || b >= static_cast<int>(scene.buildings.size())) return false;
     if (scene.buildings[b].dead) return false;
+    // Solid scenery past the playable circle never comes down (issue #398).
+    if (scene.buildings[b].simplified) return false;
     return buildings.empty() ||
            std::find(buildings.begin(), buildings.end(), b) != buildings.end();
   };

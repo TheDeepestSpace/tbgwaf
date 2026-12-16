@@ -88,6 +88,68 @@ std::vector<tactics::AABB>& Colliders() {
   return boxes;
 }
 
+// Uniform XZ grid over Colliders(): the ragdoll solver queries walls per joint
+// per constraint iteration per step (300 steps), so a linear scan of the
+// ~13k map obstacles made the first sample of a fallen figure a 100+ ms
+// frame spike (#413). Boxes are listed in every cell they overlap; queries
+// return candidate indices in ascending order so contact order (and thus the
+// result) matches the old full scan.
+struct ColliderGrid {
+  static constexpr float kCell = 4.0f;
+  float minX = 0.0f, minZ = 0.0f;
+  int nx = 0, nz = 0;
+  std::vector<std::vector<int>> cells;
+  void Build(const std::vector<tactics::AABB>& boxes) {
+    cells.clear();
+    nx = nz = 0;
+    if (boxes.empty()) return;
+    glm::vec2 lo(boxes[0].min.x, boxes[0].min.z), hi(boxes[0].max.x, boxes[0].max.z);
+    for (const tactics::AABB& b : boxes) {
+      lo = glm::min(lo, glm::vec2(b.min.x, b.min.z));
+      hi = glm::max(hi, glm::vec2(b.max.x, b.max.z));
+    }
+    minX = lo.x;
+    minZ = lo.y;
+    nx = static_cast<int>((hi.x - lo.x) / kCell) + 1;
+    nz = static_cast<int>((hi.y - lo.y) / kCell) + 1;
+    cells.resize(static_cast<size_t>(nx) * static_cast<size_t>(nz));
+    for (size_t i = 0; i < boxes.size(); ++i) {
+      const int x0 = CellX(boxes[i].min.x), x1 = CellX(boxes[i].max.x);
+      const int z0 = CellZ(boxes[i].min.z), z1 = CellZ(boxes[i].max.z);
+      for (int z = z0; z <= z1; ++z)
+        for (int x = x0; x <= x1; ++x)
+          cells[static_cast<size_t>(z) * static_cast<size_t>(nx) + static_cast<size_t>(x)]
+              .push_back(static_cast<int>(i));
+    }
+  }
+  int CellX(float x) const { return std::clamp(static_cast<int>(std::floor((x - minX) / kCell)), 0, nx - 1); }
+  int CellZ(float z) const { return std::clamp(static_cast<int>(std::floor((z - minZ) / kCell)), 0, nz - 1); }
+  // Indices of boxes overlapping the XZ square p +/- q, ascending, unique.
+  void Query(float x, float z, float q, std::vector<int>* out) const {
+    out->clear();
+    if (cells.empty()) return;
+    const int x0 = CellX(x - q), x1 = CellX(x + q), z0 = CellZ(z - q), z1 = CellZ(z + q);
+    for (int cz = z0; cz <= z1; ++cz)
+      for (int cx = x0; cx <= x1; ++cx) {
+        const std::vector<int>& c =
+            cells[static_cast<size_t>(cz) * static_cast<size_t>(nx) + static_cast<size_t>(cx)];
+        out->insert(out->end(), c.begin(), c.end());
+      }
+    if (x0 != x1 || z0 != z1) {
+      std::sort(out->begin(), out->end());
+      out->erase(std::unique(out->begin(), out->end()), out->end());
+    }
+  }
+};
+ColliderGrid& Grid() {
+  static ColliderGrid grid;
+  return grid;
+}
+std::vector<int>& GridScratch() {
+  static std::vector<int> scratch;
+  return scratch;
+}
+
 // Bridge deck rails (MassingDetail::Kind::DeckRail): thin convex prisms that
 // are not in Scene::obstacles, so they need their own collider. Changing them
 // drops every cached trajectory.
@@ -131,7 +193,10 @@ float FloorAt(float x, float z, float refY, float r, float base) {
     const float h = tactics::SurfaceHeightAt(w.surface, x, z);
     if (refY >= h - kSurfaceStep) floorY = std::max(floorY, h);
   }
-  for (const tactics::AABB& b : Colliders()) {
+  std::vector<int>& near = GridScratch();
+  Grid().Query(x, z, r, &near);
+  for (const int index : near) {
+    const tactics::AABB& b = Colliders()[static_cast<size_t>(index)];
     if (x < b.min.x - r || x > b.max.x + r || z < b.min.z - r || z > b.max.z + r) continue;
     if (refY >= b.max.y - 0.1f) floorY = std::max(floorY, b.max.y);
   }
@@ -155,7 +220,11 @@ constexpr float kMaxGunSpeed = 8.0f;           // m/s for a thrown weapon.
 
 glm::vec3 PushOutOfWalls(glm::vec3& p, float refY, float r) {
   glm::vec3 normal(0.0f);
-  for (const tactics::AABB& b : Colliders()) {
+  // Margin covers p moving while earlier boxes push it (<= kMaxPushPerIter each).
+  std::vector<int>& near = GridScratch();
+  Grid().Query(p.x, p.z, r + 0.25f, &near);
+  for (const int index : near) {
+    const tactics::AABB& b = Colliders()[static_cast<size_t>(index)];
     if (refY >= b.max.y - 0.1f || p.y > b.max.y + r || p.y < b.min.y - r) continue;
     const float dxMin = p.x - (b.min.x - r), dxMax = (b.max.x + r) - p.x;
     const float dzMin = p.z - (b.min.z - r), dzMax = (b.max.z + r) - p.z;
@@ -567,6 +636,7 @@ void SetRagdollObstacles(const std::vector<tactics::Obstacle>& obstacles) {
                                });
   if (same) return;
   cur = std::move(boxes);
+  Grid().Build(cur);
   OnCollidersChanged();
 }
 

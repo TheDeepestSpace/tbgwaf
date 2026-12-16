@@ -11,7 +11,7 @@
 //
 // Per scenario, DIR/<stem>/ gets <actor>.webm and timeline.json: the steps
 // (sidebar text, the actors involved, frame span, wall time, pass/fail),
-// and per-frame samples -- each actor's render time (frames whose picture
+// and per-frame samples -- each actor's 3D scene and GUI render times (frames whose picture
 // did not change reuse the last one and carry no sample), its cumulative
 // WebSocket payload bytes in/out, and the RSS of this process (all actors)
 // and of the server. scripts/generate_integration_review_page.py turns the
@@ -39,6 +39,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "IntegrationRunner.h"
@@ -230,7 +231,10 @@ struct Actor {
   ui::HudLayout hud;
   tactics::ui::MenuLayout menu;
   // Per-frame samples (index = global frame).
-  std::vector<double> renderMs;  // -1: frame reused (picture unchanged).
+  // -1: frame reused (picture unchanged), or no 3D scene on screen (gameMs).
+  std::vector<double> guiMs;   // ImGui menus/HUD draw time.
+  std::vector<double> gameMs;  // 3D scene render time.
+  double lastGuiMs = -1.0, lastGameMs = -1.0;  // Set by Render().
   std::vector<uint64_t> bytesIn, bytesOut;
 };
 
@@ -253,8 +257,8 @@ class Recorder : public RunnerHooks {
 
   void SetRunner(Runner* runner) { runner_ = runner; }
 
-  // Rounds play back at 2x: every frame of a round is a full 3D render.
-  float PlaybackTick() const override { return 2.0f / kFps; }
+  // Rounds play back in real time: one video frame per 1/kFps of game time.
+  float PlaybackTick() const override { return 1.0f / kFps; }
 
   void OnAppAdded(App& a) override {
     auto actor = std::make_unique<Actor>();
@@ -276,7 +280,8 @@ class Recorder : public RunnerHooks {
     }
     for (int f = 0; f < frames_; ++f) {
       if (!actor->encoder.Write(blank)) ok_ = false;
-      actor->renderMs.push_back(-1.0);
+      actor->guiMs.push_back(-1.0);
+      actor->gameMs.push_back(-1.0);
       actor->bytesIn.push_back(0);
       actor->bytesOut.push_back(0);
     }
@@ -390,13 +395,18 @@ class Recorder : public RunnerHooks {
     std::fprintf(f, "],\n \"actors\": [\n");
     for (size_t i = 0; i < actors_.size(); ++i) {
       const Actor& a = *actors_[i];
-      std::fprintf(f, "  {\"name\": %s, \"video\": %s, \"render_ms\": [",
-                   JsonString(a.name).c_str(), JsonString(a.name + ".webm").c_str());
-      for (size_t k = 0; k < a.renderMs.size(); ++k) {
-        if (a.renderMs[k] < 0) std::fprintf(f, "%snull", k ? "," : "");
-        else std::fprintf(f, "%s%.1f", k ? "," : "", a.renderMs[k]);
+      std::fprintf(f, "  {\"name\": %s, \"video\": %s", JsonString(a.name).c_str(),
+                   JsonString(a.name + ".webm").c_str());
+      for (const auto& [key, series] : {std::pair<const char*, const std::vector<double>*>{"gui_ms", &a.guiMs},
+                                        {"game_ms", &a.gameMs}}) {
+        std::fprintf(f, ", \"%s\": [", key);
+        for (size_t k = 0; k < series->size(); ++k) {
+          if ((*series)[k] < 0) std::fprintf(f, "%snull", k ? "," : "");
+          else std::fprintf(f, "%s%.1f", k ? "," : "", (*series)[k]);
+        }
+        std::fprintf(f, "]");
       }
-      std::fprintf(f, "], \"bytes_in\": [");
+      std::fprintf(f, ", \"bytes_in\": [");
       for (size_t k = 0; k < a.bytesIn.size(); ++k) {
         std::fprintf(f, "%s%llu", k ? "," : "", static_cast<unsigned long long>(a.bytesIn[k]));
       }
@@ -445,16 +455,16 @@ class Recorder : public RunnerHooks {
   void Emit(int count, Actor* marked = nullptr, float x = 0, float y = 0, float progress = 0) {
     for (int n = 0; n < count; ++n) {
       for (auto& actor : actors_) {
-        double ms = -1.0;
+        double guiMs = -1.0, gameMs = -1.0;
         if (actor->dirty || actor->cached.rgb.empty()) {
-          const Uint64 t0 = SDL_GetPerformanceCounter();
           Render(*actor);
           actor->cached = visual::CaptureFramebuffer(options_.width, options_.height);
-          ms = 1000.0 * static_cast<double>(SDL_GetPerformanceCounter() - t0) /
-               static_cast<double>(SDL_GetPerformanceFrequency());
+          guiMs = actor->lastGuiMs;
+          gameMs = actor->lastGameMs;
           actor->dirty = false;
           if (std::getenv("INTEG_VIS_DEBUG")) {  // Per-render timings.
-            std::fprintf(stderr, "frame %d %s render %.0f ms\n", frames_, actor->name.c_str(), ms);
+            std::fprintf(stderr, "frame %d %s scene %.0f ms gui %.0f ms\n", frames_,
+                         actor->name.c_str(), gameMs, guiMs);
           }
         }
         bool wrote;
@@ -466,7 +476,8 @@ class Recorder : public RunnerHooks {
           wrote = actor->encoder.Write(actor->cached);
         }
         if (!wrote) ok_ = false;
-        actor->renderMs.push_back(ms);
+        actor->guiMs.push_back(guiMs);
+        actor->gameMs.push_back(gameMs);
         actor->bytesIn.push_back(actor->app->bytesIn);
         actor->bytesOut.push_back(actor->app->bytesOut);
       }
@@ -486,6 +497,12 @@ class Recorder : public RunnerHooks {
     glClearColor(0.07f, 0.08f, 0.10f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
+    const auto nowMs = [] {
+      return 1000.0 * static_cast<double>(SDL_GetPerformanceCounter()) /
+             static_cast<double>(SDL_GetPerformanceFrequency());
+    };
+    actor.lastGameMs = -1.0;
+    const double sceneStart = nowMs();
     const bool inMatch = !actor.notOpen && a.screen == flow::State::Gameplay && a.remote && a.remote->team() &&
                          !a.game.GetScene().units.empty();
     if (inMatch) {
@@ -525,7 +542,10 @@ class Recorder : public RunnerHooks {
       overlays.spectatorFov = matchOver;
       renderer_.RenderPane(game, team, !matchOver, visibility, actor.camera, 0, 0, w, h, overlays, 0,
                            debug_);
+      glFinish();
+      actor.lastGameMs = nowMs() - sceneStart;
     }
+    const double guiStart = nowMs();
 
     ImGuiIO& io = ImGui::GetIO();
     io.DisplaySize = ImVec2(static_cast<float>(w), static_cast<float>(h));
@@ -583,6 +603,8 @@ class Recorder : public RunnerHooks {
     draw();
     ImGui::Render();
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+    glFinish();
+    actor.lastGuiMs = nowMs() - guiStart;
   }
 
   void Banner(const std::string& text, bool center = false) {

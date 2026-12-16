@@ -492,6 +492,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
 
       - name: Download recordings
         # Nothing to download when every filming job failed: still publish
@@ -505,7 +507,11 @@ jobs:
 
       # Scenarios whose filming job failed are listed as "not filmed".
       - name: Generate integration review page
-        run: python3 scripts/generate_integration_review_page.py --out site/integration
+        run: |
+          python3 scripts/generate_integration_review_page.py \
+            --base ${{ github.event.pull_request.base.sha }} \
+            --head ${{ github.event.pull_request.head.sha }} \
+            --out site/integration
 
       - name: Publish into the PR preview
         env:

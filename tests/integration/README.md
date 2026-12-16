@@ -25,12 +25,13 @@ A scenario is `name`, `description`, optional `round_limit: N` (the server ends 
 (`tests/net/IntegrationRunner.*`) and films every app as the browser client
 draws it — menus through `ui::DrawMenu`, the match through the scene renderer
 and HUD — one WebM per app, all on one clock. Clicks (menu buttons, figures,
-ground points, HUD buttons) get a cursor marker; rounds play back at 2x.
+ground points, HUD buttons) get a cursor marker; rounds play in real time.
 Per scenario it writes `<out>/<stem>/{<app>.webm, timeline.json}` (steps with
-their sidebar text and frame spans; per-frame render time, cumulative
+their sidebar text and frame spans; per-frame 3D scene and GUI render time, cumulative
 WebSocket bytes per app, RSS of the filming process and the server).
 `scripts/generate_integration_review_page.py` builds the page; the PR preview
-workflow publishes it at `pr-preview/pr-<N>/integration/`.
+workflow publishes it at `pr-preview/pr-<N>/integration/`. With `--base`/`--head`
+each scenario gets a new / changed / existing pill.
 
 ```sh
 xvfb-run --auto-servernum --server-args='-screen 0 1280x1024x24' \

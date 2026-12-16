@@ -1,5 +1,6 @@
 #include "gfx/AmbientOcclusion.h"
 
+#include <cstdlib>
 #include <algorithm>
 #include <cstdio>
 #include <string>
@@ -149,6 +150,7 @@ uniform mat4 uInverseViewProjection;
 uniform vec2 uPaneSize;  // Pane size in pixels.
 uniform vec2 uUvScale;   // Pane size / target texture size.
 uniform int uBlackHot;
+uniform float uWhAo;  // EXPERIMENT (PR #421): > 0 = white-hot AO darkens at this strength.
 uniform float uStrength;  // Occlusion-to-darkening multiplier.
 uniform int uBlurRadius;  // Bilateral blur half-width in pixels.
 uniform float uThickness;  // NPR outline reach in pixels (0 = no outlines).
@@ -197,6 +199,9 @@ void main() {
     if (keepsColor) {
       // Contact shading darkens a figure's color in both polarities.
       rgb *= 1.0 - occ;
+    } else if (uBlackHot == 0 && uWhAo > 0.0) {
+      // EXPERIMENT (PR #421): crevices go dark, as in the reference frame.
+      rgb *= 1.0 - occ * uWhAo;
     } else {
       // Work in black-hot space so the contact shading inverts with the
       // polarity (black-hot: dark crevices; white-hot: heat pooled in
@@ -514,6 +519,11 @@ void AmbientOcclusion::Composite(GLuint target, int x, int y, const glm::mat4& v
   compositeShader_.SetInt("uScene", 2);
   compositeShader_.SetInt("uOcclusion", 3);
   compositeShader_.SetInt("uBlackHot", blackHot ? 1 : 0);
+  {
+    const char* e = std::getenv("TBGWAF_WH_VARIANT");
+    const int v = e ? std::atoi(e) : 0;
+    compositeShader_.SetFloat("uWhAo", v == 1 ? 0.85f : (v == 2 ? 0.55f : (v == 3 ? 1.0f : 0.0f)));
+  }
   compositeShader_.SetMat4("uInverseViewProjection", inverse);
   compositeShader_.SetVec2("uPaneSize", paneSize);
   compositeShader_.SetVec2("uUvScale", uvScale);

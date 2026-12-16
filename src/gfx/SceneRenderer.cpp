@@ -6,6 +6,7 @@
 
 #include "gfx/FigureRig.h"
 
+#include <cstdlib>
 #include <algorithm>
 #include <functional>
 #include <array>
@@ -111,7 +112,12 @@ const glm::vec3 kDeckColor(0.44f, 0.45f, 0.48f);
 // independent of visible-light paint colors. Figures are the exception: they
 // keep their team color so sides stay readable (PR #178 review). Keep the
 // shader IDs in sync.
-enum class ThermalMaterial { Ground = 0, Concrete, Asphalt, Building, Metal, Figure };
+enum class ThermalMaterial { Ground = 0, Concrete, Asphalt, Building, Metal, Figure, Glass };
+// EXPERIMENT (PR #421): TBGWAF_WH_VARIANT picks a white-hot look (0 = PR as is).
+int WhVariant() {
+  static const int v = [] { const char* e = std::getenv("TBGWAF_WH_VARIANT"); return e ? std::atoi(e) : 0; }();
+  return v;
+}
 
 // Issue #398: half the width of the dark line drawn along a round map's
 // playable circle (Scene::mapRadius).
@@ -261,6 +267,7 @@ uniform int uDisableShadows;
 uniform int uMonochrome;
 uniform int uThermal;
 uniform int uThermalBlackHot;  // 1 = hot reads dark (the review reference), 0 = white-hot.
+uniform int uWhVariant;  // EXPERIMENT (PR #421): white-hot look variant, 0 = PR as is.
 uniform int uThermalMaterial;  // ThermalMaterial; only figures use uColor.
 uniform int uNpr;
 // G-buffer pass for outlining see-through geometry: 1 shell, 2 interior,
@@ -415,6 +422,39 @@ void main() {
       heat = 0.09 + textureHeat * 0.05;
     }
     heat += (1.0 - max(dot(normal, viewDir), 0.0)) * 0.018;
+    if (uThermalBlackHot == 0 && uWhVariant > 0) {
+      // EXPERIMENT (PR #421): tones read off the reference aerial frame --
+      // sky-facing surfaces lightest, walls darker, glazing darkest, with a
+      // mild per-facade offset (sun-warmed sides) so blocks keep their form.
+      // A: reference match. B: brighter ambient, flatter. C: more contrast.
+      float roofT = uWhVariant == 2 ? 0.70 : (uWhVariant == 3 ? 0.68 : 0.62);
+      float wallT = uWhVariant == 2 ? 0.50 : (uWhVariant == 3 ? 0.30 : 0.38);
+      float paveT = uWhVariant == 2 ? 0.60 : (uWhVariant == 3 ? 0.47 : 0.50);
+      float roadT = uWhVariant == 2 ? 0.54 : (uWhVariant == 3 ? 0.40 : 0.44);
+      float glassT = uWhVariant == 2 ? 0.24 : (uWhVariant == 3 ? 0.08 : 0.15);
+      float facadeAmt = uWhVariant == 2 ? 0.04 : (uWhVariant == 3 ? 0.09 : 0.07);
+      float side = dot(normalize(vec3(normal.x, 0.0, normal.z) + vec3(1e-5)),
+                       normalize(vec3(-0.6, 0.0, 0.8)));
+      float vertical = 1.0 - abs(normal.y);
+      float tone;
+      if (uThermalMaterial == 6) {
+        tone = glassT + textureHeat * 0.02;
+      } else if (uThermalMaterial == 3) {
+        tone = mix(wallT, roofT, skyFacing) + textureHeat * mix(0.06, 0.05, skyFacing);
+        tone -= max(-normal.y, 0.0) * 0.15;
+      } else if (uThermalMaterial == 2) {
+        tone = roadT + textureHeat * 0.05;
+      } else if (uThermalMaterial == 1) {
+        tone = mix(wallT + 0.04, paveT, skyFacing) + textureHeat * 0.05;
+      } else if (uThermalMaterial == 4) {
+        tone = 0.80 + textureHeat * 0.03;
+      } else {
+        tone = paveT - 0.04 + textureHeat * 0.07;
+      }
+      if (uThermalMaterial != 6) tone += side * vertical * facadeAmt;
+      FragColor = WithBoundary(vec4(vec3(clamp(tone, 0.0, 1.0)), uColor.a));
+      return;
+    }
     // Black-hot uses the full ramp (pale city on a 0.86 void). Plain
     // inversion left white-hot almost black -- roofs (the coldest surfaces)
     // read as pure black (issue #420) -- so white-hot lifts the ramp onto a
@@ -4551,7 +4591,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   if (debug.thermal) {
     // Matches the scene's overall tone: washed-out bright for black-hot
     // (the review's reference footage), near-black for white-hot.
-    voidColor = glm::vec3(debug.thermalBlackHot ? 0.86f : 0.14f);
+    voidColor = glm::vec3(debug.thermalBlackHot ? 0.86f : (WhVariant() > 0 ? 0.30f : 0.14f));
   }
   glClearColor(voidColor.r, voidColor.g, voidColor.b, 1.0f);
   glClearStencil(0);
@@ -4574,7 +4614,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   // layers screen-space outlines over that view instead.
   const bool npr = debug.npr && !debug.thermal;
   const bool thermalAo = debug.thermal
-      ? thermalOcclusion_.Begin(width, height, debug.thermalBlackHot ? 0.86f : 0.14f)
+      ? thermalOcclusion_.Begin(width, height, debug.thermalBlackHot ? 0.86f : (WhVariant() > 0 ? 0.30f : 0.14f))
       : (npr && thermalOcclusion_.Begin(width, height, 0.10f));
   if ((debug.thermal || npr) && !thermalAo) {
     glBindFramebuffer(GL_FRAMEBUFFER, targetFramebuffer);
@@ -4927,6 +4967,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   litShader_.SetInt("uMonochrome", debug.monochrome ? 1 : 0);
   litShader_.SetInt("uThermal", thermalFlag);
   litShader_.SetInt("uThermalBlackHot", debug.thermalBlackHot ? 1 : 0);
+  litShader_.SetInt("uWhVariant", WhVariant());
   const bool nprActive = npr && thermalAo;
   litShader_.SetInt("uNpr", nprActive ? 1 : 0);
   litShader_.SetInt("uCelBands", std::clamp(debug.nprSettings.celBands, 2, 16));
@@ -5102,8 +5143,10 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   // camera-faded building keeps its openings out of both passes (they would
   // otherwise hang opaque in front of its translucent walls).
   if (facadeMesh_.HasGeometry()) {
+    if (WhVariant() > 0) thermalMaterial(ThermalMaterial::Glass);
     DrawLitVisible(litShader_, facadeMesh_, viewProj, lightSpaceMatrix_,
                    glm::vec4(kObstacleColor, 1.0f), onScreen, unlessFaded(skipFadedBuilding));
+    thermalMaterial(ThermalMaterial::Building);
   }
 
   // Building and overpass massing: parapets, roof furniture, awnings,

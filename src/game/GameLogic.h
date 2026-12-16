@@ -604,6 +604,9 @@ class GameLogic {
   // 5 s budget is left from there (0 = no room).
   float SlotStartSeconds(const Unit& unit) const;
   glm::vec3 SlotStartPosition(const Unit& unit) const;
+  // `unit` as it stands when the slot being planned begins (after the chain
+  // so far): where a shot chosen now would leave from.
+  Unit SlotStartUnit(const Unit& unit) const;
   float SlotBudgetSeconds(const Unit& unit) const;
   // Move range of the slot being planned: SlotBudgetSeconds * run speed.
   float SlotMoveBudget(const Unit& unit) const;

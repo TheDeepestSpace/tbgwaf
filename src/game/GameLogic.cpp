@@ -2818,6 +2818,10 @@ glm::vec3 GameLogic::SlotStartPosition(const Unit& unit) const {
   return ChainEndPosition(unit, SlotActions(unit));
 }
 
+Unit GameLogic::SlotStartUnit(const Unit& unit) const {
+  return ChainStandIn(unit, SlotActions(unit));
+}
+
 float GameLogic::SlotBudgetSeconds(const Unit& unit) const {
   return std::max(0.0f, kTurnBudgetSeconds - SlotStartSeconds(unit));
 }

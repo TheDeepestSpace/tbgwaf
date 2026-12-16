@@ -5959,8 +5959,11 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
         glDepthFunc(GL_LEQUAL);
         // With a free-aim point placed, the cone previews that shot: it
         // leaves the turned figure and may pitch toward a sky/elevated aim.
+        // After a chained move the shot leaves from where the figure will
+        // stand, not where it stands now.
+        const Unit shooterAtStart = game.SlotStartUnit(*selected);
         DrawShotCone(colorShader_, coneSurfaceShader_, shotConeMesh_, cubeMesh_, sphereMesh_,
-                     viewProj, *selected, coneLitUnits(*selected), obstacles,
+                     viewProj, shooterAtStart, coneLitUnits(*selected), obstacles,
                      game.GetScene().sidewalks, game.GetScene().mapHalfExtent,
                      overlays.aimConeTarget ? &*overlays.aimConeTarget : nullptr);
         glDepthFunc(GL_LESS);
@@ -5986,10 +5989,15 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
         coneAim = lockTarget->position +
                   glm::vec3(0.0f, tactics::constants::kTorsoAimHeight, 0.0f);
       }
+      // The shot leaves from where the chain before it has taken the figure.
+      std::vector<const tactics::PlannedAction*> before;
+      for (const tactics::PlannedAction& a : unit.carry) before.push_back(&a);
+      for (const tactics::PlannedAction& a : unit.planPrefix) before.push_back(&a);
+      const Unit shooterAtStart = tactics::ChainStandIn(unit, before);
       glEnable(GL_DEPTH_TEST);
       glDepthFunc(GL_LEQUAL);
       DrawShotCone(colorShader_, coneSurfaceShader_, shotConeMesh_, cubeMesh_, sphereMesh_,
-                   viewProj, unit, coneLitUnits(unit), obstacles,
+                   viewProj, shooterAtStart, coneLitUnits(unit), obstacles,
                    game.GetScene().sidewalks, game.GetScene().mapHalfExtent,
                    coneAim ? &*coneAim : nullptr);
       glDepthFunc(GL_LESS);

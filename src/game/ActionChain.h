@@ -88,6 +88,10 @@ std::vector<const PlannedAction*> ChainActions(const Unit& unit, const PlannedAc
 // Where the figure stands once the given actions (starting at its current
 // position) have all played out.
 glm::vec3 ChainEndPosition(const Unit& unit, const std::vector<const PlannedAction*>& actions);
+// Copy of `unit` standing where it will when `actions` have played out: at
+// their end position, turned to the last move's final facing. What a shot
+// planned right after them leaves from (its cone preview, its aim).
+Unit ChainStandIn(const Unit& unit, const std::vector<const PlannedAction*>& actions);
 // Where the figure is `t` seconds into the round while playing `actions`.
 glm::vec3 ChainPositionAt(const Unit& unit, const std::vector<const PlannedAction*>& actions,
                           float t);

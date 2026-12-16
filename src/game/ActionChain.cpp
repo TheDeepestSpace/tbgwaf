@@ -126,6 +126,17 @@ glm::vec3 ChainEndPosition(const Unit& unit, const std::vector<const PlannedActi
   return pos;
 }
 
+Unit ChainStandIn(const Unit& unit, const std::vector<const PlannedAction*>& actions) {
+  Unit out = unit;
+  for (const PlannedAction* a : actions) {
+    if (a->type != PlannedActionType::Move || a->movePath.empty()) continue;
+    out.position = a->movePath.back();
+    out.facingYaw = a->endFacingYaw;
+  }
+  out.turnLag = 0.0f;
+  return out;
+}
+
 glm::vec3 ChainPositionAt(const Unit& unit, const std::vector<const PlannedAction*>& actions,
                           float t) {
   glm::vec3 pos = unit.position;

@@ -34,8 +34,9 @@ struct BuilderMenu {
 // One stored match on the My games screen.
 struct GameRow {
   std::string id;
-  std::string title;  // e.g. "Blue - round 4 - active".
+  std::string title;  // e.g. "Room ABCD - seed 7 - Blue - round 4 - active".
   bool finished = false;
+  unsigned thumbnailTexture = 0;  // GL texture of the last committed map state; 0 = none yet.
 };
 
 // The My games screen's inputs and what the user did on it. `canContinue`

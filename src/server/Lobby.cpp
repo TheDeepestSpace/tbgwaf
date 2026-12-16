@@ -1031,6 +1031,23 @@ void Lobby::HandleMyGames(int conn, const Json& message) {
       item.Set("round", g.round);
       if (gameStore_->TeamOf(g.id, GameStore::kJevToken)) item.Set("vs", "ai");
       if (g.finished) item.Set("winner", g.winner);
+      item.Set("room", g.room);
+      item.Set("seed", static_cast<double>(g.seed));
+      if (!g.mapKind.empty()) item.Set("map", g.mapKind);
+      if (g.ctf) item.Set("ctf", Json(true));
+      // Thumbnail data: the last committed state. A finished game shows the
+      // unfiltered end state; an active one only what this team saw.
+      Json units{Json::Array{}};
+      Json world{Json::Array{}};
+      const size_t slot = g.finished ? 2 : static_cast<size_t>(teams[i]);
+      for (const GameStore::Turn& turn : gameStore_->Turns(g.id)) {
+        Json m;
+        if (!Json::Parse(turn.messages[slot], &m)) continue;
+        for (const Json& change : m["world"].AsArray()) world.Push(change);
+        if (m["state"].Has("units")) units = m["state"]["units"];
+      }
+      item.Set("units", std::move(units));
+      item.Set("world", std::move(world));
       item.Set("created", static_cast<double>(g.createdMs));
       item.Set("updated", static_cast<double>(g.updatedMs));
       games.Push(std::move(item));

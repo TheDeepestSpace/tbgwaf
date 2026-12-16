@@ -44,6 +44,7 @@
 #include "gfx/Camera.h"
 #include "gfx/SceneRenderer.h"
 #include "net/GamesClient.h"
+#include "net/Protocol.h"
 #include "net/RemoteClient.h"
 #include "AppFlow.h"
 #include "net/BuilderSceneSync.h"
@@ -533,9 +534,10 @@ void FitCameraToBuilderScene(gfx::OrbitCamera* camera, const tactics::BuilderSce
 constexpr int kThumbnailWidth = 320;
 constexpr int kThumbnailHeight = 180;
 
-void RenderBuilderThumbnail(gfx::SceneRenderer& renderer, const tactics::BuilderScene& bs,
-                            GLuint* texture, int index,
-                            gfx::RenderDebugOptions options) {
+// Renders into `*texture` (created on first use at thumbnail size) through
+// `draw(fbo)`; shared by the Builder cards and the My games cards.
+template <typename Draw>
+void RenderIntoThumbnail(GLuint* texture, Draw draw) {
   if (*texture == 0) {
     glGenTextures(1, texture);
     glBindTexture(GL_TEXTURE_2D, *texture);
@@ -561,42 +563,105 @@ void RenderBuilderThumbnail(gfx::SceneRenderer& renderer, const tactics::Builder
   const bool complete = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
   glBindFramebuffer(GL_FRAMEBUFFER, 0);
   if (complete) {
-    GameLogic preview(tactics::BuildScene(bs));
-    preview.UpdateSightingMemory(0.0f);
-    gfx::OrbitCamera camera;
-    FitCameraToBuilderScene(&camera, bs);
-    gfx::PaneOverlays overlays = gfx::BuildPaneOverlays(preview, Team::Blue, std::nullopt);
-    overlays.spectatorFov = true;
-    renderer.RenderPane(preview, Team::Blue, /*fogActive=*/false, TeamVisibility{}, camera, 0, 0,
-                        kThumbnailWidth, kThumbnailHeight, overlays, fbo, options);
-#ifndef __EMSCRIPTEN__
-    // TBGWAF_THUMBNAIL_DUMP=<dir>: write each card's render as
-    // <dir>/builder-<index>.ppm (debug aid for the offscreen path, which no
-    // golden covers).
-    if (const char* dumpDir = std::getenv("TBGWAF_THUMBNAIL_DUMP")) {
-      std::vector<unsigned char> pixels(static_cast<size_t>(kThumbnailWidth) * kThumbnailHeight * 4);
-      glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-      glReadPixels(0, 0, kThumbnailWidth, kThumbnailHeight, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
-      glBindFramebuffer(GL_FRAMEBUFFER, 0);
-      std::ofstream out(std::string(dumpDir) + "/builder-" + std::to_string(index) + ".ppm",
-                        std::ios::binary);
-      out << "P6\n" << kThumbnailWidth << ' ' << kThumbnailHeight << "\n255\n";
-      for (int y = kThumbnailHeight - 1; y >= 0; --y) {  // GL rows are bottom-up.
-        for (int x = 0; x < kThumbnailWidth; ++x) {
-          const unsigned char* p = &pixels[(static_cast<size_t>(y) * kThumbnailWidth + x) * 4];
-          out.write(reinterpret_cast<const char*>(p), 3);
-        }
-      }
-    }
-#else
-    (void)index;
-#endif
+    draw(fbo);
   } else {
-    std::fprintf(stderr, "builder thumbnail framebuffer incomplete\n");
+    std::fprintf(stderr, "thumbnail framebuffer incomplete\n");
   }
   glDeleteFramebuffers(1, &fbo);
   glDeleteRenderbuffers(1, &depthStencil);
   glBindFramebuffer(GL_FRAMEBUFFER, 0);
+}
+
+void RenderBuilderThumbnail(gfx::SceneRenderer& renderer, const tactics::BuilderScene& bs,
+                            GLuint* texture, int index,
+                            gfx::RenderDebugOptions options) {
+  RenderIntoThumbnail(texture, [&](GLuint fbo) {
+  GameLogic preview(tactics::BuildScene(bs));
+  preview.UpdateSightingMemory(0.0f);
+  gfx::OrbitCamera camera;
+  FitCameraToBuilderScene(&camera, bs);
+  gfx::PaneOverlays overlays = gfx::BuildPaneOverlays(preview, Team::Blue, std::nullopt);
+  overlays.spectatorFov = true;
+  renderer.RenderPane(preview, Team::Blue, /*fogActive=*/false, TeamVisibility{}, camera, 0, 0,
+                      kThumbnailWidth, kThumbnailHeight, overlays, fbo, options);
+#ifndef __EMSCRIPTEN__
+  // TBGWAF_THUMBNAIL_DUMP=<dir>: write each card's render as
+  // <dir>/builder-<index>.ppm (debug aid for the offscreen path, which no
+  // golden covers).
+  if (const char* dumpDir = std::getenv("TBGWAF_THUMBNAIL_DUMP")) {
+    std::vector<unsigned char> pixels(static_cast<size_t>(kThumbnailWidth) * kThumbnailHeight * 4);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glReadPixels(0, 0, kThumbnailWidth, kThumbnailHeight, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    std::ofstream out(std::string(dumpDir) + "/builder-" + std::to_string(index) + ".ppm",
+                      std::ios::binary);
+    out << "P6\n" << kThumbnailWidth << ' ' << kThumbnailHeight << "\n255\n";
+    for (int y = kThumbnailHeight - 1; y >= 0; --y) {  // GL rows are bottom-up.
+      for (int x = 0; x < kThumbnailWidth; ++x) {
+        const unsigned char* p = &pixels[(static_cast<size_t>(y) * kThumbnailWidth + x) * 4];
+        out.write(reinterpret_cast<const char*>(p), 3);
+      }
+    }
+  }
+#else
+  (void)index;
+#endif
+  });
+}
+
+// My games card: the stored match's map at its last committed state, as its
+// player saw it (a finished game: everyone). Unit poses and the world log come
+// from the server's games list (`entry.units` / `entry.world`).
+void RenderGameThumbnail(gfx::SceneRenderer& renderer, const tactics::net::GamesClient::Entry& entry,
+                         GLuint* texture, gfx::RenderDebugOptions options) {
+  tactics::Scene scene = tactics::GenerateMapByKind(entry.seed, entry.map);
+  tactics::ApplySpawnHints(&scene);
+  scene.flag.enabled = entry.ctf;
+  GameLogic preview(std::move(scene));
+  for (const tactics::net::Json& change : entry.world.AsArray()) {
+    tactics::WorldChange decoded;
+    if (!tactics::net::DecodeWorldChange(change, &decoded) || !preview.AcceptWorldChange(decoded)) break;
+  }
+  const Team viewer = entry.team == "red" ? Team::Red : Team::Blue;
+  tactics::GameSnapshot snap = preview.ExportState();
+  for (auto& u : snap.units) {
+    const tactics::net::Json* found = nullptr;
+    for (const tactics::net::Json& e : entry.units.AsArray()) {
+      if (static_cast<int>(e["id"].AsNumber(-1)) == u.id) found = &e;
+    }
+    if (!found) {
+      // Fogged enemy of an active game: not shown. (No state yet: starting positions.)
+      if (!entry.units.AsArray().empty() && !entry.finished && preview.FindUnit(u.id)->team != viewer) {
+        u.alive = false;
+        u.position = glm::vec3(1.0e4f, -1.0e4f, 1.0e4f);
+      }
+      continue;
+    }
+    glm::vec3 pos;
+    if (tactics::net::DecodeVec3((*found)["pos"], &pos)) u.position = pos;
+    u.facingYaw = static_cast<float>((*found)["yaw"].AsNumber(u.facingYaw));
+    u.alive = (*found)["alive"].AsBool(true);
+    u.moving = false;
+    u.walkBlend = 0.0f;
+    u.shootElapsed = -1.0f;
+    if (!u.alive) {
+      u.knockdownElapsed = tactics::constants::kKnockdownMaxSeconds;
+      u.knockdownDrop = std::max(
+          0.0f, u.position.y - preview.GetScene().ground.HeightAt(u.position.x, u.position.z));
+    }
+  }
+  preview.ImportState(snap);
+  preview.UpdateSightingMemory(0.0f);
+  RenderIntoThumbnail(texture, [&](GLuint fbo) {
+    gfx::OrbitCamera camera;
+    camera.target = glm::vec3(0.0f);
+    camera.FitToExtent(preview.GetScene().mapHalfExtent);
+    camera.Update(1.0e3f);
+    gfx::PaneOverlays overlays = gfx::BuildPaneOverlays(preview, viewer, std::nullopt);
+    overlays.spectatorFov = true;
+    renderer.RenderPane(preview, viewer, /*fogActive=*/false, TeamVisibility{}, camera, 0, 0,
+                        kThumbnailWidth, kThumbnailHeight, overlays, fbo, options);
+  });
 }
 
 // The Builder's first card, and the scene TBGWAF_SMOKE_BUILDER plays: two
@@ -965,6 +1030,8 @@ int main() {
   bool gamesAttempted = false;   // One fetch per visit to My games (no reconnect loop).
   Uint32 gamesOpenedAt = 0;
   tactics::ui::GamesMenu gamesMenu;
+  std::vector<GLuint> gameThumbnails;       // One per gamesMenu row (0 = not rendered yet).
+  std::vector<bool> gameThumbnailDirty;
 #ifdef __EMSCRIPTEN__
   {
     char* tokenRaw = tbgwaf_device_token();
@@ -1413,6 +1480,11 @@ int main() {
           if (gamesClient.OnMessage(event.substr(1))) {
             gamesMenu.loaded = true;
             gamesMenu.rows.clear();
+            for (GLuint texture : gameThumbnails) {
+              if (texture != 0) glDeleteTextures(1, &texture);
+            }
+            gameThumbnails.assign(gamesClient.entries().size(), 0);
+            gameThumbnailDirty.assign(gamesClient.entries().size(), true);
             for (const auto& entry : gamesClient.entries()) {
               gamesMenu.rows.push_back(
                   {entry.id, tactics::net::GamesClient::Title(entry), entry.finished});
@@ -1867,6 +1939,20 @@ int main() {
         }
         builderMenu.lastLogAvailable = reproRecorder.Started();
         builderMenu.status = builderStatus;
+      }
+      if (screen == tbgwaf_flow::State::MyGames && gamesMenu.loaded &&
+          gameThumbnails.size() == gamesMenu.rows.size() &&
+          gameThumbnails.size() == gamesClient.entries().size()) {
+        gfx::RenderDebugOptions thumbnailOptions = debugOptions;
+        thumbnailOptions.stats = nullptr;
+        for (size_t i = 0; i < gameThumbnails.size(); ++i) {
+          if (gameThumbnailDirty[i]) {
+            RenderGameThumbnail(renderer, gamesClient.entries()[i], &gameThumbnails[i],
+                                thumbnailOptions);
+            gameThumbnailDirty[i] = false;
+          }
+          gamesMenu.rows[i].thumbnailTexture = gameThumbnails[i];
+        }
       }
       gamesMenu.canContinue = !lastGameId.empty() || gamesClient.LatestActive() != nullptr;
       std::optional<tbgwaf_flow::Event> flowEvent =

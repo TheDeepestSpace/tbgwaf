@@ -38,6 +38,12 @@ bool GamesClient::OnMessage(const std::string& text) {
     e.round = static_cast<int>(g["round"].AsNumber(1));
     e.winner = g["winner"].AsString();
     e.updatedMs = g["updated"].AsNumber();
+    e.room = g["room"].AsString();
+    e.seed = static_cast<unsigned>(g["seed"].AsNumber(0));
+    e.map = g["map"].AsString();
+    e.ctf = g["ctf"].AsBool();
+    e.units = g["units"];
+    e.world = g["world"];
     if (!e.id.empty()) entries_.push_back(std::move(e));
   }
   loaded_ = true;
@@ -58,11 +64,13 @@ std::string GamesClient::Title(const Entry& e) {
     if (!s.empty()) s[0] = static_cast<char>(s[0] - 'a' + 'A');
     return s;
   };
+  const std::string where = "Room " + (e.room.empty() ? std::string("?") : e.room) +
+                            " - seed " + std::to_string(e.seed) + " - ";
   if (e.finished) {
-    return cap(e.team) + " - finished, " +
+    return where + cap(e.team) + " - finished, " +
            (e.winner == "none" || e.winner.empty() ? std::string("draw") : cap(e.winner) + " won");
   }
-  return cap(e.team) + " - round " + std::to_string(e.round) + " - active";
+  return where + cap(e.team) + " - round " + std::to_string(e.round) + " - active";
 }
 
 std::string GamesClient::NewToken(unsigned long long a, unsigned long long b) {

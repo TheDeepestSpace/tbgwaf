@@ -193,22 +193,17 @@ const char* WeaponShort(tactics::WeaponType weapon) {
   return "?";
 }
 
-ImU32 SegmentColor(tactics::PlannedActionType type, bool carried) {
-  const int a = carried ? 150 : 235;
-  switch (type) {
-    case tactics::PlannedActionType::Move: return IM_COL32(80, 200, 110, a);
-    case tactics::PlannedActionType::Shoot: return IM_COL32(235, 95, 80, a);
-    case tactics::PlannedActionType::Peek: return IM_COL32(240, 200, 70, a);
-    default: return IM_COL32(150, 150, 150, a);
-  }
+// One colour for every action: the bar shows time used, and the dividers
+// between segments mark where each action ends.
+ImU32 SegmentColor(tactics::PlannedActionType, bool carried) {
+  return IM_COL32(80, 200, 110, carried ? 150 : 235);
 }
 
 // Issue #399: one budget bar per own figure, pinned to the pane's right
 // edge (fixed on screen, not over the figure) so every figure's turn reads at a glance without hunting for it on
 // the map. Each bar spans the 5 s turn: carried-over remainder first
-// (dimmed, striped), then the chain planned so far, one colour per action
-// (move green, shoot red, peek yellow), with the overrun past the 5 s mark
-// drawn beyond it in the same colours, hatched, and repeated hatched at the
+// (dimmed, striped), then the chain planned so far, separated by dividers, with the overrun past the 5 s mark
+// drawn beyond it in the same colour, hatched, and repeated hatched at the
 // start of a "next" bar. While
 // a round plays, a white playhead marks the clock.
 void DrawTurnBudgets(const GameLogic& game, Team team, const PaneRect& rect, int windowHeight,

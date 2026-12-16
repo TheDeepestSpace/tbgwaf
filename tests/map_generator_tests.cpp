@@ -3779,15 +3779,26 @@ void TestRoofReachableByStairs() {
       // The walkable roof is always wrapped by a parapet at elbow height
       // (issue #160 review): standing at the roof's edge, mid-side, is an
       // attack position facing out over that side.
+      // The round map's circle cut (issue #398) leaves at most that one wall
+      // open: no parapet runs along it, so it is no attack position either.
+      const size_t nEdges = b.footprint.size();
+      std::vector<bool> edgeWrapped(nEdges, false);
       int parapets = 0;
       for (const MassingDetail& d : scene.massing) {
         if (d.building != static_cast<int>(bi) || d.kind != MassingDetail::Kind::Parapet) continue;
         ++parapets;
+        for (size_t e = 0; e < nEdges; ++e) {
+          if (glm::distance(d.footprint[0], b.footprint[e]) < 1e-3f &&
+              glm::distance(d.footprint[1], b.footprint[(e + 1) % nEdges]) < 1e-3f) {
+            edgeWrapped[e] = true;
+          }
+        }
         CHECK(d.y1 - roofY >= kAttackMinHeight && d.y1 - roofY <= kAttackMaxHeight);
       }
-      CHECK(parapets == static_cast<int>(b.footprint.size()));
+      CHECK(parapets == static_cast<int>(nEdges) || parapets == static_cast<int>(nEdges) - 1);
       int edgeSpots = 0;
       for (size_t e = 0; e < b.footprint.size(); ++e) {
+        if (!edgeWrapped[e]) continue;
         const glm::vec2 a = b.footprint[e], q = b.footprint[(e + 1) % b.footprint.size()];
         const glm::vec2 d = glm::normalize(q - a);
         const glm::vec2 in(-d.y, d.x);  // CCW outline: left of the edge is inside.
@@ -3802,7 +3813,7 @@ void TestRoofReachableByStairs() {
         CHECK(attack);
         if (attack) CHECK(glm::dot(glm::vec2(std::cos(yaw), std::sin(yaw)), -in) > 0.99f);
       }
-      CHECK(edgeSpots >= 2);
+      CHECK(edgeSpots >= (parapets < static_cast<int>(nEdges) ? 1 : 2));
       // Every third roof: full-city path searches are slow.
       if (sampled++ % 3 != 0) continue;
       const auto& fp = b.footprint;

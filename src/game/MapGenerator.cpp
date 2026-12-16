@@ -5733,6 +5733,10 @@ void EmitBuildings(Scene* scene, const CityPlan& city, const std::vector<Parcel>
         plain.baseY = baseY;
         plain.floorSurfaces.clear();
         plain.stairSurfaces.clear();
+        plain.roofSurfaces.clear();  // Roof access belongs to the detailed part.
+        plain.roofStair = plain.roofStairEdge = -1;
+        plain.roofU0 = plain.roofU1 = 0.0f;
+        plain.roofBulkhead = false;
         plain.rearEdge = -1;
         plain.obstacle = -1;
         plain.floors.clear();

@@ -524,9 +524,11 @@ void DrawDebugPanel(bool& disableFov, bool& coverView, bool& disableShadows, boo
                     float& thermalFovAlpha,
                     float& aoRadius, float& aoStrength, int& aoQuality, int& aoSoftness,
                     bool& disableOcclusionFade, bool& npr, gfx::NprSettings& nprSettings,
-                    bool& showFps, bool& showRotationDome, float fps, float frameMs,
+                    bool& showFps, bool& showRotationDome, bool& showServerMemory,
+                    float fps, float frameMs,
                     float fovMs, const gfx::RenderFrameStats& stats, BombPanelState* bomb,
-                    float top) {
+                    float top,
+                    std::optional<size_t> wasmHeapBytes) {
   ImGui::SetNextWindowPos(ImVec2(10.0f, top), ImGuiCond_Always);
   // Once per run (not FirstUseEver) so a saved imgui.ini can't reopen it at startup.
   ImGui::SetNextWindowCollapsed(true, ImGuiCond_Once);
@@ -608,12 +610,44 @@ void DrawDebugPanel(bool& disableFov, bool& coverView, bool& disableShadows, boo
   }
   ImGui::Checkbox("Disable occlusion fade", &disableOcclusionFade);
   ImGui::Checkbox("Rotation dome", &showRotationDome);
+  ImGui::Checkbox("Server memory graph", &showServerMemory);
   ImGui::Checkbox("Show FPS", &showFps);
   if (showFps) ImGui::Text("%.1f FPS (%.2f ms)", fps, frameMs);
   ImGui::Text("Draw calls: %d", stats.drawCalls);
   ImGui::Text("Triangles: %lld", stats.triangles);
   ImGui::Text("Vertices: %lld", stats.vertices);
   ImGui::Text("FOV cones: %.2f ms", fovMs);
+  if (wasmHeapBytes) {
+    ImGui::Text("WASM heap: %.1f MiB", static_cast<double>(*wasmHeapBytes) / (1024.0 * 1024.0));
+  } else {
+    ImGui::TextUnformatted("WASM heap: N/A (native)");
+  }
+  ImGui::End();
+}
+
+void DrawServerMemoryPanel(const std::vector<float>& rssMib, float windowWidth, const char* note) {
+  // Placed once per run; after that it stays wherever it is dragged.
+  ImGui::SetNextWindowPos(ImVec2(windowWidth - 10.0f, 10.0f), ImGuiCond_Once, ImVec2(1.0f, 0.0f));
+  ImGui::SetNextWindowBgAlpha(0.75f);
+  ImGui::Begin("Server memory", nullptr,
+               ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings |
+                   ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav);
+  const ImVec2 plotSize(260.0f, 80.0f);
+  if (rssMib.empty()) {
+    ImGui::TextUnformatted(note && *note ? note : "Waiting for server samples...");
+    ImGui::Dummy(plotSize);
+  } else {
+    const auto [lo, hi] = std::minmax_element(rssMib.begin(), rssMib.end());
+    const float last = rssMib.back();
+    ImGui::Text("RSS %.1f MiB  (min %.1f, peak %.1f)", last, *lo, *hi);
+    ImGui::Text("Since first sample: %+.1f MiB", last - rssMib.front());
+    // Pad the range so a flat line sits mid-plot instead of on an edge.
+    const float pad = std::max(1.0f, (*hi - *lo) * 0.1f);
+    char overlay[32];
+    std::snprintf(overlay, sizeof(overlay), "last %zus", rssMib.size());
+    ImGui::PlotLines("##server_rss", rssMib.data(), static_cast<int>(rssMib.size()), 0, overlay,
+                     std::max(0.0f, *lo - pad), *hi + pad, plotSize);
+  }
   ImGui::End();
 }
 

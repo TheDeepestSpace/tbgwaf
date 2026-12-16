@@ -61,9 +61,25 @@ void RemoteClient::OnOpen() {
   if (ctf_) join.Set("ctf", Json(true));
   if (mapSeed_) join.Set("seed", static_cast<double>(*mapSeed_));
   Queue(join);
+  socketOpen_ = true;
+  if (memWatch_) {
+    memWatch_ = false;
+    SetMemoryWatch(true);
+  }
+}
+
+void RemoteClient::SetMemoryWatch(bool on) {
+  if (on == memWatch_) return;
+  memWatch_ = on;
+  if (!socketOpen_) return;  // OnOpen() sends it after the join.
+  Json m;
+  m.Set("t", "mem_watch");
+  m.Set("on", Json(on));
+  Queue(m);
 }
 
 void RemoteClient::OnClose() {
+  socketOpen_ = false;
   if (status_ != Status::OpponentLeft && status_ != Status::Rejected) status_ = Status::Disconnected;
   playback_.reset();
 }
@@ -117,6 +133,10 @@ void RemoteClient::OnMessage(const std::string& text) {
     const bool ok = m["ok"].AsBool(true);
     lastError_ = ok ? "" : m["error"].AsString();
     if (!ok && seq == commitSeq_) commitPending_ = false;  // Commit refused: unlock planning.
+  } else if (type == "mem") {
+    serverMemory_.push_back({static_cast<float>(m["uptime_s"].AsNumber(0)),
+                             static_cast<float>(m["rss_kb"].AsNumber(0) / 1024.0)});
+    while (serverMemory_.size() > kMaxMemorySamples) serverMemory_.pop_front();
   } else if (type == "opponent_left") {
     status_ = Status::OpponentLeft;
     playback_.reset();
@@ -141,8 +161,11 @@ void RemoteClient::HandleStart(const Json& m) {
   if (m.Has("scene") && tactics::net::SceneFromSpec(m["scene"], &scene, &sceneError)) {
     game_->Reset(scene);
   } else {
-    scene = tactics::GenerateMapByKind(static_cast<uint32_t>(m["seed"].AsNumber()),
-                                       m["map"].IsString() ? m["map"].AsString() : "");
+    const uint32_t seed = static_cast<uint32_t>(m["seed"].AsNumber());
+    const std::string kind = m["map"].IsString() ? m["map"].AsString() : "";
+    scene = tactics::GenerateMapByKind(seed, kind);
+    // Render-only skyline past the edge (#397/#398); the server never needs it.
+    scene.distantCity = tactics::BuildDistantCityByKind(seed, kind, scene.mapHalfExtent);
     tactics::ApplySpawnHints(&scene);  // Same corner spawns as the server (#226).
     scene.flag.enabled = m["ctf"].IsBool() && m["ctf"].AsBool();
     game_->Reset(scene);

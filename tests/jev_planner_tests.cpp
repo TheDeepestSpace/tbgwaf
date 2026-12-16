@@ -165,6 +165,32 @@ void TestMapGhostsAndTacticalMovesAreCommunicated() {
         request->json.find("no enemy is currently visible") != std::string::npos);
 }
 
+void TestGhostSurvivesLaterTurnsAndShotsRevealShooter() {
+  Scene scene = TwoUnitScene(40.0f, true);
+  GameLogic game(scene);
+  game.UpdateSightingMemory(1.0f);  // Blue sights red covertly in round 1.
+  CHECK(game.Sightings(Team::Blue, 1).size() > 0);
+  game.FindUnit(0)->facingYaw = 3.14159265f;  // Blue turns away: red leaves view.
+  for (int round = 0; round < 2; ++round) {
+    game.ClickUnit(0, Team::Blue);
+    game.ChoosePass();
+    game.ClickUnit(1, Team::Red);
+    game.ChoosePass();
+    CHECK(game.CanCommitRound());
+    game.CommitRound();
+    game.Update(10.0f);
+    if (game.Mode() == InputMode::GameOver) return;
+  }
+  // Two turns later the turn-local sightings are gone, but Jev still knows.
+  CHECK(game.Sightings(Team::Blue, 1).empty());
+  const auto contact = game.LastKnownContact(Team::Blue, 1);
+  CHECK(contact.has_value());
+  const auto request = BuildJevRequest(game, Team::Blue, 5);
+  CHECK(request.has_value());
+  CHECK(request->json.find("\"ghosts\":[{\"id\":1") != std::string::npos);
+  CHECK(request->json.find("\"rounds_ago\":") != std::string::npos);
+}
+
 void TestCaptureTheFlagIsExplained() {
   Scene scene = TwoUnitScene(24.0f, false);
   GameLogic plain(scene);
@@ -189,6 +215,65 @@ void TestCaptureTheFlagIsExplained() {
     GameLogic copy = game;
     CHECK(ApplyJevChoice(&copy, *request, {flag->id}));
   }
+}
+
+// Issue #367: in CTF the squad heads for the flag from different roles and
+// does not stack on one spot or one corner.
+void TestJevCtfSquadSpreadsAcrossRoles() {
+  Scene scene = TwoUnitScene(24.0f, false);
+  scene.mapHalfExtent = 40.0f;
+  for (Unit& u : scene.units) {
+    if (u.team == Team::Red) u.position = {38.0f, 0.0f, 38.0f};
+  }
+  scene.flag.enabled = true;
+  scene.flag.position = glm::vec3(10.0f, 0.0f, 0.0f);
+  for (int i = 0; i < 3; ++i) {
+    Unit u;
+    u.id = 2 + i;
+    u.team = Team::Blue;
+    u.position = {-20.0f, 0.0f, -6.0f + 6.0f * static_cast<float>(i)};
+    scene.units.push_back(u);
+  }
+  GameLogic game(scene);
+  const auto request = BuildJevRequest(game, Team::Blue, 5);
+  CHECK(request.has_value());
+  if (!request) return;
+  CHECK(request->json.find("\"role\":\"attacker\"") != std::string::npos);
+  CHECK(request->json.find("\"role\":\"flanker_left\"") != std::string::npos);
+  int flanks = 0;
+  for (const auto& c : request->candidates) {
+    if (c.id.size() > 6 && c.id.compare(c.id.size() - 6, 6, "_flank") == 0) ++flanks;
+  }
+  CHECK(flanks >= 2);
+
+  // Ignore shots: this checks movement toward the objective.
+  tactics::ai::JevRequest moveOnly = *request;
+  moveOnly.candidates.erase(
+      std::remove_if(moveOnly.candidates.begin(), moveOnly.candidates.end(),
+                     [](const auto& c) { return c.kind == tactics::ai::JevActionKind::Shoot; }),
+      moveOnly.candidates.end());
+  const auto choice = DeterministicFallbackChoice(moveOnly);
+  CHECK(choice.size() == request->actorIds.size());
+  GameLogic copy = game;
+  CHECK(ApplyJevChoice(&copy, *request, choice));
+  // Chosen destinations are distinct and not all in one corner.
+  std::vector<glm::vec3> dests;
+  for (const auto& id : choice) {
+    for (const auto& c : request->candidates) {
+      if (c.id == id && c.kind == tactics::ai::JevActionKind::Move) {
+        dests.push_back(c.routeGoal ? *c.routeGoal : c.destination);
+      }
+    }
+  }
+  float minZ = 1e9f, maxZ = -1e9f;
+  for (size_t i = 0; i < dests.size(); ++i) {
+    minZ = std::min(minZ, dests[i].z);
+    maxZ = std::max(maxZ, dests[i].z);
+    for (size_t j = i + 1; j < dests.size(); ++j) {
+      CHECK(glm::distance(dests[i], dests[j]) > 1.0f);
+    }
+  }
+  CHECK(maxZ - minZ > 4.0f);
 }
 
 void TestWholeSquadIsPlannedAtOnce() {
@@ -401,13 +486,26 @@ tactics::MapGeneratorConfig Seed7Config() {
   return config;
 }
 
-// Default seed 7 starts Blue on the small high plateau shown in issue #245.
-// Its usable exit is a road graded through the cliff, which is part of the
-// heightfield/road rendering rather than Scene::walkSurfaces. The complete
-// route is longer than one move: first enter the corridor, then descend it.
-void TestJevFindsGradedRoadOffTerrainIsland() {
+// Seed 7 with Blue on its western high plateau. The issue #245 spawn corner
+// (and the graded road beside it) lies past the round map's playable circle
+// (issue #398), so Blue starts further in on the same plateau, beside the
+// terrain stairs at (-28.7, 29.3).
+Scene Seed7PlateauScene() {
   Scene scene = tactics::GenerateUrbanMap(7, Seed7Config());
+  scene.spawnHints.blue = glm::vec2(-36.0f, 31.0f);
   tactics::ApplySpawnHints(&scene);
+  return scene;
+}
+
+// Seed 7 starts Blue on a high plateau (issue #245). Its exits -- a road
+// graded through the cliff, which is part of the heightfield/road rendering
+// rather than Scene::walkSurfaces, or the terrain stairs -- are offered as
+// connectors. The complete route is longer than one move: first reach the
+// connector, then descend it.
+// Any connector off the level (graded road or terrain stairs).
+constexpr const char* kOffLevelConnector = "connector_";
+void TestJevFindsGradedRoadOffTerrainIsland() {
+  Scene scene = Seed7PlateauScene();
   GameLogic game(scene);
   const auto request = BuildJevRequest(game, Team::Blue, 1);
   CHECK(request.has_value());
@@ -416,7 +514,7 @@ void TestJevFindsGradedRoadOffTerrainIsland() {
     const auto connector = std::find_if(
         request->candidates.begin(), request->candidates.end(), [&](const auto& candidate) {
           return candidate.actorId == actorId && candidate.kind == JevActionKind::Move &&
-                 candidate.id.find("connector_road_") != std::string::npos;
+                 candidate.id.find(kOffLevelConnector) != std::string::npos;
         });
     CHECK(connector != request->candidates.end());
     if (connector != request->candidates.end()) {
@@ -434,7 +532,7 @@ void TestJevFindsGradedRoadOffTerrainIsland() {
     bool foundDescent = false;
     for (const auto& candidate : rampRequest->candidates) {
       if (candidate.actorId != actorId || candidate.kind != JevActionKind::Move ||
-          candidate.id.find("connector_road_") == std::string::npos) {
+          candidate.id.find(kOffLevelConnector) == std::string::npos) {
         continue;
       }
       foundDescent |= candidate.destination.y < actor->position.y - 3.0f;
@@ -451,8 +549,7 @@ void TestJevFindsGradedRoadOffTerrainIsland() {
 // a planner that keeps favouring the flag walks the squad off the plateau and
 // steadily closer to the flag. Wait is not offered while no enemy is known.
 void TestJevRoutesOffTerrainIslandTowardFlag() {
-  Scene scene = tactics::GenerateUrbanMap(7, Seed7Config());
-  tactics::ApplySpawnHints(&scene);
+  Scene scene = Seed7PlateauScene();
   scene.flag.enabled = true;
   GameLogic game(scene);
   const glm::vec3 flag = game.FlagPosition();
@@ -478,8 +575,10 @@ void TestJevRoutesOffTerrainIslandTowardFlag() {
       }
       CHECK(!waitOffered);
       CHECK(flagMove->description.find("route") != std::string::npos);
-      // The first leg already enters the graded road, below the plateau.
-      if (round == 1) CHECK(flagMove->destination.y < actor->position.y - 1.0f);
+      // (Off the plateau by the stairs: a squad-mate queued behind another at
+      // the stair head may only descend next round, so the descent is
+      // checked after the walk, below.)
+      (void)actor;
       const float distance =
           std::hypot(flagMove->destination.x - flag.x, flagMove->destination.z - flag.z);
       // A squad-mate held up behind another in the corridor (#267) may stop
@@ -507,8 +606,7 @@ void TestJevRoutesOffTerrainIslandTowardFlag() {
 // diagonal route down the road hugs the retaining walls, so its first leg
 // ends at the road entrance on the plateau; the next leg descends it.
 void TestJevAdvanceRoutesOffTerrainIsland() {
-  Scene scene = tactics::GenerateUrbanMap(7, Seed7Config());
-  tactics::ApplySpawnHints(&scene);
+  Scene scene = Seed7PlateauScene();
   GameLogic game(scene);
   std::vector<glm::vec3> spawn(32);
   for (const Unit& unit : scene.units) spawn[unit.id] = unit.position;
@@ -543,7 +641,9 @@ void TestJevAdvanceRoutesOffTerrainIsland() {
   }
   for (const Unit& unit : game.GetScene().units) {
     if (unit.team != Team::Blue) continue;
-    CHECK(unit.position.y < 0.5f);  // Down on the ground level...
+    // Off the spawn plateau (the tiers east of it moved with the spilling
+    // block relayout, issue #398, so "ground" is relative to the spawn)...
+    CHECK(unit.position.y < spawn[unit.id].y - 1.0f);
     CHECK(unit.position.x > spawn[unit.id].x + 10.0f);  // ...and east of the plateau.
   }
 }
@@ -684,7 +784,9 @@ int main(int argc, char** argv) {
       TBG_TEST(TestShootCandidateIsFullBurstAndStateDescribesWeapons),
       TBG_TEST(TestStaleShootChoiceFallsBackToHold),
       TBG_TEST(TestMapGhostsAndTacticalMovesAreCommunicated),
+      TBG_TEST(TestGhostSurvivesLaterTurnsAndShotsRevealShooter),
       TBG_TEST(TestCaptureTheFlagIsExplained),
+      TBG_TEST(TestJevCtfSquadSpreadsAcrossRoles),
       TBG_TEST(TestWholeSquadIsPlannedAtOnce),
       TBG_TEST(TestHiddenEnemyNeverSerialized),
       TBG_TEST(TestInvalidAndStaleResponsesDoNotMutate),

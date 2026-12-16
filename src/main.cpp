@@ -9,6 +9,7 @@
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
+#include <emscripten/heap.h>
 #include <functional>
 #endif
 
@@ -791,7 +792,14 @@ int main() {
     if (const char* characterEnv = std::getenv("TBGWAF_BLOCK_CHARACTER")) {
       tactics::ParseBlockCharacter(characterEnv, &config.character);
     }
-    return tactics::GenerateUrbanMap(mapSeed, config);
+    tactics::Scene scene = tactics::GenerateUrbanMap(mapSeed, config);
+    // Issues #397/#398: simplified continuation of this seed's city past the
+    // playable square (its real street lines, blocks, parcels and overpass
+    // carry on, in the same style as the playable map) for the renderer's
+    // backdrop, out to ~2.2 map widths past the edge.
+    scene.distantCity =
+        tactics::BuildDistantCity(mapSeed, config, 5.4f * scene.mapHalfExtent);
+    return scene;
   };
   // Chosen on the Game Mode screen; CTF turns on the neutral flag objective.
   bool ctfMode = false;
@@ -1060,8 +1068,13 @@ int main() {
   // Default look: AO view (black hot) with NPR outlines layered on top.
   debugOptions.thermal = true;
   debugOptions.npr = true;
+  debugOptions.distantCity = true;  // Issue #397: skyline beyond the playable map.
   debugOptions.nprSettings = gfx::DefaultAppNprSettings();
   bool showFps = true;
+  // Server memory graph (debug-panel flag, on by default): 1 Hz server RSS
+  // samples in a draggable top-right panel, remote matches only.
+  bool showServerMemory = true;
+  std::vector<float> serverMemoryMib;
   float smoothedFps = 0.0f;
   float frameMs = 0.0f;
   float fovMs = 0.0f;
@@ -1931,7 +1944,10 @@ int main() {
     // a follower (which skips Update() while Executing) still builds it.
     if (remoteMode) remote->Update(dt);
     game.UpdateSightingMemory(dt);
-    for (auto& camera : cameras) camera.Update(dt);
+    for (auto& camera : cameras) {
+      camera.Update(dt);
+      camera.ClampTarget(game.GetScene().mapHalfExtent, game.GetScene().mapRadius);
+    }
 
 #ifdef __EMSCRIPTEN__
     // Apply completed typed choices only if their request still matches this
@@ -2459,6 +2475,12 @@ int main() {
                              pane, debugOptions.thermal && debugOptions.thermalBlackHot);
     }
     // Anchored under the Round panel so it follows collapse/expand.
+    // emscripten_get_heap_size() just reads the current memory size, so it is
+    // cheap enough to call every frame.
+    std::optional<size_t> wasmHeapBytes;
+#ifdef __EMSCRIPTEN__
+    wasmHeapBytes = emscripten_get_heap_size();
+#endif
     const bool hudWasThermal = debugOptions.thermal;
     if (remoteMode) {
       // An armed bomb is spent once its blast arrives, or the round it was
@@ -2487,8 +2509,21 @@ int main() {
                        debugOptions.thermalAo.softness,
                        debugOptions.disableOcclusionFade, debugOptions.npr,
                        debugOptions.nprSettings, showFps, showRotationDome,
-                       smoothedFps, frameMs, fovMs, frameStats, &bombPanel,
-                       roundPanelBottom + 6.0f);
+                       showServerMemory, smoothedFps, frameMs, fovMs, frameStats, &bombPanel,
+                       roundPanelBottom + 6.0f, wasmHeapBytes);
+    if (remoteMode) {
+      remote->SetMemoryWatch(showServerMemory);
+      if (showServerMemory) {
+        serverMemoryMib.clear();
+        for (const auto& sample : remote->serverMemory()) serverMemoryMib.push_back(sample.rssMib);
+        const bool connected =
+            remote->status() != tactics::net::RemoteClient::Status::Disconnected &&
+            remote->status() != tactics::net::RemoteClient::Status::Rejected;
+        ui::DrawServerMemoryPanel(serverMemoryMib, static_cast<float>(windowWidth),
+                                  connected ? "Waiting for server samples..."
+                                            : "Not connected to the server");
+      }
+    }
     // Debug bomb (issue #350): the panel edits the bomb's world coordinates
     // and its requests act on the local game. In a server-backed match the
     // mirror must not fork the world: the requests go to the server, which

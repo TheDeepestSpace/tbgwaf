@@ -31,8 +31,12 @@ Per pane, for the living units of the pane's team
    per half of the 150-degree cone (each 78 degrees wide, so they overlap
    by 3 degrees; 120 degrees tall). Casters: the ground box or terrain
    mesh, and a static mesh of obstacles, decks/ramps as 0.45-thick slabs
-   (the `LineOfSightClear` slab thickness, same as the lit pass), sidewalk
-   slabs/patches and roads. The static mesh is built once per scene
+   (the `LineOfSightClear` slab thickness, same as the lit pass). Pavement
+   (sidewalk slabs/patches and roads) receives the tint but does not cast
+   (issue #319): gameplay LOS ignores it, and a 0.12 curb in the maps combs
+   the mask boundary along every sidewalk edge with azimuth-texel sawtooth
+   and stripes the pavement with self-shadow bands at grazing sightlines.
+   The static mesh is built once per scene
    (content-hashed) rather than re-tessellated per draw, and is split into
    an 8x8 grid of chunks so each map draws only the chunks inside its own
    frustum. Units are not casters: gameplay LOS ignores them, and so does

@@ -1,0 +1,36 @@
+name: bomb_building_collapse_kills_figure
+description: >
+  Destruction II (issue #351): blasting out the ground floor brings the building down. A
+  generated three-storey building stands mid-map with red0 holding its ground floor. A debug
+  bomb armed inside goes off 1s into the round and guts the supporting walls: the upper
+  storeys lose their support and collapse, the falling slabs kill red0, the floors leave
+  navigation and the pile settles as rubble. Blue0 is far away and untouched, so only the
+  collapse can kill red0.
+
+camera:
+  target: [0, -2]
+  zoom: 24
+
+map:
+  half_extent: 14
+  buildings:
+    - {seed: 0, center: [0, -2], half_extent: [3, 3]}
+
+units:
+  - {id: 0, team: blue, position: [-12, 0, -11], facing_degrees: 0}
+  - {id: 1, team: red, position: [0, 0, 0], facing_degrees: 180}
+
+script:
+  - assert: {unit: 1, alive: true}
+  - action: pass
+    actor: 0
+  - action: pass
+    actor: 1
+  - action: bomb
+    position: [0, 1.2, -2]
+    radius: 4.5
+    at: 1.0
+    comment: Armed inside the ground floor; the collapse follows the blast.
+  - action: commit
+  - assert: {unit: 1, alive: false}
+  - assert: {unit: 0, alive: true}

@@ -70,6 +70,25 @@ struct SquadMenu {
 struct RoomForm {
   std::string code;
   std::string error;
+  // When set, the code box shows this text (test drivers film a typed code).
+  std::optional<std::string> fill;
+};
+
+// Window-space centers of the menu buttons drawn this frame, keyed by label.
+// Lets the integration recorder aim its click marker at the real button.
+struct MenuLayout {
+  struct Entry {
+    std::string label;
+    float x = 0.0f, y = 0.0f;
+  };
+  std::vector<Entry> buttons;
+
+  const Entry* Find(const std::string& label, int nth = 0) const {
+    for (const Entry& e : buttons) {
+      if (e.label == label && nth-- == 0) return &e;
+    }
+    return nullptr;
+  }
 };
 
 // Draws the Splash / Game Mode / Map Select / Opponent / Builder / Room /
@@ -86,11 +105,12 @@ struct RoomForm {
 // `builder->cards` plus a New Scene card: opening a card fires
 // OpenBuilderScene and sets `openIndex`; New Scene fires it with `newScene`
 // set (the caller appends the scene); Back fires ExitBuilder. Gameplay and the
-// Builder editor draw no menu.
+// Builder editor draw no menu. `layout`, when set, receives the button positions.
 std::optional<tbgwaf_flow::Event> DrawMenu(tbgwaf_flow::State state, int windowWidth,
                                            int windowHeight, uint32_t* mapSeed,
                                            bool onlineAvailable = false, RoomForm* room = nullptr,
                                            BuilderMenu* builder = nullptr,
-                                           GamesMenu* games = nullptr, SquadMenu* squad = nullptr);
+                                           GamesMenu* games = nullptr, SquadMenu* squad = nullptr,
+                                           MenuLayout* layout = nullptr);
 
 }  // namespace tactics::ui

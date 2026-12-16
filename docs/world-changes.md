@@ -6,7 +6,7 @@ same log to the same seeded map, so drawn == simulated geometry.
 
 - **Kinds:** obstacle removed / replaced by pieces, walk surface removed / cut,
   heightfield patch, wall hole (`FacadeOpening::Kind::Breach`), floor hole,
-  massing cut, debris, opening removed.
+  massing cut, debris, opening removed, zipline removed.
 - **Fracture (issue #350):** a blast pre-cracks every concrete element it
   reaches into seeded Voronoi cells in the element's own plane, the usual
   pre-fractured-destruction scheme (cells + damage radius): walls, the jamb /
@@ -30,8 +30,9 @@ same log to the same seeded map, so drawn == simulated geometry.
   (0.5-1.2 m, anchored to the bomb's height), each layer pre-cracked in XZ
   with its own turn of the crack pattern, and the cells within the blast come
   out; the standing cells are plain prisms (cell footprint x layer), what is
-  above or below the blast's reach stays in one piece. Nothing collapses for
-  lack of support yet (upper parts may levitate). Terrain is not cut.
+  above or below the blast's reach stays in one piece. Terrain is not cut.
+  What the cuts leave unsupported comes down -- see **Structural collapse**
+  below.
 - **Slabs** (ceilings, roofs) are an `ObstacleReplaced` with the standing
   cells as plain prisms. **Floor holes** (`FloorHole`) carry the standing
   cells as `pieces` footprints -- the same cells as the slab under the floor
@@ -128,6 +129,102 @@ same log to the same seeded map, so drawn == simulated geometry.
   sight (FoV) maps the renderer draws solid chunks at their pose *right now*,
   not at their landing spot. Street fixtures (cars, benches) in a blast are
   still removed outright.
+- **Structural collapse (issue #351):** after the fracture, `PlanDestruction`
+  (`src/game/Collapse.h`) asks the support solve what the cuts left standing on
+  nothing. A building is one uniform material -- no panel, wall or storey is
+  load-bearing by decree. `SolveSupport` (`src/game/Support.h`) builds a
+  contact graph per building -- wall panels, slab pieces, stairs and walk
+  surfaces, edges where they touch, ground-storey elements as anchors -- and
+  applies two rules. *Connectivity:* support flood-fills upward from the
+  anchors, and what the flood misses falls. *Overhang:* a piece is a column
+  piece when an unbroken stack of concrete runs from the ground up under its
+  centre; the columns reaching a level hold up whatever stands between them
+  (their convex hull), a piece whose centre of mass is over that hull rests
+  on it, and one whose centre hangs outside holds only while no part of it
+  reaches more than `kMaxOverhang` (1.5 m) past the columns. So a building
+  that keeps columns around it stands however many panels it lost, while
+  upper floors left hanging off one remaining wall crack off and come down.
+  Everything unsupported comes off as clusters, each with its mass, centre
+  and the hinge edge of the standing columns it broke off from. A detached
+  cluster is cut from the scene
+  (`SurfaceRemoved` / `MassingCut` / `ObstacleRemoved`) and its geometry
+  detaches as torn chunks that conserve material -- nothing falls as the
+  clean panel it was built as: every wall is shattered in its own plane and
+  every slab, thick solid and massing detail in XZ (`ShatterConvex`: the
+  Voronoi cells of a seeded jittered grid, about 1.1 m across and coarser
+  when a whole building has to fit the chunk cap), the cells tiling exactly
+  the solid that stood -- a fracture piece its torn profile, intact rect
+  panels the contiguous run they form in a wall plane and height band, never
+  across a gap the blast already blew out (those cells
+  left as blast debris, so no concrete is minted twice); a stair flight
+  comes down whole, and a floor surface
+  whose ceiling slab falls in the same cluster is that slab's concrete and
+  sheds no chunk of its own. The chunks drop and topple about the hinge in
+  the same debris simulation as blast chunks -- a chunk inside the
+  detonation's radius is also thrown like blast debris (the same launch-speed
+  scheme, fading to a plain drop at the radius), and figures are *not*
+  treated as posts, so
+  a falling slab sweeps through and `CrushFiguresUnderDebris` kills what it
+  hits above speed (big litter also kills while moving >= 2 m/s, never at
+  rest); a figure standing on a failed floor falls with it
+  (`DropFiguresThroughHole`). **Chain reactions:** chunk pose tracks are
+  scanned for hard decelerations against a *neighbouring* building
+  (`GatherImpacts`: >= 5 m/s into its prism); each impact sparks a small
+  secondary `PlanExplosion` at the struck point, stamped at the moment of
+  impact, and the support solve re-runs on every touched building -- capped at
+  a few waves and a cascade depth of 2, each wave's sim cut off like a blast.
+  **Rubble:** at most a handful of the heaviest resting bodies stay solid
+  cover; the rest are demoted to litter and replaced by a `HeightPatch` mound
+  (clamped to the building's own footprint, raised only where no live figure
+  or other building stands), stamped when the pile has settled -- walkable and
+  coverable by both teams like any terrain. **Ziplines** whose high anchor sat
+  on a roof the collapse took are a `ZiplineRemoved` (the line gets
+  `dead = true`; a figure mid-ride is dropped and knocked down).
+  **Timing:** the planner stamps every follow-on change with a *relative*
+  delay (seconds after detonation), never decreasing along the plan (impact
+  cuts in the order they land, mounds and carried-on chunks last). Inside a
+  round the authority honours the delays for real: the blast itself applies
+  at once, everything later waits in `GameLogic`'s pending queue
+  (`PendingWorldChanges`) until the round clock reaches its moment, and only
+  then is applied and logged, stamped with that moment (`ApplyDueWorldChanges`;
+  the queue carries across turns, since the clock only runs while a round
+  executes). So there is one timeline: the authority's own scene (what the
+  builder, a hot-seat game and the timeline replay draw), a networked mirror
+  applying the round's log by its stamps, a spectator and a snapshot follower
+  all show the neighbour's wall burst when the toppling chunk arrives, and
+  nothing is in the log before it happened. A new detonation (or any direct
+  `ApplyWorldChange`) first applies whatever is still pending
+  (`FlushPendingWorld`) -- its indices are planned against the scene as it
+  stands. Outside a round there is no clock to wait on: the whole plan
+  applies at once (`at` = 0). The queue is authority-local, not part of the
+  snapshot.
+  **Frames:** a collapse never takes a window frame or door with a prism. A
+  cluster prism that frames are indexed on (every window of an enterable
+  building hangs off its roof slab) leaves as an `ObstacleReplaced` with no
+  pieces, which detaches its frames instead of killing them; after each wave
+  the frames with no wall piece left around them go by their own
+  `OpeningRemoved`, and their bars (or the door leaf) drop from where the
+  frame hung as debris chunks of that wave.
+  **Settled debris loses its support too:** litter is kept in
+  `Scene::litter` (rest envelopes, never obstacles). A blast wakes the rubble
+  and litter near it, a collapse whatever lay on the cluster it brings down,
+  and both whatever lies on a woken piece (`WakeRestingDebris`): rubble is
+  removed (`ObstacleRemoved`), litter picked up (`LitterRemoved`, kind 11;
+  its old flight is no longer drawn), and the plan's own Debris flight
+  carries each on from rest -- litter stays litter. **Only what has landed
+  is picked up.** The scene holds a chunk at its rest pose from the moment
+  its Debris change applies, while its flight is still playing on the round
+  clock (`landRound`/`landAt`, kept for litter too; `DebrisRestDelay`, with
+  the detonation's clock in `BombSpec::round`/`at`); picking it up "from
+  rest" early would snap it out of the air to its landing spot. So a blast
+  (and a chain-reaction spark) leaves chunks still in flight alone, and a
+  chunk whose landing spot a collapse took away is carried on from the
+  moment it lands (`CarryDeferred`: removal + a from-rest flight stamped at
+  its landing time), one continuous track. When a change lands
+  mid-round, active moves are re-checked (`RecheckActiveMoves`): a figure
+  whose remaining path lost its footing (a floor or stair that died under a
+  later waypoint) is re-routed within its remaining time budget or stopped;
+  a ride on a dead zipline ends at the anchor.
 - **Stable ids:** nothing is erased. Removed obstacles / surfaces / buildings /
   openings / massing get `dead = true` and stay in their vectors, so every
   index holder (`Obstacle::building`, `Building::obstacle|upperObstacle|
@@ -141,7 +238,7 @@ same log to the same seeded map, so drawn == simulated geometry.
   snapshot text (only when non-empty, so old hashes are unchanged) and hence
   `StateHash()`. `ImportState` syncs geometry to the snapshot's log (rewinding
   from `BaseScene()` when it is shorter/different). `Reset` clears it.
-- **Wire (protocol 7):** `round.world` = changes not yet sent (each has `at`,
+- **Wire (protocol 9):** `round.world` = changes not yet sent (each has `at`,
   seconds into the round; the client applies them as playback passes it);
   `state.world` = full log (join/reconnect/spectator); `{"t":"world"}` for
   changes made outside a round. `RemoteClient` ignores ids it already has.

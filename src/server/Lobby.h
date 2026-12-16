@@ -71,7 +71,10 @@ class Lobby {
     bool active = false;
     bool inFlight = false;
     bool fallback = false;  // User opted into the deterministic non-Jev planner.
-    std::string error;      // Held until a retry; the seat does not re-ask on its own.
+    std::string error;      // Held until a retry; the seat does not re-ask on its own
+                            // (except human-v-Jev, which has no retry UI: see retries).
+    int retries = 0;        // Automatic re-asks after a failed request (human-v-Jev only).
+    int64_t retryAtMs = 0;
   };
   struct Room {
     std::string name;
@@ -111,6 +114,9 @@ class Lobby {
   void StartMatch(Room& room);
   // my_games: the token's own stored games.
   void HandleMyGames(int conn, const net::Json& message);
+  // Replays a stored active game into a room (false if the room name is taken or
+  // the replay fails).
+  bool LoadStoredRoom(const GameStore::Game& game);
   // Join by stored game id + token: reseats a player in an active game, or
   // sends a finished game's final state and full reveal for replay.
   void Resume(int conn, const std::string& gameId, const std::string& token);

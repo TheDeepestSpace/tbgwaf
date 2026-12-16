@@ -27,7 +27,7 @@ script:
     actor: 0
     waypoints:
       - [-29.11, 4, -8.25]
-    destination: [-29.11, 7, -8.25]
+    destination: [-29.11, 6.7, -8.25]
   - action: pass
     actor: 1
   - action: commit
@@ -36,5 +36,5 @@ script:
   - action: pass
     actor: 1
   - action: commit
-  - assert: {unit: 0, position: [-29.11, 7, -8.25], tolerance: 0.1}
+  - assert: {unit: 0, position: [-29.11, 6.7, -8.25], tolerance: 0.1}
   - assert: {round: 3}

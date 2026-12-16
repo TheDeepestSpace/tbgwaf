@@ -76,6 +76,36 @@ struct CoverZoneRect {
 std::vector<CoverZoneRect> CoverZoneRects(const std::vector<Obstacle>& obstacles, float feetY,
                                           float band);
 
+// Attack positions (issue #369). Beside a leanable obstacle -- a window sill
+// or a deck railing, flagged Obstacle::leanable by the generator -- whose top
+// is a comfortable elbow rest (kAttackMinHeight..kAttackMaxHeight above the
+// feet), a figure leans onto the edge and fires over it. Like cover this is
+// purely geometric and static (replay-safe). The position takes precedence
+// over plain cover on the same tile: it faces the obstacle (not back to it)
+// and the player may rotate within +-kAttackArc of that normal.
+constexpr float kAttackProbeDistance = 0.7f;  // Tile centre to obstacle face.
+constexpr float kAttackMinHeight = 0.7f;      // Lowest edge worth leaning on (covers the
+                                              // generator's 0.75 residential sills).
+constexpr float kAttackMaxHeight = 1.3f;      // Highest: above this is a wall, not a rest.
+constexpr float kAttackMinFaceLength = 0.6f;  // Narrower than this is a post, not a sill.
+// Allowed facing arc either side of the obstacle normal (30 degrees). Tune here.
+constexpr float kAttackArc = 30.0f * 3.14159265358979f / 180.0f;
+constexpr float kAttackLeanForward = constants::kAttackLeanReach;  // Head/muzzle reach over the edge.
+
+// True when standing at `feet` is an attack position. `normalYaw` (if given)
+// receives the yaw pointing from the figure into the obstacle face: the
+// centre of the allowed facing arc.
+bool ClassifyAttackPosition(const std::vector<Obstacle>& obstacles, const glm::vec3& feet,
+                            float* normalYaw = nullptr);
+
+// `yaw` limited to within kAttackArc of `normalYaw` (result in the same
+// 2*pi window around normalYaw).
+float ClampAttackFacing(float yaw, float normalYaw);
+
+// `pitch` limited to the attack position's up/down look arc (issue #370):
+// +-constants::kAttackPitchArc, negative = peering down over the edge.
+float ClampAttackPitch(float pitch);
+
 // Tactical peek (issue #291, reworked in PR #371): where a figure standing
 // by an open corner can lean its head and torso out past it -- the feet
 // never leave the tile. Offered on the whole tactical stretch of the face --

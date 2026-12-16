@@ -110,7 +110,11 @@ GameSession::Result GameSession::ApplyBotPlan(Team team, const ai::JevRequest* r
   if (request) {
     GameLogic scratch = game_;
     if (!ai::ApplyJevChoice(&scratch, *request, choices)) {
-      return {false, "Jev's plan is no longer legal"};
+      // Master's recovery: a failed attempt may leave the scratch half-applied.
+      scratch = game_;
+      if (!ai::ApplyJevChoice(&scratch, *request, ai::DeterministicFallbackChoice(*request))) {
+        return {false, "Jev's plan is no longer legal"};
+      }
     }
     orders = OrdersOf(scratch, team);
   }
@@ -184,7 +188,7 @@ std::array<Json, 3> GameSession::RunRound() {
       for (const Unit& u : units) {
         if (!spectator && !Visible(game_, viewer, u, vis)) continue;
         // [id,x,y,z,yaw,alive,moving,coverKind,coverBlend,coverYaw,
-        //  peekElapsed,peekYaw,peekLean,peekLegYaw,peekWallYaw]: the cover
+        //  peekElapsed,peekYaw,peekLean,peekLegYaw,peekWallYaw,pitch]: the cover
         //  pose ships
         // with each frame (issue #292) because a client never simulates a
         // round -- without it the crouch/lean would only appear once
@@ -192,6 +196,7 @@ std::array<Json, 3> GameSession::RunRound() {
         // ships the same way (PR #371): a peek leans in place, so without
         // it a client would draw the peeker idle and its local sighting
         // memory would never see the exposure.
+        // pitch is the attack position's up/down look (issue #370).
         list.Push(Json(Json::Array{Num(u.id), Num(u.position.x), Num(u.position.y), Num(u.position.z),
                                    Num(u.facingYaw), Num(u.alive ? 1 : 0),
                                    Num(game_.IsUnitMoving(u.id) ? 1 : 0), Num(u.coverKind),
@@ -201,7 +206,8 @@ std::array<Json, 3> GameSession::RunRound() {
                                    Num(std::round(u.peekYaw * 1000.0) / 1000.0),
                                    Num(std::round(u.peekLean * 1000.0) / 1000.0),
                                    Num(std::round(u.peekLegYaw * 1000.0) / 1000.0),
-                                   Num(std::round(u.peekWallYaw * 1000.0) / 1000.0)}));
+                                   Num(std::round(u.peekWallYaw * 1000.0) / 1000.0),
+                                   Num(std::round(u.facingPitch * 1000.0) / 1000.0)}));
       }
       Json frame;
       frame.Set("t", Num(std::round(t * 100.0) / 100.0));

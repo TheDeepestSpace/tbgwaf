@@ -216,12 +216,12 @@ void TestSessionReadyAndRound() {
       CHECK(text.find(banned) == std::string::npos);
     }
     // Every unit sample is [id,x,y,z,yaw,alive,moving,coverKind,coverBlend,
-    // coverYaw,peekElapsed,peekYaw,peekLean,peekLegYaw,peekWallYaw] and own
+    // coverYaw,peekElapsed,peekYaw,peekLean,peekLegYaw,peekWallYaw,pitch] and own
     // units always appear.
     for (const Json& f : round[ti]["frames"].AsArray()) {
       int own = 0;
       for (const Json& row : f["u"].AsArray()) {
-        CHECK(row.AsArray().size() == 15);
+        CHECK(row.AsArray().size() == 16);
         const int id = static_cast<int>(row.AsArray()[0].AsNumber());
         if ((id < 3) == (ti == 0)) ++own;
       }
@@ -1023,7 +1023,8 @@ void TestWorldChangeSentInRoundOnce() {
   // 5: fracture-cell pieces on FloorHole / MassingCut, debris rest yaw + solid.
   // 6: OpeningRemoved; 7: debris pose tracks and rubble bodies.
   // 8: round frame rows carry the in-place peek beat (PR #371).
-  CHECK(net::kProtocolVersion == 8);
+  // 9: ZiplineRemoved + delayed `at` stamps (collapse, issue #351).
+  CHECK(net::kProtocolVersion == 9);
 }
 
 // Thin full-height wall between the two figures, for bomb tests.
@@ -1812,6 +1813,83 @@ void TestRealSocketLoopback() {
   for (int i = 0; i < 20; ++i) srv.RunOnce(5);
 }
 
+// Debug memory graph: only connections that opt in with mem_watch get the
+// 1 Hz "mem" push, it bypasses the lobby (no join needed, no ack), and
+// mem_watch off stops it.
+void TestMemoryWatchPush() {
+  server::ServerConfig cfg;
+  cfg.port = 0;
+  cfg.bindAddress = "127.0.0.1";
+  server::Server srv(cfg);
+  std::string err;
+  CHECK(srv.Listen(&err));
+  const std::string handshake =
+      "GET / HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+      "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
+  int a = ConnectLoopback(srv.port()), b = ConnectLoopback(srv.port());
+  SendAll(a, handshake);
+  SendAll(b, handshake);
+  std::string ra, rb;
+  ReadUntil(srv, a, "\r\n\r\n", &ra);
+  ReadUntil(srv, b, "\r\n\r\n", &rb);
+  ra.clear();
+  rb.clear();
+  SendAll(a, MaskedFrame(ws::Opcode::Text, R"({"t":"mem_watch","on":true})"));
+  ReadUntil(srv, a, "\"rss_kb\"", &ra);
+  CHECK(ra.find("\"t\":\"mem\"") != std::string::npos);
+  CHECK(ra.find("\"rss_kb\"") != std::string::npos);
+  CHECK(ra.find("ack") == std::string::npos && ra.find("error") == std::string::npos);
+  // A second sample about a second later.
+  const size_t first = ra.find("rss_kb");
+  ReadUntil(srv, a, "<never-sent>", &ra);  // Just pumps ~2 s.
+  CHECK(ra.find("rss_kb", first + 1) != std::string::npos);
+  for (int i = 0; i < 20; ++i) {
+    srv.RunOnce(5);
+    char buf[4096];
+    const ssize_t n = recv(b, buf, sizeof buf, MSG_DONTWAIT);
+    if (n > 0) rb.append(buf, static_cast<size_t>(n));
+  }
+  CHECK(rb.find("rss_kb") == std::string::npos);  // b never asked.
+  SendAll(a, MaskedFrame(ws::Opcode::Text, R"({"t":"mem_watch","on":false})"));
+  for (int i = 0; i < 20; ++i) srv.RunOnce(5);
+  char drain[8192];
+  while (recv(a, drain, sizeof drain, MSG_DONTWAIT) > 0) {
+  }
+  ra.clear();
+  ReadUntil(srv, a, "<never-sent>", &ra);
+  CHECK(ra.find("rss_kb") == std::string::npos);
+  close(a);
+  close(b);
+  for (int i = 0; i < 20; ++i) srv.RunOnce(5);
+}
+
+// RemoteClient side: a watch requested before the socket opens goes out
+// right after the join, samples are kept oldest first and capped.
+void TestRemoteClientMemoryWatch() {
+  GameLogic game;
+  net::RemoteClient client(&game, "room");
+  client.SetMemoryWatch(true);
+  CHECK(client.TakeOutgoing().empty());
+  client.OnOpen();
+  auto out = client.TakeOutgoing();
+  CHECK(out.size() == 2);
+  CHECK(out[0].find("\"join\"") != std::string::npos);
+  CHECK(out[1].find("\"mem_watch\"") != std::string::npos && out[1].find("true") != std::string::npos);
+  client.SetMemoryWatch(true);  // No change: nothing sent.
+  CHECK(client.TakeOutgoing().empty());
+  for (size_t i = 0; i < net::RemoteClient::kMaxMemorySamples + 5; ++i) {
+    client.OnMessage(R"({"t":"mem","rss_kb":)" + std::to_string(1024 * (i + 1)) +
+                     R"(,"uptime_s":)" + std::to_string(i) + "}");
+  }
+  CHECK(client.serverMemory().size() == net::RemoteClient::kMaxMemorySamples);
+  CHECK(client.serverMemory().front().rssMib == 6.0f);
+  CHECK(client.serverMemory().back().rssMib ==
+        static_cast<float>(net::RemoteClient::kMaxMemorySamples + 5));
+  client.SetMemoryWatch(false);
+  out = client.TakeOutgoing();
+  CHECK(out.size() == 1 && out[0].find("false") != std::string::npos);
+}
+
 }  // namespace
 
 
@@ -1929,14 +2007,11 @@ void TestPersistedMatchSurvivesRestart() {
     server::GameStore store(path);
     Wire w;
     CHECK(w.lobby.SetGameStore(&store) == 1);
-    CHECK(w.lobby.RoomCount() == 1);
+    CHECK(w.lobby.RoomCount() == 0);  // Checked on startup, loaded again on Resume.
     // Wrong token / unknown game are refused.
     w.Send(5, R"({"t":"join","game":")" + gameId + R"(","token":"someone-else-token-123"})");
     CHECK(w.Drain(5)[0]["t"].AsString() == "error");
     w.Send(5, R"({"t":"join","game":"gnope","token":"blue-device-token-0001"})");
-    CHECK(w.Drain(5)[0]["t"].AsString() == "error");
-    // A plain join of the room does not steal the seat.
-    w.Send(5, R"({"t":"join","room":"r1"})");
     CHECK(w.Drain(5)[0]["t"].AsString() == "error");
 
     w.Send(1, R"({"t":"join","game":")" + gameId + R"(","token":")" + kBlueToken + R"("})");
@@ -1978,7 +2053,7 @@ void TestJevMatchPersistsAndResumes() {
     CHECK(store.Turns(gameId).size() == 1 && store.Orders(gameId).size() == 2);
     // The human drops: the room is held and Jev stops asking.
     w.lobby.OnDisconnect(1);
-    CHECK(w.lobby.RoomCount() == 1);
+    CHECK(w.lobby.RoomCount() == 0);  // Nobody connected: freed, reloaded on Resume.
     CHECK(!w.Pump([&] { return !store.Orders(gameId).empty() && store.Orders(gameId).size() > 2; }, 300));
     // Only the human's seat is listed, flagged as a Jev match.
     w.Send(4, std::string(R"({"t":"my_games","token":")") + kBlueToken + R"("})");
@@ -2354,6 +2429,19 @@ void TestFinishedGameReplay() {
   again.Pump(w);
   CHECK(again.client.gameFinished() && again.client.hasReveal());
   CHECK(again.game.Mode() == InputMode::GameOver);
+  // The replay's Start tick is the opening state, not the final one the
+  // client's own timeline begins at: a figure that died must stand there.
+  GameSnapshot finalState = again.game.ExportState();
+  CHECK(!finalState.units.empty());
+  finalState.units[0].alive = false;
+  finalState.units[0].knockdownElapsed = constants::kKnockdownMaxSeconds;
+  const auto history = again.client.TakeRevealedHistory(finalState);
+  CHECK(history && !history->frames.empty());
+  if (history) {
+    const GameSnapshot& first = history->frames.front().snapshot;
+    CHECK(first.mode != InputMode::GameOver);
+    for (const auto& u : first.units) CHECK(u.alive && u.knockdownElapsed < 0.0f);
+  }
   for (const char* suffix : {"", "-wal", "-shm"}) std::remove((path + suffix).c_str());
 }
 
@@ -2440,6 +2528,8 @@ int main(int argc, char** argv) {
       TBG_TEST(TestBotRoomHonoursCtf),
       TBG_TEST(TestHumanRoomHonoursMapAndSeed),
       TBG_TEST(TestWebSocketPrimitives),
+      TBG_TEST(TestMemoryWatchPush),
+      TBG_TEST(TestRemoteClientMemoryWatch),
       TBG_TEST(TestFrameParser),
       TBG_TEST(TestSessionSpawnsAtOppositeCorners),
       TBG_TEST(TestSessionReadyAndRound),

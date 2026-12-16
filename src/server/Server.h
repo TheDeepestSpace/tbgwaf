@@ -20,7 +20,10 @@ struct ServerConfig {
   size_t maxConnections = 128;
   int handshakeTimeoutMs = 5000;
   int closeTimeoutMs = 10000;  // A closing connection that cannot flush is dropped after this.
-  size_t maxOutbufBytes = 4u << 20;  // A peer that lets this much pile up unread is dropped.
+  // A peer that lets this much pile up unread is dropped. Must clear a
+  // collapse round's message: its debris flight keys alone run to ~5 MB, and a
+  // 4 MB cap used to drop the player right after committing a bomb round.
+  size_t maxOutbufBytes = 64u << 20;
   int heartbeatMs = 30000;     // Period of the "stats" log line.
   int stallWarnMs = 3000;      // The watchdog logs when one loop pass takes longer than this.
   int idleTimeoutMs = 60000;   // Dropped if silent this long (clients are pinged at half).
@@ -84,6 +87,7 @@ class Server {
     const char* closeReason = "";
     size_t bytesIn = 0, bytesOut = 0;
     uint64_t messages = 0;
+    bool memWatch = false;  // Opted in to the 1 Hz "mem" push (debug memory graph).
   };
 
   void Accept(int listenFd, bool control);
@@ -93,6 +97,11 @@ class Server {
   void ProcessHandshake(int id, Conn& c);
   void ProcessFrames(int id, Conn& c, int64_t now);
   void Flush(Conn& c);
+  // Once a second, sends {"t":"mem"} (this process's RSS) to every
+  // connection that sent {"t":"mem_watch","on":true}.
+  void PushMemory(int64_t now);
+  // Transport-level messages the lobby never sees; true if `text` was one.
+  bool HandleTransportMessage(Conn& c, const std::string& text);
   void Drop(int id);
   // Marks `c` for closing (once; the first reason wins) and optionally discards unsent output.
   void BeginClose(Conn& c, const char* reason, bool discardOutput = false);
@@ -114,6 +123,7 @@ class Server {
   std::atomic<bool> watchdogStop_{false};
   std::thread watchdog_;
   int64_t startMs_ = 0, lastHeartbeatMs_ = 0, maxPassMs_ = 0;
+  int64_t lastMemPushMs_ = 0;
   uint64_t accepted_ = 0, dropped_ = 0, passes_ = 0;
   JevBotRunner bots_;  // Declared before lobby_, which holds a pointer to it.
   SceneStore scenes_;  // Declared before lobby_, which holds a pointer to it.

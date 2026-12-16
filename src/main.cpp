@@ -9,6 +9,7 @@
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
+#include <emscripten/heap.h>
 #include <functional>
 #endif
 
@@ -38,6 +39,8 @@
 #include "game/TurnTimeline.h"
 #include "game/Types.h"
 #include "game/Visibility.h"
+#include "game/Cover.h"
+#include "gfx/AimGizmo.h"
 #include "gfx/Camera.h"
 #include "gfx/SceneRenderer.h"
 #include "net/GamesClient.h"
@@ -1199,6 +1202,10 @@ int main() {
   debugOptions.npr = true;
   debugOptions.nprSettings = gfx::DefaultAppNprSettings();
   bool showFps = true;
+  // Server memory graph (debug-panel flag, on by default): 1 Hz server RSS
+  // samples in a draggable top-right panel, remote matches only.
+  bool showServerMemory = true;
+  std::vector<float> serverMemoryMib;
   float smoothedFps = 0.0f;
   float frameMs = 0.0f;
   float fovMs = 0.0f;
@@ -1282,6 +1289,8 @@ int main() {
   int leftDragPane = -1;  // -1 = not dragging; else the pane a left-drag (pan) started in.
   int aimedUnitId = -1;  // Unit whose planned-move ghost is being dragged, or -1.
   int aimedPane = -1;    // Pane the ghost grab started in.
+  int gizmoUnitId = -1;  // Unit whose aim-gizmo handle is being dragged, or -1.
+  int gizmoPane = -1;    // Pane the gizmo grab started in.
   float leftDragDistance = 0.0f;  // Accumulated pixels moved during the current left-drag.
   int rightDragPane = -1;  // -1 = not dragging; else the pane a right-drag started in.
   glm::vec3 hoveredGroundPoint(0.0f);
@@ -1697,6 +1706,8 @@ int main() {
         // (instead of panning) until the button is released.
         aimedUnitId = -1;
         aimedPane = -1;
+        gizmoUnitId = -1;
+        gizmoPane = -1;
         builderDragFigure = -1;
         builderDragBox = -1;
         if (builderEditing && !ImGui::GetIO().WantCaptureMouse &&
@@ -1739,7 +1750,29 @@ int main() {
           const gfx::Ray grabRay = cameras[leftDragPane].ScreenPointToRay(
               static_cast<float>(event.button.x - grabRect.x), static_cast<float>(event.button.y),
               static_cast<float>(grabRect.width), static_cast<float>(windowHeight));
-          if (std::fabs(grabRay.direction.y) > 1e-4f) {
+          // The aim gizmo's intersection handle takes the grab first: an
+          // attack position's two-axis crosshair floats in front of the
+          // ghost, and dragging it steers yaw and pitch together.
+          for (const Unit& unit : game.GetScene().units) {
+            if (!unit.alive || (!builderHotseat && unit.team != grabTeam) ||
+                unit.plan.type != tactics::PlannedActionType::Move || unit.plan.movePath.empty()) {
+              continue;
+            }
+            const glm::vec3 dest = unit.plan.movePath.back();
+            float normalYaw = 0.0f;
+            if (!tactics::ClassifyAttackPosition(game.SightObstacles(), dest, &normalYaw)) continue;
+            const glm::vec3 handle = gfx::AimGizmoHandle(
+                gfx::AimGizmoCenter(dest, normalYaw),
+                tactics::ClampAttackFacing(unit.plan.endFacingYaw, normalYaw),
+                tactics::ClampAttackPitch(unit.plan.endFacingPitch));
+            if (gfx::RayPointDistance(grabRay.origin, grabRay.direction, handle) <=
+                gfx::kAimGizmoGrabRadius) {
+              gizmoUnitId = unit.id;
+              gizmoPane = leftDragPane;
+              break;
+            }
+          }
+          if (gizmoUnitId < 0 && std::fabs(grabRay.direction.y) > 1e-4f) {
             constexpr float kGrabRadius = 0.7f;
             for (const Unit& unit : game.GetScene().units) {
               // Hotseat: either team's ghosts can be grabbed.
@@ -1765,7 +1798,7 @@ int main() {
         // While a ghost is grabbed, left-drag aims it (handled after the UI
         // pass) instead of panning the camera.
         if (leftDragPane >= 0 && !ImGui::GetIO().WantCaptureMouse) {
-          if (aimedUnitId < 0 && builderDragFigure < 0 && builderDragBox < 0) {
+          if (aimedUnitId < 0 && gizmoUnitId < 0 && builderDragFigure < 0 && builderDragBox < 0) {
             constexpr float kPanSpeed = 0.0015f;
             // Drag the world under the cursor: target moves opposite to the drag.
             cameraForPane(leftDragPane)
@@ -1799,6 +1832,8 @@ int main() {
         leftDragDistance = 0.0f;
         aimedUnitId = -1;
         aimedPane = -1;
+        gizmoUnitId = -1;
+        gizmoPane = -1;
         builderDragFigure = -1;
         builderDragBox = -1;
         leftClickX = event.button.x;
@@ -2523,9 +2558,34 @@ int main() {
           const float t = (dest.y - aimRay.origin.y) / aimRay.direction.y;
           if (t > 0.0f) {
             const glm::vec3 hit = aimRay.origin + aimRay.direction * t;
-            if (glm::length(glm::vec2(hit.x - dest.x, hit.z - dest.z)) > 0.1f) {
+            const float dragRadius = glm::length(glm::vec2(hit.x - dest.x, hit.z - dest.z));
+            if (dragRadius > 0.1f) {
+              const Team aimTeam = builderHotseat ? aimed->team : paneTeam(aimedPane);
               game.SetPlannedMoveFacing(aimedUnitId, std::atan2(hit.z - dest.z, hit.x - dest.x),
-                                        builderHotseat ? aimed->team : paneTeam(aimedPane));
+                                        aimTeam);
+            }
+          }
+        }
+      }
+      if (gizmoUnitId >= 0 && leftDragPane >= 0 && leftDragDistance >= kClickDragThresholdPx) {
+        // Dragging the aim gizmo's intersection handle (issue #370): the
+        // cursor ray maps onto the aim sphere in front of the attack
+        // position, steering yaw and pitch together; the game's setters
+        // clamp each axis to its arc.
+        const Unit* aimed = game.FindUnit(gizmoUnitId);
+        if (aimed && !aimed->plan.movePath.empty()) {
+          const glm::vec3 dest = aimed->plan.movePath.back();
+          float normalYaw = 0.0f;
+          if (tactics::ClassifyAttackPosition(game.SightObstacles(), dest, &normalYaw)) {
+            const gfx::Ray gizmoRay = cameras[gizmoPane].ScreenPointToRay(
+                static_cast<float>(mouseX - paneRects[gizmoPane].x), static_cast<float>(mouseY),
+                static_cast<float>(paneRects[gizmoPane].width), static_cast<float>(windowHeight));
+            float yaw = 0.0f, pitch = 0.0f;
+            if (gfx::AimGizmoDrag(gizmoRay.origin, gizmoRay.direction,
+                                  gfx::AimGizmoCenter(dest, normalYaw), normalYaw, &yaw, &pitch)) {
+              const Team aimTeam = builderHotseat ? aimed->team : paneTeam(gizmoPane);
+              game.SetPlannedMoveFacing(gizmoUnitId, yaw, aimTeam);
+              game.SetPlannedMovePitch(gizmoUnitId, pitch, aimTeam);
             }
           }
         }
@@ -2593,6 +2653,12 @@ int main() {
                              pane, debugOptions.thermal && debugOptions.thermalBlackHot);
     }
     // Anchored under the Round panel so it follows collapse/expand.
+    // emscripten_get_heap_size() just reads the current memory size, so it is
+    // cheap enough to call every frame.
+    std::optional<size_t> wasmHeapBytes;
+#ifdef __EMSCRIPTEN__
+    wasmHeapBytes = emscripten_get_heap_size();
+#endif
     const bool hudWasThermal = debugOptions.thermal;
     if (remoteMode) {
       // An armed bomb is spent once its blast arrives, or the round it was
@@ -2621,8 +2687,21 @@ int main() {
                        debugOptions.thermalAo.softness,
                        debugOptions.disableOcclusionFade, debugOptions.npr,
                        debugOptions.nprSettings, showFps, showRotationDome,
-                       smoothedFps, frameMs, fovMs, frameStats, &bombPanel,
-                       roundPanelBottom + 6.0f);
+                       showServerMemory, smoothedFps, frameMs, fovMs, frameStats, &bombPanel,
+                       roundPanelBottom + 6.0f, wasmHeapBytes);
+    if (remoteMode) {
+      remote->SetMemoryWatch(showServerMemory);
+      if (showServerMemory) {
+        serverMemoryMib.clear();
+        for (const auto& sample : remote->serverMemory()) serverMemoryMib.push_back(sample.rssMib);
+        const bool connected =
+            remote->status() != tactics::net::RemoteClient::Status::Disconnected &&
+            remote->status() != tactics::net::RemoteClient::Status::Rejected;
+        ui::DrawServerMemoryPanel(serverMemoryMib, static_cast<float>(windowWidth),
+                                  connected ? "Waiting for server samples..."
+                                            : "Not connected to the server");
+      }
+    }
     // Debug bomb (issue #350): the panel edits the bomb's world coordinates
     // and its requests act on the local game. In a server-backed match the
     // mirror must not fork the world: the requests go to the server, which

@@ -14,6 +14,8 @@ using net::Json;
 
 namespace {
 
+constexpr int kMaxBotRetries = 3;  // Automatic Jev re-asks in a human-v-Jev match.
+
 bool ValidRoomName(const std::string& s) {
   if (s.empty() || s.size() > 32) return false;
   for (char c : s) {
@@ -333,6 +335,7 @@ void Lobby::StartMatch(Room& room) {
   for (BotSeat& seat : room.bot) {
     seat.inFlight = false;
     seat.error.clear();
+    seat.retries = 0;
   }
   for (int ti = 0; ti < 2; ++ti) {
     const Team team = static_cast<Team>(ti);
@@ -555,7 +558,10 @@ void Lobby::HandleBotControl(int conn, Room& room, const Json& message) {
     }
   }
   if (message["retry"].AsBool()) {
-    for (BotSeat& seat : room.bot) seat.error.clear();
+    for (BotSeat& seat : room.bot) {
+      seat.error.clear();
+      seat.retries = 0;
+    }
   }
   BroadcastBots(room);
 }
@@ -578,6 +584,13 @@ void Lobby::ScheduleBots(Room& room) {
   for (int ti = 0; ti < 2; ++ti) {
     BotSeat& seat = room.bot[ti];
     const Team team = static_cast<Team>(ti);
+    // A human-v-Jev client has no retry control, so a failed request would
+    // leave the player waiting forever: re-ask a few times before giving up.
+    if (!seat.error.empty() && room.botMode == "player-v-ai" && seat.retries < kMaxBotRetries &&
+        NowMs() >= seat.retryAtMs) {
+      ++seat.retries;
+      seat.error.clear();
+    }
     if (!seat.active || seat.inFlight || !seat.error.empty() || session.Ready(team)) continue;
     JevJob job;
     job.roomId = room.id;
@@ -611,6 +624,7 @@ void Lobby::Tick() {
     }
     if (!result.error.empty()) {
       seat.error = result.error;
+      seat.retryAtMs = NowMs() + 2000 * (seat.retries + 1);
       log::Warn("room %s: Jev request failed: %s", room.name.c_str(), result.error.c_str());
       BroadcastBots(room);
       continue;
@@ -623,9 +637,11 @@ void Lobby::Tick() {
         result.team, result.nothingToAsk ? nullptr : &result.request, result.choices);
     if (!applied.ok) {
       seat.error = applied.error;
+      seat.retryAtMs = NowMs() + 2000 * (seat.retries + 1);
       BroadcastBots(room);
       continue;
     }
+    seat.retries = 0;
     PersistCommit(room, result.team);
     AnnounceBotCommit(room, result.team);
     MaybeRunRound(room);
@@ -759,6 +775,8 @@ void Lobby::OnDisconnect(int conn) {
       room.session->game().Mode() != InputMode::GameOver) {
     room.conns[static_cast<int>(member.team)] = -1;
     SendSeat(room, OpposingTeam(member.team), Typed("opponent_away"));
+    // Nobody connected: free the match's memory; Resume replays it from the store.
+    if (room.conns[0] < 0 && room.conns[1] < 0 && room.spectators.empty()) rooms_.erase(roomIt);
     return;
   }
   for (int spectator : room.spectators) {
@@ -946,36 +964,45 @@ std::unique_ptr<GameSession> Lobby::ReplayGame(const GameStore::Game& game, bool
   return session;
 }
 
+bool Lobby::LoadStoredRoom(const GameStore::Game& game) {
+  if (rooms_.count(game.room)) return false;
+  std::string error;
+  int nextTurn = 1;
+  auto session = ReplayGame(game, true, &nextTurn, &error);
+  if (!session) {
+    std::fprintf(stderr, "tbgwaf_server: game %s not restored: %s\n", game.id.c_str(),
+                 error.c_str());
+    return false;
+  }
+  Room& room = rooms_[game.room];
+  room.name = game.room;
+  room.id = nextRoomId_++;
+  room.gameId = game.id;
+  room.turn = nextTurn;
+  room.session = std::move(session);
+  if (gameStore_->TeamOf(game.id, GameStore::kJevToken)) {  // Human vs Jev: Jev is Red.
+    room.botMode = "player-v-ai";
+    room.bot[1].active = true;
+    room.tokens[1] = GameStore::kJevToken;
+  }
+  const std::vector<GameStore::Turn> turns = gameStore_->Turns(game.id);
+  if (!turns.empty()) {
+    room.lastRound[0] = turns.back().messages[0];
+    room.lastRound[1] = turns.back().messages[1];
+  }
+  return true;
+}
+
 int Lobby::SetGameStore(GameStore* store) {
   gameStore_ = store;
   if (!store || !store->ok()) return 0;
+  // A resident match holds a whole map and game state (tens of MB), so stored
+  // games are only checked here (the replay must still reproduce them) and are
+  // loaded again when a player resumes; they never pile up in memory.
   int restored = 0;
   for (const GameStore::Game& game : store->ActiveGames()) {
-    if (rooms_.count(game.room)) continue;
-    std::string error;
-    int nextTurn = 1;
-    auto session = ReplayGame(game, true, &nextTurn, &error);
-    if (!session) {
-      std::fprintf(stderr, "tbgwaf_server: game %s not restored: %s\n", game.id.c_str(),
-                   error.c_str());
-      continue;
-    }
-    Room& room = rooms_[game.room];
-    room.name = game.room;
-    room.id = nextRoomId_++;
-    room.gameId = game.id;
-    room.turn = nextTurn;
-    room.session = std::move(session);
-    if (store->TeamOf(game.id, GameStore::kJevToken)) {  // Human vs Jev: Jev is Red.
-      room.botMode = "player-v-ai";
-      room.bot[1].active = true;
-      room.tokens[1] = GameStore::kJevToken;
-    }
-    const std::vector<GameStore::Turn> turns = store->Turns(game.id);
-    if (!turns.empty()) {
-      room.lastRound[0] = turns.back().messages[0];
-      room.lastRound[1] = turns.back().messages[1];
-    }
+    if (!LoadStoredRoom(game)) continue;
+    rooms_.erase(game.room);
     ++restored;
   }
   return restored;
@@ -997,6 +1024,7 @@ void Lobby::Resume(int conn, const std::string& gameId, const std::string& token
   for (auto& [name, candidate] : rooms_) {
     if (candidate.gameId == gameId) room = &candidate;
   }
+  if (!room && LoadStoredRoom(*game)) room = &rooms_[game->room];
   if (!room || !room->session) {
     SendError(conn, "game is not available");
     return;

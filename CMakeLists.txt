@@ -74,6 +74,8 @@ set(GAME_LOGIC_SOURCES
   src/game/WorldChange.cpp
   src/game/Destruction.cpp
   src/game/DebrisPhysics.cpp
+  src/game/Support.cpp
+  src/game/Collapse.cpp
   src/game/Geometry.cpp
   src/game/MapGenerator.cpp
   src/game/NavMesh.cpp
@@ -390,7 +392,8 @@ else()
     # "integration" suite: headless apps (menu flow + RemoteClient + GamesClient)
     # against a real test-control server with a temp SQLite DB, including
     # server restarts and killed clients. Scenarios: tests/integration/*.yaml.
-    add_executable(tactics_integration_tests tests/integration_tests.cpp tests/net/WsClient.cpp)
+    add_executable(tactics_integration_tests tests/integration_tests.cpp
+      tests/net/IntegrationRunner.cpp tests/net/WsClient.cpp)
     target_include_directories(tactics_integration_tests PRIVATE src tests tests/net ${FLOW_GEN_DIR})
     target_link_libraries(tactics_integration_tests PRIVATE tactics_scenario tactics_server_lib)
     add_dependencies(tactics_integration_tests tbgwaf_server_testctl app_flow_gen)
@@ -508,6 +511,19 @@ else()
       # --server mode films scenarios through the test-control server build.
       add_dependencies(tactics_visual_tests tbgwaf_server_testctl)
       target_link_libraries(tactics_visual_tests PRIVATE tactics_server_lib)
+    endif()
+
+    if(TBGWAF_BUILD_SERVER)
+      # Filmed integration scenarios (one video per app) for the PR review
+      # page; same Runner as tactics_integration_tests. Not a ctest: the
+      # pass/fail gate is integration_tests.
+      add_executable(tactics_integration_visual tests/visual/integration_visual_main.cpp
+        tests/net/IntegrationRunner.cpp tests/net/WsClient.cpp)
+      target_include_directories(tactics_integration_visual PRIVATE
+        src tests tests/net ${FLOW_GEN_DIR} ${stb_SOURCE_DIR})
+      target_link_libraries(tactics_integration_visual PRIVATE
+        tactics_scenario tactics_server_lib tactics_gfx tactics_ui imgui PkgConfig::SDL2 PkgConfig::EGL)
+      add_dependencies(tactics_integration_visual tbgwaf_server_testctl app_flow_gen)
     endif()
 
     # Map-only golden renders of seeded generated cities (no units/teams).

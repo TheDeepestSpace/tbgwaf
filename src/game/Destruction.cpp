@@ -16,6 +16,8 @@ namespace {
 // prisms, XZ for slabs, floors and roof massing). Cells near the blast are
 // knocked out -- each one becomes a debris chunk of exactly that shape --
 // and the cells further out stay standing as cracked pieces.
+constexpr float kShakeMargin = 2.5f;      // Old rubble this far past the blast radius resettles.
+constexpr size_t kMaxWokenLitter = 160;   // Litter chunks a blast picks up at most.
 constexpr float kRemovedRing = 0.72f;     // Sites within this share of the radius go.
 constexpr float kWindowScale = 1.3f;      // Cracks reach this far (x in-plane radius).
 constexpr float kMaxWallThickness = 0.7f; // Thicker solids fracture in layers (3D).
@@ -31,6 +33,8 @@ constexpr float kSolidChunkArea = 0.1f;   // Chunks at least this big are rubble
 // a chunk of an overpass deck, ramp or stair flight is made of.
 constexpr float kSurfaceThickness = 0.45f;
 constexpr float kFrameBar = 0.08f;        // Window-frame bar width / depth.
+// A chunk within this of landing counts as landed (one pose sample).
+constexpr float kAirborneSlack = 0.05f;
 constexpr float kUnitClearance = 0.45f;   // A figure's body radius, for chunks coming to rest.
 constexpr float kUnitBodyHeight = 1.9f;
 constexpr float kMaxDebrisSeconds = 12.0f;
@@ -377,6 +381,8 @@ struct Chunk {
   glm::vec2 outward{0.0f};      // Through the wall, away from the bomb (upright only).
   bool flat = false;     // A slab / layer / parapet cell: launched lying down.
   bool thrown = false;   // Flat, but blasted outward (a thick solid's cell, old rubble).
+  bool shaken = false;   // Old rubble woken to resettle in place: no launch velocity.
+  bool litter = false;   // Woken litter: resettles as litter, never a rubble obstacle.
   float thickness = 0.2f;
   float area = 0.0f;
   float radius = 0.0f;   // Furthest outline vertex from the centre.
@@ -466,8 +472,10 @@ class DebrisWorld {
 
   // Everything chunks collide with besides each other: the standing prisms,
   // the figures (immovable posts: a chunk deflects off one, never lies on
-  // it), floors / roofs / ramps and the ground.
-  DebrisWorldDesc Describe() const {
+  // it), floors / roofs / ramps and the ground. Collapse passes
+  // `figurePosts` false: a falling building sweeps through whoever is inside
+  // (the crush check kills them), it does not part around them.
+  DebrisWorldDesc Describe(bool figurePosts = true) const {
     DebrisWorldDesc desc;
     desc.ground = &scene_.ground;
     desc.statics = shapes_;
@@ -475,6 +483,7 @@ class DebrisWorld {
     for (const WalkSurface& w : scene_.walkSurfaces) {
       if (!w.dead && !w.climbProxy && w.vertices.size() >= 3) desc.decks.push_back(&w);
     }
+    if (!figurePosts) return desc;
     for (const Unit& unit : scene_.units) {
       if (!unit.alive) continue;
       DebrisShape post;
@@ -542,6 +551,83 @@ bool DebrisPieceShape(const Obstacle& piece, DebrisShape* out) {
   return true;
 }
 
+DebrisWorldDesc DescribeDebrisWorld(const Scene& scene, glm::vec2 center, float range,
+                                    bool figurePosts) {
+  return DebrisWorld(scene, center, range).Describe(figurePosts);
+}
+
+bool DebrisRestPinsFigure(const Scene& scene, const Obstacle& piece, const DebrisFlight& flight) {
+  const Obstacle rest = DebrisRestObstacle(piece, flight);
+  if (rest.footprint.size() < 3) return false;
+  float ground = 0.0f;
+  if (!scene.ground.Empty()) {
+    for (const glm::vec2& v : rest.footprint) {
+      ground = std::max(ground, scene.ground.HeightAt(v.x, v.y));
+    }
+  }
+  const Poly band = RubbleBandFootprint(rest, ground + constants::kStepOverHeight,
+                                        ground + constants::kUnitHeight);
+  const Poly fat = ExpandConvexPolygon(rest.footprint, 0.2f);
+  const Poly pinning =
+      band.empty() ? band : ExpandConvexPolygon(band, constants::kAgentRadius + 0.25f);
+  for (const Unit& unit : scene.units) {
+    if (!unit.alive) continue;
+    if (rest.bounds.min.y > unit.position.y + kUnitBodyHeight ||
+        rest.bounds.max.y < unit.position.y - 0.05f) {
+      continue;
+    }
+    const glm::vec2 foot(unit.position.x, unit.position.z);
+    if (PointInConvexPolygon(foot, fat) ||
+        (!pinning.empty() && PointInConvexPolygon(foot, pinning))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+std::vector<std::vector<glm::vec2>> ShatterConvex(const std::vector<glm::vec2>& solid,
+                                                 uint32_t seed, float cell) {
+  std::vector<Poly> out;
+  if (solid.size() < 3 || !(cell > 0.05f)) return out;
+  glm::vec2 lo, hi;
+  Bounds2(solid, &lo, &hi);
+  // One jittered site per grid square, a pure function of (seed, square):
+  // every solid cut in the same pattern space sees the same sites.
+  const auto site = [&](int i, int j) {
+    uint32_t h = Mix(Mix(Mix(seed, 0x27d4eb2fu), static_cast<uint32_t>(i) * 0x9e3779b1u),
+                     static_cast<uint32_t>(j) * 0x85ebca77u);
+    h ^= h >> 15;
+    h *= 0x2c1b3c6du;
+    h ^= h >> 12;
+    const float rx = static_cast<float>(h & 0xffffu) / 65536.0f;
+    const float ry = static_cast<float>(h >> 16) / 65536.0f;
+    return cell * glm::vec2(static_cast<float>(i) + 0.075f + 0.85f * rx,
+                            static_cast<float>(j) + 0.075f + 0.85f * ry);
+  };
+  const int i0 = static_cast<int>(std::floor(lo.x / cell)) - 1;
+  const int i1 = static_cast<int>(std::floor(hi.x / cell)) + 1;
+  const int j0 = static_cast<int>(std::floor(lo.y / cell)) - 1;
+  const int j1 = static_cast<int>(std::floor(hi.y / cell)) + 1;
+  if (i1 - i0 > 400 || j1 - j0 > 400) return {solid};
+  for (int i = i0; i <= i1; ++i) {
+    for (int j = j0; j <= j1; ++j) {
+      const glm::vec2 own = site(i, j);
+      Poly piece = solid;
+      for (int di = -2; di <= 2 && piece.size() >= 3; ++di) {
+        for (int dj = -2; dj <= 2 && piece.size() >= 3; ++dj) {
+          if (di == 0 && dj == 0) continue;
+          const glm::vec2 other = site(i + di, j + dj);
+          const glm::vec2 normal = other - own;
+          piece = ClipHalf(piece, normal, glm::dot(0.5f * (own + other), normal));
+        }
+      }
+      Tidy(&piece);
+      if (piece.size() >= 3 && PolygonArea(piece) >= 1e-4f) out.push_back(std::move(piece));
+    }
+  }
+  return out;
+}
+
 uint32_t ExplosionSeed(uint32_t matchSeed, int round, int bombId) {
   uint32_t h = 2166136261u;  // FNV-1a offset basis.
   h = Mix(h, matchSeed);
@@ -605,6 +691,87 @@ Obstacle DebrisRestObstacle(const Obstacle& piece, const DebrisFlight& flight) {
   return out;
 }
 
+float DebrisRestDelay(const Obstacle& o, int round, float at) {
+  if (o.rubble.landRound <= 0) return 0.0f;  // At rest from birth.
+  return static_cast<float>(o.rubble.landRound - round) * constants::kRoundDuration +
+         o.rubble.landAt - at;
+}
+
+bool ApplyPlannedChange(Scene* scratch, const WorldChange& change, const BombSpec& bomb,
+                        float delay) {
+  if (change.kind != WorldChangeKind::Debris) return ApplyWorldChange(scratch, change);
+  // Only Debris reads its stamp (landing times). A stamp past the turn's end
+  // is fine here: the landing arithmetic spills it into the rounds after.
+  WorldChange stamped = change;
+  stamped.round = bomb.round;
+  stamped.at = std::max(bomb.at, 0.0f) + std::max(delay, 0.0f) + 1e-4f;
+  return ApplyWorldChange(scratch, stamped);
+}
+
+RestingDebris WakeRestingDebris(const Scene& scene,
+                                const std::function<bool(const Obstacle&)>& seed,
+                                size_t maxLitter,
+                                const std::function<bool(const Obstacle&)>& ignore) {
+  // One list over both kinds: litter can lie on rubble (and on litter of its
+  // own flight), rubble on rubble.
+  struct Entry {
+    const Obstacle* o;
+    int index;
+    bool litter;
+  };
+  std::vector<Entry> all;
+  for (size_t i = 0; i < scene.obstacles.size(); ++i) {
+    const Obstacle& o = scene.obstacles[i];
+    if (!o.dead && o.kind == ObstacleKind::Rubble && o.rubble.outline.size() >= 3 &&
+        !(ignore && ignore(o))) {
+      all.push_back({&o, static_cast<int>(i), false});
+    }
+  }
+  for (size_t i = 0; i < scene.litter.size(); ++i) {
+    const Obstacle& o = scene.litter[i];
+    if (!o.dead && o.rubble.outline.size() >= 3 && !(ignore && ignore(o))) {
+      all.push_back({&o, static_cast<int>(i), true});
+    }
+  }
+  std::vector<char> woken(all.size(), 0);
+  std::vector<size_t> work;
+  size_t litterCount = 0;
+  const auto wake = [&](size_t k) {
+    if (all[k].litter) {
+      if (litterCount >= maxLitter) return;
+      ++litterCount;
+    }
+    woken[k] = 1;
+    work.push_back(k);
+  };
+  for (size_t k = 0; k < all.size(); ++k) {
+    if (seed(*all[k].o)) wake(k);
+  }
+  // Whatever lies on a woken piece loses its support with it.
+  constexpr float m = 0.2f;
+  while (!work.empty()) {
+    const Obstacle& low = *all[work.back()].o;
+    work.pop_back();
+    for (size_t k = 0; k < all.size(); ++k) {
+      if (woken[k]) continue;
+      const Obstacle& up = *all[k].o;
+      if (up.bounds.min.x > low.bounds.max.x + m || up.bounds.max.x < low.bounds.min.x - m ||
+          up.bounds.min.z > low.bounds.max.z + m || up.bounds.max.z < low.bounds.min.z - m ||
+          up.bounds.min.y > low.bounds.max.y + m ||
+          up.bounds.Center().y <= low.bounds.Center().y) {
+        continue;
+      }
+      wake(k);
+    }
+  }
+  RestingDebris out;
+  for (size_t k = 0; k < all.size(); ++k) {
+    if (!woken[k]) continue;
+    (all[k].litter ? out.litter : out.rubble).push_back(all[k].index);
+  }
+  return out;
+}
+
 std::vector<WorldChange> PlanExplosion(const Scene& scene, const BombSpec& bomb) {
   std::vector<WorldChange> plan;
   if (!(bomb.radius > 0.1f)) return plan;
@@ -614,7 +781,7 @@ std::vector<WorldChange> PlanExplosion(const Scene& scene, const BombSpec& bomb)
   size_t cuts = 0;
   const auto planChange = [&](WorldChange change) {
     if (cuts >= kMaxPlanCuts) return false;
-    if (!ApplyWorldChange(&scratch, change)) return false;
+    if (!ApplyPlannedChange(&scratch, change, bomb, 0.0f)) return false;
     plan.push_back(std::move(change));
     ++cuts;
     return true;
@@ -702,22 +869,59 @@ std::vector<WorldChange> PlanExplosion(const Scene& scene, const BombSpec& bomb)
   };
 
   // 1. Street fixtures in the blast are blown away; rubble an earlier blast
-  // left there is thrown again.
+  // left there is thrown again. Rubble just outside (its support may be
+  // among what this blast removes), and whatever lies on top of woken rubble,
+  // is woken too and resettles from rest -- so a pile never hangs in the air
+  // after what held it up is gone.
   const size_t baseObstacles = scene.obstacles.size();
+  // A chunk still in flight on the round clock (an earlier blast's, or an
+  // earlier wave's of this very collapse) is not lying anywhere yet: the scene
+  // holds it at its rest pose, but throwing it "from there" would snap it out
+  // of the air to where it was going to land. It flies on untouched.
+  const auto airborne = [&](const Obstacle& o) {
+    return DebrisRestDelay(o, bomb.round, bomb.at) > kAirborneSlack;
+  };
+  const RestingDebris resting = WakeRestingDebris(
+      scene,
+      [&](const Obstacle& o) { return DistanceToPrism(bomb.position, o) < bomb.radius + kShakeMargin; },
+      kMaxWokenLitter, airborne);
+  std::vector<char> woken(baseObstacles, 0);
+  for (const int i : resting.rubble) woken[i] = 1;
   for (size_t i = 0; i < baseObstacles; ++i) {
     const Obstacle& o = scene.obstacles[i];
     if (o.dead || !(IsStreetFixture(o.kind) || o.kind == ObstacleKind::Rubble)) continue;
-    if (DistanceToPrism(bomb.position, o) >= bomb.radius) continue;
+    if (o.kind == ObstacleKind::Rubble && airborne(o)) continue;
+    const bool inBlast = DistanceToPrism(bomb.position, o) < bomb.radius;
+    if (!inBlast && !woken[i]) continue;
     WorldChange remove;
     remove.kind = WorldChangeKind::ObstacleRemoved;
     remove.target = static_cast<int>(i);
     const bool rubble = o.kind == ObstacleKind::Rubble;
     if (planChange(std::move(remove)) && rubble) {
       if (o.rubble.outline.size() >= 3) {
+        const size_t before = chunks.size();
         rubbleChunk(o);
+        if (chunks.size() > before) chunks.back().shaken = !inBlast;
       } else {
         flatChunk(ObstacleFootprint(o), o.bounds.min.y, o.bounds.max.y, true);
       }
+    }
+  }
+  // Litter lying in or near the blast (or on woken rubble) is picked up and
+  // carried on the same way; it stays litter wherever it lands. Not counted
+  // against the cut budget: it cuts nothing.
+  for (const int i : resting.litter) {
+    const Obstacle& o = scene.litter[i];
+    WorldChange gone;
+    gone.kind = WorldChangeKind::LitterRemoved;
+    gone.target = i;
+    if (!ApplyWorldChange(&scratch, gone)) continue;
+    plan.push_back(std::move(gone));
+    const size_t before = chunks.size();
+    rubbleChunk(o);
+    if (chunks.size() > before) {
+      chunks.back().shaken = DistanceToPrism(bomb.position, o) >= bomb.radius;
+      chunks.back().litter = true;
     }
   }
 
@@ -1182,6 +1386,7 @@ std::vector<WorldChange> PlanExplosion(const Scene& scene, const BombSpec& bomb)
       body.light = chunk.area < kSolidChunkArea;
       body.velocity = glm::vec3(dir.x * speed, vy, dir.y * speed) * bomb.impulse;
       body.angularVelocity = spin;
+      if (chunk.shaken) body.velocity = body.angularVelocity = glm::vec3(0.0f);
       bodies.push_back(std::move(body));
     }
     const std::vector<DebrisTrack> tracks =
@@ -1192,7 +1397,7 @@ std::vector<WorldChange> PlanExplosion(const Scene& scene, const BombSpec& bomb)
     debris.target = -1;
     const auto flush = [&]() {
       if (debris.pieces.empty()) return;
-      if (ApplyWorldChange(&scratch, debris)) plan.push_back(debris);
+      if (ApplyPlannedChange(&scratch, debris, bomb, 0.0f)) plan.push_back(debris);
       debris.pieces.clear();
       debris.flights.clear();
     };
@@ -1206,33 +1411,8 @@ std::vector<WorldChange> PlanExplosion(const Scene& scene, const BombSpec& bomb)
       // by kAgentRadius, so a chunk whose walk-band silhouette rests within
       // that padding (plus one 0.25 routing step of clearance) of a figure
       // would swallow its start node and leave it with no legal move at all.
-      bool solid = chunks[i].area >= kSolidChunkArea && tracks[i].settled;
-      if (solid) {
-        const Obstacle rest = DebrisRestObstacle(chunks[i].piece, flight);
-        float ground = 0.0f;
-        if (!scratch.ground.Empty()) {
-          for (const glm::vec2& v : rest.footprint) {
-            ground = std::max(ground, scratch.ground.HeightAt(v.x, v.y));
-          }
-        }
-        const Poly band = RubbleBandFootprint(rest, ground + constants::kStepOverHeight,
-                                              ground + constants::kUnitHeight);
-        const Poly fat = ExpandConvexPolygon(rest.footprint, 0.2f);
-        const Poly pinning =
-            band.empty() ? band : ExpandConvexPolygon(band, constants::kAgentRadius + 0.25f);
-        for (const Unit& unit : scratch.units) {
-          if (!unit.alive) continue;
-          if (rest.bounds.min.y > unit.position.y + kUnitBodyHeight ||
-              rest.bounds.max.y < unit.position.y - 0.05f) {
-            continue;
-          }
-          const glm::vec2 foot(unit.position.x, unit.position.z);
-          if (PointInConvexPolygon(foot, fat) ||
-              (!pinning.empty() && PointInConvexPolygon(foot, pinning))) {
-            solid = false;
-          }
-        }
-      }
+      bool solid = !chunks[i].litter && chunks[i].area >= kSolidChunkArea && tracks[i].settled;
+      if (solid) solid = !DebrisRestPinsFigure(scratch, chunks[i].piece, flight);
       flight.solid = solid;
       debris.pieces.push_back(chunks[i].piece);
       debris.flights.push_back(std::move(flight));

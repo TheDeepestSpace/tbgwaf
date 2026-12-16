@@ -51,7 +51,8 @@
 //                                                  -> {"t":"squad","squad":[..]["saved":true on a put]}  the device's saved squad
 //                                                  (docs/squads.md); usable without a join, needs a game store
 //   A dropped player's seat is held: the opponent gets {"t":"opponent_away"}, then {"t":"opponent_back"}.
-//   {"t":"move","unit":3,"waypoints":[[x,y,z],...],"facing":yaw}
+//   {"t":"move","unit":3,"waypoints":[[x,y,z],...],"facing":yaw,"pitch":p}   pitch: up/down look at an
+//                                                  attack destination (issue #370), optional
 //   {"t":"shoot","unit":3,"target":4}
 //   {"t":"pass","unit":3}
 //   {"t":"peek","unit":3,"side":"left"|"right"|"over"} tactical peek (issue #291); left/right only valid on a
@@ -74,6 +75,9 @@
 //   {"t":"scene_put","id":"..","scene":"<json>"} -> {"t":"scene_saved","id":".."} (create or replace)
 //   {"t":"scene_delete","id":".."}              -> {"t":"scene_deleted","id":".."} (also if absent)
 //                              failures answer {"t":"error","error":".."}
+//   {"t":"mem_watch","on":bool}   debug memory graph: handled by the transport (server/Server.cpp),
+//                                 never the lobby, so it is valid at any time (spectators too)
+//                                 and is not acked
 //
 // Server -> client:
 //   {"t":"waiting","room":"<name>"}
@@ -95,6 +99,8 @@
 //                                                  ids are gapless from 0, re-applying a known id is a no-op)
 //   {"t":"bots","mode":..,"running":bool,"thinking":["red"],"error":"..","fallback":bool}
 //                                                  Jev rooms: status after every change
+//   {"t":"mem","rss_kb":N,"uptime_s":s}   once a second to connections with mem_watch on:
+//                                                  the server process's resident set size
 //   {"t":"opponent_left"}   {"t":"error","error":"..."}
 namespace tactics::net {
 
@@ -116,7 +122,11 @@ namespace tactics::net {
 // in-place lean (PR #371), so round frame rows carry the peek beat
 // (peekElapsed/peekYaw/peekLean/peekLegYaw) -- a peer on 7 would draw the
 // peeker standing idle and its sighting memory would miss the exposure.
-constexpr int kProtocolVersion = 8;
+// 9: structural collapse (issue #351): the ZiplineRemoved and LitterRemoved
+// kinds exist and a change's `at` may be stamped later than the change that
+// planned it (chain reactions land when the toppling chunk does) -- a peer on
+// 8 would reject the new kinds and desync its geometry.
+constexpr int kProtocolVersion = 9;
 constexpr size_t kMaxMessageBytes = 16 * 1024;
 constexpr size_t kMaxWaypoints = 32;
 
@@ -135,6 +145,8 @@ struct Action {
   int side = 0;
   std::vector<glm::vec3> waypoints;
   std::optional<float> facing;
+  // Move only: up/down look at an attack-position destination (issue #370).
+  std::optional<float> pitch;
   tactics::SquadPlaybook playbook;  // Reaction only.
   int seq = 0;
 };

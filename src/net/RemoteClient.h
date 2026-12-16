@@ -1,5 +1,6 @@
 #pragma once
 
+#include <deque>
 #include <map>
 #include <optional>
 #include <string>
@@ -33,7 +34,8 @@ class RemoteClient {
   // `intent` is "create", "join" or empty (see Lobby::Join). With "create" and
   // no room, the server picks the code (room_code() once waiting).
   // `spectate` attaches read-only to an existing room: every figure and both
-  // teams' plans are mirrored, and nothing is ever sent but the join.
+  // teams' plans are mirrored, and nothing is ever sent but the join (and
+  // the transport-level mem_watch, see SetMemoryWatch).
   RemoteClient(tactics::GameLogic* game, std::string room, std::string intent = "",
                bool spectate = false);
 
@@ -82,8 +84,11 @@ class RemoteClient {
     std::vector<tactics::TurnTimeline::Tick> ticks;
   };
   // Consumes the reveal and rebuilds the match as full-information timeline
-  // frames, starting from `start` (the all-alive initial snapshot). Empty if
-  // there is no usable reveal.
+  // frames, starting from `start` (the all-alive initial snapshot). A
+  // resumed finished match ignores `start` -- the client never saw that
+  // match live, so its timeline begins at the final state -- and starts from
+  // the opening state rebuilt at "start" instead. Empty if there is no
+  // usable reveal.
   std::optional<RevealedHistory> TakeRevealedHistory(const GameSnapshot& start);
   bool selfReady() const { return selfReady_; }
   bool peerReady() const { return peerReady_; }
@@ -111,6 +116,17 @@ class RemoteClient {
   // `at` >= 0 arms it for that time in the next round instead.
   void SendPlaceBomb(const glm::vec3& pos, float radius, float impulse = 1.0f);
   void SendDetonateBomb(float at = -1.0f);
+  // Debug memory graph: asks the server for (or stops) its once-a-second RSS
+  // samples. Safe before OnOpen() (sent with the join) and while spectating.
+  void SetMemoryWatch(bool on);
+  struct MemorySample {
+    float uptimeS = 0.0f;  // Server uptime when sampled.
+    float rssMib = 0.0f;
+  };
+  // Oldest first; the last kMaxMemorySamples received.
+  const std::deque<MemorySample>& serverMemory() const { return serverMemory_; }
+  static constexpr size_t kMaxMemorySamples = 600;  // 10 minutes at 1 Hz.
+
   // The server sent a world change this mirror could not apply: its map is
   // not the server's, and no later change is shown.
   bool worldOutOfSync() const { return worldOutOfSync_; }
@@ -128,6 +144,7 @@ class RemoteClient {
     uint8_t coverKind = 0;
     float coverBlend = 0.0f;
     float coverYaw = 0.0f;
+    float facingPitch = 0.0f;  // Attack-position up/down look (issue #370).
     // Peek beat (issue #291, reworked in PR #371): an in-place lean, so the
     // figure's exposure (Unit::PeekLeanOffset) and drawn twist/lean come
     // from these, not from the position.
@@ -190,6 +207,9 @@ class RemoteClient {
   std::string resumeGame_;
   std::string gameId_;
   bool gameFinished_ = false;
+  // A finished match's opening state, captured at "start" (before the final
+  // "state" overwrites it): the replay's Start tick (TakeRevealedHistory).
+  std::optional<tactics::GameSnapshot> finishedStart_;
   bool peerAway_ = false;
   std::string mapKind_;
   std::optional<uint32_t> mapSeed_;
@@ -218,6 +238,11 @@ class RemoteClient {
   bool worldOutOfSync_ = false;  // A world change was refused (see NoteWorldRejected).
   int commitSeq_ = 0;
   std::string lastError_;
+  std::string botError_;  // Server-reported Jev failure (human-v-Jev).
+
+  bool memWatch_ = false;
+  bool socketOpen_ = false;
+  std::deque<MemorySample> serverMemory_;
 };
 
 // Where unseen enemies are parked in the local mirror (beyond any shot range).

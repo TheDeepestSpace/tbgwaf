@@ -64,9 +64,25 @@ void RemoteClient::OnOpen() {
   if (!token_.empty()) join.Set("token", token_);
   if (!resumeGame_.empty()) join.Set("game", resumeGame_);
   Queue(join);
+  socketOpen_ = true;
+  if (memWatch_) {
+    memWatch_ = false;
+    SetMemoryWatch(true);
+  }
+}
+
+void RemoteClient::SetMemoryWatch(bool on) {
+  if (on == memWatch_) return;
+  memWatch_ = on;
+  if (!socketOpen_) return;  // OnOpen() sends it after the join.
+  Json m;
+  m.Set("t", "mem_watch");
+  m.Set("on", Json(on));
+  Queue(m);
 }
 
 void RemoteClient::OnClose() {
+  socketOpen_ = false;
   if (status_ != Status::OpponentLeft && status_ != Status::Rejected) status_ = Status::Disconnected;
   playback_.reset();
 }
@@ -88,6 +104,7 @@ std::string RemoteClient::StatusText() const {
   if (worldOutOfSync_) return "Map out of sync with the server: destruction is not shown.";
   if (playback_) return "Round in progress...";
   if (!lastError_.empty()) return lastError_;
+  if (!botError_.empty() && !peerReady_) return "Jev problem: " + botError_;
   if (CommitLocked()) return peerReady_ ? "Both ready..." : "Committed; waiting for opponent...";
   if (peerAway_) return "Opponent disconnected; the match resumes when they return.";
   if (peerReady_) return "Opponent is ready.";
@@ -115,6 +132,9 @@ void RemoteClient::OnMessage(const std::string& text) {
     HandleReveal(m);
   } else if (type == "peer") {
     peerReady_ = m["ready"].AsBool();
+  } else if (type == "bots") {
+    // Human-v-Jev only: surface why Jev hasn't committed instead of a silent wait.
+    botError_ = m["error"].IsString() ? m["error"].AsString() : "";
   } else if (type == "ack") {
     const int seq = static_cast<int>(m["seq"].AsNumber(0));
     // Only acks for seqs this client issued advance the in-flight window
@@ -127,6 +147,10 @@ void RemoteClient::OnMessage(const std::string& text) {
     peerAway_ = true;
   } else if (type == "opponent_back") {
     peerAway_ = false;
+  } else if (type == "mem") {
+    serverMemory_.push_back({static_cast<float>(m["uptime_s"].AsNumber(0)),
+                             static_cast<float>(m["rss_kb"].AsNumber(0) / 1024.0)});
+    while (serverMemory_.size() > kMaxMemorySamples) serverMemory_.pop_front();
   } else if (type == "opponent_left") {
     status_ = Status::OpponentLeft;
     playback_.reset();
@@ -161,6 +185,8 @@ void RemoteClient::HandleStart(const Json& m) {
     ApplySquadsFrom(m["squads"], &scene);  // Each team's chosen guns (default if absent).
     game_->Reset(scene);
   }
+  finishedStart_.reset();
+  if (gameFinished_) finishedStart_ = game_->ExportState();
   playback_.reset();
   pendingPlans_.reset();
   syncedPlan_.clear();
@@ -330,7 +356,7 @@ RemoteClient::Playback RemoteClient::ParseRound(const Json& m) {
       s.moving = a[6].AsNumber() != 0;
       if (a.size() >= 10) {
         const int kind = static_cast<int>(a[7].AsNumber());
-        s.coverKind = kind >= 0 && kind <= 2 ? static_cast<uint8_t>(kind) : 0;
+        s.coverKind = kind >= 0 && kind <= 3 ? static_cast<uint8_t>(kind) : 0;
         s.coverBlend = glm::clamp(static_cast<float>(a[8].AsNumber()), 0.0f, 1.0f);
         s.coverYaw = static_cast<float>(a[9].AsNumber());
       }
@@ -343,6 +369,7 @@ RemoteClient::Playback RemoteClient::ParseRound(const Json& m) {
       if (a.size() >= 15) {
         s.peekWallYaw = static_cast<float>(a[14].AsNumber());
       }
+      if (a.size() >= 16) s.facingPitch = static_cast<float>(a[15].AsNumber());
       frame.units.push_back(s);
     }
     pb.frames.push_back(std::move(frame));
@@ -433,6 +460,7 @@ void RemoteClient::PosePlayback(GameSnapshot* snapOut, const Playback& pb, float
       u.coverKind = 0;
       u.coverTileKind = 0;
       u.coverBlend = 0.0f;
+      u.facingPitch = 0.0f;
       u.peekElapsed = -1.0f;
       u.peekLean = 0.0f;
       continue;
@@ -453,6 +481,7 @@ void RemoteClient::PosePlayback(GameSnapshot* snapOut, const Playback& pb, float
     u.coverTileKind = sa->coverKind;
     u.coverYaw = sa->coverYaw;
     u.coverBlend = sb ? glm::mix(sa->coverBlend, sb->coverBlend, s) : sa->coverBlend;
+    u.facingPitch = sb ? glm::mix(sa->facingPitch, sb->facingPitch, s) : sa->facingPitch;
     if (u.alive && !sa->alive && IsHidden(before)) {
       // Died while out of our view and only now re-entered it: nobody saw the
       // fall, so show the settled pose instead of replaying the ragdoll.
@@ -533,7 +562,10 @@ std::optional<RemoteClient::RevealedHistory> RemoteClient::TakeRevealedHistory(
   const Json reveal = *reveal_;
   reveal_.reset();
   RevealedHistory history;
-  GameSnapshot snap = start;
+  // A finished match opened from "My games" was never watched here: the
+  // timeline's first frame is the final state (dead figures and all), which
+  // would show every casualty already down on the Start tick.
+  GameSnapshot snap = finishedStart_ ? *finishedStart_ : start;
   // `start` is this player's fogged view, so enemies are still hidden in it.
   // Place them where the first unfogged round frame has them, otherwise the
   // Start tick shows no opponents until playback moves off it.

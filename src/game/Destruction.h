@@ -71,6 +71,14 @@ constexpr int kGrenadeBombIdBase = 1000;
 // and reconnects, never derived from a clock.
 uint32_t ExplosionSeed(uint32_t matchSeed, int round, int bombId);
 
+// Issue #398: destruction stops at the playable circle. A simplified
+// building -- one past the circle, or the outer part of one the circle cuts
+// in two -- is solid scenery: it blocks movement, sight and debris but never
+// fractures, collapses or takes impact cuts. Neither does anything else whose
+// whole outline lies on or past the circle (Scene::mapRadius). `building` is
+// a Scene::buildings index or -1; `outline` an XZ footprint (may be empty).
+bool Indestructible(const Scene& scene, int building, const std::vector<glm::vec2>& outline);
+
 // Deterministic fracture plan for one blast against the current scene. The
 // plan must be applied in order (GameLogic::ApplyWorldChange does; ids/time
 // stamps are its job). Bounded by a cut budget (elements past it are left

@@ -625,12 +625,20 @@ std::vector<JevCandidate> GenerateCandidateSpecs(const GameLogic& game, Team tea
     candidate.kind = JevActionKind::Move;
     candidate.actorId = actorId;
     candidate.destination = actor->position;  // No straight-line fallback: dropped if unroutable.
-    const float half = game.GetScene().mapHalfExtent - 4.0f;
+    const Scene& goalScene = game.GetScene();
+    const float half = goalScene.mapHalfExtent - 4.0f;
     // Each role takes its own lane so figures do not all push down one line.
     const float shift = role == JevRole::FlankerLeft ? -6.0f
                         : role == JevRole::FlankerRight ? 6.0f : 0.0f;
     const float lane = std::clamp(actor->position.z + shift, -half, half);
-    candidate.routeGoal = glm::vec3(sign * half, actor->position.y, lane);
+    // On a round map the deployment edge is the circle at this row.
+    float edge = goalScene.mapHalfExtent;
+    if (goalScene.mapRadius > 0.0f) {
+      const float r = std::min(goalScene.mapRadius, goalScene.mapHalfExtent);
+      const float z = std::min(std::fabs(lane), r);
+      edge = std::min(edge, std::sqrt(r * r - z * z));
+    }
+    candidate.routeGoal = glm::vec3(sign * std::max(edge - 4.0f, 0.0f), actor->position.y, lane);
     candidate.description = std::string("Advance toward the opposing deployment edge") +
                             (role == JevRole::Attacker || role == JevRole::Defender ? "." : " along a flank lane.");
     candidates.push_back(std::move(candidate));

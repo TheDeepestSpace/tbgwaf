@@ -524,6 +524,15 @@ bool Runner::Step(const YAML::Node& step) {
     snapshots_[arg["name"].as<std::string>()] = Take(*a);
     return true;
   }
+  if (verb == "screenshot") {
+    App* a = Get(arg);
+    if (!a) return false;
+    if (!arg["name"]) return Fail("screenshot needs a name");
+    Settle();
+    std::string why;
+    if (!hooks_->OnScreenshot(*a, arg["name"].as<std::string>(), &why)) return Fail(why);
+    return true;
+  }
   if (verb == "assert") return Assert(arg);
   return Fail("unknown step '" + verb + "'");
 }
@@ -643,6 +652,10 @@ StepText DescribeStep(const YAML::Node& step) {
     t.kind = "then";
     appOf();
     t.text = "Remember the visible state as \"" + arg["name"].as<std::string>() + "\"";
+  } else if (verb == "screenshot") {
+    t.kind = "then";
+    appOf();
+    t.text = "Screenshot \"" + arg["name"].as<std::string>() + "\" matches its golden";
   } else if (verb == "assert") {
     t.kind = "then";
     appOf();

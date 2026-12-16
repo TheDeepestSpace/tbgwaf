@@ -35,13 +35,16 @@ steps:
   - reload: erin
   - click: {app: alice, button: My games}
   - assert: {app: alice, screen: my_games, games_total: 1, games_active: 1, game_id_differs_from: carol}
+  - screenshot: {app: alice, name: my_games_active}
   - click: {app: carol, button: My games}
   - assert: {app: carol, screen: my_games, games_total: 1, game_id_differs_from: alice}
   - click: {app: erin, button: My games}
   - assert: {app: erin, screen: my_games, games_total: 0}
+  - screenshot: {app: erin, name: my_games_empty}
   # Opening alice's row resumes the match she was in (round 2 after the played round).
   - click: {app: alice, button: Resume, row: 0}
   - assert: {app: alice, screen: gameplay, status: playing, round: 2}
+  - screenshot: {app: alice, name: resumed_round_2}
   # Back from My games, and Continue from there.
   - reload: carol
   - click: {app: carol, button: My games}

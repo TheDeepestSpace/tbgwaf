@@ -13,6 +13,7 @@
 #include <chrono>
 #include <cstring>
 #include <exception>
+#include <cstdlib>
 #include <random>
 #include <vector>
 
@@ -47,7 +48,13 @@ int OpenFds() {
 }
 
 uint32_t RandomSeed() {
-  static std::mt19937 rng{std::random_device{}()};
+  // TBGWAF_RNG_SEED pins map seeds and room codes (screenshot goldens need
+  // reproducible titles); unset in production.
+  static std::mt19937 rng = [] {
+    const char* fixed = std::getenv("TBGWAF_RNG_SEED");
+    return fixed ? std::mt19937(static_cast<uint32_t>(std::strtoul(fixed, nullptr, 10)))
+                 : std::mt19937(std::random_device{}());
+  }();
   return rng() % 1000000u + 1u;
 }
 }  // namespace

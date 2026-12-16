@@ -17,6 +17,7 @@ A scenario is `name`, `description`, optional `round_limit: N` (the server ends 
 | `plan: app` / `commit: app` | plan (and commit) one app only |
 | `reload: app` | the app is killed / the tab closed: socket dropped, back to the splash (token and last game stay) |
 | `snapshot: {app, name}` | remember the app's visible state |
+| `screenshot: {app, name}` | the app's picture must match `tests/integration_goldens/<scenario>/<name>.png` (checked by `integration_visual_tests`; the headless suite ignores it) |
 | `assert: {app, ...}` | `screen`, `status`, `round`, `self_ready`, `peer_ready`, `peer_away`, `game_over`, `has_reveal`, `error`, `games_total/active/finished`, `same_as` (a snapshot), `game_id_differs_from` (another app) |
 
 ## Filmed review page
@@ -42,3 +43,19 @@ python3 scripts/generate_integration_review_page.py --out site/integration
 
 The sidebar text of each step comes from `DescribeStep` in
 `IntegrationRunner.cpp`; a new step verb should get a phrase there.
+
+## Screenshot goldens
+
+`screenshot` steps pin the important screens (My games cards, the end state,
+a resumed match). The `integration_visual_tests` ctest runs every scenario
+through `tactics_integration_visual --strict --no-video` and diffs each
+screenshot against its golden with a low tolerance (a pixel differs past a
+per-channel delta of 6; the step fails past 0.02% differing pixels). The
+server runs with `TBGWAF_RNG_SEED=1`, so map seeds and room codes (printed
+on the My games cards) are the same every run. On failure the `.actual.png`
+and `.diff.png` land under `build/integration_visual_out/<scenario>/screenshots/`
+(uploaded as a CI artifact). When a change is intentional:
+
+```sh
+scripts/update_golden_baselines.sh   # also refreshes the other goldens
+```

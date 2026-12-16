@@ -2236,9 +2236,18 @@ int main() {
     const bool uiWantsMouse = ImGui::GetIO().WantCaptureMouse;
     if (!uiWantsMouse && humanPlanning && !replayActive[keyPane]) {
       const int hoverPane = keyPane;
-      if (game.Mode() == InputMode::AwaitingShootTarget ||
-          game.Mode() == InputMode::AwaitingThrowTarget) {
-        // The preview cone (or throw arc) follows the cursor until an aim point is placed.
+      if (game.Mode() == InputMode::AwaitingThrowTarget) {
+        // Same picker as the click (walls included), so the arc doesn't jump on click.
+        const PaneRect& rect = paneRects[hoverPane];
+        const gfx::Ray hoverRay = cameras[hoverPane].ScreenPointToRay(
+            static_cast<float>(mouseX - rect.x), static_cast<float>(mouseY),
+            static_cast<float>(rect.width), static_cast<float>(windowHeight));
+        if (const auto hoverPoint = game.ResolveThrowRay(hoverRay.origin, hoverRay.direction)) {
+          hoveredGroundPoint = *hoverPoint;
+          hasHoveredGroundPoint = true;
+        }
+      } else if (game.Mode() == InputMode::AwaitingShootTarget) {
+        // The preview cone follows the cursor until an aim point is placed.
         const PaneRect& rect = paneRects[hoverPane];
         const gfx::Ray hoverRay = cameras[hoverPane].ScreenPointToRay(
             static_cast<float>(mouseX - rect.x), static_cast<float>(mouseY),

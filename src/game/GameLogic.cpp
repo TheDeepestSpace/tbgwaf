@@ -3220,12 +3220,18 @@ void GameLogic::ClickThrowRay(const glm::vec3& origin, const glm::vec3& directio
   if (mode_ != InputMode::AwaitingThrowTarget) return;
   const Unit* thrower = FindUnit(selectedUnitId_.value_or(-1));
   if (!thrower || thrower->team != byTeam) return;
+  if (const auto surface = ResolveThrowRay(origin, direction)) PlaceThrowPoint(*surface, byTeam);
+}
+
+std::optional<glm::vec3> GameLogic::ResolveThrowRay(const glm::vec3& origin,
+                                                    const glm::vec3& direction) const {
   const float len = glm::length(direction);
-  if (len < 1e-6f) return;
+  if (len < 1e-6f) return std::nullopt;
   glm::vec3 surface;
-  if (IntersectAimSurface(origin, direction / len, scene_, sightObstacles_, &surface)) {
-    PlaceThrowPoint(surface, byTeam);
+  if (!IntersectAimSurface(origin, direction / len, scene_, sightObstacles_, &surface)) {
+    return std::nullopt;
   }
+  return surface;
 }
 
 void GameLogic::PlaceAimPoint(const glm::vec3& point, Team byTeam) {

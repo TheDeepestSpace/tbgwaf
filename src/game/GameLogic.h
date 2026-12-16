@@ -568,6 +568,9 @@ class GameLogic {
   // Camera-ray form: resolves the nearest surface (no LOS gate -- a grenade
   // may land out of sight) and places the marker if in range.
   void ClickThrowRay(const glm::vec3& origin, const glm::vec3& direction, Team byTeam);
+  // The surface point ClickThrowRay would place for this ray (nullopt if none).
+  // Hover uses it so the preview matches what a click commits.
+  std::optional<glm::vec3> ResolveThrowRay(const glm::vec3& origin, const glm::vec3& direction) const;
   void PlaceThrowPoint(const glm::vec3& point, Team byTeam);
   void ConfirmThrow(Team byTeam);
   // Predicted arc/landing/blast for the selected thrower to `point` (nullopt

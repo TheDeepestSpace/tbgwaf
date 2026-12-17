@@ -310,7 +310,9 @@ vec4 WithBoundary(vec4 color) {
   // Never thinner than a pixel or so, so it still reads zoomed far out.
   float halfWidth = max(uBoundary.y, 0.67 * aa);
   float line = 1.0 - smoothstep(halfWidth - aa, halfWidth + aa, d);
-  vec3 rgb = mix(color.rgb, vec3(0.2, 0.2, 0.21), line * 0.95);
+  // Pure black in the white-hot (Dark mode) view; dark gray otherwise.
+  vec3 lineColor = (uThermal != 0 && uThermalBlackHot == 0) ? vec3(0.0) : vec3(0.2, 0.2, 0.21);
+  vec3 rgb = mix(color.rgb, lineColor, line * 0.95);
   // The surrounding city fades out into the haze past the line: thick
   // exponential fog, normalised to be opaque uBoundary.z beyond it.
   float haze = uBoundary.z > 0.0 && past > 0.0

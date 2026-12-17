@@ -160,26 +160,6 @@ jobs:
       - name: Test
         run: ctest --test-dir build --output-on-failure -j"$(nproc)" -E '^(map_generator|urban_terrain|jev_planner|server|integration)_tests$'
 
-      - name: TEMP regenerate integration goldens (twice)
-        if: always()
-        continue-on-error: true
-        run: |
-          for i in 1 2; do
-            LIBGL_ALWAYS_SOFTWARE=1 SDL_VIDEODRIVER=x11 xvfb-run --auto-servernum --server-args='-screen 0 1280x1024x24' \
-              build/tactics_integration_visual --no-video --update-baselines \
-              --server build/tbgwaf_server_testctl --out build/regen_out_$i --goldens-dir "$PWD/regen_goldens_$i" || true
-          done
-          diff -rq regen_goldens_1 regen_goldens_2 || echo "NONDETERMINISTIC"
-
-      - name: TEMP upload regenerated goldens
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: regen_goldens
-          path: |
-            regen_goldens_1
-            regen_goldens_2
-
       - name: Upload visual test output
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

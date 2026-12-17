@@ -44,12 +44,14 @@
 #include "gfx/Camera.h"
 #include "gfx/SceneRenderer.h"
 #include "net/GamesClient.h"
+#include "net/Protocol.h"
 #include "net/SquadCodec.h"
 #include "net/RemoteClient.h"
 #include "AppFlow.h"
 #include "net/BuilderSceneSync.h"
 #include "ui/BuilderPanel.h"
 #include "ui/Hud.h"
+#include "ui/GameThumbnail.h"
 #include "ui/Menu.h"
 
 using tactics::DeserializeSnapshot;
@@ -531,8 +533,9 @@ void FitCameraToBuilderScene(gfx::OrbitCamera* camera, const tactics::BuilderSce
 // the Builder screen shows. `*texture` is created on first use and reused
 // (re-rendered in place) after the scene is edited; the caller deletes it
 // with the card.
-constexpr int kThumbnailWidth = 320;
-constexpr int kThumbnailHeight = 180;
+using tactics::ui::kThumbnailHeight;
+using tactics::ui::kThumbnailWidth;
+using tactics::ui::RenderGameThumbnail;
 
 // Renders `render(fbo)` into `*texture` (created on first use, `width` x
 // `height`, re-rendered in place) through an offscreen framebuffer with the
@@ -1042,6 +1045,8 @@ int main() {
   bool gamesAttempted = false;   // One fetch per visit to My games (no reconnect loop).
   Uint32 gamesOpenedAt = 0;
   tactics::ui::GamesMenu gamesMenu;
+  std::vector<GLuint> gameThumbnails;       // One per gamesMenu row (0 = not rendered yet).
+  std::vector<bool> gameThumbnailDirty;
 #ifdef __EMSCRIPTEN__
   {
     char* tokenRaw = tbgwaf_device_token();
@@ -1497,6 +1502,11 @@ int main() {
           if (gamesClient.OnMessage(event.substr(1))) {
             gamesMenu.loaded = true;
             gamesMenu.rows.clear();
+            for (GLuint texture : gameThumbnails) {
+              if (texture != 0) glDeleteTextures(1, &texture);
+            }
+            gameThumbnails.assign(gamesClient.entries().size(), 0);
+            gameThumbnailDirty.assign(gamesClient.entries().size(), true);
             for (const auto& entry : gamesClient.entries()) {
               gamesMenu.rows.push_back(
                   {entry.id, tactics::net::GamesClient::Title(entry), entry.finished});
@@ -1985,6 +1995,20 @@ int main() {
         }
         builderMenu.lastLogAvailable = reproRecorder.Started();
         builderMenu.status = builderStatus;
+      }
+      if (screen == tbgwaf_flow::State::MyGames && gamesMenu.loaded &&
+          gameThumbnails.size() == gamesMenu.rows.size() &&
+          gameThumbnails.size() == gamesClient.entries().size()) {
+        gfx::RenderDebugOptions thumbnailOptions = debugOptions;
+        thumbnailOptions.stats = nullptr;
+        for (size_t i = 0; i < gameThumbnails.size(); ++i) {
+          if (gameThumbnailDirty[i]) {
+            RenderGameThumbnail(renderer, gamesClient.entries()[i], &gameThumbnails[i],
+                                thumbnailOptions);
+            gameThumbnailDirty[i] = false;
+          }
+          gamesMenu.rows[i].thumbnailTexture = gameThumbnails[i];
+        }
       }
       gamesMenu.canContinue = !lastGameId.empty() || gamesClient.LatestActive() != nullptr;
       if (screen == tbgwaf_flow::State::Squad) {

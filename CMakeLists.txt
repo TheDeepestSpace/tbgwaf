@@ -515,8 +515,8 @@ else()
 
     if(TBGWAF_BUILD_SERVER)
       # Filmed integration scenarios (one video per app) for the PR review
-      # page; same Runner as tactics_integration_tests. Not a ctest: the
-      # pass/fail gate is integration_tests.
+      # page; same Runner as tactics_integration_tests. The pass/fail gate is
+      # integration_tests; integration_visual_tests checks its screenshots.
       add_executable(tactics_integration_visual tests/visual/integration_visual_main.cpp
         tests/net/IntegrationRunner.cpp tests/net/WsClient.cpp)
       target_include_directories(tactics_integration_visual PRIVATE
@@ -642,6 +642,22 @@ else()
         TIMEOUT 900
         ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;SDL_VIDEODRIVER=x11"
       )
+      if(TBGWAF_BUILD_SERVER)
+        # `screenshot:` steps of tests/integration/*.yaml vs
+        # tests/integration_goldens/ (low tolerance; no video, no ffmpeg).
+        add_test(
+          NAME integration_visual_tests
+          COMMAND ${XVFB_RUN_EXECUTABLE} --auto-servernum --server-args=-screen\ 0\ 1280x1024x24
+                  $<TARGET_FILE:tactics_integration_visual> --strict --no-video
+                  --server $<TARGET_FILE:tbgwaf_server_testctl>
+                  --out ${CMAKE_BINARY_DIR}/integration_visual_out
+          WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+        )
+        set_tests_properties(integration_visual_tests PROPERTIES
+          TIMEOUT 1800
+          ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;SDL_VIDEODRIVER=x11"
+        )
+      endif()
     endif()
     if(XVFB_RUN_EXECUTABLE)
       add_test(

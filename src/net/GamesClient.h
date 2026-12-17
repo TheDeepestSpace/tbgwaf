@@ -3,6 +3,8 @@
 #include <string>
 #include <vector>
 
+#include "net/Json.h"
+
 namespace tactics::net {
 
 // Client side of "My games": asks the server for this device's stored
@@ -18,6 +20,12 @@ class GamesClient {
     int round = 1;       // Next round to play (active) / rounds played + 1.
     std::string winner;  // Finished games: "blue" | "red" | "none".
     double updatedMs = 0;
+    std::string room;
+    unsigned seed = 0;
+    std::string map;
+    bool ctf = false;
+    // Last committed state for the thumbnail: unit poses and the world log.
+    Json units, world;
   };
 
   explicit GamesClient(std::string token) : token_(std::move(token)) {}
@@ -33,7 +41,7 @@ class GamesClient {
   const std::string& lastError() const { return error_; }
   // Most recently updated unfinished game, or nullptr.
   const Entry* LatestActive() const;
-  // "Blue - round 4 - active" / "Red - finished, Blue won".
+  // "Room ABCD - seed 1234 - Blue - round 4 - active" (finished: "... - finished, Blue won").
   static std::string Title(const Entry& entry);
 
   // A fresh device token: 32 hex digits from `a` and `b`.

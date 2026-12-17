@@ -45,7 +45,8 @@
 //                                                  round, plans (own commit flag in "ready"), peer. Finished
 //                                                  game: start (+"finished":true), plans, state, reveal
 //   {"t":"my_games","token":"<token>"}              -> {"t":"games","games":[{"id","status":"active"|"finished",
-//                                                  "team","round","winner"?,"created","updated"}]}  own games only,
+//                                                  "team","round","winner"?,"room","seed","map"?,"ctf"?,
+//                                                  "units","world" (last committed state, for thumbnails),"created","updated"}]}  own games only,
 //                                                  newest first; usable without a join
 //   {"t":"squad_get","token":"<token>"} / {"t":"squad_put","token":"<token>","squad":[{"weapon":"assault_rifle"|"sniper_rifle"|"desert_eagle"},x3]}
 //                                                  -> {"t":"squad","squad":[..]["saved":true on a put]}  the device's saved squad

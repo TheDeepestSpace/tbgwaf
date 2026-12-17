@@ -136,16 +136,47 @@ std::optional<Event> DrawMenu(State state, int windowWidth, int windowHeight,
       ImGui::TextUnformatted("No games yet: start an online match.");
     }
     if (games) {
-      for (int i = 0; i < static_cast<int>(games->rows.size()); ++i) {
-        const GameRow& row = games->rows[i];
-        ImGui::PushID(i);
-        ImGui::TextUnformatted(row.title.c_str());
-        ImGui::SameLine(300.0f);
-        if (Button(row.finished ? "Replay" : "Resume", ImVec2(90.0f, 0.0f))) {
-          fired = Event::OpenGame;
-          games->openIndex = i;
+      // Two sections of thumbnail cards: active games (Resume) and finished
+      // ones (Replay). The thumbnail shows the last committed state.
+      constexpr float kCardWidth = 240.0f;
+      constexpr float kThumbHeight = 135.0f;
+      constexpr float kCardGap = 16.0f;
+      const int cardsPerRow = std::max(
+          1, std::min(4, static_cast<int>((windowWidth - 60.0f + kCardGap) / (kCardWidth + kCardGap))));
+      for (const bool finishedSection : {false, true}) {
+        int shown = 0;
+        for (int i = 0; i < static_cast<int>(games->rows.size()); ++i) {
+          const GameRow& row = games->rows[i];
+          if (row.finished != finishedSection) continue;
+          if (shown == 0) {
+            ImGui::Spacing();
+            ImGui::TextUnformatted(finishedSection ? "Complete games" : "Active games");
+          }
+          if (shown % cardsPerRow != 0) ImGui::SameLine(0.0f, kCardGap);
+          ImGui::PushID(i);
+          ImGui::BeginGroup();
+          ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + kCardWidth);
+          ImGui::TextUnformatted(row.title.c_str());
+          ImGui::PopTextWrapPos();
+          if (row.thumbnailTexture != 0) {
+            // Offscreen renders come out bottom-up; flip the V axis.
+            ImGui::Image(
+                static_cast<ImTextureID>(static_cast<std::uintptr_t>(row.thumbnailTexture)),
+                ImVec2(kCardWidth, kThumbHeight), ImVec2(0.0f, 1.0f), ImVec2(1.0f, 0.0f));
+          } else {
+            const ImVec2 p = ImGui::GetCursorScreenPos();
+            ImGui::GetWindowDrawList()->AddRectFilled(
+                p, ImVec2(p.x + kCardWidth, p.y + kThumbHeight), IM_COL32(40, 44, 52, 255));
+            ImGui::Dummy(ImVec2(kCardWidth, kThumbHeight));
+          }
+          if (Button(row.finished ? "Replay" : "Resume", ImVec2(kCardWidth, 32.0f))) {
+            fired = Event::OpenGame;
+            games->openIndex = i;
+          }
+          ImGui::EndGroup();
+          ImGui::PopID();
+          ++shown;
         }
-        ImGui::PopID();
       }
       if (games->loaded && !games->status.empty()) ImGui::TextUnformatted(games->status.c_str());
     }

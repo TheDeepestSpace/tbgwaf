@@ -2373,6 +2373,9 @@ void TestMyGamesListsOnlyOwn() {
   const Json& g = reply[0]["games"].AsArray()[0];
   CHECK(g["id"].AsString() == first && g["status"].AsString() == "active" &&
         g["team"].AsString() == "blue" && g["round"].AsNumber() == 1);
+  // Thumbnail inputs: where it was played and which map.
+  CHECK(g["room"].AsString() == "r1" && g["seed"].IsNumber() && g["units"].IsArray() &&
+        g["world"].IsArray());
   w.Send(9, std::string(R"({"t":"my_games","token":")") + kRedToken + R"("})");
   CHECK((w.Drain(9)[0]["games"].AsArray()[0]["team"].AsString()) == "red");
   w.Send(9, R"({"t":"my_games","token":"nobody-has-this-token-1"})");

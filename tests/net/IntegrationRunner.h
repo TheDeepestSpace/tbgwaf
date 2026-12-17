@@ -120,6 +120,11 @@ struct RunnerHooks {
   virtual void OnHudClick(App& /*a*/, const char* /*label*/) {}
   // After every round-playback tick (all apps that were playing back advanced).
   virtual void OnPlaybackTick() {}
+  // A `screenshot` step: the filming driver compares the app's picture with
+  // its golden (false + `why` fails the step). The headless suite ignores it.
+  virtual bool OnScreenshot(App& /*a*/, const std::string& /*name*/, std::string* /*why*/) {
+    return true;
+  }
 };
 
 class Runner {

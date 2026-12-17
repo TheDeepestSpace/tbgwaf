@@ -8,10 +8,18 @@
 //
 //   tactics_integration_visual --server BIN --out DIR [--dir tests/integration]
 //                              [--only NAME] [--shard i/N] [--size WxH]
+//                              [--strict] [--no-video] [--goldens-dir DIR] [--update-baselines]
+//                              [--pixel-threshold N] [--max-diff-fraction F]
+//
+// A `screenshot: {app, name}` step compares that app's picture against
+// <goldens-dir>/<scenario>/<name>.png (pixelmatch-style: a pixel differs when
+// a channel moves by more than the threshold; the step fails past the diff
+// budget). --update-baselines rewrites the goldens instead. Failures leave
+// <out>/<scenario>/screenshots/<name>.{actual,diff}.png.
 //
 // Per scenario, DIR/<stem>/ gets <actor>.webm and timeline.json: the steps
 // (sidebar text, the actors involved, frame span, wall time, pass/fail),
-// and per-frame samples -- each actor's render time (frames whose picture
+// and per-frame samples -- each actor's 3D scene and GUI render times (frames whose picture
 // did not change reuse the last one and carry no sample), its cumulative
 // WebSocket payload bytes in/out, and the RSS of this process (all actors)
 // and of the server. scripts/generate_integration_review_page.py turns the
@@ -19,7 +27,7 @@
 //
 // Exit status: 0 when every selected scenario was filmed (a scenario that
 // fails its checks is still filmed, and marked failed in timeline.json; the
-// pass/fail gate is the integration_tests ctest), 1 on a recording error.
+// pass/fail gate is the integration_tests ctest, or --strict here), 1 on a recording error.
 
 #include <SDL.h>
 #include <GLES3/gl3.h>
@@ -39,12 +47,14 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "IntegrationRunner.h"
 #include "gfx/Camera.h"
 #include "gfx/SceneRenderer.h"
 #include "net/GamesClient.h"
+#include "ui/GameThumbnail.h"
 #include "ui/Hud.h"
 #include "ui/Menu.h"
 #include "visual/ImageUtil.h"
@@ -76,12 +86,20 @@ struct Options {
   std::string only;
   int shardIndex = 0, shardCount = 1;
   int width = 960, height = 540;
+  bool video = true;
+  bool strict = false;  // Exit 1 when a scenario fails its checks (the ctest gate).
+  fs::path goldensDir = "tests/integration_goldens";
+  bool updateBaselines = false;
+  int pixelThreshold = 6;           // Max per-channel delta still "the same".
+  double maxDiffFraction = 0.0002;  // Max differing-pixel fraction (0.02%).
 };
 
 // Same encoder settings as the gameplay scenario videos (browser-playable VP9).
 class VideoEncoder {
  public:
-  bool Open(const fs::path& path, int width, int height) {
+  bool Open(const fs::path& path, int width, int height, bool enabled = true) {
+    disabled_ = !enabled;
+    if (disabled_) return true;
     fs::create_directories(path.parent_path());
     char cmd[1024];
     std::snprintf(cmd, sizeof(cmd),
@@ -95,6 +113,7 @@ class VideoEncoder {
     return pipe_ != nullptr;
   }
   bool Write(const Image& frame) {
+    if (disabled_) return true;
     if (!pipe_ || frame.rgb.size() != bytes_) return false;
     return std::fwrite(frame.rgb.data(), 1, bytes_, pipe_) == bytes_;
   }
@@ -109,6 +128,7 @@ class VideoEncoder {
  private:
   FILE* pipe_ = nullptr;
   size_t bytes_ = 0;
+  bool disabled_ = false;
 };
 
 double RssMiB(pid_t pid) {
@@ -227,10 +247,17 @@ struct Actor {
   std::string cameraKey;  // Game id + map size the camera was fitted to.
   std::optional<std::string> typing;  // Room code being typed (shown in the box).
   bool notOpen = false;  // Renders the "app not open yet" card.
+  // My games card thumbnails (GL textures), one per list row, re-rendered
+  // when the row's id / round / finished flag changes.
+  std::vector<GLuint> thumbs;
+  std::vector<std::string> thumbKeys;
   ui::HudLayout hud;
   tactics::ui::MenuLayout menu;
   // Per-frame samples (index = global frame).
-  std::vector<double> renderMs;  // -1: frame reused (picture unchanged).
+  // -1: frame reused (picture unchanged), or no 3D scene on screen (gameMs).
+  std::vector<double> guiMs;   // ImGui menus/HUD draw time.
+  std::vector<double> gameMs;  // 3D scene render time.
+  double lastGuiMs = -1.0, lastGameMs = -1.0;  // Set by Render().
   std::vector<uint64_t> bytesIn, bytesOut;
 };
 
@@ -253,15 +280,15 @@ class Recorder : public RunnerHooks {
 
   void SetRunner(Runner* runner) { runner_ = runner; }
 
-  // Rounds play back at 2x: every frame of a round is a full 3D render.
-  float PlaybackTick() const override { return 2.0f / kFps; }
+  // Rounds play back in real time: one video frame per 1/kFps of game time.
+  float PlaybackTick() const override { return 1.0f / kFps; }
 
   void OnAppAdded(App& a) override {
     auto actor = std::make_unique<Actor>();
     actor->app = &a;
     actor->name = a.name;
     actor->index = static_cast<int>(actors_.size());
-    if (!actor->encoder.Open(dir_ / (a.name + ".webm"), options_.width, options_.height)) {
+    if (!actor->encoder.Open(dir_ / (a.name + ".webm"), options_.width, options_.height, options_.video)) {
       ok_ = false;
       std::fprintf(stderr, "could not start ffmpeg for %s\n", a.name.c_str());
     }
@@ -276,7 +303,8 @@ class Recorder : public RunnerHooks {
     }
     for (int f = 0; f < frames_; ++f) {
       if (!actor->encoder.Write(blank)) ok_ = false;
-      actor->renderMs.push_back(-1.0);
+      actor->guiMs.push_back(-1.0);
+      actor->gameMs.push_back(-1.0);
       actor->bytesIn.push_back(0);
       actor->bytesOut.push_back(0);
     }
@@ -346,6 +374,51 @@ class Recorder : public RunnerHooks {
     actor->dirty = true;
   }
 
+  bool OnScreenshot(App& a, const std::string& name, std::string* why) override {
+    Actor* actor = Find(a);
+    if (!actor) {
+      *why = "screenshot: " + a.name + " is not on screen";
+      return false;
+    }
+    actor->dirty = true;
+    Render(*actor);
+    const Image actual = visual::CaptureFramebuffer(options_.width, options_.height);
+    actor->dirty = true;
+    const fs::path golden = options_.goldensDir / dir_.filename() / (name + ".png");
+    if (options_.updateBaselines) {
+      if (!visual::SavePng(golden, actual)) {
+        *why = "screenshot " + name + ": cannot write " + golden.string();
+        return false;
+      }
+      return true;
+    }
+    const fs::path shots = dir_ / "screenshots";
+    Image expected;
+    if (!visual::LoadPng(golden, &expected)) {
+      visual::SavePng(shots / (name + ".actual.png"), actual);
+      *why = "screenshot " + name + ": no golden at " + golden.string() +
+             " (run scripts/update_golden_baselines.sh)";
+      return false;
+    }
+    const visual::DiffResult diff = visual::DiffImages(expected, actual, options_.pixelThreshold);
+    if (diff.sizeMismatch || diff.Fraction() > options_.maxDiffFraction) {
+      visual::SavePng(shots / (name + ".actual.png"), actual);
+      if (!diff.sizeMismatch) visual::SavePng(shots / (name + ".diff.png"), diff.diffImage);
+      char msg[320];
+      if (diff.sizeMismatch) {
+        std::snprintf(msg, sizeof msg, "screenshot %s: size differs from golden", name.c_str());
+      } else {
+        std::snprintf(msg, sizeof msg,
+                      "screenshot %s: %lld px (%.4f%%) differ from golden, budget %.4f%%",
+                      name.c_str(), diff.differingPixels, diff.Fraction() * 100.0,
+                      options_.maxDiffFraction * 100.0);
+      }
+      *why = msg;
+      return false;
+    }
+    return true;
+  }
+
   void OnPlaybackTick() override {
     for (auto& actor : actors_) {
       if (actor->app->remote && actor->app->screen == flow::State::Gameplay) actor->dirty = true;
@@ -390,13 +463,18 @@ class Recorder : public RunnerHooks {
     std::fprintf(f, "],\n \"actors\": [\n");
     for (size_t i = 0; i < actors_.size(); ++i) {
       const Actor& a = *actors_[i];
-      std::fprintf(f, "  {\"name\": %s, \"video\": %s, \"render_ms\": [",
-                   JsonString(a.name).c_str(), JsonString(a.name + ".webm").c_str());
-      for (size_t k = 0; k < a.renderMs.size(); ++k) {
-        if (a.renderMs[k] < 0) std::fprintf(f, "%snull", k ? "," : "");
-        else std::fprintf(f, "%s%.1f", k ? "," : "", a.renderMs[k]);
+      std::fprintf(f, "  {\"name\": %s, \"video\": %s", JsonString(a.name).c_str(),
+                   JsonString(a.name + ".webm").c_str());
+      for (const auto& [key, series] : {std::pair<const char*, const std::vector<double>*>{"gui_ms", &a.guiMs},
+                                        {"game_ms", &a.gameMs}}) {
+        std::fprintf(f, ", \"%s\": [", key);
+        for (size_t k = 0; k < series->size(); ++k) {
+          if ((*series)[k] < 0) std::fprintf(f, "%snull", k ? "," : "");
+          else std::fprintf(f, "%s%.1f", k ? "," : "", (*series)[k]);
+        }
+        std::fprintf(f, "]");
       }
-      std::fprintf(f, "], \"bytes_in\": [");
+      std::fprintf(f, ", \"bytes_in\": [");
       for (size_t k = 0; k < a.bytesIn.size(); ++k) {
         std::fprintf(f, "%s%llu", k ? "," : "", static_cast<unsigned long long>(a.bytesIn[k]));
       }
@@ -445,20 +523,21 @@ class Recorder : public RunnerHooks {
   void Emit(int count, Actor* marked = nullptr, float x = 0, float y = 0, float progress = 0) {
     for (int n = 0; n < count; ++n) {
       for (auto& actor : actors_) {
-        double ms = -1.0;
-        if (actor->dirty || actor->cached.rgb.empty()) {
-          const Uint64 t0 = SDL_GetPerformanceCounter();
+        double guiMs = -1.0, gameMs = -1.0;
+        // Without video nothing but `screenshot` steps reads a frame: skip the (slow) render.
+        if (options_.video && (actor->dirty || actor->cached.rgb.empty())) {
           Render(*actor);
           actor->cached = visual::CaptureFramebuffer(options_.width, options_.height);
-          ms = 1000.0 * static_cast<double>(SDL_GetPerformanceCounter() - t0) /
-               static_cast<double>(SDL_GetPerformanceFrequency());
+          guiMs = actor->lastGuiMs;
+          gameMs = actor->lastGameMs;
           actor->dirty = false;
           if (std::getenv("INTEG_VIS_DEBUG")) {  // Per-render timings.
-            std::fprintf(stderr, "frame %d %s render %.0f ms\n", frames_, actor->name.c_str(), ms);
+            std::fprintf(stderr, "frame %d %s scene %.0f ms gui %.0f ms\n", frames_,
+                         actor->name.c_str(), gameMs, guiMs);
           }
         }
         bool wrote;
-        if (actor.get() == marked) {
+        if (actor.get() == marked && options_.video) {
           Image frame = actor->cached;
           DrawMarker(frame, x, y, progress);
           wrote = actor->encoder.Write(frame);
@@ -466,7 +545,8 @@ class Recorder : public RunnerHooks {
           wrote = actor->encoder.Write(actor->cached);
         }
         if (!wrote) ok_ = false;
-        actor->renderMs.push_back(ms);
+        actor->guiMs.push_back(guiMs);
+        actor->gameMs.push_back(gameMs);
         actor->bytesIn.push_back(actor->app->bytesIn);
         actor->bytesOut.push_back(actor->app->bytesOut);
       }
@@ -486,6 +566,12 @@ class Recorder : public RunnerHooks {
     glClearColor(0.07f, 0.08f, 0.10f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
+    const auto nowMs = [] {
+      return 1000.0 * static_cast<double>(SDL_GetPerformanceCounter()) /
+             static_cast<double>(SDL_GetPerformanceFrequency());
+    };
+    actor.lastGameMs = -1.0;
+    const double sceneStart = nowMs();
     const bool inMatch = !actor.notOpen && a.screen == flow::State::Gameplay && a.remote && a.remote->team() &&
                          !a.game.GetScene().units.empty();
     if (inMatch) {
@@ -525,7 +611,10 @@ class Recorder : public RunnerHooks {
       overlays.spectatorFov = matchOver;
       renderer_.RenderPane(game, team, !matchOver, visibility, actor.camera, 0, 0, w, h, overlays, 0,
                            debug_);
+      glFinish();
+      actor.lastGameMs = nowMs() - sceneStart;
     }
+    const double guiStart = nowMs();
 
     ImGuiIO& io = ImGui::GetIO();
     io.DisplaySize = ImVec2(static_cast<float>(w), static_cast<float>(h));
@@ -561,6 +650,25 @@ class Recorder : public RunnerHooks {
         for (const auto& e : a.games.entries()) {
           games.rows.push_back({e.id, tactics::net::GamesClient::Title(e), e.finished});
         }
+        const auto& entries = a.games.entries();
+        if (actor.thumbs.size() != entries.size()) {
+          for (GLuint t : actor.thumbs) glDeleteTextures(1, &t);
+          actor.thumbs.assign(entries.size(), 0);
+          actor.thumbKeys.assign(entries.size(), "");
+        }
+        for (size_t i = 0; i < entries.size() && a.screen == flow::State::MyGames; ++i) {
+          const std::string key = entries[i].id + "/" + std::to_string(entries[i].round) + "/" +
+                                  (entries[i].finished ? "f" : "a");
+          if (actor.thumbKeys[i] != key) {
+            gfx::RenderDebugOptions options = debug_;
+            options.stats = nullptr;
+            tactics::ui::RenderGameThumbnail(renderer_, entries[i], &actor.thumbs[i], options);
+            actor.thumbKeys[i] = key;
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glViewport(0, 0, w, h);
+          }
+          games.rows[i].thumbnailTexture = actor.thumbs[i];
+        }
         games.canContinue = !a.lastGameId.empty() || a.games.LatestActive() != nullptr;
         tactics::ui::RoomForm room;
         room.fill = actor.typing ? *actor.typing : a.typedCode;
@@ -583,6 +691,8 @@ class Recorder : public RunnerHooks {
     draw();
     ImGui::Render();
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+    glFinish();
+    actor.lastGuiMs = nowMs() - guiStart;
   }
 
   void Banner(const std::string& text, bool center = false) {
@@ -641,6 +751,18 @@ bool ParseArgs(int argc, char** argv, Options* o) {
         std::fprintf(stderr, "bad --shard (want i/N, 0 <= i < N)\n");
         return false;
       }
+    } else if (arg == "--strict") {
+      o->strict = true;
+    } else if (arg == "--no-video") {
+      o->video = false;
+    } else if (arg == "--goldens-dir" && (v = next())) {
+      o->goldensDir = v;
+    } else if (arg == "--update-baselines") {
+      o->updateBaselines = true;
+    } else if (arg == "--pixel-threshold" && (v = next())) {
+      o->pixelThreshold = std::atoi(v);
+    } else if (arg == "--max-diff-fraction" && (v = next())) {
+      o->maxDiffFraction = std::atof(v);
     } else if (arg == "--size" && (v = next())) {
       if (std::sscanf(v, "%dx%d", &o->width, &o->height) != 2 || o->width < 320 || o->height < 240) {
         std::fprintf(stderr, "bad --size (want WxH)\n");
@@ -649,7 +771,8 @@ bool ParseArgs(int argc, char** argv, Options* o) {
     } else {
       std::fprintf(stderr,
                    "usage: %s --server BIN --out DIR [--dir DIR] [--only NAME] [--shard i/N] "
-                   "[--size WxH]\n",
+                   "[--size WxH] [--strict] [--no-video] [--goldens-dir DIR] [--update-baselines] "
+                   "[--pixel-threshold N] [--max-diff-fraction F]\n",
                    argv[0]);
       return false;
     }
@@ -712,6 +835,8 @@ int main(int argc, char** argv) {
   // slow on a full generated city).
   renderer.SetFovOverlayMode(gfx::FovOverlayMode::ShadowMap);
   signal(SIGPIPE, SIG_IGN);
+  // Reproducible map seeds and room codes (they are printed on My games cards).
+  setenv("TBGWAF_RNG_SEED", "1", 1);
 
   int errors = 0, filmed = 0, failed = 0;
   for (size_t i = 0; i < files.size(); ++i) {
@@ -757,5 +882,5 @@ int main(int argc, char** argv) {
     return 2;
   }
   std::printf("Filmed %d integration scenario(s), %d failed their checks.\n", filmed, failed);
-  return errors ? 1 : 0;
+  return (errors || (options.strict && failed)) ? 1 : 0;
 }

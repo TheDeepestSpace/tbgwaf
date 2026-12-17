@@ -111,7 +111,7 @@ const glm::vec3 kDeckColor(0.44f, 0.45f, 0.48f);
 // independent of visible-light paint colors. Figures are the exception: they
 // keep their team color so sides stay readable (PR #178 review). Keep the
 // shader IDs in sync.
-enum class ThermalMaterial { Ground = 0, Concrete, Asphalt, Building, Metal, Figure };
+enum class ThermalMaterial { Ground = 0, Concrete, Asphalt, Building, Metal, Figure, PaintedMetal };
 
 // Issue #398: half the width of the dark line drawn along a round map's
 // playable circle (Scene::mapRadius).
@@ -262,6 +262,7 @@ uniform int uMonochrome;
 uniform int uThermal;
 uniform int uThermalBlackHot;  // 1 = hot reads dark (the review reference), 0 = white-hot.
 uniform int uThermalMaterial;  // ThermalMaterial; only figures use uColor.
+uniform int uWater;
 uniform int uNpr;
 // G-buffer pass for outlining see-through geometry: 1 shell, 2 interior,
 // 3 interior drawn at the shell's opacity, 4 a stair seen through a slab.
@@ -351,6 +352,14 @@ void main() {
   float shadow = ComputeShadow(normal);
   const float kAmbient = 0.35;
   float lit = kAmbient + (1.0 - shadow) * diffuse * 0.65;
+  vec3 paint = uColor.rgb;
+  if (uWater != 0) {
+    // World-anchored wind streaks. Smooth the highlights in the distance.
+    vec2 p = vWorldPos.xz * vec2(0.32, 1.6);
+    float wave = ThermalNoise(p + 2.0 * ThermalNoise(p * 0.36));
+    float glint = smoothstep(0.76, 0.90, wave) * (1.0 - smoothstep(0.25, 1.2, fwidth(p.y)));
+    paint += vec3(0.12 * wave + 0.25 * glint);
+  }
   if (uNpr != 0) {
     // Soft cel bands: quantise the sun term with smoothstep steps whose
     // width is uCelSoftness of a band, so tones step without harsh seams.
@@ -369,7 +378,7 @@ void main() {
       FragColor = vec4(uColor.rgb * shade, uColor.a);
       return;
     }
-    float gray = dot(uColor.rgb, vec3(0.299, 0.587, 0.114));
+    float gray = dot(paint, vec3(0.299, 0.587, 0.114));
     // Lift toward mid-gray so the comic palette stays soft, not harsh.
     gray = mix(0.55, gray, 0.6);
     FragColor = WithBoundary(vec4(vec3(gray * (kAmbient + cel * 0.65)), uColor.a));
@@ -400,7 +409,12 @@ void main() {
     float textureHeat = (ThermalNoise(p * 0.45) - 0.5) * 0.45 +
                         (ThermalNoise(p * 2.5) - 0.5) * 0.35 +
                         (ThermalNoise(p * 9.0) - 0.5) * 0.20 * fineWeight;
-    if (uThermalMaterial == 3) {
+    if (uWater != 0) {
+      heat = 0.58 - paint.r;
+    } else if (uThermalMaterial == 6) {
+      // Keep painted safety markings distinct from bare steel in the AO view.
+      heat = 0.42 - 0.40 * dot(paint, vec3(0.299, 0.587, 0.114));
+    } else if (uThermalMaterial == 3) {
       heat = mix(0.15, 0.018, skyFacing) +
              textureHeat * mix(0.035, 0.015, skyFacing);
       // Undersides retain a darker tone; never use visible-light shadows.
@@ -419,7 +433,7 @@ void main() {
     FragColor = WithBoundary(vec4(vec3(clamp(gray, 0.0, 1.0)), uColor.a));
     return;
   }
-  vec3 base = uColor.rgb;
+  vec3 base = paint;
   if (uMonochrome != 0) base = vec3(dot(base, vec3(0.299, 0.587, 0.114)));
   FragColor = WithBoundary(vec4(base * lit, uColor.a));
 }
@@ -1873,6 +1887,29 @@ unsigned long long DeckFingerprint(const tactics::Scene& scene) {
     mix(&s.climbProxy, sizeof(s.climbProxy));
   }
   return h;
+}
+
+// One lit batch per paint, with groups for the owning slab or obstacle's
+// see-through pass. Local X follows the beam, Y its depth and Z its width.
+void BuildBeams(const tactics::Scene& scene, tactics::Beam::Paint paint, LitTriangleMesh* mesh) {
+  LitVertices vertices;
+  std::vector<GLuint> indices;
+  std::vector<int> groups;
+  for (size_t i = 0; i < scene.beams.size(); ++i) {
+    const auto& b = scene.beams[i];
+    if (b.paint != paint || (b.obstacle >= 0 && scene.obstacles[b.obstacle].dead) ||
+        (b.surface >= 0 && scene.walkSurfaces[b.surface].dead)) continue;
+    const glm::vec3 x = b.b - b.a;
+    const glm::vec3 up = std::abs(glm::normalize(x).y) < 0.99f ? glm::vec3(0, 1, 0)
+                                                               : glm::vec3(1, 0, 0);
+    const glm::vec3 z = glm::normalize(glm::cross(x, up)) * b.width;
+    const glm::vec3 y = glm::normalize(glm::cross(z, x)) * b.depth;
+    const glm::mat4 model(glm::vec4(x, 0), glm::vec4(y, 0), glm::vec4(z, 0),
+                          glm::vec4(b.a - 0.5f * (y + z), 1));
+    AppendBoxModel(model, &vertices, &indices);
+    groups.resize(indices.size() / 3, static_cast<int>(i));
+  }
+  mesh->SetChunkedMesh(vertices, indices, kCullGridCells, &groups);
 }
 
 // Every walk surface as one static mesh (0.45-thick slabs, shared chain
@@ -3712,6 +3749,7 @@ bool SceneRenderer::Init() {
   massingMesh_.Init();
   facadeMesh_.Init();
   deckMesh_.Init();
+  for (auto& mesh : beamMeshes_) mesh.Init();
   obstacleMesh_.Init();
   obstacleCasterMesh_.Init();
   highlightRing_.Init();
@@ -3800,6 +3838,8 @@ void SceneRenderer::Destroy() {
   facadeRecessHoles_.clear();
   facadeKey_ = 0;
   deckMesh_.Destroy();
+  for (auto& mesh : beamMeshes_) mesh.Destroy();
+  beamKey_.clear();
   obstacleMesh_.Destroy();
   obstacleCasterMesh_.Destroy();
   obstacleKey_ = 0;
@@ -4390,6 +4430,20 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       deckKey_ = deckKey;
     }
   }
+  const auto& beams = game.GetScene().beams;
+  const auto sameBeam = [](const tactics::Beam& a, const tactics::Beam& b) {
+    return a.a == b.a && a.b == b.b && a.width == b.width && a.depth == b.depth &&
+           a.paint == b.paint && a.obstacle == b.obstacle && a.surface == b.surface;
+  };
+  if (beams.size() != beamKey_.size() ||
+      (!beams.empty() && (beamOwnersKey_ != (deckKey_ ^ obstacleKey_) ||
+                          !std::equal(beams.begin(), beams.end(), beamKey_.begin(), sameBeam)))) {
+    for (size_t i = 0; i < beamMeshes_.size(); ++i) {
+      BuildBeams(game.GetScene(), static_cast<tactics::Beam::Paint>(i), &beamMeshes_[i]);
+    }
+    beamKey_ = beams;
+    beamOwnersKey_ = deckKey_ ^ obstacleKey_;
+  }
   // The building whose roof each walk surface is (-1: none), for fading a
   // building as a whole; it depends on both the surfaces and the obstacles.
   if (surfaceBuildingKey_ != (deckKey_ ^ obstacleKey_)) {
@@ -4438,6 +4492,11 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     if (deckMesh_.HasGeometry()) {
       depthShader_.SetMat4("uLightMVP", lightSpaceMatrix_);
       deckMesh_.DrawVisible(inShadowMap);
+    }
+    for (const auto& mesh : beamMeshes_) {
+      if (!mesh.HasGeometry()) continue;
+      depthShader_.SetMat4("uLightMVP", lightSpaceMatrix_);
+      mesh.DrawVisible(inShadowMap);
     }
     glDisable(GL_POLYGON_OFFSET_FILL);
     for (const Unit& unit : game.GetScene().units) {
@@ -4973,10 +5032,13 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     glDisable(GL_POLYGON_OFFSET_FILL);
   } else {
     thermalMaterial(ThermalMaterial::Ground);
+    const bool water = game.GetScene().water;
+    const float extent = water ? 440.f : mapHalfExtent;
+    if (water) litShader_.SetInt("uWater", 1);
     DrawBoxLit(litShader_, cubeMesh_, viewProj, lightSpaceMatrix_,
-               glm::vec3(-mapHalfExtent, -0.05f, -mapHalfExtent),
-               glm::vec3(mapHalfExtent * 2.0f, 0.05f, mapHalfExtent * 2.0f),
-               glm::vec4(0.16f, 0.18f, 0.20f, 1.0f));
+               glm::vec3(-extent, -0.05f, -extent), glm::vec3(extent * 2, 0.05f, extent * 2),
+               water ? glm::vec4(0.035f, 0.24f, 0.32f, 1) : glm::vec4(0.16f, 0.18f, 0.20f, 1));
+    if (water) litShader_.SetInt("uWater", 0);
   }
 
   thermalMaterial(ThermalMaterial::Concrete);
@@ -5084,6 +5146,23 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   if (streetFurnitureMesh_.HasGeometry()) {
     DrawLitVisible(litShader_, streetFurnitureMesh_, viewProj, lightSpaceMatrix_,
                    glm::vec4(kObstacleColor, 1.0f), onScreen);
+  }
+
+  if (!beams.empty()) {
+    static const glm::vec4 paint[] = {
+        {0.18f, 0.22f, 0.25f, 1}, {0.94f, 0.95f, 0.94f, 1}, {1, 0.77f, 0.14f, 1},
+        {0.98f, 0.31f, 0.10f, 1}, {0.07f, 0.43f, 0.42f, 1}};
+    const auto hidden = [&](int i) {
+      const auto& b = beams[i];
+      return (b.obstacle >= 0 && fadeObstacle[b.obstacle]) ||
+             (b.surface >= 0 && fadeSurface[b.surface]);
+    };
+    thermalMaterial(ThermalMaterial::PaintedMetal);
+    for (size_t i = 0; i < beamMeshes_.size(); ++i) {
+      DrawLitVisible(litShader_, beamMeshes_[i], viewProj, lightSpaceMatrix_, paint[i],
+                     onScreen, unlessFaded(hidden));
+    }
+    thermalMaterial(ThermalMaterial::Building);
   }
 
   // Visual-only street props (issue #150), batched by material.

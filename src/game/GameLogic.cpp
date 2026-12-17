@@ -2694,8 +2694,13 @@ float GameLogic::ShotHitChance(const Unit& shooter, const Unit& target) const {
   return ShotProfileHitChance(profile, angle, distance);
 }
 
-bool GameLogic::ShotConnects(const Unit& shooter, const Unit& target) const {
-  return ShotHitChance(shooter, target) > 0.0f;
+float GameLogic::LockedShotHitChance(const Unit& shooter, const Unit& target) const {
+  const float chance = ShotHitChance(shooter, target);
+  if (chance <= 0.0f) return 0.0f;
+  const glm::vec3 aimPoint = target.TorsoAimPosition();
+  const Unit aimed = AimedAt(shooter, aimPoint);
+  return LineOfSightClear(ShotOrigin(aimed), aimPoint, sightObstacles_,
+                          scene_.walkSurfaces, scene_.ground) ? chance : 0.0f;
 }
 
 float GameLogic::RollShot() {
@@ -3147,17 +3152,7 @@ void GameLogic::ResolvePendingShots() {
     if (!shot.hasAimPoint) {
       Unit* target = FindUnit(shot.targetId);
       if (!target || !target->alive) continue;
-      if (!ShotConnects(*shooter, *target)) continue;
-      // The bullets fly muzzle -> torso, so the hold-fire gate waits for
-      // that very line too: a burst must not open up while chest-high cover
-      // still blocks the trajectory the eyes already see over. Pose-aware:
-      // a crouched target's torso is its in-cover chest.
-      const glm::vec3 aimPoint = target->TorsoAimPosition();
-      const Unit aimed = AimedAt(*shooter, aimPoint);
-      if (!LineOfSightClear(ShotOrigin(aimed), aimPoint, sightObstacles_,
-                            scene_.walkSurfaces, scene_.ground)) {
-        continue;
-      }
+      if (LockedShotHitChance(*shooter, *target) <= 0.0f) continue;
     }
     shot.started = true;
     shot.startTime = executionElapsed_;

@@ -78,6 +78,7 @@ set(GAME_LOGIC_SOURCES
   src/game/Collapse.cpp
   src/game/Geometry.cpp
   src/game/MapGenerator.cpp
+  src/game/OilRig.cpp
   src/game/NavMesh.cpp
   src/game/Cover.cpp
   src/game/Raycast.cpp
@@ -270,6 +271,10 @@ else()
   target_include_directories(tactics_map_generator_tests PRIVATE src)
   target_link_libraries(tactics_map_generator_tests PRIVATE tactics_logic)
   add_test(NAME map_generator_tests COMMAND tactics_map_generator_tests)
+
+  add_executable(tactics_oil_rig_tests tests/oil_rig_tests.cpp)
+  target_link_libraries(tactics_oil_rig_tests PRIVATE tactics_logic)
+  add_test(NAME oil_rig_tests COMMAND tactics_oil_rig_tests)
 
   add_executable(tactics_urban_terrain_tests tests/urban_terrain_tests.cpp)
   target_link_libraries(tactics_urban_terrain_tests PRIVATE tactics_logic)

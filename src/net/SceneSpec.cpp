@@ -127,8 +127,10 @@ bool SceneFromSpec(const Json& spec, tactics::Scene* out, std::string* error) {
       scene = GenerateUrbanMap(seed, config);
     } else if (type == "hilly") {
       scene = GenerateHillyMap(seed);
+    } else if (type == "oil-rig") {
+      scene = GenerateOilRigMap(seed);
     } else {
-      return Fail(error, "map.generate.type must be 'urban' or 'hilly', got '" + type + "'");
+      return Fail(error, "map.generate.type must be 'urban', 'hilly' or 'oil-rig', got '" + type + "'");
     }
     generated = true;
   }

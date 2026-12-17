@@ -317,8 +317,12 @@ struct WalkSurface {
   // the rest of that building.
   int building = -1;
   // Convex XZ footprints standing on the patch (roof parapets, furniture)
-  // that a figure can't walk into. Honoured on single-patch routes only.
+  // that a figure can't walk into. Also used on through routes for furnished decks.
   std::vector<std::vector<glm::vec2>> blockers;
+  // Flat deck carrying solid obstacles at this elevation. Project the live
+  // obstacles into its navigation layer on every mesh build (including
+  // after a blast), and route around them even when crossing other patches.
+  bool furnished = false;
   // Removed or cut away by a world change: keeps its index but has no
   // vertices, neighbours or connections (every consumer skips such patches).
   bool dead = false;

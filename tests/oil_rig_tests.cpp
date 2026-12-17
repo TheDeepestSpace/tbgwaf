@@ -29,6 +29,15 @@ void CheckLayout(uint32_t seed) {
   CHECK(s.units.size() == 6);
   CHECK(s.buildings.size() >= 2);
   CHECK(SolveSupport(s).empty());
+  // Partitions and furniture belong to a building so the see-through view can
+  // hide or show them with it.
+  int interior = 0;
+  for (const Obstacle& o : s.obstacles) {
+    if (o.kind != ObstacleKind::Interior) continue;
+    ++interior;
+    CHECK(o.building >= 0 && s.buildings[o.building].enterable);
+  }
+  CHECK(interior > 20);
   ApplySpawnHints(&s);
   s.flag.enabled = true;
   const GameLogic game(s);

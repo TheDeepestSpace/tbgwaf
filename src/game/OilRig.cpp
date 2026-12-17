@@ -63,6 +63,13 @@ struct Platform {
     return Solid(Rect(a.x, a.y, b.x, b.y), y, y + height, building);
   }
 
+  // A partition or piece of furniture inside module `building`.
+  int Fit(vec2 center, vec2 size, float y, float height, int building) {
+    const int id = Box(center, size, y, height, building);
+    scene.obstacles[id].kind = ObstacleKind::Interior;
+    return id;
+  }
+
   int Cylinder(vec2 center, float radius, float y, float h) {
     Polygon outline;
     for (int i = 0; i < 12; ++i) outline.push_back(center + radius * Radial(i, 12));
@@ -208,22 +215,22 @@ struct Platform {
     // The mess, bunks and control consoles leave a cross-passage clear.
     for (float x : {-23.f, -11.f}) {
       for (float z : {-14.7f, -7.8f}) {
-        Box({x, z}, {3, 1.2f}, kMain, 0.86f);
-        for (float dz : {-1.2f, 1.2f}) Box({x, z + dz}, {3, 0.45f}, kMain, 0.5f);
+        Fit({x, z}, {3, 1.2f}, kMain, 0.86f, id);
+        for (float dz : {-1.2f, 1.2f}) Fit({x, z + dz}, {3, 0.45f}, kMain, 0.5f, id);
       }
     }
     for (int i = 0; i < 4; ++i) {
       const float x = -27 + 5 * i;
-      if (i) Box({x, -14.5f}, {0.18f, 7}, 15, 3.55f, id);
+      if (i) Fit({x, -14.5f}, {0.18f, 7}, 15, 3.55f, id);
       const bool left = Draw(2) == 0;
-      Box({x + (left ? 1.5f : 3.5f), -11}, {3, 0.2f}, 15, 3.55f, id);
+      Fit({x + (left ? 1.5f : 3.5f), -11}, {3, 0.2f}, 15, 3.55f, id);
       const float bed = x + (left ? 1 : 4);
-      const int berth = Box({bed, -15.4f}, {1.3f, 3.2f}, 15, 1.1f);
+      const int berth = Fit({bed, -15.4f}, {1.3f, 3.2f}, 15, 1.1f, id);
       for (float y : {15.5f, 16.2f}) {
         Bar({bed, y, -17}, {bed, y, -13.8f}, 1.4f, Paint::Teal, berth, -1, 0.23f);
         Bar({bed, y + 0.2f, -17}, {bed, y + 0.2f, -16.3f}, 1.1f, Paint::White, berth, -1, 0.2f);
       }
-      const int locker = Box({x + (left ? 4 : 1), -16.6f}, {1, 1}, 15, 2.2f);
+      const int locker = Fit({x + (left ? 4 : 1), -16.6f}, {1, 1}, 15, 2.2f, id);
       for (int j = 0; j < 4; ++j) {
         const float l = scene.obstacles[locker].bounds.min.x;
         Bar({l + 0.16f, 16.6f + 0.09f * j, -16.1f}, {l + 0.84f, 16.6f + 0.09f * j, -16.1f},
@@ -231,7 +238,7 @@ struct Platform {
       }
       const float jamb = x + (left ? 3 : 2);
       Bar({jamb, 15, -11}, {jamb, 18.5f, -11}, 0.24f, Paint::Teal, -1, floors[0]);
-      const int console = Box({x + 2.5f, -15.5f}, {3.6f, 1.2f}, 19, 1.1f);
+      const int console = Fit({x + 2.5f, -15.5f}, {3.6f, 1.2f}, 19, 1.1f, id);
       Bar({x + 1, 20.25f, -15.8f}, {x + 4, 20.25f, -15.8f}, 0.28f, Paint::Steel,
           console, -1, 0.65f);
       for (int j = 0; j < 3; ++j) {
@@ -242,7 +249,7 @@ struct Platform {
             console, -1, 0.06f);
       }
     }
-    Box({-17, -8}, {6, 2}, 19, 1);
+    Fit({-17, -8}, {6, 2}, 19, 1, id);
     // Continuous gangway stripes connect the two stair doors.
     for (int i : {0, 1}) {
       for (float z : {-10.4f, -5.7f}) {
@@ -322,8 +329,8 @@ struct Platform {
     Facade(shop, 0, 2, 5, {2});
     Facade(shop, 0, 3, 2, {1});
     for (float x : {7.f, 19.f}) {
-      Box({x, 15}, {4, 2}, kMain, 1.4f);
-      Box({x, 17.8f}, {5, 1}, kMain, 2.4f);
+      Fit({x, 15}, {4, 2}, kMain, 1.4f, shop);
+      Fit({x, 17.8f}, {5, 1}, kMain, 2.4f, shop);
     }
     const int roof = scene.buildings[shop].floorSurfaces.front();
     Flight(main, roof, {18, 4}, {18, 10});

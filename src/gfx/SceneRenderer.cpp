@@ -5347,6 +5347,16 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     for (size_t i = 0; i < obstacles.size(); ++i) {
       if (!fadeObstacle[i] || obstacles[i].dead) continue;
       const int b = obstacles[i].building;
+      if (obstacles[i].kind == tactics::ObstacleKind::Interior) {
+        // Partitions and furniture: gone with a plain translucent shell, drawn
+        // with the floors once a figure or plan is inside (or when the
+        // building is damaged and fades as its standing parts).
+        if (isPlainSolid(b)) continue;
+        (isPlain(b) ? shell : interior)
+            .push_back({glm::distance(cameraPos, obstacles[i].bounds.Center()),
+                        static_cast<int>(i), -1});
+        continue;
+      }
       if (isPlainSolid(b)) {
         tactics::Obstacle& prism = plainPrisms[b];
         if (prism.footprint.empty()) {
@@ -5419,7 +5429,27 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     const auto drawInteriorGeometry = [&](bool mark, int stairs, bool coveredTag) {
       // A floor slab that itself hides a probe (a figure on the storey under
       // it) keeps the shell opacity, so what is below it still shows through.
+      // Partitions and furniture first, so they claim their pixels over the
+      // floor slab they stand on.
+      if (stairs != 1) {
+        for (const FadedOccluder& f : interior) {
+          if (f.obstacle < 0) continue;
+          thermalMaterial(ThermalMaterial::Building);
+          if (mark) litShader_.SetInt("uFadedMark", coveredTag ? 4 : 2);
+          const tactics::Obstacle& obstacle = obstacles[f.obstacle];
+          const glm::vec4 color(kObstacleColor, kInteriorFadeOpacity);
+          if (obstacle.footprint.empty()) {
+            DrawBoxLit(litShader_, cubeMesh_, viewProj, lightSpaceMatrix_, obstacle.bounds.min,
+                       obstacle.bounds.max - obstacle.bounds.min, color);
+          } else {
+            BuildPolygonPrism(obstacle, &geometryMesh_);
+            DrawLitModel(litShader_, geometryMesh_, viewProj, lightSpaceMatrix_, glm::mat4(1.0f),
+                         color);
+          }
+        }
+      }
       for (const FadedOccluder& f : interior) {
+        if (f.surface < 0) continue;
         if (stairs >= 0 && (walkSurfaces[f.surface].stair ? 1 : 0) != stairs) continue;
         const bool pronounced = !directSurface[f.surface];
         drawSurface(f.surface, pronounced,
@@ -5585,7 +5615,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
         // a stair flight.
         std::vector<int> slabs;
         for (const FadedOccluder& f : interior) {
-          if (!walkSurfaces[f.surface].stair && walkSurfaces[f.surface].vertices.size() >= 3) {
+          if (f.surface >= 0 && !walkSurfaces[f.surface].stair && walkSurfaces[f.surface].vertices.size() >= 3) {
             slabs.push_back(f.surface);
           }
         }
@@ -5617,7 +5647,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
         const auto seamAt = [&](const glm::vec3& p, const glm::vec2& outward, int self) {
           const glm::vec2 q(p.x + outward.x * 0.12f, p.z + outward.y * 0.12f);
           for (const FadedOccluder& f : interior) {
-            if (f.surface == self) continue;
+            if (f.surface < 0 || f.surface == self) continue;
             const tactics::WalkSurface& s = walkSurfaces[f.surface];
             if (s.vertices.size() < 3) continue;
             if (tactics::SurfaceContainsXZ(s, q.x, q.y)) {

@@ -39,7 +39,11 @@ struct AABB {
 // Obstacle::rubble), so it collides and blocks sight like everything else;
 // drawn dynamically (it tumbles before it rests), so the static obstacle mesh
 // skips it. A later blast throws it again.
-enum class ObstacleKind { Generic, StreetFurniture, Pier, Cover, Wall, Rubble };
+// Interior: a partition or piece of furniture standing inside an enterable
+// building (Obstacle::building names it). Gameplay treats it like Generic;
+// the see-through view hides it with the building's plain translucent shell
+// and draws it with the floors once a figure or plan is inside.
+enum class ObstacleKind { Generic, StreetFurniture, Pier, Cover, Wall, Rubble, Interior };
 
 // Street fixtures the renderer batches as static geometry: post-sized furniture
 // and cover-sized street items (parked cars, planters, dumpsters, ...).

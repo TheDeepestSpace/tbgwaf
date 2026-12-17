@@ -1064,11 +1064,14 @@ int main() {
   gfx::RenderDebugOptions debugOptions;
   // AO view is on by default, including in the smoke test (software GL needs
   // the longer smoke_test timeout).
-  // Default look: AO view (black hot) with NPR outlines layered on top.
+  // Default look: AO view in the "Dark mode" profile (white-hot arrangement,
+  // PR #421) with NPR outlines layered on top.
   debugOptions.thermal = true;
   debugOptions.npr = true;
   debugOptions.distantCity = true;  // Issue #397: skyline beyond the playable map.
   debugOptions.nprSettings = gfx::DefaultAppNprSettings();
+  bool darkMode = true;
+  gfx::ApplyThermalProfile(darkMode, &debugOptions);
   bool showFps = true;
   // Server memory graph (debug-panel flag, on by default): 1 Hz server RSS
   // samples in a draggable top-right panel, remote matches only.
@@ -2445,9 +2448,11 @@ int main() {
       bombPanel.armed = bombPanel.placed && game.GetDebugBomb()->detonateAt >= 0.0f;
       if (bombPanel.placed) bombPanel.position = game.GetDebugBomb()->position;
     }
+    const bool wasDarkMode = darkMode;
     ui::DrawDebugPanel(debugOptions.disableFov, debugOptions.coverView,
                        debugOptions.disableShadows, debugOptions.thermal,
-                       debugOptions.thermalBlackHot, debugOptions.thermalFovAlpha,
+                       debugOptions.thermalBlackHot, darkMode, debugOptions.thermalFovAlpha,
+                       debugOptions.thermalWhiteHotGray, debugOptions.thermalWhiteHotContrast,
                        debugOptions.thermalAo.radius,
                        debugOptions.thermalAo.strength, debugOptions.thermalAo.quality,
                        debugOptions.thermalAo.softness,
@@ -2455,6 +2460,7 @@ int main() {
                        debugOptions.nprSettings, showFps, showRotationDome,
                        showServerMemory, smoothedFps, frameMs, fovMs, frameStats, &bombPanel,
                        roundPanelBottom + 6.0f, wasmHeapBytes);
+    if (darkMode != wasDarkMode) gfx::ApplyThermalProfile(darkMode, &debugOptions);
     if (remoteMode) {
       remote->SetMemoryWatch(showServerMemory);
       if (showServerMemory) {

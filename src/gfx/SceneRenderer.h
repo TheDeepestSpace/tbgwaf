@@ -56,9 +56,14 @@ struct RenderDebugOptions {
   // skipped. Gameplay overlays keep their in-game colors (only the HUD goes
   // green). `thermalBlackHot` picks the polarity, like the toggle on a real
   // FLIR: true renders a washed-out bright world (matching the PR #178
-  // review's aerial reference footage), false is classic white-hot.
+  // review's aerial reference footage), false is white-hot: a mid-gray city
+  // with light roofs, darker walls and dark glazing (PR #421 review).
   bool thermal = false;
   bool thermalBlackHot = true;
+  // White-hot tone tunables (debug-panel sliders): gray level is added to
+  // every world tone and the void; contrast scales tones around mid-gray.
+  float thermalWhiteHotGray = 0.0f;
+  float thermalWhiteHotContrast = 1.0f;
   // Alpha of the team FOV tint in thermal view (normal view uses 0.15);
   // a debug-panel slider so it can be calibrated against the pale world.
   float thermalFovAlpha = 0.25f;
@@ -88,6 +93,25 @@ struct RenderDebugOptions {
   // the caller zeroes it once per frame. Null (default) = not collected.
   RenderFrameStats* stats = nullptr;
 };
+
+// The debug panel's "Dark mode" profile (PR #421 review). Dark is the app
+// default: the white-hot arrangement with the tones, contact shading and
+// outlines tuned in that review. Light restores the earlier default
+// black-hot look. Only the listed fields change; a slider moved afterwards
+// stays where it was put until the profile is switched again.
+inline void ApplyThermalProfile(bool dark, RenderDebugOptions* options) {
+  const NprSettings npr = DefaultAppNprSettings();
+  options->thermalBlackHot = !dark;
+  options->thermalFovAlpha = 0.25f;
+  options->thermalWhiteHotGray = dark ? -0.22f : 0.0f;
+  options->thermalWhiteHotContrast = dark ? 0.51f : 1.0f;
+  options->thermalAo = AmbientOcclusionSettings{};
+  options->thermalAo.strength = dark ? 2.1f : 1.0f;
+  options->thermalAo.softness = dark ? 1 : 3;
+  options->nprSettings.outlineThickness = npr.outlineThickness;
+  options->nprSettings.outlineStrength = dark ? 0.62f : npr.outlineStrength;
+  options->nprSettings.detailSize = dark ? 0.06f : npr.detailSize;
+}
 
 // Per-pane overlay state (selection ring, movement frontier, move-path
 // preview). Always build it with BuildPaneOverlays so the interactive app

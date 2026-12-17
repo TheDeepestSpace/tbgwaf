@@ -488,6 +488,7 @@ TimelineActions DrawTimeline(const tactics::TurnTimeline& timeline,
 
 void DrawDebugPanel(bool& disableFov, bool& coverView, bool& disableShadows, bool& thermal, bool& thermalBlackHot,
                     bool& darkMode, float& thermalFovAlpha, float& whiteHotGray, float& whiteHotContrast,
+                    bool& thermalDistortion, float& thermalDistortionStrength,
                     float& aoRadius, float& aoStrength, int& aoQuality, int& aoSoftness,
                     bool& disableOcclusionFade, bool& npr, gfx::NprSettings& nprSettings,
                     bool& showFps, bool& showRotationDome, bool& showServerMemory,
@@ -514,6 +515,13 @@ void DrawDebugPanel(bool& disableFov, bool& coverView, bool& disableShadows, boo
     // Team FOV tint opacity over the thermal world (normal view: 0.15).
     ImGui::SetNextItemWidth(130.0f);
     ImGui::SliderFloat("FOV opacity", &thermalFovAlpha, 0.0f, 1.0f, "%.2f");
+    // Live sensor distortion (issue #403): grain boil + scanline shimmer.
+    // The strength slider scales the shimmer (kept sub-pixel up to 2).
+    ImGui::Checkbox("Live distortion", &thermalDistortion);
+    if (thermalDistortion) {
+      ImGui::SetNextItemWidth(130.0f);
+      ImGui::SliderFloat("Distortion", &thermalDistortionStrength, 0.0f, 2.0f, "%.2f");
+    }
     if (!thermalBlackHot) {
       // White-hot tone tuning: overall gray level and tonal spread.
       ImGui::SetNextItemWidth(130.0f);

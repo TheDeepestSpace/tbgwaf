@@ -1642,6 +1642,7 @@ int main() {
       const Uint32 nowTicks = SDL_GetTicks();
       builderCamera.Update(static_cast<float>(nowTicks - lastFrameTicks) / 1000.0f);
       lastFrameTicks = nowTicks;
+      debugOptions.timeSeconds = static_cast<float>(nowTicks) / 1000.0f;
 
       const tactics::ui::BuilderEditorActions editor =
           tactics::ui::DrawBuilderEditor(&bs, &builderEditor, windowWidth, windowHeight);
@@ -1747,6 +1748,9 @@ int main() {
       if (screen == tbgwaf_flow::State::Builder) {
         gfx::RenderDebugOptions thumbnailOptions = debugOptions;
         thumbnailOptions.stats = nullptr;
+        // Cards are rendered once and cached: a still (no frozen mid-boil
+        // grain or half-shimmered scanlines baked into the texture).
+        thumbnailOptions.timeSeconds = 0.0f;
         for (int i = 0; i < static_cast<int>(builderScenes.size()); ++i) {
           if (!builderThumbnailDirty[i]) continue;
           RenderBuilderThumbnail(renderer, builderScenes[i], &builderThumbnails[i], i,
@@ -1873,6 +1877,9 @@ int main() {
     const float dt = static_cast<float>(nowTicks - lastFrameTicks) / 1000.0f;
     lastFrameTicks = nowTicks;
     frameMs = dt * 1000.0f;
+    // Live-sensor clock (issue #403): thermal grain boil, scanline shimmer
+    // and sky drift. Headless captures leave the default 0 (exact stills).
+    debugOptions.timeSeconds = static_cast<float>(nowTicks) / 1000.0f;
     if (dt > 0.0f) {
       const float instantFps = 1.0f / dt;
       smoothedFps = smoothedFps == 0.0f ? instantFps : smoothedFps + (instantFps - smoothedFps) * 0.05f;
@@ -2392,6 +2399,7 @@ int main() {
                        debugOptions.disableShadows, debugOptions.thermal,
                        debugOptions.thermalBlackHot, darkMode, debugOptions.thermalFovAlpha,
                        debugOptions.thermalWhiteHotGray, debugOptions.thermalWhiteHotContrast,
+                       debugOptions.thermalDistortion, debugOptions.thermalDistortionStrength,
                        debugOptions.thermalAo.radius,
                        debugOptions.thermalAo.strength, debugOptions.thermalAo.quality,
                        debugOptions.thermalAo.softness,

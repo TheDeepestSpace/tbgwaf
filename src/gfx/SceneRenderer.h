@@ -52,13 +52,28 @@ struct RenderDebugOptions {
   // green). `thermalBlackHot` picks the polarity, like the toggle on a real
   // FLIR: true renders a washed-out bright world (matching the PR #178
   // review's aerial reference footage), false is white-hot: a mid-gray city
-  // with light roofs, darker walls and dark glazing (PR #421 review).
+  // with light roofs and darker walls (PR #421 review). In both polarities the
+  // off-map void is a dark gray, grainy night sky, building interiors (seen
+  // through the unglazed windows and doorways) read a shade darker, and the
+  // sensor pass adds grain and a corner falloff (issue #402 ambiance).
   bool thermal = false;
   bool thermalBlackHot = true;
   // White-hot tone tunables (debug-panel sliders): gray level is added to
   // every world tone and the void; contrast scales tones around mid-gray.
   float thermalWhiteHotGray = 0.0f;
   float thermalWhiteHotContrast = 1.0f;
+  // Live-sensor clock for the thermal view (issue #403): drives the detector
+  // grain re-roll, the sub-pixel scanline shimmer and the night-sky drift.
+  // At the default 0 every temporal term vanishes exactly, so still captures
+  // (headless visual runner, builder thumbnails) stay byte-stable.
+  float timeSeconds = 0.0f;
+  // Live sensor distortion (issue #403): the detector grain's temporal
+  // re-roll and the sub-pixel scanline shimmer. Debug-panel toggle, on by
+  // default; the strength slider scales the shimmer amplitude (1 = the
+  // tuned look, 2 = the slider's max, still sub-pixel so overlays stay
+  // registered). Both are inert while `timeSeconds` is 0.
+  bool thermalDistortion = true;
+  float thermalDistortionStrength = 1.0f;
   // Alpha of the team FOV tint in thermal view (normal view uses 0.15);
   // a debug-panel slider so it can be calibrated against the pale world.
   float thermalFovAlpha = 0.25f;
@@ -214,7 +229,8 @@ class SceneRenderer {
   GLuint thermalSensorVao_ = 0;
   int thermalSceneWidth_ = 0;
   int thermalSceneHeight_ = 0;
-  void ApplyThermalSensor(int x, int y, int width, int height);
+  void ApplyThermalSensor(int x, int y, int width, int height, float timeSeconds,
+                          float distortion);
   CubeMesh cubeMesh_;
   SphereMesh sphereMesh_;
   LineMesh pathLine_;
@@ -361,6 +377,11 @@ class SceneRenderer {
   // windows) also cut holes into their wall faces: the rectangles per
   // obstacle/edge are cached alongside the meshes.
   LitTriangleMesh facadeMesh_;
+  // Thermal view only: the backs of solid buildings' openings, and the
+  // top-down map of enterable buildings' interiors (see BuildInteriorMap).
+  LitTriangleMesh openingBackMesh_;
+  GLuint interiorMapTex_ = 0;
+  unsigned long long interiorMapKey_ = 0;
   std::unordered_map<int, std::vector<std::vector<glm::vec4>>> facadeRecessHoles_;
   unsigned long long facadeKey_ = 0;
   // All walk surfaces (decks, ramps, roof slabs, facade stoops/platforms)

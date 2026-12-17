@@ -52,10 +52,13 @@ class AmbientOcclusion {
   bool Init();
   void Destroy();
   bool Begin(int width, int height, float background);
+  // `timeSeconds` drifts the night-sky blotches; 0 (headless runner,
+  // thumbnails) renders the still image.
   void Composite(GLuint target, int x, int y, const glm::mat4& view,
                  const glm::mat4& projection, bool blackHot,
                  const AmbientOcclusionSettings& settings,
-                 const NprSettings* outlines = nullptr);  // Non-null: NPR outlines on top.
+                 const NprSettings* outlines = nullptr,  // Non-null: NPR outlines on top.
+                 float timeSeconds = 0.0f);
   // NPR variant: half-res AO, then one full-res pass that applies the AO
   // and draws depth/normal outlines. Figures (normal alpha 0) keep their
   // team color; only a lightly darkened rim is drawn on them.

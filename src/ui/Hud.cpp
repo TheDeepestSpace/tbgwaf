@@ -487,7 +487,8 @@ TimelineActions DrawTimeline(const tactics::TurnTimeline& timeline,
 }
 
 void DrawDebugPanel(bool& disableFov, bool& coverView, bool& disableShadows, bool& thermal, bool& thermalBlackHot,
-                    float& thermalFovAlpha, bool& thermalDistortion, float& thermalDistortionStrength,
+                    bool& darkMode, float& thermalFovAlpha, float& whiteHotGray, float& whiteHotContrast,
+                    bool& thermalDistortion, float& thermalDistortionStrength,
                     float& aoRadius, float& aoStrength, int& aoQuality, int& aoSoftness,
                     bool& disableOcclusionFade, bool& npr, gfx::NprSettings& nprSettings,
                     bool& showFps, bool& showRotationDome, bool& showServerMemory,
@@ -508,6 +509,9 @@ void DrawDebugPanel(bool& disableFov, bool& coverView, bool& disableShadows, boo
     // Polarity toggle, like the white-hot/black-hot switch on a real FLIR.
     ImGui::SameLine();
     ImGui::Checkbox("Black hot", &thermalBlackHot);
+    // Look profile: the caller applies its parameter set (polarity, tones,
+    // AO, outlines) when this flips; the sliders below then tune from there.
+    ImGui::Checkbox("Dark mode", &darkMode);
     // Team FOV tint opacity over the thermal world (normal view: 0.15).
     ImGui::SetNextItemWidth(130.0f);
     ImGui::SliderFloat("FOV opacity", &thermalFovAlpha, 0.0f, 1.0f, "%.2f");
@@ -517,6 +521,13 @@ void DrawDebugPanel(bool& disableFov, bool& coverView, bool& disableShadows, boo
     if (thermalDistortion) {
       ImGui::SetNextItemWidth(130.0f);
       ImGui::SliderFloat("Distortion", &thermalDistortionStrength, 0.0f, 2.0f, "%.2f");
+    }
+    if (!thermalBlackHot) {
+      // White-hot tone tuning: overall gray level and tonal spread.
+      ImGui::SetNextItemWidth(130.0f);
+      ImGui::SliderFloat("Gray level", &whiteHotGray, -0.30f, 0.30f, "%.2f");
+      ImGui::SetNextItemWidth(130.0f);
+      ImGui::SliderFloat("Gray contrast", &whiteHotContrast, 0.0f, 2.0f, "%.2f");
     }
     // Contact-shading tuning: radius is the world-space reach of the
     // shadow, strength its darkness, quality the samples per ray, softness

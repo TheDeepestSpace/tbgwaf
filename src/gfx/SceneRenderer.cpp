@@ -101,7 +101,7 @@ const glm::vec3 kThermalGreen(0.30f, 0.90f, 0.40f);
 // so overlays use a darker shade of it.
 const glm::vec3 kThermalGreenDark(0.02f, 0.45f, 0.14f);
 // Issue #402 ambiance: in the thermal view the off-map void is the night
-// sky, not a heat surface — the same dark gray in both polarities. The level
+// sky, not a heat surface — a dark gray (white-hot follows its gray slider). The level
 // is probed from the PR #403 review's reference photos (sky 27-58/255, never
 // pure black); the thermal composite mottles it and the sensor pass adds
 // grain.
@@ -124,6 +124,8 @@ const glm::vec3 kDeckColor(0.44f, 0.45f, 0.48f);
 // OpeningBack: what shows through a solid (non-enterable) building's window
 // or door — a Building surface in the interior tone.
 enum class ThermalMaterial { Ground = 0, Concrete, Asphalt, Building, Metal, Figure, OpeningBack };
+// White-hot void behind the city, before the debug gray-level offset.
+constexpr float kWhiteHotVoid = 0.30f;
 
 // Issue #398: half the width of the dark line drawn along a round map's
 // playable circle (Scene::mapRadius).
@@ -273,6 +275,7 @@ uniform int uDisableShadows;
 uniform int uMonochrome;
 uniform int uThermal;
 uniform int uThermalBlackHot;  // 1 = hot reads dark (the review reference), 0 = white-hot.
+uniform vec2 uWhiteHotTone;  // x = gray level offset, y = contrast (debug sliders).
 uniform int uThermalMaterial;  // ThermalMaterial; only figures use uColor.
 uniform int uNpr;
 // Top-down map of the enterable buildings' interiors over the whole map
@@ -322,7 +325,9 @@ vec4 WithBoundary(vec4 color) {
   // Never thinner than a pixel or so, so it still reads zoomed far out.
   float halfWidth = max(uBoundary.y, 0.67 * aa);
   float line = 1.0 - smoothstep(halfWidth - aa, halfWidth + aa, d);
-  vec3 rgb = mix(color.rgb, vec3(0.2, 0.2, 0.21), line * 0.95);
+  // Pure black in the white-hot (Dark mode) view; dark gray otherwise.
+  vec3 lineColor = (uThermal != 0 && uThermalBlackHot == 0) ? vec3(0.0) : vec3(0.2, 0.2, 0.21);
+  vec3 rgb = mix(color.rgb, lineColor, line * 0.95);
   // The surrounding city fades out into the haze past the line: thick
   // exponential fog, normalised to be opaque uBoundary.z beyond it.
   float haze = uBoundary.z > 0.0 && past > 0.0
@@ -417,6 +422,45 @@ void main() {
     float textureHeat = (ThermalNoise(p * 0.45) - 0.5) * 0.45 +
                         (ThermalNoise(p * 2.5) - 0.5) * 0.35 +
                         (ThermalNoise(p * 9.0) - 0.5) * 0.20 * fineWeight;
+    // Indoors reads a shade darker in either polarity: every surface under
+    // an enterable building's roof (seen through its unglazed windows and
+    // doorways), and the back of a solid building's openings.
+    float indoors = uThermalMaterial == 6 ? 1.0 : 0.0;
+    if (uInteriorHalfExtent > 0.0) {
+      vec4 m = texture(uInteriorMap, vWorldPos.xz / (2.0 * uInteriorHalfExtent) + 0.5);
+      indoors = max(indoors, m.r * step(m.g, vWorldPos.y) * step(vWorldPos.y, m.b));
+    }
+    float indoorTone = mix(1.0, uInteriorTone, indoors);
+    if (uThermalBlackHot == 0) {
+      // White-hot is not an inverted black-hot (issue #420, PR #421 review):
+      // tones follow the aerial reference frame -- sky-facing surfaces
+      // lightest, walls darker -- with a mild per-facade offset (sun-warmed
+      // sides) so blocks keep their form. Contact shading then darkens
+      // crevices exactly as in black-hot. Opening backs (6) read as walls.
+      const float roofT = 0.62, wallT = 0.38, paveT = 0.50, roadT = 0.44;
+      float tone;
+      if (uThermalMaterial == 3 || uThermalMaterial == 6) {
+        tone = mix(wallT, roofT, skyFacing) + textureHeat * mix(0.06, 0.05, skyFacing);
+        tone -= max(-normal.y, 0.0) * 0.15;
+      } else if (uThermalMaterial == 2) {
+        tone = roadT + textureHeat * 0.05;
+      } else if (uThermalMaterial == 1) {
+        tone = mix(wallT + 0.04, paveT, skyFacing) + textureHeat * 0.05;
+      } else if (uThermalMaterial == 4) {
+        tone = 0.80 + textureHeat * 0.03;
+      } else {
+        tone = paveT - 0.04 + textureHeat * 0.07;
+      }
+      float side = dot(normalize(vec3(normal.x, 0.0, normal.z) + vec3(1e-5)),
+                       normalize(vec3(-0.6, 0.0, 0.8)));
+      tone += side * (1.0 - abs(normal.y)) * 0.07;
+      tone *= indoorTone;
+      // Debug sliders: contrast pivots on the road tone, gray level shifts
+      // the whole image (the void follows it on the CPU side).
+      tone = (tone - roadT) * uWhiteHotTone.y + roadT + uWhiteHotTone.x;
+      FragColor = WithBoundary(vec4(vec3(clamp(tone, 0.0, 1.0)), uColor.a));
+      return;
+    }
     if (uThermalMaterial == 3 || uThermalMaterial == 6) {
       heat = mix(0.15, 0.018, skyFacing) +
              textureHeat * mix(0.035, 0.015, skyFacing);
@@ -432,16 +476,7 @@ void main() {
       heat = 0.09 + textureHeat * 0.05;
     }
     heat += (1.0 - max(dot(normal, viewDir), 0.0)) * 0.018;
-    float gray = uThermalBlackHot != 0 ? 1.0 - heat : heat;
-    // Indoors reads a shade darker in either polarity: every surface under
-    // an enterable building's roof (seen through its unglazed windows and
-    // doorways), and the back of a solid building's openings.
-    float indoors = uThermalMaterial == 6 ? 1.0 : 0.0;
-    if (uInteriorHalfExtent > 0.0) {
-      vec4 m = texture(uInteriorMap, vWorldPos.xz / (2.0 * uInteriorHalfExtent) + 0.5);
-      indoors = max(indoors, m.r * step(m.g, vWorldPos.y) * step(vWorldPos.y, m.b));
-    }
-    gray *= mix(1.0, uInteriorTone, indoors);
+    float gray = (1.0 - heat) * indoorTone;
     FragColor = WithBoundary(vec4(vec3(clamp(gray, 0.0, 1.0)), uColor.a));
     return;
   }
@@ -4723,8 +4758,10 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   glScissor(x, y, width, height);
   // Off-map void; the city past a round map's circle fades into it too.
   glm::vec3 voidColor(0.10f, 0.11f, 0.13f);
+  const float whiteHotVoid = std::clamp(kWhiteHotVoid + debug.thermalWhiteHotGray, 0.0f, 1.0f);
   if (debug.thermal) {
-    voidColor = glm::vec3(kThermalVoidGray);
+    // Dark gray night sky; white-hot follows its gray-level slider.
+    voidColor = glm::vec3(debug.thermalBlackHot ? kThermalVoidGray : whiteHotVoid);
   }
   glClearColor(voidColor.r, voidColor.g, voidColor.b, 1.0f);
   glClearStencil(0);
@@ -4747,7 +4784,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   // layers screen-space outlines over that view instead.
   const bool npr = debug.npr && !debug.thermal;
   const bool thermalAo = debug.thermal
-      ? thermalOcclusion_.Begin(width, height, kThermalVoidGray)
+      ? thermalOcclusion_.Begin(width, height, debug.thermalBlackHot ? kThermalVoidGray : whiteHotVoid)
       : (npr && thermalOcclusion_.Begin(width, height, 0.10f));
   if ((debug.thermal || npr) && !thermalAo) {
     glBindFramebuffer(GL_FRAMEBUFFER, targetFramebuffer);
@@ -5110,6 +5147,8 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     glBindTexture(GL_TEXTURE_2D, interiorMapTex_);
     glActiveTexture(GL_TEXTURE0);
   }
+  litShader_.SetVec2("uWhiteHotTone", glm::vec2(debug.thermalWhiteHotGray,
+                                                std::max(debug.thermalWhiteHotContrast, 0.0f)));
   const bool nprActive = npr && thermalAo;
   litShader_.SetInt("uNpr", nprActive ? 1 : 0);
   litShader_.SetInt("uCelBands", std::clamp(debug.nprSettings.celBands, 2, 16));

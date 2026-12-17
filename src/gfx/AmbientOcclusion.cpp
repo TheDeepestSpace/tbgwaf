@@ -198,14 +198,10 @@ void main() {
       // Contact shading darkens a figure's color in both polarities.
       rgb *= 1.0 - occ;
     } else {
-      // Work in black-hot space so the contact shading inverts with the
-      // polarity (black-hot: dark crevices; white-hot: heat pooled in
-      // corners). White-hot runs it softer (issue #420): at full strength
-      // the inverted shading blew out to white against the lifted gray
-      // ramp, reading as a black-and-white image instead of a gray one.
-      float black = uBlackHot != 0 ? rgb.r : 1.0 - rgb.r;
-      black *= 1.0 - occ * (uBlackHot != 0 ? 1.0 : 0.6);
-      rgb = vec3(uBlackHot != 0 ? black : 1.0 - black);
+      // Crevices go dark in both polarities (PR #421 review): white-hot is
+      // its own gray look, not an inversion, so heat no longer pools white
+      // in corners. It runs slightly softer on its darker base tones.
+      rgb *= 1.0 - occ * (uBlackHot != 0 ? 1.0 : 0.85);
     }
     // NPR outlines over the AO view (no-op unless enabled).
     float amount = OutlineEdge(p, n) * uOutline * (keepsColor ? 0.5 : 1.0) * clear;

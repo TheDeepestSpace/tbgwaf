@@ -51,9 +51,14 @@ struct RenderDebugOptions {
   // skipped. Gameplay overlays keep their in-game colors (only the HUD goes
   // green). `thermalBlackHot` picks the polarity, like the toggle on a real
   // FLIR: true renders a washed-out bright world (matching the PR #178
-  // review's aerial reference footage), false is classic white-hot.
+  // review's aerial reference footage), false is white-hot: a mid-gray city
+  // with light roofs, darker walls and dark glazing (PR #421 review).
   bool thermal = false;
   bool thermalBlackHot = true;
+  // White-hot tone tunables (debug-panel sliders): gray level is added to
+  // every world tone and the void; contrast scales tones around mid-gray.
+  float thermalWhiteHotGray = 0.0f;
+  float thermalWhiteHotContrast = 1.0f;
   // Alpha of the team FOV tint in thermal view (normal view uses 0.15);
   // a debug-panel slider so it can be calibrated against the pale world.
   float thermalFovAlpha = 0.25f;

@@ -87,21 +87,15 @@ void CheckRenderer() {
               "White-hot lost a figure's team color");
       continue;
     }
-    // White-hot is not a strict inversion of black-hot (issue #420): its
-    // heat ramp is lifted onto a gray floor and its contact shading runs
-    // softer, so the view reads gray rather than mostly black. Polarity
-    // must still flip -- black-hot's pale surfaces are white-hot's dark end
-    // and vice versa -- and no gray surface may stay near-black.
+    // White-hot is not an inversion of black-hot (issue #420, PR #421
+    // review): it is its own gray look -- light roofs, darker walls, dark
+    // crevices -- so the world must stay off both ends of the ramp.
     Require(whiteHot[i] > 25, "White-hot left a near-black pixel");
-    if (blackHot[i] > 200)
-      Require(whiteHot[i] < 140, "White-hot did not flip a pale black-hot pixel dark");
-    if (blackHot[i] < 60)
-      Require(whiteHot[i] > 140, "White-hot did not flip a dark black-hot pixel pale");
+    Require(whiteHot[i] < 235, "White-hot blew a surface out to white");
     if (blackHot[i] > 240) {
       ++paleRoofPixels;
-      // The coldest surfaces (roofs) gain the most from the lift: mid-dark
-      // gray, never the near-black of the pre-#420 look.
-      Require(whiteHot[i] > 60, "White-hot roof was not lifted to gray");
+      // Exposed roofs are the lightest large surfaces in both polarities.
+      Require(whiteHot[i] > 130, "White-hot roof was not a light gray");
     }
     if (blackHot[i] > 100 && blackHot[i] < 225) ++midtonePixels;
   }
@@ -109,6 +103,33 @@ void CheckRenderer() {
           "Thermal scene lost its roof/surroundings contrast");
   // No figures in this scene: the world itself carries no color.
   Require(coloredPixels == 0, "Thermal world has a color tint");
+  // The white-hot debug sliders: gray level lifts the image, contrast
+  // spreads it; neither touches black-hot.
+  auto mean = [](const std::vector<unsigned char>& pixels) {
+    double sum = 0.0;
+    for (size_t i = 0; i < pixels.size(); i += 4) sum += pixels[i];
+    return sum / double(pixels.size() / 4);
+  };
+  auto spread = [](const std::vector<unsigned char>& pixels) {
+    unsigned char lo = 255, hi = 0;
+    for (size_t i = 0; i < pixels.size(); i += 4) {
+      lo = std::min(lo, pixels[i]);
+      hi = std::max(hi, pixels[i]);
+    }
+    return int(hi) - int(lo);
+  };
+  options.thermalWhiteHotGray = 0.15f;
+  Require(mean(render(x + width + 8, width, height)) > mean(whiteHot) + 20.0,
+          "White-hot gray level slider did not lift the image");
+  options.thermalWhiteHotGray = 0.0f;
+  options.thermalWhiteHotContrast = 0.3f;
+  Require(spread(render(x + width + 8, width, height)) < spread(whiteHot) - 10,
+          "White-hot contrast slider did not flatten the image");
+  options.thermalBlackHot = true;
+  options.thermalWhiteHotGray = 0.15f;
+  Require(render(x, width, height) == blackHot, "White-hot sliders changed black-hot");
+  options.thermalWhiteHotGray = 0.0f;
+  options.thermalWhiteHotContrast = 1.0f;
   options.thermalBlackHot = true;
   // The AO targets grow to the largest pane and are shared: a smaller pane
   // (the other half of an odd-width window) must render into their corner

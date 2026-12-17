@@ -1,10 +1,9 @@
 name: thermal_urban_white_hot
 description: >
-  The same city and camera as thermal_urban_black_hot with the heat polarity
-  flipped. The ramp is lifted onto a gray floor (issue #420): roofs read as
-  the coldest -- darkest -- surfaces but stay mid-gray rather than black,
-  contact shading pools pale heat in corners without blowing out to white,
-  figures stay white-hot, and symbology stays green.
+  The same city and camera as thermal_urban_black_hot in white-hot. Not an
+  inversion (issue #420, PR #421 review): a mid-gray city where roofs are
+  the lightest large surfaces, walls are darker, windows and crevices are
+  the darkest, figures stay white-hot, and symbology stays green.
 map:
   generate: {seed: 7, type: urban, elevated: false, features: {terrain: off}}
 units:

@@ -5840,7 +5840,11 @@ void EmitMassing(Scene* scene, const std::vector<Parcel>& parcels, uint32_t seed
                  size_t firstBuilding = 0) {
   Rng rng(seed ^ kMassingStream);
   constexpr float kParapetThickness = 0.25f;
-  constexpr float kWalkableRoofParapet = 1.0f;  // Elbow height over the roof walk.
+  // Elbow height over the roof walk: inside kAttackMinHeight..kAttackMaxHeight
+  // and below constants::kMuzzleHeight, so a figure leaning on it really can
+  // fire over it (a taller wall would swallow the gun, like a deck guard
+  // wall does; the deck rail is 0.9 for the same reason).
+  constexpr float kWalkableRoofParapet = 0.9f;
   constexpr float kAwningDepth = 1.1f;  // Over the 1.5 sidewalk, short of the curb.
   constexpr float kAwningThickness = 0.15f;
   struct Fixture { float along, across, height; };
@@ -5922,8 +5926,9 @@ void EmitMassing(Scene* scene, const std::vector<Parcel>& parcels, uint32_t seed
       // A walkable roof (issue #160) is always wrapped, by a parapet tall
       // enough to lean on and fire over (an attack position, issue #369):
       // the 0.5-0.7 dressing kerbs sit below tactics::kAttackMinHeight.
+      // Taller dressing (garage guard wall) is cut down to the rest height.
       const bool walkableRoof = !b.roofSurfaces.empty();
-      if (walkableRoof) parapet = std::max(parapet, kWalkableRoofParapet);
+      if (walkableRoof) parapet = kWalkableRoofParapet;
       // Exact miters from the inset outline; a roof too small or too sharp
       // for a valid inset (collapsed or flipped edges) gets no parapet.
       const std::vector<glm::vec2> coping = InsetConvexPolygon(roof, kParapetThickness);

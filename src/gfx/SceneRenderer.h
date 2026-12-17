@@ -89,6 +89,25 @@ struct RenderDebugOptions {
   RenderFrameStats* stats = nullptr;
 };
 
+// The debug panel's "Dark mode" profile (PR #421 review). Dark is the app
+// default: the white-hot arrangement with the tones, contact shading and
+// outlines tuned in that review. Light restores the earlier default
+// black-hot look. Only the listed fields change; a slider moved afterwards
+// stays where it was put until the profile is switched again.
+inline void ApplyThermalProfile(bool dark, RenderDebugOptions* options) {
+  const NprSettings npr = DefaultAppNprSettings();
+  options->thermalBlackHot = !dark;
+  options->thermalFovAlpha = 0.25f;
+  options->thermalWhiteHotGray = dark ? -0.22f : 0.0f;
+  options->thermalWhiteHotContrast = dark ? 0.51f : 1.0f;
+  options->thermalAo = AmbientOcclusionSettings{};
+  options->thermalAo.strength = dark ? 2.1f : 1.0f;
+  options->thermalAo.softness = dark ? 1 : 3;
+  options->nprSettings.outlineThickness = npr.outlineThickness;
+  options->nprSettings.outlineStrength = dark ? 0.62f : npr.outlineStrength;
+  options->nprSettings.detailSize = dark ? 0.06f : npr.detailSize;
+}
+
 // Per-pane overlay state (selection ring, movement frontier, move-path
 // preview). Always build it with BuildPaneOverlays so the interactive app
 // and the visual scenario harness show the same overlays.
@@ -341,7 +360,10 @@ class SceneRenderer {
   // right after the building prisms. Recessed openings (doors, factory
   // windows) also cut holes into their wall faces: the rectangles per
   // obstacle/edge are cached alongside the meshes.
-  LitTriangleMesh facadeMesh_;
+  LitTriangleMesh facadeMesh_;      // Frames, sills, mullions, niche reveals.
+  LitTriangleMesh facadePaneMesh_;  // Niche backs / flush panes (white-hot glass).
+  LitTriangleMesh facadeGlazingMesh_;  // Panes inside extruded frames; white-hot only.
+  bool facadeGlazingDrawn_ = false;    // Set per pane by RenderPane.
   std::unordered_map<int, std::vector<std::vector<glm::vec4>>> facadeRecessHoles_;
   unsigned long long facadeKey_ = 0;
   // All walk surfaces (decks, ramps, roof slabs, facade stoops/platforms)

@@ -130,6 +130,19 @@ void CheckRenderer() {
   Require(render(x, width, height) == blackHot, "White-hot sliders changed black-hot");
   options.thermalWhiteHotGray = 0.0f;
   options.thermalWhiteHotContrast = 1.0f;
+  // The debug panel's "Dark mode" profile: dark is the tuned white-hot
+  // look, darker and flatter than the plain white-hot defaults; light is
+  // exactly the earlier default black-hot render.
+  gfx::ApplyThermalProfile(true, &options);
+  Require(!options.thermalBlackHot, "Dark mode profile is not white-hot");
+  {
+    const std::vector<unsigned char> dark = render(x + width + 8, width, height);
+    Require(mean(dark) < mean(whiteHot) - 20.0, "Dark mode profile is not darker than white-hot");
+    Require(mean(dark) > 30.0, "Dark mode profile rendered near-black");
+  }
+  gfx::ApplyThermalProfile(false, &options);
+  Require(options.thermalBlackHot, "Light profile is not black-hot");
+  Require(render(x, width, height) == blackHot, "Light profile changed the black-hot look");
   options.thermalBlackHot = true;
   // The AO targets grow to the largest pane and are shared: a smaller pane
   // (the other half of an odd-width window) must render into their corner

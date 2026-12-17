@@ -111,8 +111,9 @@ const glm::vec3 kDeckColor(0.44f, 0.45f, 0.48f);
 // independent of visible-light paint colors. Figures are the exception: they
 // keep their team color so sides stay readable (PR #178 review). Keep the
 // shader IDs in sync.
-// Glass (window panes and frames) is only told apart in white-hot, where
-// glazing is the darkest tone; black-hot draws it as Building.
+// Glass (facade panes: glazing and door leaves, not their frames) is only
+// told apart in white-hot, where it is the darkest tone; black-hot draws it
+// as Building.
 enum class ThermalMaterial { Ground = 0, Concrete, Asphalt, Building, Metal, Figure, Glass };
 // White-hot void behind the city, before the debug gray-level offset.
 constexpr float kWhiteHotVoid = 0.30f;
@@ -1164,8 +1165,17 @@ void AppendOpeningBox(const OpeningBasis& f, float u0, float u1, float y0, float
 
 // One facade opening's geometry for `part`; see the section comment above
 // for the shapes per kind.
+// `part` picks what to emit, each its own mesh so white-hot can tone only
+// the glass dark (a frame drawn glass-dark read as a thick black window
+// outline, PR #421):
+//   Frames  -- frames, sills, mullions, niche reveals;
+//   Panes   -- the flat niche backs / flush panes of recessed openings;
+//   Glazing -- a pane inside each extruded frame, which otherwise rings bare
+//              wall. Drawn in white-hot only, so other looks are unchanged.
+enum class FacadePart { Frames, Panes, Glazing };
 void AppendFacadeOpening(const tactics::Scene& scene, const tactics::FacadeOpening& opening,
-                         LitVertices* vertices, std::vector<GLuint>* indices) {
+                         FacadePart part, LitVertices* vertices, std::vector<GLuint>* indices) {
+  const bool panes = part == FacadePart::Panes;
   if (OpeningIsRealGap(scene, opening)) return;
   const OpeningBasis f = OpeningBasisFor(scene, opening);
   if (!f.valid) return;
@@ -1175,9 +1185,14 @@ void AppendFacadeOpening(const tactics::Scene& scene, const tactics::FacadeOpeni
     const glm::vec3 a = f.base + f.right * qu0 + glm::vec3(0.0f, qy0, 0.0f) + f.normal * d;
     AppendQuad(a, f.right * (qu1 - qu0), glm::vec3(0.0f, qy1 - qy0, 0.0f), vertices, indices);
   };
+  if (style.recessed && part == FacadePart::Glazing) return;
   if (style.recessed && opening.detached) {
     // Its prism was fractured: the standing pieces have no niche cut for it,
     // so the pane and its mullions sit flush on the wall face instead.
+    if (panes) {
+      quad(u0, u1, y0, y1, 0.015f);
+      return;
+    }
     const float bar = style.bar;
     for (int i = 1; i < style.gridU; ++i) {
       const float u = u0 + (u1 - u0) * static_cast<float>(i) / style.gridU;
@@ -1189,11 +1204,14 @@ void AppendFacadeOpening(const tactics::Scene& scene, const tactics::FacadeOpeni
       AppendOpeningBox(f, u0, u1, y - 0.5f * bar, y + 0.5f * bar, 0.0f, 0.05f, true, vertices,
                        indices);
     }
-    quad(u0, u1, y0, y1, 0.015f);
     return;
   }
   if (style.recessed) {
     const float d = style.depth;
+    if (panes) {
+      quad(u0, u1, y0, y1, -d);  // Back of the niche.
+      return;
+    }
     {
       // Reveal faces lining the niche, wound to face into it.
       const glm::vec3 Y(0.0f, y1 - y0, 0.0f);
@@ -1216,14 +1234,19 @@ void AppendFacadeOpening(const tactics::Scene& scene, const tactics::FacadeOpeni
                          vertices, indices);
       }
     }
-    quad(u0, u1, y0, y1, -d);  // Back of the niche.
     return;
   }
+  if (panes) return;
   // Extruded frame: four bars ringing the rect, emitted as one ring (its
   // front, outer and inner faces) rather than four boxes, whose butted
   // faces would only be hidden inside it. Frames are most of a city's
   // facade triangles, so the 24 instead of 40 per window add up.
   const float bar = std::min({style.bar, 0.25f * (y1 - y0), 0.25f * (u1 - u0)});
+  if (part == FacadePart::Glazing) {
+    // Just proud of the wall, well behind the frame's front face.
+    if (bar > 1e-3f) quad(u0 + bar, u1 - bar, y0 + bar, y1 - bar, std::min(0.015f, 0.5f * style.depth));
+    return;
+  }
   if (bar > 1e-3f) {
     const float d = style.depth;
     const auto at = [&](float u, float y, float depth) {
@@ -1856,13 +1879,13 @@ unsigned long long FacadeFingerprint(const tactics::Scene& scene) {
 
 // All facade opening geometry merged into a single mesh, its triangles
 // grouped by building so camera-faded buildings' openings can be skipped.
-void BuildFacadeMesh(const tactics::Scene& scene, LitTriangleMesh* mesh) {
+void BuildFacadeMesh(const tactics::Scene& scene, FacadePart part, LitTriangleMesh* mesh) {
   LitVertices vertices;
   std::vector<GLuint> indices;
   std::vector<int> groups;
   for (const tactics::FacadeOpening& opening : scene.facadeOpenings) {
     if (opening.dead) continue;
-    AppendFacadeOpening(scene, opening, &vertices, &indices);
+    AppendFacadeOpening(scene, opening, part, &vertices, &indices);
     groups.resize(indices.size() / 3, opening.building);
   }
   mesh->SetChunkedMesh(vertices, indices, kCullGridCells, &groups);
@@ -3749,6 +3772,8 @@ bool SceneRenderer::Init() {
   for (LitTriangleMesh& mesh : distantCityMeshes_) mesh.Init();
   massingMesh_.Init();
   facadeMesh_.Init();
+  facadePaneMesh_.Init();
+  facadeGlazingMesh_.Init();
   deckMesh_.Init();
   obstacleMesh_.Init();
   obstacleCasterMesh_.Init();
@@ -3835,6 +3860,8 @@ void SceneRenderer::Destroy() {
   massingMesh_.Destroy();
   massingKey_ = 0;
   facadeMesh_.Destroy();
+  facadePaneMesh_.Destroy();
+  facadeGlazingMesh_.Destroy();
   facadeRecessHoles_.clear();
   facadeKey_ = 0;
   deckMesh_.Destroy();
@@ -4129,6 +4156,10 @@ void SceneRenderer::DrawFovMasks(const std::vector<FovMask>& masks, const glm::v
     // Facade pane extrusions receive the tint like the walls they sit on: the
     // extruded frames stand proud of the wall and need their own coverage.
     if (facadeMesh_.HasGeometry()) drawReceiver(facadeMesh_);
+    if (facadePaneMesh_.HasGeometry()) drawReceiver(facadePaneMesh_);
+    if (facadeGlazingDrawn_ && facadeGlazingMesh_.HasGeometry()) {
+      drawReceiver(facadeGlazingMesh_);
+    }
     // Trees receive the tint like any other static mesh: their own geometry
     // is in the depth maps, so self-occlusion works the regular way (only
     // when drawn -- tinting undrawn trees would paint mid-air ghosts).
@@ -4404,7 +4435,9 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   {
     const unsigned long long facadeKey = FacadeFingerprint(game.GetScene());
     if (facadeKey != facadeKey_) {
-      BuildFacadeMesh(game.GetScene(), &facadeMesh_);
+      BuildFacadeMesh(game.GetScene(), FacadePart::Frames, &facadeMesh_);
+      BuildFacadeMesh(game.GetScene(), FacadePart::Panes, &facadePaneMesh_);
+      BuildFacadeMesh(game.GetScene(), FacadePart::Glazing, &facadeGlazingMesh_);
       facadeRecessHoles_ = RecessHolesByObstacle(game.GetScene());
       facadeKey_ = facadeKey;
       obstacleKey_ = 0;
@@ -5138,10 +5171,24 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   // camera-faded building keeps its openings out of both passes (they would
   // otherwise hang opaque in front of its translucent walls).
   if (facadeMesh_.HasGeometry()) {
-    const bool whiteHot = debug.thermal && !debug.thermalBlackHot;
-    if (whiteHot) thermalMaterial(ThermalMaterial::Glass);
     DrawLitVisible(litShader_, facadeMesh_, viewProj, lightSpaceMatrix_,
                    glm::vec4(kObstacleColor, 1.0f), onScreen, unlessFaded(skipFadedBuilding));
+  }
+  // The panes themselves; white-hot tones only these glass-dark (frames
+  // stay wall-toned, so windows are not ringed by a thick black band) and
+  // also glazes the extruded frames, which otherwise ring bare wall.
+  {
+    const bool whiteHot = debug.thermal && !debug.thermalBlackHot;
+    facadeGlazingDrawn_ = whiteHot;  // The FOV tint pass must cover it too.
+    if (whiteHot) thermalMaterial(ThermalMaterial::Glass);
+    if (facadePaneMesh_.HasGeometry()) {
+      DrawLitVisible(litShader_, facadePaneMesh_, viewProj, lightSpaceMatrix_,
+                     glm::vec4(kObstacleColor, 1.0f), onScreen, unlessFaded(skipFadedBuilding));
+    }
+    if (whiteHot && facadeGlazingMesh_.HasGeometry()) {
+      DrawLitVisible(litShader_, facadeGlazingMesh_, viewProj, lightSpaceMatrix_,
+                     glm::vec4(kObstacleColor, 1.0f), onScreen, unlessFaded(skipFadedBuilding));
+    }
     if (whiteHot) thermalMaterial(ThermalMaterial::Building);
   }
 

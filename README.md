@@ -219,7 +219,10 @@ to green. The **FOV opacity** slider (while AO is on) sets the team FOV tint str
 the thermal world (default 0.25; the normal view uses 0.15). White-hot is its own gray look
 rather than an inverted black-hot (light roofs, darker walls, dark windows and crevices); its
 **Gray level** and **Gray contrast** sliders (shown with Black hot off) shift and spread those
-tones. The `thermal_urban_black_hot` and
+tones. The **Dark mode** checkbox (on by default) is a profile: checked, it switches to
+white-hot with the tuned dark look (gray level -0.22, gray contrast 0.51, AO strength 2.1,
+AO softness 1, outline strength 0.62, outline LOD 0.06); unchecked, it restores the earlier
+default black-hot look. The sliders and **Black hot** still tune from there. The `thermal_urban_black_hot` and
 `thermal_urban_white_hot` scenarios show both polarities on the same city;
 scenario YAML selects them with `render: {thermal: true, thermal_black_hot: false}`
 for white-hot (omit `thermal_black_hot` for black-hot). `render: {npr: true}`

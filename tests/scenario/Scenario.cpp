@@ -264,8 +264,8 @@ ScenarioAssertion ParseAssertion(const YAML::Node& node) {
   if (node["cover_pose"]) {
     assertion.coverPose = node["cover_pose"].as<std::string>();
     if (*assertion.coverPose != "none" && *assertion.coverPose != "stand" &&
-        *assertion.coverPose != "crouch") {
-      throw std::runtime_error("assert.cover_pose must be none, stand or crouch");
+        *assertion.coverPose != "crouch" && *assertion.coverPose != "attack") {
+      throw std::runtime_error("assert.cover_pose must be none, stand, crouch or attack");
     }
   }
   if (node["planned"]) assertion.planned = node["planned"].as<bool>();
@@ -785,8 +785,8 @@ void CheckAssertionImpl(const GameLogic& game, const ScenarioAssertion& a, int s
         }
       }
       if (a.coverPose) {
-        static const char* const kPoses[] = {"none", "stand", "crouch"};
-        const char* actual = unit->coverKind < 3 ? kPoses[unit->coverKind] : "?";
+        static const char* const kPoses[] = {"none", "stand", "crouch", "attack"};
+        const char* actual = unit->coverKind < 4 ? kPoses[unit->coverKind] : "?";
         if (*a.coverPose != actual) {
           Fail("unit " + std::to_string(*a.unit) + " expected cover_pose " + *a.coverPose +
                " but was " + actual);

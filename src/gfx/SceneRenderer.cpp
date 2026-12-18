@@ -1022,9 +1022,10 @@ void BuildPolygonPrism(const tactics::Obstacle& obstacle, LitTriangleMesh* mesh,
 // a single depth step per window: the hole in whichever wall face the
 // camera sees. Ends at building corners sit inside the adjacent wall and
 // the roof slab covers the tops, so nothing else is lost.
-void BuildWallLongFaces(const tactics::Obstacle& obstacle, LitTriangleMesh* mesh) {
-  LitVertices vertices;
-  std::vector<GLuint> indices;
+void AppendWallLongFaces(const tactics::Obstacle& obstacle, LitVertices* verticesOut,
+                         std::vector<GLuint>* indicesOut) {
+  LitVertices& vertices = *verticesOut;
+  std::vector<GLuint>& indices = *indicesOut;
   const std::vector<glm::vec2>& fp = obstacle.footprint;
   const float lo = obstacle.bounds.min.y, hi = obstacle.bounds.max.y;
   for (size_t i = 0; fp.size() == 4 && i < 4; i += 2) {
@@ -1036,7 +1037,6 @@ void BuildWallLongFaces(const tactics::Obstacle& obstacle, LitTriangleMesh* mesh
     AppendTriangle(a0, b0, b1, normal, &vertices, &indices);
     AppendTriangle(a0, b1, a1, normal, &vertices, &indices);
   }
-  mesh->SetMesh(vertices, indices);
 }
 
 // --- Facade openings as pane extrusions (issue #152 follow-up) ---------------
@@ -1364,13 +1364,6 @@ void AppendMassingDetail(const tactics::MassingDetail& detail, LitVertices* vert
   prism.bounds.min.y = detail.y0;
   prism.bounds.max.y = detail.y1;
   AppendPolygonPrism(prism, vertices, indices);
-}
-
-void BuildMassingDetail(const tactics::MassingDetail& detail, LitTriangleMesh* mesh) {
-  LitVertices vertices;
-  std::vector<GLuint> indices;
-  AppendMassingDetail(detail, &vertices, &indices);
-  mesh->SetMesh(vertices, indices);
 }
 
 // A terrain stair as one concrete wedge: the sloped flight and the flat
@@ -1930,15 +1923,12 @@ void BuildDeckMesh(const tactics::Scene& scene, LitTriangleMesh* mesh) {
 // One walk surface exactly as the deck mesh draws it (slab with shared chain
 // edges hidden, steps over a stair flight), for the per-surface see-through
 // re-draw.
-void BuildWalkSurface(const std::vector<tactics::WalkSurface>& surfaces, int index,
-                      LitTriangleMesh* mesh) {
+void AppendWalkSurface(const std::vector<tactics::WalkSurface>& surfaces, int index,
+                       LitVertices* vertices, std::vector<GLuint>* indices) {
   const tactics::WalkSurface& surface = surfaces[index];
   const std::vector<char> hidden = SharedEdges(surfaces, surface);
-  LitVertices vertices;
-  std::vector<GLuint> indices;
-  AppendSurfacePatch(surface.vertices, kDeckThickness, &vertices, &indices, &hidden);
-  if (surface.stair) AppendStairSteps(surface.vertices, &vertices, &indices);
-  mesh->SetMesh(vertices, indices);
+  AppendSurfacePatch(surface.vertices, kDeckThickness, vertices, indices, &hidden);
+  if (surface.stair) AppendStairSteps(surface.vertices, vertices, indices);
 }
 
 // One prism per massing detail, merged into a single mesh, grouped by
@@ -3781,6 +3771,9 @@ bool SceneRenderer::Init() {
   terrainSidewalkMesh_.Init();
   terrainStairMesh_.Init();
   geometryMesh_.Init();
+  for (FadedBatch* batches : {fadedInterior_, fadedShell_, fadedShellMark_}) {
+    for (int i = 0; i < 2; ++i) batches[i].mesh.Init();
+  }
   debrisMesh_.Init();
   debrisFovMesh_.Init();
   streetFurnitureMesh_.Init();
@@ -3859,6 +3852,14 @@ void SceneRenderer::Destroy() {
   terrainStairMesh_.Destroy();
   pavementKey_ = 0;
   geometryMesh_.Destroy();
+  for (FadedBatch* batches : {fadedInterior_, fadedShell_, fadedShellMark_}) {
+    for (int i = 0; i < 2; ++i) {
+      batches[i].mesh.Destroy();
+      batches[i].steps.clear();
+      batches[i].valid = false;
+    }
+  }
+  for (OpeningEdgeCache& cache : openingEdgeCache_) cache = OpeningEdgeCache();
   debrisMesh_.Destroy();
   debrisFovMesh_.Destroy();
   debrisHasGeometry_ = false;
@@ -4686,6 +4687,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   // inside, or the movement frontier, a path or a plan runs through it.
   std::vector<char> plainBuilding;
   bool anyFaded = false;
+  uint64_t fadeGeometryKey = 0;
   if (!debug.disableOcclusionFade) {
     std::vector<glm::vec3> probes = CollectSeeThroughProbes(game, team, fogActive, overlays);
     std::vector<char> engagedBuilding = BuildingsContainingPoints(game.GetScene(), probes);
@@ -4702,6 +4704,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     }
     const glm::vec3 cameraPos = camera.Position();
     const uint64_t geometryKey = FadeGeometryKey(game.GetScene());
+    fadeGeometryKey = geometryKey;
     FadeCache& fadeCache = fadeCache_[team == tactics::Team::Blue ? 0 : 1];
     if (fadeCache.valid && fadeCache.cameraPos == cameraPos &&
         fadeCache.geometryKey == geometryKey && fadeCache.probes == probes &&
@@ -5190,12 +5193,6 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   const auto detailFaded = [&](size_t i) {
     return i < fadeMassing.size() && fadeMassing[i];
   };
-  const auto drawDetail = [&](const tactics::MassingDetail& d, const glm::vec4& color) {
-    if (d.footprint.size() < 3 || d.y1 <= d.y0) return;
-    thermalMaterial(ThermalMaterial::Building);
-    BuildMassingDetail(d, &geometryMesh_);
-    DrawLitModel(litShader_, geometryMesh_, viewProj, lightSpaceMatrix_, glm::mat4(1.0f), color);
-  };
   if (massingMesh_.HasGeometry()) {
     DrawLitVisible(litShader_, massingMesh_, viewProj, lightSpaceMatrix_,
                    glm::vec4(kObstacleColor, 1.0f), onScreen, unlessFaded(skipFadedMassing));
@@ -5360,81 +5357,252 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     // Outlines apply to the see-through blocks in both the NPR view and the
     // NPR-over-AO view.
     const bool fadedOutlines = thermalAo && debug.npr;
-    // `markTag`: the uFadedMark class tag for the G-buffer pass feeding
-    // CompositeFadedOutlines (0 in the colour pass). A building's floor or
-    // stair stays an interior there even at the shell's opacity (3), so its
-    // edge against the shell is still outlined.
-    const auto drawSurface = [&](int surface, bool pronounced, int markTag) {
-      thermalMaterial(ThermalMaterial::Concrete);
-      if (markTag) litShader_.SetInt("uFadedMark", markTag);
-      BuildWalkSurface(walkSurfaces, surface, &geometryMesh_);
-      const float opacity = pronounced ? kInteriorFadeOpacity : kOccluderFadeOpacity;
-      DrawLitModel(litShader_, geometryMesh_, viewProj, lightSpaceMatrix_, glm::mat4(1.0f),
-                   glm::vec4(kDeckColor, opacity));
+    // The faded pieces are not drawn one by one (a mesh upload and a draw
+    // call each, thousands per frame once the movement frontier fades the
+    // enterable buildings around it, issue #400): each list is merged into
+    // one cached mesh, see FadedBatch. Pieces keep their order, so the
+    // stencil cap still hands every pixel to the nearest one.
+    enum class PieceType { Chunks, Massing, Plain, Obstacle, WallFaces, Box, TunnelRoof, Surface };
+    struct Piece {
+      PieceType type;
+      int index;
+      ThermalMaterial material;
+      glm::vec4 color;
+      int stair = -1;
+      bool pronounced = false;
     };
-    // `stairs`: -1 draws every interior surface (the colour pass), 1 only
-    // the stair flights, 0 only the floor slabs. `coveredTag` re-tags the
-    // draw as a stair seen through a slab (uFadedMark 4).
-    const auto drawInteriorGeometry = [&](bool mark, int stairs, bool coveredTag) {
+    const auto refreshBatch = [&](FadedBatch& batch, const std::vector<Piece>& pieces) {
+      // Content hash (FNV-1a) of everything the merged mesh is built from.
+      uint64_t key = 1469598103934665603ull;
+      const auto mix = [&key](const void* data, size_t size) {
+        const unsigned char* bytes = static_cast<const unsigned char*>(data);
+        for (size_t i = 0; i < size; ++i) {
+          key ^= bytes[i];
+          key *= 1099511628211ull;
+        }
+      };
+      const auto mixObstacle = [&](const tactics::Obstacle& o) {
+        mix(&o.bounds, sizeof(o.bounds));
+        mix(o.footprint.data(), o.footprint.size() * sizeof(glm::vec2));
+        mix(o.profile.data(), o.profile.size() * sizeof(o.profile[0]));
+      };
+      mix(&fadeGeometryKey, sizeof(fadeGeometryKey));
+      for (const Piece& p : pieces) {
+        const int head[4] = {static_cast<int>(p.type), p.index, p.stair, p.pronounced ? 1 : 0};
+        mix(head, sizeof(head));
+        mix(&p.color, sizeof(p.color));
+        const int material = static_cast<int>(p.material);
+        mix(&material, sizeof(material));
+        switch (p.type) {
+          case PieceType::Chunks:
+            mix(&debrisGeneration_, sizeof(debrisGeneration_));
+            mix(fadeChunk.data(), fadeChunk.size());
+            break;
+          case PieceType::Massing: {
+            const tactics::MassingDetail& d = massing[p.index];
+            mix(d.footprint.data(), d.footprint.size() * sizeof(glm::vec2));
+            mix(d.top.data(), d.top.size() * sizeof(glm::vec3));
+            const float scalars[3] = {d.y0, d.y1, d.depth};
+            mix(scalars, sizeof(scalars));
+            break;
+          }
+          case PieceType::Plain:
+            mixObstacle(plainPrisms[p.index]);
+            break;
+          case PieceType::Obstacle:
+          case PieceType::WallFaces:
+          case PieceType::Box:
+            mixObstacle(obstacles[p.index]);
+            break;
+          case PieceType::TunnelRoof:
+            break;
+          case PieceType::Surface: {
+            const tactics::WalkSurface& surface = walkSurfaces[p.index];
+            mix(surface.vertices.data(), surface.vertices.size() * sizeof(glm::vec3));
+            mix(surface.neighbors.data(), surface.neighbors.size() * sizeof(int));
+            const char stair = surface.stair ? 1 : 0;
+            mix(&stair, sizeof(stair));
+            break;
+          }
+        }
+      }
+      if (batch.valid && batch.key == key) return;
+      batch.valid = true;
+      batch.key = key;
+      batch.steps.clear();
+      LitVertices vertices;
+      std::vector<GLuint> indices;
+      for (const Piece& p : pieces) {
+        FadedBatch::Step step;
+        step.material = static_cast<int>(p.material);
+        step.color = p.color;
+        step.stair = p.stair;
+        step.pronounced = p.pronounced;
+        if (p.type == PieceType::Box || p.type == PieceType::TunnelRoof) {
+          step.kind = p.type == PieceType::Box ? FadedBatch::Step::Kind::Box
+                                               : FadedBatch::Step::Kind::TunnelRoof;
+          step.index = p.index;
+          batch.steps.push_back(step);
+          continue;
+        }
+        const size_t firstIndex = indices.size();
+        switch (p.type) {
+          case PieceType::Chunks:
+            for (size_t c = 0; c < debrisChunks_.size(); ++c) {
+              if (c >= fadeChunk.size() || fadeChunk[c] == 0) continue;
+              const GLuint base = static_cast<GLuint>(vertices.size());
+              vertices.insert(vertices.end(), debrisChunks_[c].vertices.begin(),
+                              debrisChunks_[c].vertices.end());
+              for (const GLuint i : debrisChunks_[c].indices) indices.push_back(base + i);
+            }
+            break;
+          case PieceType::Massing:
+            AppendMassingDetail(massing[p.index], &vertices, &indices);
+            break;
+          case PieceType::Plain:
+            AppendPolygonPrism(plainPrisms[p.index], &vertices, &indices);
+            break;
+          case PieceType::Obstacle:
+            AppendPolygonPrism(obstacles[p.index], &vertices, &indices);
+            break;
+          case PieceType::WallFaces:
+            AppendWallLongFaces(obstacles[p.index], &vertices, &indices);
+            break;
+          case PieceType::Surface:
+            AppendWalkSurface(walkSurfaces, p.index, &vertices, &indices);
+            break;
+          case PieceType::Box:
+          case PieceType::TunnelRoof:
+            break;
+        }
+        const size_t count = indices.size() - firstIndex;
+        if (count == 0) continue;
+        if (!batch.steps.empty()) {
+          FadedBatch::Step& last = batch.steps.back();
+          if (last.kind == FadedBatch::Step::Kind::Run && last.material == step.material &&
+              last.color == step.color && last.stair == step.stair &&
+              last.pronounced == step.pronounced) {
+            last.indexCount += static_cast<GLsizei>(count);
+            continue;
+          }
+        }
+        step.firstIndex = static_cast<GLsizei>(firstIndex);
+        step.indexCount = static_cast<GLsizei>(count);
+        batch.steps.push_back(step);
+      }
+      batch.mesh.SetMesh(vertices, indices);
+    };
+    const int fadedPane = team == tactics::Team::Blue ? 0 : 1;
+    FadedBatch& interiorBatch = fadedInterior_[fadedPane];
+    {
       // A floor slab that itself hides a probe (a figure on the storey under
       // it) keeps the shell opacity, so what is below it still shows through.
+      std::vector<Piece> pieces;
+      pieces.reserve(interior.size());
       for (const FadedOccluder& f : interior) {
-        if (stairs >= 0 && (walkSurfaces[f.surface].stair ? 1 : 0) != stairs) continue;
         const bool pronounced = !directSurface[f.surface];
-        drawSurface(f.surface, pronounced,
-                    mark ? (coveredTag ? 4 : (pronounced ? 2 : 3)) : 0);
+        pieces.push_back({PieceType::Surface, f.surface, ThermalMaterial::Concrete,
+                          glm::vec4(kDeckColor, pronounced ? kInteriorFadeOpacity
+                                                           : kOccluderFadeOpacity),
+                          walkSurfaces[f.surface].stair ? 1 : 0, pronounced});
       }
-    };
-    const auto drawShellGeometry = [&](bool mark) {
-      if (mark) litShader_.SetInt("uFadedMark", 1);
+      refreshBatch(interiorBatch, pieces);
+    }
+    // `mark`: the outline pass's variant, where a wall piece contributes
+    // just its outer and inner faces, so each window is outlined once (see
+    // AppendWallLongFaces). The colour pass keeps the full prism. Fractured
+    // pieces with a wall-plane profile keep their torn silhouette (no window
+    // decals land on them anyway).
+    const auto refreshShell = [&](FadedBatch& batch, bool mark) {
+      std::vector<Piece> pieces;
+      const glm::vec4 buildingColor(kObstacleColor, kOccluderFadeOpacity);
       // Debris chunks that block a sightline: each faded on its own.
-      if (const auto chunks = buildChunkMesh(true); !chunks.second.empty()) {
-        thermalMaterial(ThermalMaterial::Building);
-        geometryMesh_.SetMesh(chunks.first, chunks.second);
-        DrawLitModel(litShader_, geometryMesh_, viewProj, lightSpaceMatrix_, glm::mat4(1.0f),
-                     glm::vec4(kObstacleColor * 0.82f, kOccluderFadeOpacity));
+      if (std::find(fadeChunk.begin(), fadeChunk.end(), char(1)) != fadeChunk.end()) {
+        pieces.push_back({PieceType::Chunks, 0, ThermalMaterial::Building,
+                          glm::vec4(kObstacleColor * 0.82f, kOccluderFadeOpacity)});
       }
       // Massing first: it stands proud of the grouped prisms/slabs, so it claims
       // its pixels in the stencil cap instead of being hidden behind them.
       for (size_t i = 0; i < massing.size(); ++i) {
-        if (detailFaded(i)) {
-          drawDetail(massing[i], glm::vec4(kObstacleColor, kOccluderFadeOpacity));
+        if (!detailFaded(i) || massing[i].footprint.size() < 3 || massing[i].y1 <= massing[i].y0) {
+          continue;
         }
+        pieces.push_back({PieceType::Massing, static_cast<int>(i), ThermalMaterial::Building,
+                          buildingColor});
       }
       for (const FadedOccluder& f : shell) {
         if (f.plain >= 0) {
-          thermalMaterial(ThermalMaterial::Building);
-          BuildPolygonPrism(plainPrisms[f.plain], &geometryMesh_);
-          DrawLitModel(litShader_, geometryMesh_, viewProj, lightSpaceMatrix_, glm::mat4(1.0f),
-                       glm::vec4(kObstacleColor, kOccluderFadeOpacity));
+          pieces.push_back({PieceType::Plain, f.plain, ThermalMaterial::Building, buildingColor});
         } else if (f.obstacle >= 0) {
-          thermalMaterial(ThermalMaterial::Building);
           const tactics::Obstacle& obstacle = obstacles[f.obstacle];
-          const glm::vec4 color(kObstacleColor, kOccluderFadeOpacity);
-          if (obstacle.footprint.empty()) {
-            DrawBoxLit(litShader_, cubeMesh_, viewProj, lightSpaceMatrix_, obstacle.bounds.min,
-                       obstacle.bounds.max - obstacle.bounds.min, color);
-          } else {
-            // Outline pass: a wall piece contributes just its outer and
-            // inner faces, so each window is outlined once (see
-            // BuildWallLongFaces). The colour pass keeps the full prism.
-            // Fractured pieces with a wall-plane profile keep their torn
-            // silhouette (no window decals land on them anyway).
-            if (mark && obstacle.kind == tactics::ObstacleKind::Wall &&
-                obstacle.footprint.size() == 4 && obstacle.profile.empty()) {
-              BuildWallLongFaces(obstacle, &geometryMesh_);
-            } else {
-              BuildPolygonPrism(obstacle, &geometryMesh_);
-            }
-            DrawLitModel(litShader_, geometryMesh_, viewProj, lightSpaceMatrix_, glm::mat4(1.0f),
-                         color);
-          }
+          const PieceType type =
+              obstacle.footprint.empty()
+                  ? PieceType::Box
+                  : (mark && obstacle.kind == tactics::ObstacleKind::Wall &&
+                             obstacle.footprint.size() == 4 && obstacle.profile.empty()
+                         ? PieceType::WallFaces
+                         : PieceType::Obstacle);
+          pieces.push_back({type, f.obstacle, ThermalMaterial::Building, buildingColor});
         } else if (walkSurfaces[f.surface].terrain) {
+          pieces.push_back({PieceType::TunnelRoof, f.surface, ThermalMaterial::Concrete,
+                            glm::vec4(kDeckColor, kOccluderFadeOpacity)});
+        } else {
+          pieces.push_back({PieceType::Surface, f.surface, ThermalMaterial::Concrete,
+                            glm::vec4(kDeckColor, kOccluderFadeOpacity)});
+        }
+      }
+      refreshBatch(batch, pieces);
+    };
+    const auto drawRun = [&](const FadedBatch& batch, const FadedBatch::Step& step) {
+      litShader_.SetMat4("uModel", glm::mat4(1.0f));
+      litShader_.SetMat4("uMVP", viewProj);
+      litShader_.SetMat4("uLightSpaceMatrix", lightSpaceMatrix_);
+      litShader_.SetVec4("uColor", step.color);
+      batch.mesh.DrawIndexRange(step.firstIndex, step.indexCount);
+    };
+    // `stairs`: -1 draws every interior surface (the colour pass), 1 only
+    // the stair flights, 0 only the floor slabs. With `mark` the draws carry
+    // the uFadedMark class tag for the G-buffer pass feeding
+    // CompositeFadedOutlines: a building's floor or stair stays an interior
+    // there even at the shell's opacity (3), so its edge against the shell
+    // is still outlined; `coveredTag` re-tags the draw as a stair seen
+    // through a slab (4).
+    const auto drawInteriorGeometry = [&](bool mark, int stairs, bool coveredTag) {
+      const std::vector<FadedBatch::Step>& steps = interiorBatch.steps;
+      for (size_t i = 0; i < steps.size(); ++i) {
+        if (stairs >= 0 && steps[i].stair != stairs) continue;
+        FadedBatch::Step step = steps[i];
+        // Consecutive runs differing only in what this pass ignores (stair
+        // or slab in the colour pass, the opacity class under `coveredTag`)
+        // go out as one draw.
+        while (i + 1 < steps.size() && (stairs < 0 || steps[i + 1].stair == stairs) &&
+               steps[i + 1].color == step.color &&
+               (!mark || coveredTag || steps[i + 1].pronounced == step.pronounced) &&
+               steps[i + 1].firstIndex == step.firstIndex + step.indexCount) {
+          step.indexCount += steps[++i].indexCount;
+        }
+        thermalMaterial(static_cast<ThermalMaterial>(step.material));
+        if (mark) litShader_.SetInt("uFadedMark", coveredTag ? 4 : (step.pronounced ? 2 : 3));
+        drawRun(interiorBatch, step);
+      }
+    };
+    const auto drawShellGeometry = [&](bool mark) {
+      FadedBatch& batch = (mark ? fadedShellMark_ : fadedShell_)[fadedPane];
+      refreshShell(batch, mark);
+      if (mark) litShader_.SetInt("uFadedMark", 1);
+      for (const FadedBatch::Step& step : batch.steps) {
+        thermalMaterial(static_cast<ThermalMaterial>(step.material));
+        if (step.kind == FadedBatch::Step::Kind::Run) {
+          drawRun(batch, step);
+        } else if (step.kind == FadedBatch::Step::Kind::Box) {
+          const tactics::Obstacle& obstacle = obstacles[step.index];
+          DrawBoxLit(litShader_, cubeMesh_, viewProj, lightSpaceMatrix_, obstacle.bounds.min,
+                     obstacle.bounds.max - obstacle.bounds.min, step.color);
+        } else {
           // A tunnel roof: its drawn slab is the bore (the walk footprint
           // overhangs onto the solid tier), and the paving on it stands
           // proud of the slab, so it goes first to claim its pixels.
-          const std::function<bool(int)> otherRoofs = [&](int i) { return i != f.surface; };
-          thermalMaterial(ThermalMaterial::Concrete);
+          const std::function<bool(int)> otherRoofs = [&](int i) { return i != step.index; };
           DrawLitVisible(litShader_, terrainSidewalkMesh_, viewProj, lightSpaceMatrix_,
                          glm::vec4(0.36f, 0.37f, 0.39f, kOccluderFadeOpacity), onScreen,
                          otherRoofs);
@@ -5445,8 +5613,6 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
           thermalMaterial(ThermalMaterial::Concrete);
           DrawLitVisible(litShader_, tunnelRoofMesh_, viewProj, lightSpaceMatrix_,
                          glm::vec4(kDeckColor, kOccluderFadeOpacity), onScreen, otherRoofs);
-        } else {
-          drawSurface(f.surface, false, mark ? 1 : 0);
         }
       }
     };
@@ -5471,7 +5637,14 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     // sits on the outer face (see below).
     // The same hand-ink draw also carries the outlines of floor slabs
     // covered by other slabs (see coveredSegments below).
-    const auto drawOpeningEdgesOverInterior = [&]() {
+    // The segments themselves are costly to work out (the covered-slab
+    // sampling below ran ~10 ms per pane per frame with one building's
+    // interior in view, issue #400) and only change with the camera or the
+    // faded set, so drawOpeningEdgesOverInterior keeps them in
+    // openingEdgeCache_ and calls this on a change only.
+    const auto buildOpeningEdges = [&](std::vector<glm::vec3>& nearSegments,
+                                       std::vector<glm::vec3>& farSegments,
+                                       std::vector<glm::vec3>& coveredSegments) {
       const tactics::Scene& scene = game.GetScene();
       // Wall thickness per faded enterable building, read off its wall
       // pieces (ObstacleKind::Wall: sides 0 and 2 are the outer and inner
@@ -5489,7 +5662,6 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
         const glm::vec2 in(-d.y / len, d.x / len);
         wallThickness[w.building] = std::max(0.0f, glm::dot(w.footprint[3] - w.footprint[0], in));
       }
-      std::vector<glm::vec3> nearSegments, farSegments;
       for (const tactics::FacadeOpening& o : scene.facadeOpenings) {
         if (o.dead) continue;
         // Enterable buildings only: their windows and doorways are real
@@ -5537,8 +5709,32 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       // draw as dim depth-tested lines -- only what would be visible were
       // the covering slabs absent (the opaque scene, figures included,
       // still wins the depth test).
-      std::vector<glm::vec3> coveredSegments;
       {
+        // XZ bounds of every interior surface, so the per-sample tests below
+        // only look at the few surfaces near the sample (a pure prefilter:
+        // kNearPad exceeds every reach those tests have).
+        constexpr float kNearPad = 0.5f;
+        struct SurfaceBox {
+          glm::vec2 lo, hi;
+          glm::vec3 normal;
+        };
+        std::vector<SurfaceBox> boxes(walkSurfaces.size());
+        for (const FadedOccluder& f : interior) {
+          const std::vector<glm::vec3>& v = walkSurfaces[f.surface].vertices;
+          if (v.size() < 3) continue;
+          SurfaceBox& box = boxes[f.surface];
+          box.lo = box.hi = glm::vec2(v[0].x, v[0].z);
+          for (const glm::vec3& c : v) {
+            box.lo = glm::min(box.lo, glm::vec2(c.x, c.z));
+            box.hi = glm::max(box.hi, glm::vec2(c.x, c.z));
+          }
+          box.normal = PolygonNormal(v);
+        }
+        const auto nearBox = [&](int surface, float x, float z) {
+          const SurfaceBox& box = boxes[surface];
+          return x >= box.lo.x - kNearPad && x <= box.hi.x + kNearPad &&
+                 z >= box.lo.y - kNearPad && z <= box.hi.y + kNearPad;
+        };
         // Non-stair interior surfaces: stairs already show through slabs
         // via the G-buffer re-tag, and nothing meaningfully hides under
         // a stair flight.
@@ -5559,12 +5755,13 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
           for (int j : slabs) {
             if (j == self) continue;
             const std::vector<glm::vec3>& v = walkSurfaces[j].vertices;
-            const glm::vec3 n = PolygonNormal(v);
+            const glm::vec3 n = boxes[j].normal;
             const float denom = glm::dot(ray, n);
             if (std::fabs(denom) < 1e-6f) continue;
             const float t = glm::dot(v[0] - cameraPos, n) / denom;
             if (t < 0.01f || t > tMax) continue;
             const glm::vec3 hit = cameraPos + ray * t;
+            if (!nearBox(j, hit.x, hit.z)) continue;
             if (tactics::SurfaceContainsXZ(walkSurfaces[j], hit.x, hit.z)) return true;
           }
           return false;
@@ -5578,7 +5775,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
           for (const FadedOccluder& f : interior) {
             if (f.surface == self) continue;
             const tactics::WalkSurface& s = walkSurfaces[f.surface];
-            if (s.vertices.size() < 3) continue;
+            if (s.vertices.size() < 3 || !nearBox(f.surface, p.x, p.z)) continue;
             if (tactics::SurfaceContainsXZ(s, q.x, q.y)) {
               if (std::fabs(tactics::SurfaceHeightAt(s, q.x, q.y) - p.y) < 0.2f) return true;
               continue;
@@ -5641,6 +5838,42 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
           }
         }
       }
+    };
+    const auto drawOpeningEdgesOverInterior = [&]() {
+      OpeningEdgeCache& cache = openingEdgeCache_[fadedPane];
+      uint64_t key = 1469598103934665603ull;
+      const auto mix = [&key](const void* data, size_t size) {
+        const unsigned char* bytes = static_cast<const unsigned char*>(data);
+        for (size_t i = 0; i < size; ++i) {
+          key ^= bytes[i];
+          key *= 1099511628211ull;
+        }
+      };
+      mix(&cameraPos, sizeof(cameraPos));
+      // The batch keys cover the faded pieces and their geometry (the colour
+      // pass refreshed both just above).
+      mix(&interiorBatch.key, sizeof(interiorBatch.key));
+      mix(&fadedShell_[fadedPane].key, sizeof(fadedShell_[fadedPane].key));
+      mix(fadeBuilding.data(), fadeBuilding.size());
+      mix(plainBuilding.data(), plainBuilding.size());
+      for (const tactics::FacadeOpening& o : game.GetScene().facadeOpenings) {
+        const int ints[5] = {static_cast<int>(o.kind), o.building, o.obstacle, o.wallEdge,
+                             (o.dead ? 1 : 0) | (o.detached ? 2 : 0)};
+        const float floats[8] = {o.u0, o.u1, o.y0, o.y1, o.edgeA.x, o.edgeA.y, o.edgeB.x, o.edgeB.y};
+        mix(ints, sizeof(ints));
+        mix(floats, sizeof(floats));
+      }
+      if (!cache.valid || cache.key != key) {
+        cache.valid = true;
+        cache.key = key;
+        cache.nearSegments.clear();
+        cache.farSegments.clear();
+        cache.coveredSegments.clear();
+        buildOpeningEdges(cache.nearSegments, cache.farSegments, cache.coveredSegments);
+      }
+      const std::vector<glm::vec3>& nearSegments = cache.nearSegments;
+      const std::vector<glm::vec3>& farSegments = cache.farSegments;
+      const std::vector<glm::vec3>& coveredSegments = cache.coveredSegments;
       if (nearSegments.empty() && farSegments.empty() && coveredSegments.empty()) return;
       // Same ink as CompositeFadedOutlines gives a full-strength shell edge.
       const float ink = std::clamp(debug.nprSettings.outlineStrength, 0.0f, 1.0f) *

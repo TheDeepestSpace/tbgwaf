@@ -341,6 +341,15 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
                            ui::ComputePaneRect(pane, kWindowWidth), kWindowHeight,
                            &layouts[pane]);
         }
+        // Squad profile cards panel (issue #425), opt-in per scenario so
+        // pre-panel goldens stay unchanged. Collapse and hover are pinned
+        // from the YAML: the headless runner has no real mouse.
+        if (scenario.squadPanel) {
+          ui::DrawSquadPanel(g, PaneTeam(pane), planning,
+                             ui::ComputePaneRect(pane, kWindowWidth), kWindowHeight,
+                             cameras[pane], scenario.squadPanelCollapsed,
+                             scenario.squadHoverUnit);
+        }
       }
       if (renderDebug.thermal) ui::PopThermalHudStyle();
     };

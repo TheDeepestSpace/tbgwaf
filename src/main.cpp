@@ -2077,6 +2077,14 @@ int main() {
     // while nothing leaks during play. Render-only.
     const bool matchOver = game.Mode() == InputMode::GameOver;
     const bool fogActive = !spectator && !builderHotseat && !matchOver;
+    // Squad profile cards panel (issue #425): only panes with a human squad
+    // owner get one -- never Jev's squad, a spectator, or the builder hotseat.
+#ifdef __EMSCRIPTEN__
+    const bool squadPanelAllowed = !aiEnabled && !spectator && !builderHotseat &&
+                                   !(remoteMode && remote->spectating());
+#else
+    const bool squadPanelAllowed = !builderHotseat && !(remoteMode && remote->spectating());
+#endif
     // The team whose plan the shared selection/preview overlays currently
     // belong to (only one figure is ever mid-selection at a time).
     std::optional<Team> selectedTeam;
@@ -2167,6 +2175,71 @@ int main() {
           if (hud.done) game.FinishMovePlan();
           if (hud.fire) game.ConfirmAim(paneTeam(pane));
           if (hud.shots) game.SetPlannedShotCount(*hud.shots, paneTeam(pane));
+        }
+      }
+
+      // Squad profile cards panel (issue #425): the pane player's own squad,
+      // bottom-left. Not drawn where there is no human squad owner -- Jev's
+      // instance, the Jev-vs-Jev spectator, a spectating remote client, or
+      // the builder hotseat (one screen plays both teams; its scenes also
+      // carry arbitrary casts the panel isn't sized for).
+      if (squadPanelAllowed) {
+        const ui::SquadPanelActions squadUi = ui::DrawSquadPanel(
+            *paneGame[pane], paneTeam(pane), hudHumanPlanning && !replayActive[pane],
+            paneRects[pane], windowHeight, cameras[pane]);
+        if (squadUi.card) {
+          const ui::SquadCardAction& card = *squadUi.card;
+          using CardKind = ui::SquadCardAction::Kind;
+          // Re-route planning to the card's figure: back out of any other
+          // figure's in-progress menu/aim, then select it -- the same
+          // recorded ClickUnit/CancelAction ops a click in the 3D view uses.
+          auto selectCardUnit = [&]() {
+            if (game.SelectedUnitId() == std::optional<int>(card.unitId)) return true;
+            for (int i = 0; i < 3 && isPlanningMode(game.Mode()) &&
+                            game.Mode() != InputMode::AwaitingSelection;
+                 ++i) {
+              game.CancelAction();
+            }
+            game.ClickUnit(card.unitId, paneTeam(pane));
+            return game.SelectedUnitId() == std::optional<int>(card.unitId);
+          };
+          if (card.kind == CardKind::Focus) {
+            // Focus+orbit (the double-click-on-figure treatment) stays live
+            // during execution and replay; it frames whatever state the pane
+            // is showing. Selection only applies while planning is open.
+            if (const Unit* unit = paneGame[pane]->FindUnit(card.unitId)) {
+              cameras[pane].FocusOn(unit->position,
+                                    unit->MoveBudget() + 2.0f * tactics::constants::kAgentRadius);
+              if (hudHumanPlanning && !replayActive[pane] && unit->alive) selectCardUnit();
+            }
+          } else if (hudHumanPlanning && !replayActive[pane]) {
+            switch (card.kind) {
+              case CardKind::Move:
+                if (selectCardUnit()) game.ChooseMove();
+                break;
+              case CardKind::Shoot:
+                if (selectCardUnit()) game.ChooseShoot();
+                break;
+              case CardKind::Peek:
+                if (selectCardUnit()) game.ChoosePeek(card.peekSide);
+                break;
+              case CardKind::Pass:
+                if (selectCardUnit()) game.ChoosePass();
+                break;
+              // Done/Fire/Cancel only appear on the already-selected card.
+              case CardKind::Done:
+                game.FinishMovePlan();
+                break;
+              case CardKind::Fire:
+                game.ConfirmAim(paneTeam(pane));
+                break;
+              case CardKind::Cancel:
+                game.CancelAction();
+                break;
+              case CardKind::Focus:
+                break;
+            }
+          }
         }
       }
 

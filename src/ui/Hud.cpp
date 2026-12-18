@@ -7,6 +7,7 @@
 
 #include <glm/gtc/matrix_transform.hpp>
 
+#include "game/Cover.h"
 #include "game/Unit.h"
 #include "gfx/RotationDome.h"
 
@@ -344,6 +345,207 @@ HudActions DrawHud(const GameLogic& game, Team team, bool planning, const PaneRe
       ImVec2(left + 10.0f, windowHeight - 24.0f),
       g_thermalHudStyle ? IM_COL32(110, 255, 130, 230) : IM_COL32(255, 255, 255, 220),
       TeamName(team));
+  return actions;
+}
+
+namespace {
+
+// Collapse state of each team's squad panel (issue #425), toggled by the
+// panel's header button; per team so the two panes stay independent.
+bool& SquadPanelCollapsed(Team team) {
+  static bool collapsed[2] = {false, false};
+  return collapsed[team == Team::Blue ? 0 : 1];
+}
+
+// Weapon silhouette for a profile card, drawn from draw-list rectangles (no
+// texture atlas needed): a handgun, an assault rifle or a scoped sniper
+// rifle, fitted into `size` at `origin` (top-left) from a 26 x 12 design box.
+void DrawWeaponIcon(ImDrawList* dl, tactics::WeaponType weapon, const ImVec2& origin,
+                    const ImVec2& size, ImU32 color) {
+  const float sx = size.x / 26.0f;
+  const float sy = size.y / 12.0f;
+  auto Box = [&](float x0, float y0, float x1, float y1) {
+    dl->AddRectFilled(ImVec2(origin.x + x0 * sx, origin.y + y0 * sy),
+                      ImVec2(origin.x + x1 * sx, origin.y + y1 * sy), color);
+  };
+  switch (weapon) {
+    case tactics::WeaponType::DesertEagle:
+      Box(6.0f, 3.0f, 21.0f, 6.0f);    // Slide/barrel.
+      Box(8.0f, 6.0f, 12.0f, 12.0f);   // Grip.
+      break;
+    case tactics::WeaponType::SniperRifle:
+      Box(0.0f, 6.0f, 26.0f, 8.0f);    // Long barrel/receiver.
+      Box(9.0f, 2.0f, 16.0f, 5.0f);    // Scope.
+      Box(17.0f, 8.0f, 20.0f, 12.0f);  // Grip.
+      Box(2.0f, 8.0f, 7.0f, 10.0f);    // Stock underline.
+      break;
+    case tactics::WeaponType::AssaultRifle:
+      Box(2.0f, 4.0f, 24.0f, 7.0f);    // Receiver/barrel.
+      Box(9.0f, 7.0f, 12.0f, 12.0f);   // Magazine.
+      Box(15.0f, 7.0f, 18.0f, 11.0f);  // Grip.
+      Box(2.0f, 7.0f, 5.0f, 9.0f);     // Stock underline.
+      break;
+  }
+}
+
+}  // namespace
+
+SquadPanelActions DrawSquadPanel(const GameLogic& game, Team team, bool planning,
+                                 const PaneRect& rect, int windowHeight,
+                                 const gfx::OrbitCamera& camera,
+                                 std::optional<bool> forceCollapsed,
+                                 std::optional<int> forceHoverUnit) {
+  SquadPanelActions actions;
+  // Cards in stable unit-id order, so a figure keeps its slot when others die.
+  std::vector<const Unit*> squad;
+  for (const Unit& unit : game.GetScene().units) {
+    if (unit.team == team) squad.push_back(&unit);
+  }
+  std::sort(squad.begin(), squad.end(),
+            [](const Unit* a, const Unit* b) { return a->id < b->id; });
+  if (squad.empty()) return actions;
+
+  bool& collapsed = SquadPanelCollapsed(team);
+  if (forceCollapsed) collapsed = *forceCollapsed;
+
+  const auto selectedId = game.SelectedUnitId();
+  int aliveCount = 0;
+  for (const Unit* unit : squad) aliveCount += unit->alive ? 1 : 0;
+
+  // Bottom-left, lifted above the turn-timeline strip (bottom-center, ~90 px
+  // tall) so the two never overlap; the pane team label keeps the corner.
+  ImGui::SetNextWindowPos(ImVec2(rect.x + 10.0f, windowHeight - 96.0f), ImGuiCond_Always,
+                          ImVec2(0.0f, 1.0f));
+  const std::string windowId = std::string("Squad##") + TeamName(team);
+  ImGui::Begin(windowId.c_str(), nullptr,
+               ImGuiWindowFlags_NoResize | ImGuiWindowFlags_AlwaysAutoResize |
+                   ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoTitleBar |
+                   ImGuiWindowFlags_NoScrollbar);
+
+  // Header doubles as the collapse toggle (the touch target on mobile, where
+  // screen space is scarce). The alive count keeps the collapsed bar useful.
+  char header[48];
+  std::snprintf(header, sizeof(header), "%s Squad %d/%d##squad_toggle",
+                collapsed ? ">" : "v", aliveCount, static_cast<int>(squad.size()));
+  if (ImGui::Button(header)) collapsed = !collapsed;
+
+  const bool thermal = g_thermalHudStyle;
+  if (!collapsed) {
+    constexpr float kCardWidth = 86.0f;
+    constexpr float kHeaderHeight = 36.0f;
+    for (size_t i = 0; i < squad.size(); ++i) {
+      const Unit& unit = *squad[i];
+      ImGui::PushID(unit.id);
+      ImGui::BeginGroup();
+
+      // Card header -- HP bar on top, squad index, weapon icon -- is one
+      // invisible button: a click/tap anywhere on it focuses the figure
+      // (dead ones included: focus the corpse), and hovering it outlines
+      // the figure in the HUD.
+      const ImVec2 top = ImGui::GetCursorScreenPos();
+      if (ImGui::InvisibleButton("card", ImVec2(kCardWidth, kHeaderHeight))) {
+        actions.card = SquadCardAction{unit.id, SquadCardAction::Kind::Focus, 0};
+      }
+      const bool hovered =
+          ImGui::IsItemHovered() || (forceHoverUnit && *forceHoverUnit == unit.id);
+      ImDrawList* dl = ImGui::GetWindowDrawList();
+      const ImVec2 bottom(top.x + kCardWidth, top.y + kHeaderHeight);
+      const ImU32 cardBg = thermal ? IM_COL32(8, 42, 16, 200) : IM_COL32(35, 35, 45, 200);
+      const ImU32 bright = thermal ? IM_COL32(110, 255, 130, 255) : IM_COL32(235, 235, 245, 255);
+      const ImU32 dim = thermal ? IM_COL32(60, 110, 70, 255) : IM_COL32(110, 110, 125, 255);
+      // Dead card: greyed everywhere (dim text/icon, empty HP bar).
+      const ImU32 ink = unit.alive ? bright : dim;
+      dl->AddRectFilled(top, bottom, cardBg, 3.0f);
+      const ImU32 frame = selectedId && *selectedId == unit.id
+                              ? (thermal ? IM_COL32(140, 255, 155, 255)
+                                         : IM_COL32(110, 190, 255, 255))
+                              : (hovered ? bright : dim);
+      dl->AddRect(top, bottom, frame, 3.0f, 0, selectedId && *selectedId == unit.id ? 2.0f : 1.0f);
+      // HP bar across the card's top. Figures currently have binary health
+      // (alive or down), so the bar is full or empty; a future HP stat slots
+      // in as the fill fraction.
+      const ImVec2 barMin(top.x + 3.0f, top.y + 3.0f);
+      const ImVec2 barMax(bottom.x - 3.0f, top.y + 8.0f);
+      dl->AddRectFilled(barMin, barMax,
+                        thermal ? IM_COL32(25, 60, 32, 255) : IM_COL32(55, 55, 65, 255));
+      if (unit.alive) {
+        dl->AddRectFilled(barMin, barMax, IM_COL32(70, 220, 90, 230));
+      }
+      dl->AddRect(barMin, barMax, ink);
+      // Squad index (stable 1-based slot) and the weapon silhouette.
+      char label[8];
+      std::snprintf(label, sizeof(label), "#%d", static_cast<int>(i) + 1);
+      dl->AddText(ImVec2(top.x + 5.0f, top.y + 13.0f), ink, label);
+      DrawWeaponIcon(dl, unit.weapon, ImVec2(top.x + 32.0f, top.y + 14.0f),
+                     ImVec2(44.0f, 18.0f), ink);
+
+      // Hovering the card outlines its figure in the HUD: project the
+      // figure's bounding box through the pane camera and frame the
+      // screen-space extent. Own figures are never fogged, so the outline
+      // always points at a drawn figure.
+      if (hovered) {
+        using tactics::constants::kAgentRadius;
+        glm::vec2 mn(1e9f), mx(-1e9f);
+        for (int corner = 0; corner < 8; ++corner) {
+          const glm::vec3 world =
+              unit.position + glm::vec3(corner & 1 ? kAgentRadius : -kAgentRadius,
+                                        corner & 2 ? tactics::constants::kUnitHeight : 0.0f,
+                                        corner & 4 ? kAgentRadius : -kAgentRadius);
+          const glm::vec2 p = WorldToWindow(world, camera, rect, windowHeight);
+          mn = glm::min(mn, p);
+          mx = glm::max(mx, p);
+        }
+        constexpr float kPad = 4.0f;
+        ImGui::GetForegroundDrawList()->AddRect(
+            ImVec2(mn.x - kPad, mn.y - kPad), ImVec2(mx.x + kPad, mx.y + kPad),
+            IM_COL32(60, 220, 90, 255), 2.0f, 0, 2.0f);
+      }
+
+      // Action buttons: the same set as the figure's floating action menu.
+      // The selected figure's card follows its planning mode (Done / Fire /
+      // Cancel); any other living figure offers the menu-opening set, which
+      // the caller applies by selecting the figure first. Greyed while
+      // planning is closed (round executing / replay / commit locked).
+      if (unit.alive) {
+        ImGui::BeginDisabled(!planning);
+        auto CardButton = [&](const char* label) {
+          return ImGui::Button(label, ImVec2(kCardWidth, 0.0f));
+        };
+        auto Report = [&](SquadCardAction::Kind kind, int peekSide = 0) {
+          actions.card = SquadCardAction{unit.id, kind, peekSide};
+        };
+        const bool isSelected = selectedId && *selectedId == unit.id;
+        if (isSelected && game.Mode() == InputMode::AwaitingMoveDestination) {
+          if (CardButton("Done")) Report(SquadCardAction::Kind::Done);
+          if (CardButton("Cancel")) Report(SquadCardAction::Kind::Cancel);
+        } else if (isSelected && game.Mode() == InputMode::AwaitingShootTarget) {
+          if (game.GetAimPreview() || game.GetLockPreview()) {
+            if (CardButton("Fire")) Report(SquadCardAction::Kind::Fire);
+          }
+          if (CardButton("Cancel")) Report(SquadCardAction::Kind::Cancel);
+        } else {
+          if (CardButton("Move")) Report(SquadCardAction::Kind::Move);
+          if (CardButton("Shoot")) Report(SquadCardAction::Kind::Shoot);
+          // Peek only where the figure's own tile offers it (same query the
+          // floating menu runs for the selected figure).
+          for (const tactics::PeekOption& option :
+               tactics::PeekOptions(game.SightObstacles(), unit.position)) {
+            if (CardButton(option.side == tactics::kPeekOver ? "Peek over"
+                           : option.side == 0               ? "Peek L"
+                                                            : "Peek R")) {
+              Report(SquadCardAction::Kind::Peek, option.side);
+            }
+          }
+          if (CardButton("Pass")) Report(SquadCardAction::Kind::Pass);
+        }
+        ImGui::EndDisabled();
+      }
+      ImGui::EndGroup();
+      ImGui::PopID();
+      if (i + 1 < squad.size()) ImGui::SameLine();
+    }
+  }
+  ImGui::End();
   return actions;
 }
 

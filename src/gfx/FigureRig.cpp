@@ -729,12 +729,32 @@ FigureParts BuildFigureBase(const Unit& unit, bool compactWeapon, RagdollPose* j
       idleLeftKnee, glm::radians(SampleLoop(kWalkLeftKnee, unit.walkPhase) * 0.50f), walk);
   const float rightKneeWalk = glm::mix(
       idleRightKnee, glm::radians(SampleLoop(kWalkRightKnee, unit.walkPhase) * 0.50f), walk);
-  const float bob = glm::mix(kIdleBobHeight * SampleLoop(kIdleBob, idlePhase),
-                             kWalkBobHeight * SampleLoop(kWalkBob, unit.walkPhase), walk);
+  float bob = glm::mix(kIdleBobHeight * SampleLoop(kIdleBob, idlePhase),
+                       kWalkBobHeight * SampleLoop(kWalkBob, unit.walkPhase), walk);
 
   const RidePose ride = SampleRidePose(unit);
   float leftHip = leftHipWalk, rightHip = rightHipWalk;
   float leftKnee = leftKneeWalk, rightKnee = rightKneeWalk;
+  // Stair climb (issue #160): unit.climbBlend eases in while the figure
+  // strides on a stair flight. Same captured stride, retargeted toward a
+  // step-up gait -- thighs lifted high, knees deeply flexed, a touch more
+  // bob -- so the figure reads as taking steps rather than gliding up a ramp.
+  const float climb = unit.climbBlend * walk;
+  if (climb > 0.0f) {
+    const float climbLeftHip =
+        glm::radians(SampleLoop(kWalkLeftHip, unit.walkPhase) * 0.80f + 6.0f);
+    const float climbRightHip =
+        glm::radians(SampleLoop(kWalkRightHip, unit.walkPhase) * 0.80f + 6.0f);
+    const float climbLeftKnee =
+        glm::radians(SampleLoop(kWalkLeftKnee, unit.walkPhase) * 0.70f - 8.0f);
+    const float climbRightKnee =
+        glm::radians(SampleLoop(kWalkRightKnee, unit.walkPhase) * 0.70f - 8.0f);
+    leftHip = glm::mix(leftHip, climbLeftHip, climb);
+    rightHip = glm::mix(rightHip, climbRightHip, climb);
+    leftKnee = glm::mix(leftKnee, climbLeftKnee, climb);
+    rightKnee = glm::mix(rightKnee, climbRightKnee, climb);
+    bob += kWalkBobHeight * 0.5f * SampleLoop(kWalkBob, unit.walkPhase) * climb;
+  }
   if (ride.riding) {
     leftHip = glm::mix(leftHip, ride.hip + ride.sway, ride.hang);
     rightHip = glm::mix(rightHip, ride.hip - ride.sway, ride.hang);

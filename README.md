@@ -639,15 +639,17 @@ flowchart TD
 - **Right-click drag** to orbit the camera; **scroll** to zoom. Either side
   can freely look around its own viewport at any time.
 - **Esc** cancels the current action/selection.
-- The **squad panel** (bottom-left, issue #425) shows a profile card per
-  figure of your own squad: HP bar on top, squad index, weapon icon, and the
-  same action buttons as the floating menu. Clicking a card focuses the
+- The **squad panel** (bottom-left, issue #425) shows a fixed-size profile
+  card per figure of your own squad: HP bar on top, a wireframe headshot,
+  squad index and weapon icon. Its title tags the phase (`PLANNING` /
+  `LIVE` / `STANDBY`). While planning, an order tray under each card carries
+  the floating menu's buttons; while a round executes or a replay is showing
+  the tray is hidden and only the cards remain. Clicking a card focuses the
   camera on the figure (the double-click treatment) and selects it for
-  planning; hovering a card outlines the figure in green on screen. Dead
-  figures' cards grey out, but clicking one still focuses the corpse. The
-  header bar collapses the panel (handy on small/touch screens). While a
-  round executes or a replay is showing, the action buttons grey out; focus
-  and hover stay live. Jev-driven squads and spectators get no panel.
+  planning; hovering a card puts a tracker box on the figure. Dead figures'
+  cards grey out, but clicking one still focuses the corpse. The title bar
+  collapses the panel (handy on small/touch screens). Jev-driven squads and
+  spectators get no panel.
 
 Rounds are simultaneous (WEGO): both teams plan every living figure
 concurrently -- each viewport only accepts clicks for its own squad -- and a

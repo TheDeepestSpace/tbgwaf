@@ -350,13 +350,6 @@ HudActions DrawHud(const GameLogic& game, Team team, bool planning, const PaneRe
 
 namespace {
 
-// Collapse state of each team's squad panel (issue #425), toggled by the
-// panel's header button; per team so the two panes stay independent.
-bool& SquadPanelCollapsed(Team team) {
-  static bool collapsed[2] = {false, false};
-  return collapsed[team == Team::Blue ? 0 : 1];
-}
-
 // Weapon silhouette for a profile card, drawn from draw-list rectangles (no
 // texture atlas needed): a handgun, an assault rifle or a scoped sniper
 // rifle, fitted into `size` at `origin` (top-left) from a 26 x 12 design box.
@@ -388,6 +381,108 @@ void DrawWeaponIcon(ImDrawList* dl, tactics::WeaponType weapon, const ImVec2& or
   }
 }
 
+// Profile picture for a card: a wireframe head-and-shoulders bust, a lat/long
+// ellipsoid turned three-quarters to the viewer and orthographically
+// projected (back-facing segments dropped), over a shoulder line. Every
+// figure gets the same bust -- it is an ID-photo frame, not a likeness.
+void DrawWireHeadshot(ImDrawList* dl, const ImVec2& min, const ImVec2& max, ImU32 color,
+                      ImU32 faint) {
+  const float w = max.x - min.x;
+  const float h = max.y - min.y;
+  const float r = std::min(w, h) * 0.27f;  // Head radius (x/z); y is 1.25x.
+  const ImVec2 c(min.x + w * 0.5f, min.y + h * 0.38f);
+  const float yaw = -0.55f, pitch = 0.22f;
+  const float cy = std::cos(yaw), sy = std::sin(yaw);
+  const float cp = std::cos(pitch), sp = std::sin(pitch);
+  // Unit-sphere point (lat, lon) -> screen point + depth toward the viewer.
+  auto Project = [&](float lat, float lon, float* depth) {
+    // Taper the lower half into a jaw/chin so it reads as a head.
+    const float taper = lat < 0.0f ? 1.0f - 0.35f * std::sin(-lat) : 1.0f;
+    const float x0 = std::cos(lat) * std::sin(lon) * taper;
+    const float y0 = std::sin(lat) * 1.25f;
+    const float z0 = std::cos(lat) * std::cos(lon) * taper;
+    const float x1 = x0 * cy + z0 * sy;
+    const float z1 = -x0 * sy + z0 * cy;
+    const float y2 = y0 * cp - z1 * sp;
+    *depth = y0 * sp + z1 * cp;
+    return ImVec2(c.x + x1 * r, c.y - y2 * r);
+  };
+  constexpr float kPi = 3.14159265f;
+  constexpr int kSegs = 24;
+  auto Curve = [&](auto point) {
+    float d0 = 0.0f;
+    ImVec2 p0 = point(0.0f, &d0);
+    for (int s = 1; s <= kSegs; ++s) {
+      float d1 = 0.0f;
+      const ImVec2 p1 = point(static_cast<float>(s) / kSegs, &d1);
+      if (d0 > -0.05f && d1 > -0.05f) dl->AddLine(p0, p1, color, 1.0f);
+      p0 = p1;
+      d0 = d1;
+    }
+  };
+  // Meridians every 45 degrees (each a full great circle through the poles).
+  for (int m = 0; m < 4; ++m) {
+    const float lon = m * kPi / 4.0f;
+    Curve([&](float t, float* d) {
+      const float a = t * 2.0f * kPi;  // Around the circle: lat sweeps +-90.
+      const float lat = std::asin(std::sin(a));
+      return Project(lat, std::cos(a) >= 0.0f ? lon : lon + kPi, d);
+    });
+  }
+  // Parallels (the one just above the equator sits at the eye line).
+  for (float latDeg : {-45.0f, -15.0f, 15.0f, 50.0f}) {
+    const float lat = latDeg * kPi / 180.0f;
+    Curve([&](float t, float* d) { return Project(lat, t * 2.0f * kPi, d); });
+  }
+  // Neck and shoulders.
+  const float neckTop = c.y + r * 1.0f;
+  const float neckBot = c.y + r * 1.5f;
+  dl->AddLine(ImVec2(c.x - r * 0.38f, neckTop), ImVec2(c.x - r * 0.42f, neckBot), color);
+  dl->AddLine(ImVec2(c.x + r * 0.38f, neckTop), ImVec2(c.x + r * 0.42f, neckBot), color);
+  const ImVec2 shoulders[] = {
+      ImVec2(min.x + 1.0f, max.y),        ImVec2(c.x - r * 1.55f, neckBot + r * 0.30f),
+      ImVec2(c.x - r * 0.42f, neckBot),   ImVec2(c.x + r * 0.42f, neckBot),
+      ImVec2(c.x + r * 1.55f, neckBot + r * 0.30f), ImVec2(max.x - 1.0f, max.y)};
+  dl->AddPolyline(shoulders, 6, color, 0, 1.0f);
+  // Collar/chest rib lines, faint, for the wireframe feel.
+  dl->AddLine(ImVec2(c.x, neckBot), ImVec2(c.x, max.y), faint);
+  dl->AddLine(ImVec2(c.x - r * 1.0f, neckBot + r * 0.45f), ImVec2(c.x - r * 0.7f, max.y), faint);
+  dl->AddLine(ImVec2(c.x + r * 1.0f, neckBot + r * 0.45f), ImVec2(c.x + r * 0.7f, max.y), faint);
+}
+
+// Movement-detector style target box (drone-footage symbology) around a
+// screen-space extent: square corner brackets, a faint full frame, inward
+// ticks on each side's midpoint and a small track label. No rounding.
+void DrawTrackerBox(ImDrawList* dl, ImVec2 mn, ImVec2 mx, ImU32 color, ImU32 faint,
+                    const char* label) {
+  // Floor the box so the brackets still read on a far-away figure.
+  constexpr float kMinSide = 22.0f;
+  const ImVec2 mid((mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f);
+  const float hw = std::max((mx.x - mn.x) * 0.5f, kMinSide * 0.5f);
+  const float hh = std::max((mx.y - mn.y) * 0.5f, kMinSide * 0.5f);
+  mn = ImVec2(std::floor(mid.x - hw) + 0.5f, std::floor(mid.y - hh) + 0.5f);
+  mx = ImVec2(std::floor(mid.x + hw) + 0.5f, std::floor(mid.y + hh) + 0.5f);
+  dl->AddRect(mn, mx, faint, 0.0f, 0, 1.0f);
+  const float lx = std::max(5.0f, (mx.x - mn.x) * 0.28f);
+  const float ly = std::max(5.0f, (mx.y - mn.y) * 0.28f);
+  constexpr float kT = 2.0f;
+  auto Corner = [&](ImVec2 p, float dx, float dy) {
+    dl->AddLine(p, ImVec2(p.x + dx * lx, p.y), color, kT);
+    dl->AddLine(p, ImVec2(p.x, p.y + dy * ly), color, kT);
+  };
+  Corner(mn, 1.0f, 1.0f);
+  Corner(ImVec2(mx.x, mn.y), -1.0f, 1.0f);
+  Corner(ImVec2(mn.x, mx.y), 1.0f, -1.0f);
+  Corner(mx, -1.0f, -1.0f);
+  constexpr float kTick = 4.0f;
+  const ImVec2 c((mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f);
+  dl->AddLine(ImVec2(c.x, mn.y), ImVec2(c.x, mn.y + kTick), color);
+  dl->AddLine(ImVec2(c.x, mx.y), ImVec2(c.x, mx.y - kTick), color);
+  dl->AddLine(ImVec2(mn.x, c.y), ImVec2(mn.x + kTick, c.y), color);
+  dl->AddLine(ImVec2(mx.x, c.y), ImVec2(mx.x - kTick, c.y), color);
+  dl->AddText(ImVec2(mn.x, mn.y - ImGui::GetTextLineHeight() - 2.0f), color, label);
+}
+
 }  // namespace
 
 SquadPanelActions DrawSquadPanel(const GameLogic& game, Team team, bool planning,
@@ -405,145 +500,199 @@ SquadPanelActions DrawSquadPanel(const GameLogic& game, Team team, bool planning
             [](const Unit* a, const Unit* b) { return a->id < b->id; });
   if (squad.empty()) return actions;
 
-  bool& collapsed = SquadPanelCollapsed(team);
-  if (forceCollapsed) collapsed = *forceCollapsed;
-
   const auto selectedId = game.SelectedUnitId();
   int aliveCount = 0;
   for (const Unit* unit : squad) aliveCount += unit->alive ? 1 : 0;
 
+  // Phase tag in the title: the planning HUD (cards + order tray) and the
+  // real-time HUD (cards only) read as distinct states at a glance.
+  const char* phase = planning                                  ? "PLANNING"
+                      : game.Mode() == InputMode::Executing     ? "LIVE"
+                      : game.Mode() == InputMode::GameOver      ? "ENDED"
+                                                                : "STANDBY";
+
   // Bottom-left, lifted above the turn-timeline strip (bottom-center, ~90 px
   // tall) so the two never overlap; the pane team label keeps the corner.
+  // A titled window with the stock collapse arrow, like the Round panel --
+  // the collapsed title bar is the space saver on small/touch screens. The
+  // `###` id keeps the collapse state across title changes.
   ImGui::SetNextWindowPos(ImVec2(rect.x + 10.0f, windowHeight - 96.0f), ImGuiCond_Always,
                           ImVec2(0.0f, 1.0f));
-  const std::string windowId = std::string("Squad##") + TeamName(team);
-  ImGui::Begin(windowId.c_str(), nullptr,
-               ImGuiWindowFlags_NoResize | ImGuiWindowFlags_AlwaysAutoResize |
-                   ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoTitleBar |
-                   ImGuiWindowFlags_NoScrollbar);
-
-  // Header doubles as the collapse toggle (the touch target on mobile, where
-  // screen space is scarce). The alive count keeps the collapsed bar useful.
-  char header[48];
-  std::snprintf(header, sizeof(header), "%s Squad %d/%d##squad_toggle",
-                collapsed ? ">" : "v", aliveCount, static_cast<int>(squad.size()));
-  if (ImGui::Button(header)) collapsed = !collapsed;
+  if (forceCollapsed) ImGui::SetNextWindowCollapsed(*forceCollapsed, ImGuiCond_Always);
+  char title[64];
+  std::snprintf(title, sizeof(title), "Squad %d/%d  [%s]###Squad%s", aliveCount,
+                static_cast<int>(squad.size()), phase, TeamName(team));
+  if (!ImGui::Begin(title, nullptr,
+                    ImGuiWindowFlags_NoResize | ImGuiWindowFlags_AlwaysAutoResize |
+                        ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar)) {
+    ImGui::End();
+    return actions;
+  }
 
   const bool thermal = g_thermalHudStyle;
-  if (!collapsed) {
-    constexpr float kCardWidth = 86.0f;
-    constexpr float kHeaderHeight = 36.0f;
-    for (size_t i = 0; i < squad.size(); ++i) {
-      const Unit& unit = *squad[i];
-      ImGui::PushID(unit.id);
-      ImGui::BeginGroup();
+  // Fixed card geometry: a card is the same size all game long, whatever
+  // the phase, the figure's state or the selected figure's mode.
+  constexpr float kCardWidth = 104.0f;
+  constexpr float kCardHeight = 58.0f;
+  constexpr float kPhotoSize = 40.0f;
+  // The order tray (planning only) is a fixed 4 rows too: Move, Shoot, Peek,
+  // Pass -- or Done/Cancel, Fire/Cancel for the selected figure's mode.
+  constexpr int kTrayRows = 4;
+  const ImGuiStyle& style = ImGui::GetStyle();
+  const float trayHeight =
+      kTrayRows * ImGui::GetFrameHeight() + (kTrayRows - 1) * style.ItemSpacing.y;
 
-      // Card header -- HP bar on top, squad index, weapon icon -- is one
-      // invisible button: a click/tap anywhere on it focuses the figure
-      // (dead ones included: focus the corpse), and hovering it outlines
-      // the figure in the HUD.
-      const ImVec2 top = ImGui::GetCursorScreenPos();
-      if (ImGui::InvisibleButton("card", ImVec2(kCardWidth, kHeaderHeight))) {
-        actions.card = SquadCardAction{unit.id, SquadCardAction::Kind::Focus, 0};
-      }
-      const bool hovered =
-          ImGui::IsItemHovered() || (forceHoverUnit && *forceHoverUnit == unit.id);
-      ImDrawList* dl = ImGui::GetWindowDrawList();
-      const ImVec2 bottom(top.x + kCardWidth, top.y + kHeaderHeight);
-      const ImU32 cardBg = thermal ? IM_COL32(8, 42, 16, 200) : IM_COL32(35, 35, 45, 200);
-      const ImU32 bright = thermal ? IM_COL32(110, 255, 130, 255) : IM_COL32(235, 235, 245, 255);
-      const ImU32 dim = thermal ? IM_COL32(60, 110, 70, 255) : IM_COL32(110, 110, 125, 255);
-      // Dead card: greyed everywhere (dim text/icon, empty HP bar).
-      const ImU32 ink = unit.alive ? bright : dim;
-      dl->AddRectFilled(top, bottom, cardBg, 3.0f);
-      const ImU32 frame = selectedId && *selectedId == unit.id
-                              ? (thermal ? IM_COL32(140, 255, 155, 255)
-                                         : IM_COL32(110, 190, 255, 255))
-                              : (hovered ? bright : dim);
-      dl->AddRect(top, bottom, frame, 3.0f, 0, selectedId && *selectedId == unit.id ? 2.0f : 1.0f);
-      // HP bar across the card's top. Figures currently have binary health
-      // (alive or down), so the bar is full or empty; a future HP stat slots
-      // in as the fill fraction.
-      const ImVec2 barMin(top.x + 3.0f, top.y + 3.0f);
-      const ImVec2 barMax(bottom.x - 3.0f, top.y + 8.0f);
-      dl->AddRectFilled(barMin, barMax,
-                        thermal ? IM_COL32(25, 60, 32, 255) : IM_COL32(55, 55, 65, 255));
-      if (unit.alive) {
-        dl->AddRectFilled(barMin, barMax, IM_COL32(70, 220, 90, 230));
-      }
-      dl->AddRect(barMin, barMax, ink);
-      // Squad index (stable 1-based slot) and the weapon silhouette.
-      char label[8];
-      std::snprintf(label, sizeof(label), "#%d", static_cast<int>(i) + 1);
-      dl->AddText(ImVec2(top.x + 5.0f, top.y + 13.0f), ink, label);
-      DrawWeaponIcon(dl, unit.weapon, ImVec2(top.x + 32.0f, top.y + 14.0f),
-                     ImVec2(44.0f, 18.0f), ink);
+  const ImU32 cardBg = thermal ? IM_COL32(8, 42, 16, 200) : IM_COL32(35, 35, 45, 200);
+  const ImU32 bright = thermal ? IM_COL32(110, 255, 130, 255) : IM_COL32(235, 235, 245, 255);
+  const ImU32 dim = thermal ? IM_COL32(60, 110, 70, 255) : IM_COL32(110, 110, 125, 255);
+  const ImU32 faint = thermal ? IM_COL32(45, 90, 55, 255) : IM_COL32(80, 80, 95, 255);
+  const ImU32 accent = thermal ? IM_COL32(140, 255, 155, 255) : IM_COL32(110, 190, 255, 255);
+  const ImU32 track = IM_COL32(60, 230, 90, 255);
+  const ImU32 trackFaint = IM_COL32(60, 230, 90, 90);
 
-      // Hovering the card outlines its figure in the HUD: project the
-      // figure's bounding box through the pane camera and frame the
-      // screen-space extent. Own figures are never fogged, so the outline
-      // always points at a drawn figure.
-      if (hovered) {
-        using tactics::constants::kAgentRadius;
-        glm::vec2 mn(1e9f), mx(-1e9f);
-        for (int corner = 0; corner < 8; ++corner) {
-          const glm::vec3 world =
-              unit.position + glm::vec3(corner & 1 ? kAgentRadius : -kAgentRadius,
-                                        corner & 2 ? tactics::constants::kUnitHeight : 0.0f,
-                                        corner & 4 ? kAgentRadius : -kAgentRadius);
-          const glm::vec2 p = WorldToWindow(world, camera, rect, windowHeight);
-          mn = glm::min(mn, p);
-          mx = glm::max(mx, p);
-        }
-        constexpr float kPad = 4.0f;
-        ImGui::GetForegroundDrawList()->AddRect(
-            ImVec2(mn.x - kPad, mn.y - kPad), ImVec2(mx.x + kPad, mx.y + kPad),
-            IM_COL32(60, 220, 90, 255), 2.0f, 0, 2.0f);
-      }
+  for (size_t i = 0; i < squad.size(); ++i) {
+    const Unit& unit = *squad[i];
+    const bool isSelected = selectedId && *selectedId == unit.id;
+    ImGui::PushID(unit.id);
+    ImGui::BeginGroup();
 
-      // Action buttons: the same set as the figure's floating action menu.
-      // The selected figure's card follows its planning mode (Done / Fire /
-      // Cancel); any other living figure offers the menu-opening set, which
-      // the caller applies by selecting the figure first. Greyed while
-      // planning is closed (round executing / replay / commit locked).
-      if (unit.alive) {
-        ImGui::BeginDisabled(!planning);
-        auto CardButton = [&](const char* label) {
-          return ImGui::Button(label, ImVec2(kCardWidth, 0.0f));
-        };
+    // The card -- HP bar on top, headshot, squad index, weapon icon -- is
+    // one invisible button: a click/tap anywhere on it focuses the figure
+    // (dead ones included: focus the corpse), and hovering it puts the
+    // tracker box on the figure.
+    const ImVec2 top = ImGui::GetCursorScreenPos();
+    if (ImGui::InvisibleButton("card", ImVec2(kCardWidth, kCardHeight))) {
+      actions.card = SquadCardAction{unit.id, SquadCardAction::Kind::Focus, 0};
+    }
+    const bool hovered =
+        ImGui::IsItemHovered() || (forceHoverUnit && *forceHoverUnit == unit.id);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 bottom(top.x + kCardWidth, top.y + kCardHeight);
+    // Dead card: greyed everywhere (dim headshot/text/icon, empty HP bar).
+    const ImU32 ink = unit.alive ? bright : dim;
+    dl->AddRectFilled(top, bottom, cardBg);
+    const ImU32 frame = isSelected ? accent : (hovered ? bright : dim);
+    dl->AddRect(top, bottom, frame, 0.0f, 0, isSelected ? 2.0f : 1.0f);
+    // HP bar across the card's top. Figures currently have binary health
+    // (alive or down), so the bar is full or empty; a future HP stat slots
+    // in as the fill fraction.
+    const ImVec2 barMin(top.x + 3.0f, top.y + 3.0f);
+    const ImVec2 barMax(bottom.x - 3.0f, top.y + 8.0f);
+    dl->AddRectFilled(barMin, barMax,
+                      thermal ? IM_COL32(25, 60, 32, 255) : IM_COL32(55, 55, 65, 255));
+    if (unit.alive) dl->AddRectFilled(barMin, barMax, IM_COL32(70, 220, 90, 230));
+    dl->AddRect(barMin, barMax, ink);
+    // Headshot, framed like an ID photo.
+    const ImVec2 photoMin(top.x + 4.0f, top.y + 12.0f);
+    const ImVec2 photoMax(photoMin.x + kPhotoSize, photoMin.y + kPhotoSize - 2.0f);
+    dl->AddRectFilled(photoMin, photoMax,
+                      thermal ? IM_COL32(4, 24, 10, 255) : IM_COL32(20, 20, 28, 255));
+    dl->PushClipRect(photoMin, photoMax, true);
+    DrawWireHeadshot(dl, photoMin, photoMax, unit.alive ? ink : faint, faint);
+    dl->PopClipRect();
+    dl->AddRect(photoMin, photoMax, unit.alive ? dim : faint);
+    if (!unit.alive) {
+      // KIA: struck through.
+      dl->AddLine(photoMin, photoMax, dim, 1.0f);
+      dl->AddLine(ImVec2(photoMax.x, photoMin.y), ImVec2(photoMin.x, photoMax.y), dim, 1.0f);
+    }
+    // Squad index (stable 1-based slot) / KIA tag, and the weapon silhouette.
+    char label[16];
+    std::snprintf(label, sizeof(label), unit.alive ? "#%d" : "#%d KIA",
+                  static_cast<int>(i) + 1);
+    const float infoX = photoMax.x + 6.0f;
+    dl->AddText(ImVec2(infoX, top.y + 13.0f), ink, label);
+    DrawWeaponIcon(dl, unit.weapon, ImVec2(infoX, top.y + 34.0f),
+                   ImVec2(bottom.x - 5.0f - infoX, 16.0f), ink);
+
+    // Hovering the card boxes its figure in the HUD: project the figure's
+    // bounding box through the pane camera and frame the screen-space
+    // extent. Own figures are never fogged, so the box always points at a
+    // drawn figure.
+    if (hovered) {
+      using tactics::constants::kAgentRadius;
+      glm::vec2 mn(1e9f), mx(-1e9f);
+      for (int corner = 0; corner < 8; ++corner) {
+        const glm::vec3 world =
+            unit.position + glm::vec3(corner & 1 ? kAgentRadius : -kAgentRadius,
+                                      corner & 2 ? tactics::constants::kUnitHeight : 0.0f,
+                                      corner & 4 ? kAgentRadius : -kAgentRadius);
+        const glm::vec2 p = WorldToWindow(world, camera, rect, windowHeight);
+        mn = glm::min(mn, p);
+        mx = glm::max(mx, p);
+      }
+      constexpr float kPad = 4.0f;
+      char trackLabel[24];
+      std::snprintf(trackLabel, sizeof(trackLabel), "TRK %02d%s", static_cast<int>(i) + 1,
+                    unit.alive ? "" : " KIA");
+      DrawTrackerBox(ImGui::GetForegroundDrawList(), ImVec2(mn.x - kPad, mn.y - kPad),
+                     ImVec2(mx.x + kPad, mx.y + kPad), track, trackFaint, trackLabel);
+    }
+
+    // Order tray: planning only. Built once per planning phase from the
+    // figures' settled positions -- never shown (or recomputed) while the
+    // round plays out. Fixed row count, so it never changes size either:
+    // unavailable orders stay as greyed slots instead of disappearing.
+    if (planning) {
+      ImGui::Dummy(ImVec2(kCardWidth, 2.0f));
+      const ImVec2 trayTop = ImGui::GetCursorScreenPos();
+      if (!unit.alive) {
+        ImGui::Dummy(ImVec2(kCardWidth, trayHeight));
+        dl->AddRect(trayTop, ImVec2(trayTop.x + kCardWidth, trayTop.y + trayHeight), faint);
+        dl->AddLine(trayTop, ImVec2(trayTop.x + kCardWidth, trayTop.y + trayHeight), faint);
+      } else {
         auto Report = [&](SquadCardAction::Kind kind, int peekSide = 0) {
           actions.card = SquadCardAction{unit.id, kind, peekSide};
         };
-        const bool isSelected = selectedId && *selectedId == unit.id;
+        auto Row = [&](const char* text, bool enabled, SquadCardAction::Kind kind) {
+          ImGui::BeginDisabled(!enabled);
+          if (ImGui::Button(text, ImVec2(kCardWidth, 0.0f))) Report(kind);
+          ImGui::EndDisabled();
+        };
+        auto Blank = [&]() { ImGui::Dummy(ImVec2(kCardWidth, ImGui::GetFrameHeight())); };
+        using K = SquadCardAction::Kind;
         if (isSelected && game.Mode() == InputMode::AwaitingMoveDestination) {
-          if (CardButton("Done")) Report(SquadCardAction::Kind::Done);
-          if (CardButton("Cancel")) Report(SquadCardAction::Kind::Cancel);
+          Row("Done", true, K::Done);
+          Row("Cancel", true, K::Cancel);
+          Blank();
+          Blank();
         } else if (isSelected && game.Mode() == InputMode::AwaitingShootTarget) {
-          if (game.GetAimPreview() || game.GetLockPreview()) {
-            if (CardButton("Fire")) Report(SquadCardAction::Kind::Fire);
-          }
-          if (CardButton("Cancel")) Report(SquadCardAction::Kind::Cancel);
+          Row("Fire", game.GetAimPreview() || game.GetLockPreview(), K::Fire);
+          Row("Cancel", true, K::Cancel);
+          Blank();
+          Blank();
         } else {
-          if (CardButton("Move")) Report(SquadCardAction::Kind::Move);
-          if (CardButton("Shoot")) Report(SquadCardAction::Kind::Shoot);
-          // Peek only where the figure's own tile offers it (same query the
-          // floating menu runs for the selected figure).
-          for (const tactics::PeekOption& option :
-               tactics::PeekOptions(game.SightObstacles(), unit.position)) {
-            if (CardButton(option.side == tactics::kPeekOver ? "Peek over"
-                           : option.side == 0               ? "Peek L"
-                                                            : "Peek R")) {
-              Report(SquadCardAction::Kind::Peek, option.side);
+          Row("Move", true, K::Move);
+          Row("Shoot", true, K::Shoot);
+          // Peek sides share one row (same query the floating menu runs).
+          const std::vector<tactics::PeekOption> peeks =
+              tactics::PeekOptions(game.SightObstacles(), unit.position);
+          if (peeks.empty()) {
+            Row("Peek", false, K::Peek);
+          } else {
+            const float w = (kCardWidth - (peeks.size() - 1) * style.ItemSpacing.x) /
+                            static_cast<float>(peeks.size());
+            for (size_t p = 0; p < peeks.size(); ++p) {
+              const int side = peeks[p].side;
+              const char* text =
+                  peeks.size() == 1
+                      ? (side == tactics::kPeekOver ? "Peek over"
+                         : side == 0                ? "Peek L"
+                                                    : "Peek R")
+                      : (side == tactics::kPeekOver ? "Over" : side == 0 ? "Pk L" : "Pk R");
+              ImGui::PushID(static_cast<int>(p));
+              if (ImGui::Button(text, ImVec2(w, 0.0f))) Report(K::Peek, side);
+              ImGui::PopID();
+              if (p + 1 < peeks.size()) ImGui::SameLine();
             }
           }
-          if (CardButton("Pass")) Report(SquadCardAction::Kind::Pass);
+          Row("Pass", true, K::Pass);
         }
-        ImGui::EndDisabled();
       }
-      ImGui::EndGroup();
-      ImGui::PopID();
-      if (i + 1 < squad.size()) ImGui::SameLine();
     }
+    ImGui::EndGroup();
+    ImGui::PopID();
+    if (i + 1 < squad.size()) ImGui::SameLine();
   }
   ImGui::End();
   return actions;

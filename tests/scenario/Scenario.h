@@ -225,7 +225,7 @@ struct Scenario {
   //   squad_panel_collapsed: false (default) | true -- pin the panel
   //     collapsed (the mobile space-saver state).
   //   squad_hover_unit: <id> -- pin that own-team figure's card hovered, so
-  //     goldens show the green HUD outline around the figure (the headless
+  //     goldens show the tracker box around the figure (the headless
   //     runner has no real mouse).
   enum class FovOverlay { Cpu, ShadowMap };
   FovOverlay fovOverlay = FovOverlay::Cpu;

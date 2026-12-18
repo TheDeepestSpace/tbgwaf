@@ -129,16 +129,19 @@ struct SquadPanelActions {
 };
 
 // Draws `team`'s squad panel (issue #425) bottom-left in `rect`, above the
-// turn-timeline strip: one profile card per own-squad figure (dead included,
-// greyed), each with an HP bar on top, its squad index and weapon icon, and
-// the same action buttons as the figure's floating action menu (selection-
-// and mode-sensitive for the currently selected figure). Hovering a card
-// draws a green outline rectangle around its figure in the HUD (own figures
-// are never fogged). The header button collapses the panel to just the
-// header -- the touch-friendly space saver for small screens.
-// `planning` false greys every action button (round executing / replay /
-// commit locked); card clicks (focus) and hover stay live. Const w.r.t. the
-// game: presses are reported back via SquadPanelActions.
+// turn-timeline strip: a titled, collapsible window (like the Round panel)
+// tagged with the phase -- PLANNING / LIVE / STANDBY / ENDED -- holding one
+// fixed-size profile card per own-squad figure (dead included, greyed and
+// struck through): HP bar on top, a wireframe headshot, squad index and
+// weapon icon. Hovering a card puts a drone-style tracker box (square corner
+// brackets + track label) on its figure (own figures are never fogged).
+// `planning` true adds the order tray under each card: a fixed 4-row stack
+// of the floating action menu's buttons (selection- and mode-sensitive for
+// the selected figure; unavailable orders stay as greyed slots so nothing
+// resizes). With `planning` false (round executing / replay / commit
+// locked) the tray is not drawn at all -- the real-time HUD is cards only;
+// card clicks (focus) and hover stay live. Const w.r.t. the game: presses
+// are reported back via SquadPanelActions.
 // `forceCollapsed` / `forceHoverUnit` pin the collapse state and a card's
 // hover for the headless visual runner, which has no real mouse; interactive
 // callers leave them unset.

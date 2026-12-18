@@ -1,12 +1,12 @@
 name: squad_panel_cards
 description: >
   Squad profile cards panel (issue #425): each pane carries a bottom-left panel
-  of its own squad's cards (HP bar on top, squad index, weapon icon, and the
-  floating action menu's button set). Figure 1's card is pinned hovered, so the
-  green HUD outline frames that figure in every blue-pane capture. The focus
-  step selects figure 0 (its card highlights and shows the live menu), the
+  of its own squad's fixed-size cards (HP bar on top, wireframe headshot, squad
+  index, weapon icon) with the planning-only order tray underneath. Figure 1's
+  card is pinned hovered, so the tracker box frames that figure in every
+  blue-pane capture. The focus step selects figure 0 (its card highlights), the
   passes plan the rest of blue, then red kills figure 2 -- whose card greys out
-  with an empty HP bar from turn 6 on while clicks on it still focus the corpse.
+  with an empty HP bar and a struck-through headshot from turn 6 on while clicks on it still focus the corpse.
 
 map:
   obstacles:

@@ -225,12 +225,34 @@ void Courses(const Wall& w, const Building& b, float top, bool front, bool rear,
     }
   }
   if (b.kind == Kind::Office || b.kind == Kind::Civic) {
-    // Use one complete row for pier positions. Stop above the ground
-    // floor, whose missing bays accommodate the entrance.
-    for (const Opening* o : openings) {
-      if (o->kind != Opening::Kind::Window || o->floor != 1) continue;
+    // Put a pier midway between each pair of neighbouring windows, so every
+    // window sits centred in its bay. Skip the piers on a building whose
+    // windows are unevenly spaced or whose upper openings would be clipped.
+    std::vector<const Opening*> row;
+    for (const Opening* o : openings)
+      if (o->kind == Opening::Kind::Window && o->floor == 1) row.push_back(o);
+    std::sort(row.begin(), row.end(),
+              [](const Opening* p, const Opening* q) { return p->u0 < q->u0; });
+    constexpr float kPier = 0.17f;
+    std::vector<float> mids;
+    bool ok = row.size() >= 3;
+    float gap0 = 0;
+    for (size_t i = 1; ok && i < row.size(); ++i) {
+      const float gap = row[i]->u0 - row[i - 1]->u1;
+      if (i == 1) gap0 = gap;
+      ok = gap >= kPier + 0.3f && std::abs(gap - gap0) < 0.1f &&
+           std::abs((row[i]->u1 - row[i]->u0) - (row[0]->u1 - row[0]->u0)) < 0.1f;
+      mids.push_back((row[i - 1]->u1 + row[i]->u0) * 0.5f);
+    }
+    for (float m : mids)
+      for (const Opening* o : openings)
+        if (o->floor >= 1 && o->u0 < m + kPier * 0.5f + 0.05f &&
+            o->u1 > m - kPier * 0.5f - 0.05f)
+          ok = false;
+    if (ok) {
       const float base = y + b.groundFloorHeight;
-      w.Box(o->u0 - 0.31f, o->u0 - 0.14f, base, top - base, 0, 0.24f, Finish::Stone);
+      for (float m : mids)
+        w.Box(m - kPier * 0.5f, m + kPier * 0.5f, base, top - base, 0, 0.24f, Finish::Stone);
     }
   }
   if (apartment && rear) FireEscape(w, b);

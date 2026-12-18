@@ -12,8 +12,6 @@ namespace {
 using Opening = FacadeOpening;
 using Kind = BuildingKind;
 
-constexpr float kMaxSlabLength = 1.6f;  // Longest run a slab snaps into.
-
 bool Usable(const Scene& scene, int building) {
   if (building < 0 || building >= static_cast<int>(scene.buildings.size())) return false;
   const Building& b = scene.buildings[building];
@@ -32,30 +30,12 @@ std::vector<int> EdgeOpenings(const Scene& scene, int building, int edge) {
   return out;
 }
 
-bool WallLost(const Scene& scene, int building, const TrimWall& w) {
-  for (const Obstacle& o : scene.obstacles) {
-    if (!o.dead || o.kind != ObstacleKind::Wall || o.building != building) continue;
-    const glm::vec2 p(o.bounds.min.x, o.bounds.min.z);
-    const float u = std::clamp(glm::dot(p - w.a, w.dir), 0.0f, w.length);
-    if (glm::distance(w.a + u * w.dir, p) < 0.4f) return true;
-  }
-  return false;
-}
-
 TrimPiece Box(float u0, float u1, float y0, float y1, float d0, float d1) {
   TrimPiece p;
   p.shape = {{u0, y0}, {u1, y0}, {u1, y1}, {u0, y1}};
   p.lo = d0;
   p.hi = d1;
   return p;
-}
-
-// A slab / course snapped into `kMaxSlabLength` runs, longest-first split.
-void Slab(float u0, float u1, float y0, float y1, float d0, float d1, std::vector<TrimPiece>* out) {
-  if (u1 - u0 < 1e-3f || y1 - y0 < 1e-3f) return;
-  const int n = std::max(1, static_cast<int>(std::ceil((u1 - u0) / kMaxSlabLength - 1e-3f)));
-  for (int i = 0; i < n; ++i)
-    out->push_back(Box(u0 + (u1 - u0) * i / n, u0 + (u1 - u0) * (i + 1) / n, y0, y1, d0, d1));
 }
 
 // Plane polygon (d, y) extruded along u: pieces of the roof dressing that
@@ -67,44 +47,6 @@ TrimPiece Side(std::vector<glm::vec2> shape, float u0, float u1) {
   p.hi = u1;
   p.side = true;
   return p;
-}
-
-// What the mesh calls `Landing`: a slab with a returned handrail.
-void Landing(float a, float b, float y, bool escape, std::vector<TrimPiece>* out) {
-  const float d = escape ? 0.82f : 0.95f;
-  Slab(a, b, y - 0.13f, y, 0, d, out);
-  out->push_back(Box(a, b, y + 0.86f, y + 0.915f, 0, d));  // Top rail, one length.
-}
-
-uint32_t OpeningSeed(const Scene& scene, int opening) {
-  const Opening& target = scene.facadeOpenings[opening];
-  const Building& b = scene.buildings[target.building];
-  uint32_t seed = b.exteriorSeed ^ static_cast<uint32_t>(target.wallEdge);
-  for (int i : EdgeOpenings(scene, target.building, target.wallEdge)) {
-    seed = 1664525u * seed + 1013904223u;
-    if (i == opening) break;
-  }
-  return seed >> 16;
-}
-
-void FireEscape(const Building& b, float length, std::vector<TrimPiece>* out) {
-  if (length < 5.5f || b.floors.size() < 3) return;
-  const float a = length * 0.5f - 2.1f, z = a + 4.2f;
-  for (size_t i = 1; i < b.floors.size(); ++i) {
-    const float y = b.floors[i].y0;
-    Landing(a, z, y, true, out);
-    if (i + 1 == b.floors.size()) break;
-    const float x = i % 2 ? a + 0.38f : z - 0.38f;
-    const float run = (i % 2 ? 1 : -1) * 3.44f, rise = b.floors[i].y1 - y;
-    // One flight: a sloped tread run, in a single piece.
-    const float lo = std::min(x, x + run), hi = std::max(x, x + run);
-    const bool up = run > 0;
-    out->push_back(TrimPiece{{{lo, up ? y - 0.1f : y - 0.1f + rise},
-                              {hi, up ? y - 0.1f + rise : y - 0.1f},
-                              {hi, (up ? y - 0.1f + rise : y - 0.1f) + 0.14f},
-                              {lo, (up ? y - 0.1f : y - 0.1f + rise) + 0.14f}},
-                             0.19f, 0.78f, false});
-  }
 }
 
 }  // namespace
@@ -126,23 +68,9 @@ bool TrimWallFrame(const Scene& scene, int building, int wallEdge, TrimWall* wal
 
 bool OpeningTrimShown(const Scene& scene, int opening) {
   const Opening& o = scene.facadeOpenings[opening];
-  if (o.dead || o.kind == Opening::Kind::Breach || !Usable(scene, o.building)) return false;
-  if (scene.obstacles[scene.buildings[o.building].obstacle].dead) return false;
+  if (o.dead || o.kind != Opening::Kind::Window || !Usable(scene, o.building)) return false;
   TrimWall w;
-  return TrimWallFrame(scene, o.building, o.wallEdge, &w) && !WallLost(scene, o.building, w) &&
-         (o.kind == Opening::Kind::Window || o.floor == 0);
-}
-
-bool WallTrimShown(const Scene& scene, int building, int wallEdge) {
-  TrimWall w;
-  if (!TrimWallFrame(scene, building, wallEdge, &w)) return false;
-  if (scene.obstacles[scene.buildings[building].obstacle].dead || WallLost(scene, building, w))
-    return false;
-  for (int i : EdgeOpenings(scene, building, wallEdge)) {
-    const Opening& o = scene.facadeOpenings[i];
-    if (o.dead || o.detached) return false;
-  }
-  return true;
+  return scene.buildings[o.building].enterable && TrimWallFrame(scene, o.building, o.wallEdge, &w);
 }
 
 bool RoofTrimShown(const Scene& scene, int building) {
@@ -168,91 +96,14 @@ bool RoofTrimShown(const Scene& scene, int building) {
 
 void OpeningTrimPieces(const Scene& scene, int opening, std::vector<TrimPiece>* out) {
   const Opening& o = scene.facadeOpenings[opening];
+  if (o.kind != Opening::Kind::Window) return;
   const Building& b = scene.buildings[o.building];
-  const bool front = o.wallEdge == b.frontageEdge;
   const float a = o.u0, z = o.u1, x = 0.5f * (a + z), y = o.y0, h = o.y1 - o.y0;
-  if (o.kind == Opening::Kind::Door) {
-    if (o.floor != 0) return;
-    if (front && b.kind == Kind::Commercial) {
-      out->push_back(Box(a - 0.12f, z + 0.12f, o.y1, o.y1 + 0.24f, 0, 0.27f));  // Roll-up housing.
-    } else if (b.kind != Kind::MixedUse || !front) {
-      out->push_back(Box(a - 0.23f, z + 0.23f, o.y1 + 0.04f, o.y1 + 0.16f, 0, 0.83f));  // Canopy.
-    }
-    return;
-  }
-  const bool shop = b.kind == Kind::MixedUse && o.floor == 0;
-  const uint32_t seed = OpeningSeed(scene, opening);
   if (b.kind == Kind::Garage) {
-    out->push_back(Box(a, z, y + 0.14f, y + 0.225f, 0, 0.13f));          // Hood.
-    out->push_back(Box(z + 0.18f, z + 0.36f, y - 0.78f, y + h + 0.92f, 0, 0.32f));  // Pier.
-  } else if (b.kind == Kind::Office || shop) {
-    out->push_back(Box(x - 0.035f, x + 0.035f, y, y + h, 0, 0.09f));     // Mullion.
-    out->push_back(Box(a, z, o.y1 - 0.52f, o.y1 - 0.445f, 0, 0.095f));   // Transom.
-    if (shop) out->push_back(Box(a, z, y - 0.15f, y, 0, 0.14f));          // Sill.
-  } else if (b.kind == Kind::Civic || (b.exteriorSeed % 4 == 0 && o.floor == 0)) {
-    // The segmental arch breaks into its voussoir runs.
-    glm::vec2 p[7];
-    for (int i = 0; i <= 6; ++i) {
-      const float t = i / 6.0f;
-      p[i] = {a - 0.08f + (z - a + 0.16f) * t, o.y1 + 1.04f * t * (1 - t)};
-    }
-    for (int i = 0; i < 6; i += 2) {
-      TrimPiece piece;
-      piece.shape = {p[i], p[i + 2], p[i + 2] + glm::vec2(0, 0.14f), p[i] + glm::vec2(0, 0.14f)};
-      piece.lo = 0.0f;
-      piece.hi = 0.11f;
-      out->push_back(std::move(piece));
-    }
-  } else {
-    out->push_back(Box(a - 0.1f, z + 0.1f, o.y1, o.y1 + 0.11f, 0, 0.13f));  // Lintel.
-    if (front && b.exteriorSeed % 3 == 0) {
-      for (float u : {a - 0.33f, z + 0.04f}) out->push_back(Box(u, u + 0.29f, y, y + h, 0, 0.055f));
-    }
-    if (seed % 8 == 0) out->push_back(Box(x - 0.35f, x + 0.35f, y - 0.36f, y - 0.01f, 0, 0.36f));
-  }
-}
-
-void WallTrimPieces(const Scene& scene, int building, int wallEdge, std::vector<TrimPiece>* out) {
-  TrimWall w;
-  if (!TrimWallFrame(scene, building, wallEdge, &w)) return;
-  const Building& b = scene.buildings[building];
-  const Obstacle& base = scene.obstacles[b.obstacle];
-  const bool front = wallEdge == b.frontageEdge, rear = wallEdge == b.courtyardEdge;
-  const float end = w.length, top = base.bounds.max.y;
-  const bool garage = b.kind == Kind::Garage;
-  const bool apartment = b.kind == Kind::Residential || b.kind == Kind::MixedUse;
-  Slab(0, end, top - 0.2f, top + 0.01f, 0, 0.29f, out);  // Cornice.
-  for (const auto& floor : b.floors) {
-    if (floor.y0 <= b.baseY || floor.y0 >= top - 0.1f) continue;
-    Slab(0, end, floor.y0 - 0.12f, floor.y0 + (garage ? 0.2f : 0.04f), 0, garage ? 0.35f : 0.14f, out);
-  }
-  if (apartment && rear) FireEscape(b, end, out);
-  if (apartment && front && end > 4.0f) {
-    const int column = b.exteriorSeed % 2;
-    int lastFloor = -1;
-    for (int i : EdgeOpenings(scene, building, wallEdge)) {
-      const Opening& o = scene.facadeOpenings[i];
-      if (o.kind == Opening::Kind::Door && o.floor >= 1) {
-        // The iron doorway frame stays in its bars; the balcony comes off.
-        Landing(o.u0 - 0.42f, o.u1 + 0.42f, o.y0, false, out);
-        continue;
-      }
-      if (b.enterable || o.kind != Opening::Kind::Window) continue;
-      if (o.floor == lastFloor || o.floor < (b.kind == Kind::MixedUse ? 2 : 1)) continue;
-      if ((o.u0 < end * 0.5f) != (column == 0)) continue;
-      lastFloor = o.floor;
-      float slab = o.y0 - 0.56f;
-      for (const auto& fl : b.floors)
-        if (fl.y0 > b.baseY + 0.1f && fl.y0 <= o.y0 - 0.3f) slab = std::min(slab, fl.y0);
-      for (float u : {o.u0 - 0.07f, o.u1}) out->push_back(Box(u, u + 0.07f, slab, o.y1, 0, 0.09f));
-      Landing(o.u0 - 0.42f, o.u1 + 0.42f, slab, false, out);
-    }
-  }
-  if (front && b.kind == Kind::MixedUse) {
-    // Fascia board, and the projecting sign on its bracket.
-    const float y = b.baseY + b.groundFloorHeight - 0.7f, x = end * 0.5f, r = std::min(2.4f, x - 0.34f);
-    out->push_back(Box(x - r, x + r, y, y + 0.53f, 0, 0.14f));
-    out->push_back(Box(0.52f, 0.65f, y - 0.12f, y + 0.48f, 0.68f, 1.42f));
+    out->push_back(Box(a, z, y + 0.14f, y + 0.225f, 0, 0.13f));  // Hood.
+  } else if (b.kind == Kind::Office || (b.kind == Kind::MixedUse && o.floor == 0)) {
+    out->push_back(Box(x - 0.035f, x + 0.035f, y, y + h, 0, 0.09f));    // Mullion.
+    out->push_back(Box(a, z, o.y1 - 0.52f, o.y1 - 0.445f, 0, 0.095f));  // Transom.
   }
 }
 

@@ -398,6 +398,14 @@ class SceneRenderer {
   bool debrisMoving_ = false;
   unsigned long long debrisKey_ = 0;
   std::unordered_map<int, double> debrisStarted_;  // Change id -> local clock start.
+  // The facade each wall chunk took with it, at launch (AppendChunkExterior),
+  // keyed by Debris change id and piece.
+  struct DebrisTrim {
+    std::vector<LitTriangleMesh::Vertex> vertices;
+    std::vector<GLuint> indices;
+    std::vector<uint8_t> materials;
+  };
+  std::unordered_map<unsigned long long, DebrisTrim> debrisTrim_;
   size_t debrisLogSeen_ = 0;
   std::vector<int> surfaceBuilding_;  // Roof slab -> building, see RoofBuildings.
   unsigned long long surfaceBuildingKey_ = 0;

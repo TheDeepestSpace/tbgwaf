@@ -6478,13 +6478,14 @@ void TestLitterRemovedChangeAndCodec() {
   CHECK(back == gone);
 }
 
-// Facade trim breaks into pieces that suit it: a long balcony / course slab
-// snaps into several lengths, a window's lintel and shutters are single
-// pieces, the roof dish's bowl comes off its post -- and a blast that strips
-// a wall sheds them as litter chunks instead of just erasing them.
+// Loose trim breaks into pieces that suit it -- a window's mullion and
+// transom are single pieces, the roof dish's bowl comes off its post -- and
+// a blast that strips it sheds them as litter chunks instead of just erasing
+// them. Wall trim (courses, balconies) is not loose: it rides the wall's
+// chunks, so no piece of it is listed here.
 void TestFacadeTrimShedsAsChunks() {
-  int slabs = 0, windows = 0, roofs = 0, shed = 0;
-  for (uint32_t seed = 1; seed <= 40 && (slabs == 0 || windows == 0 || roofs == 0); ++seed) {
+  int roofs = 0, shed = 0;
+  for (uint32_t seed = 1; seed <= 40 && roofs == 0; ++seed) {
     BuilderScene bs;
     bs.mapHalfExtent = 20.0f;
     BuilderBuilding building;
@@ -6501,23 +6502,23 @@ void TestFacadeTrimShedsAsChunks() {
       std::vector<TrimPiece> pieces;
       RoofTrimPieces(scene, static_cast<int>(bi), &pieces);
       roofs += !pieces.empty();
-      for (int edge = 0; edge < 4; ++edge) {
-        pieces.clear();
-        WallTrimPieces(scene, static_cast<int>(bi), edge, &pieces);
-        for (const TrimPiece& p : pieces) {
-          CHECK(p.shape.size() >= 3 && p.hi > p.lo);
-          slabs += pieces.size() > 1;
-        }
-      }
+      for (const TrimPiece& p : pieces) CHECK(p.shape.size() >= 3 && p.hi > p.lo);
     }
     for (size_t i = 0; i < scene.facadeOpenings.size(); ++i) {
       std::vector<TrimPiece> pieces;
       OpeningTrimPieces(scene, static_cast<int>(i), &pieces);
-      windows += !pieces.empty();
+      const FacadeOpening& o = scene.facadeOpenings[i];
+      for (const TrimPiece& p : pieces) {
+        // Only what stands in the opening itself comes off with its frame.
+        for (const glm::vec2& v : p.shape) {
+          CHECK(v.x >= o.u0 - 1e-3f && v.x <= o.u1 + 1e-3f);
+          CHECK(v.y >= o.y0 - 1e-3f && v.y <= o.y1 + 1e-3f);
+        }
+      }
     }
-    // A blast on the front sheds trim as chunks.
+    // A blast over the roof sheds its dressing as chunks.
     BombSpec spec;
-    spec.position = glm::vec3(0.0f, 1.5f, 8.0f);
+    spec.position = glm::vec3(0.0f, scene.obstacles[scene.buildings[0].obstacle].bounds.max.y + 1.0f, 0.0f);
     spec.radius = 8.0f;
     spec.seed = seed;
     for (const WorldChange& c : PlanExplosion(scene, spec)) {
@@ -6525,8 +6526,6 @@ void TestFacadeTrimShedsAsChunks() {
       for (size_t k = 0; k < c.pieces.size(); ++k) shed += !c.flights[k].solid;
     }
   }
-  CHECK(slabs > 0);
-  CHECK(windows > 0);
   CHECK(roofs > 0);
   CHECK(shed > 0);
 }

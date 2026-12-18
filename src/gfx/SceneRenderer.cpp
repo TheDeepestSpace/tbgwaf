@@ -3906,6 +3906,7 @@ void SceneRenderer::Destroy() {
   debrisHasGeometry_ = false;
   debrisFovHasGeometry_ = false;
   debrisKey_ = 0;
+  debrisTrim_.clear();
   streetFurnitureMesh_.Destroy();
   streetPropDepthMesh_.Destroy();
   for (LitTriangleMesh& mesh : streetPropMeshes_) mesh.Destroy();
@@ -4229,7 +4230,10 @@ void SceneRenderer::DrawFovMasks(const std::vector<FovMask>& masks, const glm::v
 
 void SceneRenderer::UpdateDebris(const tactics::GameLogic& game) {
   const auto& log = game.WorldLog();
-  if (log.size() < debrisLogSeen_) debrisStarted_.clear();  // New match / rewind.
+  if (log.size() < debrisLogSeen_) {  // New match / rewind.
+    debrisStarted_.clear();
+    debrisTrim_.clear();
+  }
   debrisLogSeen_ = log.size();
   const double now =
       std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch())
@@ -4287,6 +4291,7 @@ void SceneRenderer::UpdateDebris(const tactics::GameLogic& game) {
   if (!moving && !debrisMoving_ && key == debrisKey_) return;
   LitVertices vertices, fovVertices;
   std::vector<GLuint> indices, fovIndices;
+  std::vector<uint8_t> materials;
   debrisChunks_.clear();
   for (const auto& [change, t] : falls) {
     const tactics::WorldChange& c = *change;
@@ -4299,21 +4304,37 @@ void SceneRenderer::UpdateDebris(const tactics::GameLogic& game) {
                .count(rubbleKey(tactics::DebrisRestObstacle(piece, flight)))) {
         continue;
       }
+      // A cell of a dressed wall takes its share of the facade with it,
+      // worked out once at launch and carried like the prism.
+      const auto [trim, fresh] =
+          debrisTrim_.try_emplace((static_cast<unsigned long long>(c.id) << 24) ^ i);
+      if (fresh) {
+        AppendChunkExterior(game.GetScene(), piece, &trim->second.vertices,
+                            &trim->second.indices, &trim->second.materials);
+      }
       // The chunk's launch prism, carried along its recorded track.
       const glm::mat4 pose = tactics::DebrisPose(flight, t);
       const glm::mat3 turn(pose);
-      const auto append = [&](LitVertices* vs, std::vector<GLuint>* is) {
+      const auto append = [&](LitVertices* vs, std::vector<GLuint>* is, bool dressed) {
         const size_t first = vs->size();
         AppendDebrisPrism(shape, vs, is);
+        if (dressed) {
+          const GLuint base = static_cast<GLuint>(vs->size());
+          vs->insert(vs->end(), trim->second.vertices.begin(), trim->second.vertices.end());
+          for (const GLuint k : trim->second.indices) is->push_back(base + k);
+        }
         for (size_t v = first; v < vs->size(); ++v) {
           (*vs)[v].pos = glm::vec3(pose * glm::vec4((*vs)[v].pos, 1.0f));
           (*vs)[v].normal = turn * (*vs)[v].normal;
         }
       };
-      append(&vertices, &indices);
+      append(&vertices, &indices, true);
+      materials.resize(vertices.size() - trim->second.materials.size(), 0);
+      materials.insert(materials.end(), trim->second.materials.begin(),
+                       trim->second.materials.end());
       {
         DebrisChunk chunk;
-        append(&chunk.vertices, &chunk.indices);
+        append(&chunk.vertices, &chunk.indices, true);
         if (!chunk.indices.empty()) {
           chunk.min = glm::vec3(std::numeric_limits<float>::infinity());
           chunk.max = glm::vec3(-std::numeric_limits<float>::infinity());
@@ -4326,11 +4347,15 @@ void SceneRenderer::UpdateDebris(const tactics::GameLogic& game) {
       }
       // Solid chunks block sight like any obstacle -- from where they are
       // now, mid-flight included -- so they join the figures' depth maps.
-      if (flight.solid) append(&fovVertices, &fovIndices);
+      if (flight.solid) append(&fovVertices, &fovIndices, false);
     }
   }
   ++debrisGeneration_;
   debrisMesh_.SetMesh(vertices, indices);
+  if (std::any_of(materials.begin(), materials.end(), [](uint8_t m) { return m != 0; })) {
+    materials.resize(vertices.size(), 0);
+    debrisMesh_.SetMaterials(materials);
+  }
   debrisHasGeometry_ = !indices.empty();
   debrisFovMesh_.SetMesh(fovVertices, fovIndices);
   debrisFovHasGeometry_ = !fovIndices.empty();

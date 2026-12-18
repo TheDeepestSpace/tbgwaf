@@ -19,9 +19,20 @@ void AppendWallMaterials(const tactics::Scene& scene, size_t obstacleIndex,
 
 // Append the close-up portion of the facade mesh. Group ids [0, N) belong
 // to the ordinary frames, [N, 2N) to their buildings' close-up geometry.
+// The trim is part of the wall: it is cut to the wall pieces still
+// standing (and the live openings in them), so a blast breaks it along the
+// very cracks it breaks the wall.
 void AppendBuildingExteriors(const tactics::Scene& scene,
                              std::vector<LitTriangleMesh::Vertex>* vertices,
                              std::vector<GLuint>* indices, std::vector<int>* groups,
                              std::vector<uint8_t>* materials);
+
+// The trim a debris chunk carries away from its wall: every part of the
+// facade over the chunk's outer face, in world space at launch (pose it with
+// the chunk). `piece` is the chunk as it left the wall (a Debris change's
+// piece). False when it was not part of a dressed wall.
+bool AppendChunkExterior(const tactics::Scene& scene, const tactics::Obstacle& piece,
+                         std::vector<LitTriangleMesh::Vertex>* vertices,
+                         std::vector<GLuint>* indices, std::vector<uint8_t>* materials);
 
 }  // namespace gfx

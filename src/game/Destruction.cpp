@@ -1353,12 +1353,12 @@ std::vector<WorldChange> PlanExplosion(const Scene& scene, const BombSpec& bomb)
     }
   }
 
-  // 7b. Facade trim: whatever dressing the blast stripped off a wall (a
-  // window's lintel and shutters, balcony and fire-escape slabs, floor
-  // courses, the roof's chimney, solar array or dish) breaks off in pieces
-  // that suit what it is made of (see game/FacadeTrim.h) instead of just
-  // vanishing. It is litter: it falls and tumbles but never becomes an
-  // obstacle. What was shown before the cuts and is not after is what broke.
+  // 7b. Loose trim: what stood in a blown-out window (mullion, transom) and
+  // the roof's chimney, solar array or dish break off in pieces that suit
+  // what they are made of (see game/FacadeTrim.h) instead of just vanishing.
+  // It is litter: it falls and tumbles but never becomes an obstacle. What
+  // was shown before the cuts and is not after is what broke. The rest of
+  // the facade is part of the wall and rides its chunks (step 2).
   {
     constexpr size_t kMaxTrimChunks = 120;
     size_t trimLeft = kMaxTrimChunks;
@@ -1394,11 +1394,9 @@ std::vector<WorldChange> PlanExplosion(const Scene& scene, const BombSpec& bomb)
           Indestructible(scene, static_cast<int>(bi), base.footprint)) {
         continue;
       }
-      std::vector<int> edges;
       for (size_t i = 0; i < baseOpenings; ++i) {
         const FacadeOpening& o = scene.facadeOpenings[i];
         if (o.building != static_cast<int>(bi) || o.kind == FacadeOpening::Kind::Breach) continue;
-        if (std::find(edges.begin(), edges.end(), o.wallEdge) == edges.end()) edges.push_back(o.wallEdge);
         if (!OpeningTrimShown(scene, static_cast<int>(i)) ||
             OpeningTrimShown(scratch, static_cast<int>(i))) {
           continue;
@@ -1410,17 +1408,6 @@ std::vector<WorldChange> PlanExplosion(const Scene& scene, const BombSpec& bomb)
         }
         std::vector<TrimPiece> pieces;
         OpeningTrimPieces(scene, static_cast<int>(i), &pieces);
-        shedTrim(pieces, wall);
-      }
-      for (int edge : edges) {
-        TrimWall wall;
-        if (!WallTrimShown(scene, static_cast<int>(bi), edge) ||
-            WallTrimShown(scratch, static_cast<int>(bi), edge) ||
-            !TrimWallFrame(scene, static_cast<int>(bi), edge, &wall)) {
-          continue;
-        }
-        std::vector<TrimPiece> pieces;
-        WallTrimPieces(scene, static_cast<int>(bi), edge, &pieces);
         shedTrim(pieces, wall);
       }
       TrimWall wall;

@@ -14,36 +14,200 @@ using Kind = tactics::BuildingKind;
 using Opening = tactics::FacadeOpening;
 using Building = tactics::Building;
 
+using Poly = std::vector<glm::vec2>;
+
+float SignedArea(const Poly& p) {
+  float a = 0;
+  for (size_t i = 0; i < p.size(); ++i) {
+    const glm::vec2 q = p[i], r = p[(i + 1) % p.size()];
+    a += q.x * r.y - r.x * q.y;
+  }
+  return 0.5f * a;
+}
+
+// Where trim may stand on one wall: the (u, y) outlines of the faces still
+// standing there, each convex and counter-clockwise. Trim is the wall's own
+// surface, so it is cut wherever the wall under it is cut. `start` / `end`
+// are the y-ranges the faces cover at either corner, where the bands wrap.
+struct Patches {
+  std::vector<Poly> faces;
+  std::vector<glm::vec2> start, end;
+  std::vector<glm::vec4> bounds;  // Per face (lo.u, lo.y, hi.u, hi.y), see Seal.
+
+  void Seal() {
+    bounds.clear();
+    for (const Poly& f : faces) {
+      glm::vec4 b(1e9f, 1e9f, -1e9f, -1e9f);
+      for (const auto& v : f) b = {std::min(b.x, v.x), std::min(b.y, v.y), std::max(b.z, v.x), std::max(b.w, v.y)};
+      bounds.push_back(b);
+    }
+  }
+  // The faces whose bounds overlap [lo, hi]; true when one of them holds
+  // all of `corners` (the part is whole on it, nothing to cut).
+  bool Near(glm::vec2 lo, glm::vec2 hi, const std::vector<glm::vec2>& corners,
+            std::vector<size_t>* out) const {
+    out->clear();
+    for (size_t i = 0; i < faces.size(); ++i) {
+      const glm::vec4& b = bounds[i];
+      if (b.x > hi.x + 1e-4f || b.z < lo.x - 1e-4f || b.y > hi.y + 1e-4f || b.w < lo.y - 1e-4f)
+        continue;
+      bool all = true;
+      for (const auto& c : corners) all = all && tactics::PointInConvexPolygon(c, faces[i]);
+      if (all) return true;
+      out->push_back(i);
+    }
+    return false;
+  }
+};
+
+// Keep the part of a convex polygon on the left of each edge of `clip`.
+// `uy` maps a vertex into the clip's (u, y) plane.
+template <typename P, typename F>
+std::vector<P> ClipConvex(std::vector<P> poly, const Poly& clip, F uy) {
+  for (size_t i = 0; i < clip.size() && poly.size() >= 3; ++i) {
+    const glm::vec2 e0 = clip[i], e = clip[(i + 1) % clip.size()] - e0;
+    const auto side = [&](const P& p) {
+      const glm::vec2 q = uy(p) - e0;
+      return e.x * q.y - e.y * q.x;
+    };
+    std::vector<P> next;
+    for (size_t k = 0; k < poly.size(); ++k) {
+      const P& a = poly[k];
+      const P& b = poly[(k + 1) % poly.size()];
+      const float sa = side(a), sb = side(b);
+      if (sa >= 0) next.push_back(a);
+      if ((sa >= 0) != (sb >= 0)) next.push_back(a + (b - a) * (sa / (sa - sb)));
+    }
+    poly = std::move(next);
+  }
+  if (poly.size() < 3) poly.clear();
+  return poly;
+}
+
+float Area3(const std::vector<glm::vec3>& p) {
+  glm::vec3 n(0);
+  for (size_t i = 1; i + 1 < p.size(); ++i) n += glm::cross(p[i] - p[0], p[i + 1] - p[0]);
+  return 0.5f * glm::length(n);
+}
+
 // Local coordinates are distance along the edge, world height, distance
 // out from the wall. Small rails and trim use two-sided strips. Boxes that
 // sit on the wall omit their hidden back. No separate draws per part.
+// With `patches`, every part is cut to the faces behind it, and the cut
+// faces of a box are closed, so trim breaks exactly where its wall does.
 struct Wall {
   glm::vec3 origin, along, out;
   float length;
   std::vector<LitTriangleMesh::Vertex>& vertices;
   std::vector<GLuint>& indices;
   std::vector<uint8_t>& materials;
+  const Patches* patches = nullptr;
+  // Parts that stand on the ground rather than the wall (an entrance's
+  // steps). Drawn uncut with a live door, never on a chunk.
+  bool grounded = true;
 
   glm::vec3 Point(float u, float y, float d) const {
     return origin + along * u + glm::vec3(0, y, 0) + out * d;
+  }
+  glm::vec2 UY(const glm::vec3& p) const { return {glm::dot(p - origin, along), p.y}; }
+
+  Wall Uncut() const {
+    Wall w = *this;
+    w.patches = nullptr;
+    return w;
+  }
+
+  // A convex polygon facing `n`, wound like Quad whichever way it is given.
+  void Polygon(const std::vector<glm::vec3>& p, glm::vec3 n, Finish finish) const {
+    if (p.size() < 3) return;
+    glm::vec3 g(0);
+    for (size_t k = 1; k + 1 < p.size(); ++k) g += glm::cross(p[k] - p[0], p[k + 1] - p[0]);
+    const bool flip = glm::dot(g, n) > 0;
+    const GLuint i = static_cast<GLuint>(vertices.size());
+    for (size_t k = 0; k < p.size(); ++k) vertices.push_back({p[flip ? p.size() - 1 - k : k], n});
+    for (GLuint k = 1; k + 1 < p.size(); ++k) indices.insert(indices.end(), {i, i + k, i + k + 1});
+    materials.resize(vertices.size(), static_cast<uint8_t>(finish));
   }
 
   void Quad(glm::vec3 p, glm::vec3 u, glm::vec3 v, Finish finish, float topScale = 1) const {
     glm::vec3 n = glm::cross(v, u);
     if (glm::dot(n, n) < 1e-12f) return;
     n = glm::normalize(n);
-    const GLuint i = static_cast<GLuint>(vertices.size());
-    vertices.insert(vertices.end(), {{p, n}, {p + u, n}, {p + u * topScale + v, n}, {p + v, n}});
-    indices.insert(indices.end(), {i, i + 1, i + 2, i, i + 2, i + 3});
-    materials.resize(vertices.size(), static_cast<uint8_t>(finish));
+    if (!patches) {
+      const GLuint i = static_cast<GLuint>(vertices.size());
+      vertices.insert(vertices.end(), {{p, n}, {p + u, n}, {p + u * topScale + v, n}, {p + v, n}});
+      indices.insert(indices.end(), {i, i + 1, i + 2, i, i + 2, i + 3});
+      materials.resize(vertices.size(), static_cast<uint8_t>(finish));
+      return;
+    }
+    const std::vector<glm::vec3> quad = {p, p + u, p + u * topScale + v, p + v};
+    std::vector<glm::vec2> corners;
+    glm::vec2 lo(1e9f), hi(-1e9f);
+    for (const auto& q : quad) {
+      corners.push_back(UY(q));
+      lo = glm::min(lo, corners.back());
+      hi = glm::max(hi, corners.back());
+    }
+    std::vector<size_t> near;
+    if (patches->Near(lo, hi, corners, &near)) return Polygon(quad, n, finish);
+    std::vector<std::vector<glm::vec3>> parts;
+    float area = 0;
+    const auto uy = [this](const glm::vec3& q) { return UY(q); };
+    for (const size_t k : near) {
+      auto part = ClipConvex(quad, patches->faces[k], uy);
+      if (part.empty()) continue;
+      area += Area3(part);
+      parts.push_back(std::move(part));
+    }
+    if (area >= 0.999f * Area3(quad)) return Polygon(quad, n, finish);
+    for (const auto& part : parts) Polygon(part, n, finish);
   }
 
   void Strip(float a, float b, float y, float h, float d, Finish finish = Finish::Iron) const {
     Quad(Point(a, y, d), along * (b - a), {0, h, 0}, finish);
   }
 
+  // The (u, y) outline `p` (counter-clockwise) extruded from back to front.
+  void Prism(const Poly& p, float back, float front, Finish finish) const {
+    std::vector<glm::vec3> face;
+    for (const auto& q : p) face.push_back(Point(q.x, q.y, front));
+    Polygon(face, out, finish);
+    if (back != 0) {
+      face.clear();
+      for (const auto& q : p) face.push_back(Point(q.x, q.y, back));
+      Polygon(face, -out, finish);
+    }
+    for (size_t i = 0; i < p.size(); ++i) {
+      const glm::vec2 a = p[i], b = p[(i + 1) % p.size()];
+      if (glm::distance(a, b) < 1e-5f) continue;
+      const glm::vec2 e = glm::normalize(b - a);
+      const glm::vec3 n = along * e.y - glm::vec3(0, e.x, 0);
+      Polygon({Point(b.x, b.y, back), Point(a.x, a.y, back), Point(a.x, a.y, front),
+               Point(b.x, b.y, front)},
+              n, finish);
+    }
+  }
+
   void Box(float a, float b, float y, float h, float back, float front, Finish finish) const {
     if (b <= a || h <= 0 || front <= back) return;
+    if (patches) {
+      const Poly rect = {{a, y}, {b, y}, {b, y + h}, {a, y + h}};
+      std::vector<size_t> near;
+      if (patches->Near(rect[0], rect[2], rect, &near)) return Uncut().Box(a, b, y, h, back, front, finish);
+      std::vector<Poly> parts;
+      float area = 0;
+      for (const size_t k : near) {
+        Poly part = ClipConvex(rect, patches->faces[k], [](const glm::vec2& q) { return q; });
+        if (part.empty()) continue;
+        area += std::abs(SignedArea(part));
+        parts.push_back(std::move(part));
+      }
+      if (area < 0.999f * (b - a) * h) {
+        for (const Poly& part : parts) Prism(part, back, front, finish);
+        return;
+      }
+      return Uncut().Box(a, b, y, h, back, front, finish);
+    }
     const glm::vec3 u = along * (b - a), v(0, h, 0), d = out * (front - back);
     const glm::vec3 p = Point(a, y, back);
     Quad(p + d, u, v, finish);
@@ -54,6 +218,34 @@ struct Wall {
     Quad(p, u, d, finish);
   }
 };
+
+// Where this wall meets the next dressed one round a convex corner: its
+// own end, and the next wall's outward normal. A band of depth `t` on
+// both walls leaves a wedge open at the corner; the cap fills it, mitred
+// on the bisector, so courses, cornice and quoins wrap round as one.
+struct Corner {
+  glm::vec3 nextOut;
+  bool wraps = false;
+};
+
+void CornerCap(const Wall& w, const Corner& c, float y, float h, float t, Finish finish) {
+  if (!c.wraps || h <= 0 || t <= 0) return;
+  const glm::vec3 corner = w.Point(w.length, 0, 0);
+  const glm::vec3 m = (w.out + c.nextOut) * (t / (1 + glm::dot(w.out, c.nextOut)));
+  const glm::vec3 p0 = corner + w.out * t, p1 = corner + m, p2 = corner + c.nextOut * t;
+  const auto cap = [&](float y0, float y1) {
+    if (y1 - y0 < 1e-3f) return;
+    const glm::vec3 lo(0, y0, 0), hi(0, y1, 0);
+    w.Polygon({corner + hi, p2 + hi, p1 + hi, p0 + hi}, {0, 1, 0}, finish);
+    w.Polygon({corner + lo, p0 + lo, p1 + lo, p2 + lo}, {0, -1, 0}, finish);
+    for (const auto& [a, b] : {std::pair{p0, p1}, std::pair{p1, p2}}) {
+      const glm::vec3 n = glm::normalize(glm::cross(glm::vec3(0, 1, 0), b - a));
+      w.Polygon({a + lo, a + hi, b + hi, b + lo}, n, finish);
+    }
+  };
+  if (!w.patches) return cap(y, y + h);
+  for (const glm::vec2& span : w.patches->end) cap(std::max(y, span.x), std::min(y + h, span.y));
+}
 
 // A landing with returned handrails. Stairs alternate ends up the rear
 // facade. Keep them above the ground-floor door and sidewalk.
@@ -126,17 +318,20 @@ void Entrance(const Wall& w, const Building& b, const Opening& door, bool front)
   Letter(w, z + 0.19f, door.y0 + 1.5f, 0.032f, 0.1f, digits[b.exteriorSeed % 10]);
   // Only a front walk-up has a straight ramp. Rear platforms can exit
   // on any side and must keep that exit clear.
+  // The steps stand on the pavement, not the wall: they stay while the door
+  // does and never ride off on a chunk.
   const float rise = door.y0 - b.baseY;
-  if (rise < 0.1f) return;
+  if (rise < 0.1f || !w.grounded || (w.patches && door.dead)) return;
+  const Wall ground = w.Uncut();
   const float run = std::max(0.9f, rise / 0.4f);
   for (int i = 0; i < 3; ++i)
-    w.Box(a - 0.12f, z + 0.12f, b.baseY + rise * (2 - i) / 3, rise / 3,
-          i * run / 3, (i + 1) * run / 3, Finish::Stone);
+    ground.Box(a - 0.12f, z + 0.12f, b.baseY + rise * (2 - i) / 3, rise / 3,
+               i * run / 3, (i + 1) * run / 3, Finish::Stone);
   for (float u : {a - 0.1f, z + 0.1f}) {
-    w.Box(u, u + 0.05f, door.y0, 0.83f, 0.04f, 0.09f, Finish::Iron);
-    w.Box(u, u + 0.05f, b.baseY, 0.83f, run - 0.05f, run, Finish::Iron);
-    w.Quad(w.Point(u, door.y0 + 0.8f, 0), w.out * run - glm::vec3(0, rise, 0),
-           {0, 0.07f, 0}, Finish::Iron);
+    ground.Box(u, u + 0.05f, door.y0, 0.83f, 0.04f, 0.09f, Finish::Iron);
+    ground.Box(u, u + 0.05f, b.baseY, 0.83f, run - 0.05f, run, Finish::Iron);
+    ground.Quad(ground.Point(u, door.y0 + 0.8f, 0), w.out * run - glm::vec3(0, rise, 0),
+                {0, 0.07f, 0}, Finish::Iron);
   }
 }
 
@@ -197,7 +392,7 @@ void ShopSign(const Wall& w, float y, uint32_t seed) {
 }
 
 void Courses(const Wall& w, const Building& b, float top, bool front, bool rear,
-             const std::vector<const Opening*>& openings) {
+             const std::vector<const Opening*>& openings, const Corner& corner) {
   const float y = b.baseY, end = w.length;
   const bool garage = b.kind == Kind::Garage;
   const bool apartment = b.kind == Kind::Residential || b.kind == Kind::MixedUse;
@@ -214,10 +409,17 @@ void Courses(const Wall& w, const Building& b, float top, bool front, bool rear,
   w.Box(0, end, top - 0.34f, 0.14f, 0, 0.17f, Finish::Concrete);
   for (float u : {0.0f, end - 0.28f})
     w.Box(u, u + 0.28f, y + 0.32f, top - y - 0.66f, 0, 0.16f, Finish::Stone);
+  // Each wall closes the corner at its far end, so every wedge is drawn once.
+  CornerCap(w, corner, y, 0.32f, 0.115f, Finish::Concrete);
+  CornerCap(w, corner, top - 0.2f, 0.21f, 0.29f, Finish::Stone);
+  CornerCap(w, corner, top - 0.34f, 0.14f, 0.17f, Finish::Concrete);
+  CornerCap(w, corner, y + 0.32f, top - y - 0.66f, 0.16f, Finish::Stone);
   for (const auto& floor : b.floors) {
     if (floor.y0 <= y || floor.y0 >= top - 0.1f) continue;
     w.Box(0, end, floor.y0 - 0.12f, garage ? 0.32f : 0.16f, 0,
           garage ? 0.35f : 0.14f, garage ? Finish::Concrete : Finish::Stone);
+    CornerCap(w, corner, floor.y0 - 0.12f, garage ? 0.32f : 0.16f, garage ? 0.35f : 0.14f,
+              garage ? Finish::Concrete : Finish::Stone);
     if (garage && end > 5) {
       // The rising edge of a ramp visible behind the deck guard.
       w.Quad(w.Point(0.34f, floor.y0 + 0.18f, 0.08f),
@@ -415,6 +617,186 @@ Finish WallFinish(const Building& b) {
   return b.kind == Kind::Civic ? Finish::Stone : Finish::Concrete;
 }
 
+constexpr float kOnLine = 0.03f;      // A face this close to an edge line lies on it.
+constexpr float kReach = 1.0f;        // Trim may overhang a wall's outline this far.
+constexpr float kWallDepth = 0.6f;    // Thicker than any hollow building's wall.
+constexpr float kMinWallChunk = 0.15f;  // Thinner chunks are frame bars and trim.
+
+struct Edge {
+  glm::vec2 a{0}, dir{1, 0};
+  float length = 0;
+};
+
+// The edge as it was laid out, however damaged the wall is now: the
+// building's outline, or the line its openings recorded.
+bool EdgeOf(const tactics::Scene& scene, const Building& b, int edge,
+            const std::vector<const Opening*>& openings, Edge* e) {
+  glm::vec2 a, q;
+  bool ok = false;
+  const size_t n = b.footprint.size();
+  if (n >= 3 && edge >= 0 && edge < static_cast<int>(n) && !openings.empty() &&
+      openings.front()->obstacle == b.obstacle) {
+    a = b.footprint[edge];
+    q = b.footprint[(edge + 1) % n];
+    ok = true;
+  }
+  for (size_t i = 0; !ok && i < openings.size(); ++i) {
+    const Opening& o = *openings[i];
+    if (o.detached) {
+      a = o.edgeA;
+      q = o.edgeB;
+      ok = true;
+    } else if (o.obstacle >= 0 && o.obstacle < static_cast<int>(scene.obstacles.size()) &&
+               !scene.obstacles[o.obstacle].dead) {
+      ok = tactics::FacadeOpeningEdge(scene, o, &a, &q);
+    }
+  }
+  if (!ok) return false;
+  e->a = a;
+  e->length = glm::distance(a, q);
+  if (e->length < 1.5f) return false;
+  e->dir = (q - a) / e->length;
+  return true;
+}
+
+// Top of the walls the courses run under, as built.
+float TopOf(const tactics::Scene& scene, const Building& b) {
+  const bool live = b.obstacle >= 0 && b.obstacle < static_cast<int>(scene.obstacles.size()) &&
+                    !scene.obstacles[b.obstacle].dead;
+  if (!b.enterable && live) return scene.obstacles[b.obstacle].bounds.max.y;
+  if (!b.floors.empty()) return b.floors.back().y1;
+  return b.baseY + b.Height();
+}
+
+// The faces of `o` lying on the edge, as (u, y) outlines. A hollow
+// building's wall shows only its outer face there, never the end of the
+// wall that runs inward from the corner.
+void FacesOn(const tactics::Obstacle& o, const Edge& e, bool hollow, std::vector<Poly>* out) {
+  const glm::vec2 n(e.dir.y, -e.dir.x);
+  // Broad phase: the bounds must reach the line.
+  float lo = 1e9f, hi = -1e9f;
+  for (const float x : {o.bounds.min.x, o.bounds.max.x}) {
+    for (const float z : {o.bounds.min.z, o.bounds.max.z}) {
+      const float d = glm::dot(glm::vec2(x, z) - e.a, n);
+      lo = std::min(lo, d);
+      hi = std::max(hi, d);
+    }
+  }
+  if (lo > kOnLine || hi < -kOnLine) return;
+  const std::vector<glm::vec2> fp = tactics::ObstacleFootprint(o);
+  if (fp.size() < 3) return;
+  glm::vec2 c(0);
+  float depth = 0;
+  for (const auto& p : fp) {
+    c += p / static_cast<float>(fp.size());
+    depth = std::max(depth, -glm::dot(p - e.a, n));
+  }
+  if (glm::dot(c - e.a, n) > -1e-3f || (hollow && depth > kWallDepth)) return;
+  for (size_t k = 0; k < fp.size(); ++k) {
+    const glm::vec2 p = fp[k], q = fp[(k + 1) % fp.size()];
+    if (std::abs(glm::dot(p - e.a, n)) > kOnLine || std::abs(glm::dot(q - e.a, n)) > kOnLine)
+      continue;
+    const float u0 = glm::dot(p - e.a, e.dir), u1 = glm::dot(q - e.a, e.dir);
+    if (std::abs(u1 - u0) < 1e-3f) continue;
+    Poly face;
+    if (o.profile.size() >= 3 && fp.size() == 4 && k % 2 == 0) {
+      const glm::vec2 d = glm::normalize(fp[1] - fp[0]);
+      for (const auto& v : o.profile) face.emplace_back(glm::dot(fp[0] + d * v.x - e.a, e.dir), v.y);
+    } else {
+      const float lo = std::min(u0, u1), hi = std::max(u0, u1);
+      face = {{lo, o.bounds.min.y}, {hi, o.bounds.min.y}, {hi, o.bounds.max.y}, {lo, o.bounds.max.y}};
+    }
+    const float area = SignedArea(face);
+    if (std::abs(area) < 1e-4f) continue;
+    if (area < 0) std::reverse(face.begin(), face.end());
+    out->push_back(std::move(face));
+  }
+}
+
+// Let the faces along the wall's outline carry what overhangs it: the
+// cornice lip above the top, the wedges round either corner.
+void Extend(Patches* p, float length, float bottom, float top) {
+  std::vector<Poly> extra;
+  const auto span = [](const Poly& f, auto on, int axis, glm::vec2* out) {
+    int hits = 0;
+    glm::vec2 s(1e9f, -1e9f);
+    for (const auto& v : f) {
+      if (!on(v)) continue;
+      ++hits;
+      s = {std::min(s.x, v[axis]), std::max(s.y, v[axis])};
+    }
+    *out = s;
+    return hits >= 2 && s.y - s.x > 1e-3f;
+  };
+  const auto near = [](float a, float b) { return std::abs(a - b) < kOnLine; };
+  for (const Poly& f : p->faces) {
+    glm::vec2 s;
+    for (int side = 0; side < 2; ++side) {
+      const float u = side ? length : 0;
+      if (!span(f, [&](const glm::vec2& v) { return near(v.x, u); }, 1, &s)) continue;
+      if (near(s.x, bottom)) s.x -= kReach;
+      if (near(s.y, top)) s.y += kReach;
+      const float a = side ? length : -kReach, b = side ? length + kReach : 0;
+      extra.push_back({{a, s.x}, {b, s.x}, {b, s.y}, {a, s.y}});
+      (side ? p->end : p->start).push_back(s);
+    }
+    for (int side = 0; side < 2; ++side) {
+      const float y = side ? top : bottom;
+      if (!span(f, [&](const glm::vec2& v) { return near(v.y, y); }, 0, &s)) continue;
+      const float a = side ? top : bottom - kReach, b = side ? top + kReach : bottom;
+      extra.push_back({{s.x, a}, {s.y, a}, {s.y, b}, {s.x, b}});
+    }
+  }
+  p->faces.insert(p->faces.end(), extra.begin(), extra.end());
+}
+
+// The corner at the edge's far end, when the next edge is dressed too and
+// the outline turns inward there.
+Corner CornerOf(const Building& b, const std::map<int, Edge>& edges, int edge) {
+  Corner c;
+  const int n = static_cast<int>(b.footprint.size());
+  const auto self = edges.find(edge);
+  const auto next = edges.find(n >= 3 ? (edge + 1) % n : -1);
+  if (self == edges.end() || next == edges.end()) return c;
+  const Edge& e = self->second;
+  const Edge& f = next->second;
+  const glm::vec2 out(e.dir.y, -e.dir.x);
+  if (glm::distance(e.a + e.dir * e.length, f.a) > 0.05f || glm::dot(f.dir, out) > -0.2f)
+    return c;
+  c.nextOut = {f.dir.y, 0, -f.dir.x};
+  c.wraps = true;
+  return c;
+}
+
+// Everything one wall wears, cut to `patches` (null: whole).
+void DressWall(const tactics::Scene& scene, const Building& b, int edge, const Edge& e,
+               const std::vector<const Opening*>& openings, const Corner& corner,
+               const Patches* patches, bool grounded,
+               std::vector<LitTriangleMesh::Vertex>* vertices, std::vector<GLuint>* indices,
+               std::vector<uint8_t>* materials) {
+  const Wall w{{e.a.x, 0, e.a.y}, {e.dir.x, 0, e.dir.y}, {e.dir.y, 0, -e.dir.x}, e.length,
+               *vertices, *indices, *materials, patches, grounded};
+  const bool front = edge == b.frontageEdge;
+  const bool rear = edge == b.courtyardEdge;
+  uint32_t seed = b.exteriorSeed ^ static_cast<uint32_t>(edge);
+  for (const auto* o : openings) {
+    seed = 1664525u * seed + 1013904223u;
+    if (o->kind == Opening::Kind::Window) Window(w, b, *o, front, seed >> 16);
+    else if (o->floor == 0) Entrance(w, b, *o, front);
+  }
+  Courses(w, b, TopOf(scene, b), front, rear, openings, corner);
+}
+
+using EdgeOpenings = std::map<int, std::vector<const Opening*>>;
+
+void EdgesOf(const tactics::Scene& scene, const Building& b, const EdgeOpenings& walls,
+             std::map<int, Edge>* edges) {
+  for (const auto& [edge, openings] : walls) {
+    Edge e;
+    if (EdgeOf(scene, b, edge, openings, &e)) (*edges)[edge] = e;
+  }
+}
+
 }  // namespace
 
 void AppendWallMaterials(const tactics::Scene& scene, size_t obstacleIndex,
@@ -453,9 +835,9 @@ void AppendBuildingExteriors(const tactics::Scene& scene,
                              std::vector<GLuint>* indices, std::vector<int>* groups,
                              std::vector<uint8_t>* materials) {
   struct Exterior {
-    std::map<int, std::vector<const Opening*>> walls;
+    EdgeOpenings walls;
     std::vector<const tactics::MassingDetail*> fixtures;
-    std::vector<glm::vec2> breaks;
+    std::vector<const tactics::Obstacle*> pieces;
   };
   const int count = static_cast<int>(scene.buildings.size());
   std::vector<Exterior> exteriors(count);
@@ -467,47 +849,90 @@ void AppendBuildingExteriors(const tactics::Scene& scene,
     if (d.building >= 0 && d.building < count && d.kind == tactics::MassingDetail::Kind::RoofFixture)
       exteriors[d.building].fixtures.push_back(&d);
   }
-  // Enterable buildings index openings on the roof slab. Their actual
-  // wall prisms can die independently. KillObstacle preserves the XZ
-  // centre of each dead piece, even after its footprint has been cleared.
+  // Whatever of each building still stands. The trim is drawn only on it.
   for (const auto& o : scene.obstacles) {
-    if (o.dead && o.kind == tactics::ObstacleKind::Wall && o.building >= 0 && o.building < count)
-      exteriors[o.building].breaks.emplace_back(o.bounds.min.x, o.bounds.min.z);
+    if (!o.dead && o.kind != tactics::ObstacleKind::Rubble && o.building >= 0 && o.building < count)
+      exteriors[o.building].pieces.push_back(&o);
   }
   for (int i = 0; i < count; ++i) {
     const auto& b = scene.buildings[i];
     if (b.dead || b.simplified || b.frontageEdge < 0 || b.obstacle < 0 ||
         b.obstacle >= static_cast<int>(scene.obstacles.size())) continue;
     const auto& base = scene.obstacles[b.obstacle];
-    const auto& exterior = exteriors[i];
-    for (const auto& [edge, openings] : exterior.walls) {
-      glm::vec2 a, q;
-      const auto live = std::find_if(openings.begin(), openings.end(),
-                                     [](const Opening* o) { return !o->dead; });
-      if (live == openings.end() || !tactics::FacadeOpeningEdge(scene, **live, &a, &q)) continue;
-      const float length = glm::distance(a, q);
-      if (length < 1.5f) continue;
-      const glm::vec2 dir = (q - a) / length;
-      const Wall w{{a.x, 0, a.y}, {dir.x, 0, dir.y}, {dir.y, 0, -dir.x}, length,
-                   *vertices, *indices, *materials};
-      const bool front = edge == b.frontageEdge;
-      const bool rear = edge == b.courtyardEdge;
-      bool wallLost = false;
-      for (const auto& p : exterior.breaks) {
-        const float u = std::clamp(glm::dot(p - a, dir), 0.0f, length);
-        if (glm::distance(a + u * dir, p) < 0.4f) wallLost = true;
+    auto& exterior = exteriors[i];
+    if (!b.enterable) {
+      for (int k : {b.obstacle, b.upperObstacle}) {
+        if (k < 0 || k >= static_cast<int>(scene.obstacles.size())) continue;
+        const auto* o = &scene.obstacles[k];
+        if (!o->dead && o->building != i) exterior.pieces.push_back(o);
       }
-      bool broken = base.dead || wallLost;
-      uint32_t seed = b.exteriorSeed ^ static_cast<uint32_t>(edge);
+    }
+    std::map<int, Edge> edges;
+    EdgesOf(scene, b, exterior.walls, &edges);
+    const float top = TopOf(scene, b);
+    for (const auto& [edge, e] : edges) {
+      const auto& openings = exterior.walls[edge];
+      Patches patches;
+      for (const auto* o : exterior.pieces) {
+        if (b.enterable && o->kind != tactics::ObstacleKind::Wall) continue;
+        FacesOn(*o, e, b.enterable, &patches.faces);
+      }
+      // A wall that stands whole needs nothing cut: its faces and live
+      // openings tile it.
+      const Poly whole = {{0, b.baseY}, {e.length, b.baseY}, {e.length, top}, {0, top}};
+      float standing = 0;
+      for (const Poly& f : patches.faces) {
+        bool inside = true;
+        for (const auto& v : f) {
+          inside = inside && v.x > -kOnLine && v.x < e.length + kOnLine && v.y > b.baseY - kOnLine &&
+                   v.y < top + kOnLine;
+        }
+        standing += std::abs(SignedArea(
+            inside ? f : ClipConvex(f, whole, [](const glm::vec2& q) { return q; })));
+      }
+      patches.Seal();
+      // A live window or door carries what stands in it (mullions, glass)
+      // or in front of it (balcony rails) where the wall has a hole.
+      // Not once the wall round it is gone, though its record outlives it.
+      const size_t walls = patches.faces.size();
+      std::vector<Poly> holes;
       for (const auto* o : openings) {
-        seed = 1664525u * seed + 1013904223u;
-        broken |= o->dead || o->detached;
-        if (o->dead || wallLost) continue;
-        if (o->kind == Opening::Kind::Window) Window(w, b, *o, front, seed >> 16);
-        else if (o->floor == 0) Entrance(w, b, *o, front);
+        if (o->dead) continue;
+        const glm::vec2 c(0.5f * (o->u0 + o->u1), 0.5f * (o->y0 + o->y1));
+        bool covered = false, framed = false;
+        for (size_t k = 0; k < walls && !covered; ++k) {
+          const glm::vec4 bb = patches.bounds[k];
+          if (bb.x > o->u1 + 0.05f || bb.z < o->u0 - 0.05f || bb.y > o->y1 + 0.05f ||
+              bb.w < o->y0 - 0.05f) {
+            continue;
+          }
+          framed = true;
+          covered = tactics::PointInConvexPolygon(c, patches.faces[k]);
+        }
+        if (!framed || covered) continue;
+        // A loading bay's hole runs on above its door to the wall's head.
+        float head = o->y1;
+        for (size_t k = 0; k < walls; ++k) {
+          const glm::vec4 bb = patches.bounds[k];
+          if (bb.x < o->u1 - 0.01f && bb.z > o->u0 + 0.01f && bb.y > o->y1 - 0.01f &&
+              (head == o->y1 || bb.y < head)) {
+            head = bb.y;
+          }
+        }
+        if (head - o->y1 > 3.0f) head = o->y1;
+        holes.push_back({{o->u0, o->y0}, {o->u1, o->y0}, {o->u1, head}, {o->u0, head}});
+        standing += (o->u1 - o->u0) * (head - o->y0);
       }
-      if (!broken) Courses(w, b, base.bounds.max.y, front, rear, openings);
-      if (!front || base.dead) continue;
+      const bool intact = standing >= 0.999f * e.length * (top - b.baseY);
+      if (!intact) {
+        Extend(&patches, e.length, b.baseY, top);
+        patches.faces.insert(patches.faces.end(), holes.begin(), holes.end());
+        patches.Seal();
+      }
+      if (!patches.faces.empty())
+        DressWall(scene, b, edge, e, openings, CornerOf(b, edges, edge), intact ? nullptr : &patches,
+                  true, vertices, indices, materials);
+      if (edge != b.frontageEdge || base.dead) continue;
       if (b.upperObstacle >= static_cast<int>(scene.obstacles.size())) continue;
       const auto& roof = b.upperObstacle >= 0 ? scene.obstacles[b.upperObstacle] : base;
       if (roof.dead || roof.footprint.empty()) continue;
@@ -519,10 +944,49 @@ void AppendBuildingExteriors(const tactics::Scene& scene,
         }
       }
       for (const auto* fixture : exterior.fixtures) clear &= !fixture->dead;
+      const Wall w{{e.a.x, 0, e.a.y}, {e.dir.x, 0, e.dir.y}, {e.dir.y, 0, -e.dir.x}, e.length,
+                   *vertices, *indices, *materials};
       if (clear) Roof(w, b, roof, exterior.fixtures);
     }
     groups->resize(indices->size() / 3, count + i);
   }
+}
+
+bool AppendChunkExterior(const tactics::Scene& scene, const tactics::Obstacle& piece,
+                         std::vector<LitTriangleMesh::Vertex>* vertices,
+                         std::vector<GLuint>* indices, std::vector<uint8_t>* materials) {
+  // A body thrown again lies anywhere; only a fresh cell is still in its wall.
+  if (piece.rubble.outline.size() >= 3) return false;
+  const std::vector<glm::vec2> fp = tactics::ObstacleFootprint(piece);
+  if (fp.size() < 3) return false;
+  glm::vec2 c(0);
+  for (const auto& p : fp) c += p / static_cast<float>(fp.size());
+  const bool upright = piece.profile.size() >= 3 && fp.size() == 4 &&
+                       glm::distance(fp[0], fp[3]) >= kMinWallChunk;
+  const size_t before = indices->size();
+  for (size_t i = 0; i < scene.buildings.size(); ++i) {
+    const Building& b = scene.buildings[i];
+    if (b.simplified || b.frontageEdge < 0 || b.footprint.size() < 3) continue;
+    if ((b.enterable && !upright) || !tactics::PointInConvexPolygon(c, b.footprint)) continue;
+    EdgeOpenings walls;
+    for (const auto& o : scene.facadeOpenings) {
+      if (o.building == static_cast<int>(i) && o.kind != Opening::Kind::Breach)
+        walls[o.wallEdge].push_back(&o);
+    }
+    std::map<int, Edge> edges;
+    EdgesOf(scene, b, walls, &edges);
+    for (const auto& [edge, e] : edges) {
+      Patches patches;
+      FacesOn(piece, e, b.enterable, &patches.faces);
+      if (patches.faces.empty()) continue;
+      Extend(&patches, e.length, b.baseY, TopOf(scene, b));
+      patches.Seal();
+      DressWall(scene, b, edge, e, walls[edge], CornerOf(b, edges, edge), &patches, false,
+                vertices, indices, materials);
+    }
+    break;
+  }
+  return indices->size() > before;
 }
 
 }  // namespace gfx

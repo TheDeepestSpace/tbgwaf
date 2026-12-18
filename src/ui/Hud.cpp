@@ -611,8 +611,10 @@ void DrawServerMemoryPanel(const std::vector<float>& rssMib, float windowWidth, 
     const float pad = std::max(1.0f, (*hi - *lo) * 0.1f);
     char overlay[32];
     std::snprintf(overlay, sizeof(overlay), "last %zus", rssMib.size());
+    ImGui::PushStyleColor(ImGuiCol_PlotLines, IM_COL32(255, 255, 255, 255));
     ImGui::PlotLines("##server_rss", rssMib.data(), static_cast<int>(rssMib.size()), 0, overlay,
                      std::max(0.0f, *lo - pad), *hi + pad, plotSize);
+    ImGui::PopStyleColor();
   }
   ImGui::End();
 }

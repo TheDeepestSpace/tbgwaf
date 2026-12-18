@@ -215,7 +215,8 @@ jobs:
           path: build
 
       # A scenario that fails its checks is still filmed (and marked failed
-      # on the page); only a recording error fails this step.
+      # on the page), but --strict makes this step fail too, matching the
+      # integration_tests / integration_visual_tests gates in CI.
       - name: Film ${{ matrix.scenario }}
         env:
           LIBGL_ALWAYS_SOFTWARE: "1"
@@ -226,6 +227,7 @@ jobs:
             build/tactics_integration_visual \
               --server build/tbgwaf_server_testctl \
               --out integration-out/media \
+              --strict \
               --only "${{ matrix.scenario }}"
 
       - name: Upload recording

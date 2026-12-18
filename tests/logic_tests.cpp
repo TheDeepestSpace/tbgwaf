@@ -13,6 +13,7 @@
 #include "game/BuilderScene.h"
 #include "game/Collapse.h"
 #include "game/Destruction.h"
+#include "game/FacadeTrim.h"
 #include "game/Support.h"
 #include "game/GameLogic.h"
 #include "game/Geometry.h"
@@ -4973,7 +4974,8 @@ void TestExplosionOnBuildingKeepsFarWindowFrames() {
   const float debris = DebrisVolume(plan);
   CHECK(lost > 5.0f);
   CHECK(debris > lost - 0.02f * lost);
-  CHECK(debris < lost + 6.0f);
+  // ... and so does the facade trim the blast strips (sills, slabs, roof dressing).
+  CHECK(debris < lost + 14.0f);
   int removed = 0, live = 0;
   for (const WorldChange& c : plan) removed += c.kind == WorldChangeKind::OpeningRemoved;
   for (const FacadeOpening& o : scene.facadeOpenings) {
@@ -6476,6 +6478,59 @@ void TestLitterRemovedChangeAndCodec() {
   CHECK(back == gone);
 }
 
+// Facade trim breaks into pieces that suit it: a long balcony / course slab
+// snaps into several lengths, a window's lintel and shutters are single
+// pieces, the roof dish's bowl comes off its post -- and a blast that strips
+// a wall sheds them as litter chunks instead of just erasing them.
+void TestFacadeTrimShedsAsChunks() {
+  int slabs = 0, windows = 0, roofs = 0, shed = 0;
+  for (uint32_t seed = 1; seed <= 40 && (slabs == 0 || windows == 0 || roofs == 0); ++seed) {
+    BuilderScene bs;
+    bs.mapHalfExtent = 20.0f;
+    BuilderBuilding building;
+    building.seed = seed;
+    building.cx = 0.0f;
+    building.cz = 0.0f;
+    building.hx = 7.0f;
+    building.hz = 6.0f;
+    bs.buildings.push_back(building);
+    const Scene scene = BuildScene(bs);
+    for (size_t bi = 0; bi < scene.buildings.size(); ++bi) {
+      const Building& b = scene.buildings[bi];
+      if (b.frontageEdge < 0) continue;
+      std::vector<TrimPiece> pieces;
+      RoofTrimPieces(scene, static_cast<int>(bi), &pieces);
+      roofs += !pieces.empty();
+      for (int edge = 0; edge < 4; ++edge) {
+        pieces.clear();
+        WallTrimPieces(scene, static_cast<int>(bi), edge, &pieces);
+        for (const TrimPiece& p : pieces) {
+          CHECK(p.shape.size() >= 3 && p.hi > p.lo);
+          slabs += pieces.size() > 1;
+        }
+      }
+    }
+    for (size_t i = 0; i < scene.facadeOpenings.size(); ++i) {
+      std::vector<TrimPiece> pieces;
+      OpeningTrimPieces(scene, static_cast<int>(i), &pieces);
+      windows += !pieces.empty();
+    }
+    // A blast on the front sheds trim as chunks.
+    BombSpec spec;
+    spec.position = glm::vec3(0.0f, 1.5f, 8.0f);
+    spec.radius = 8.0f;
+    spec.seed = seed;
+    for (const WorldChange& c : PlanExplosion(scene, spec)) {
+      if (c.kind != WorldChangeKind::Debris) continue;
+      for (size_t k = 0; k < c.pieces.size(); ++k) shed += !c.flights[k].solid;
+    }
+  }
+  CHECK(slabs > 0);
+  CHECK(windows > 0);
+  CHECK(roofs > 0);
+  CHECK(shed > 0);
+}
+
 int main() {
   TestShotLeavesFromBodyWhenMuzzlePokesThroughLeanedWall();
   TestDebrisFollowsRoundClock();
@@ -6621,6 +6676,7 @@ int main() {
   TestArmedBombDetonatesMidRound();
   TestExplosionAccountsForEveryChunk();
   TestExplosionOnBuildingKeepsFarWindowFrames();
+  TestFacadeTrimShedsAsChunks();
   TestExplosionFracturesThickSolids();
   TestExplosionBringsDownStairFlight();
   TestExplosionRethrowsRubble();

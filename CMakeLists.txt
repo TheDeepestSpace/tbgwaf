@@ -73,6 +73,7 @@ set(GAME_LOGIC_SOURCES
   src/game/Scene.cpp
   src/game/WorldChange.cpp
   src/game/Destruction.cpp
+  src/game/FacadeTrim.cpp
   src/game/DebrisPhysics.cpp
   src/game/Support.cpp
   src/game/Collapse.cpp

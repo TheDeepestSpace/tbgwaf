@@ -6,6 +6,7 @@
 
 #include <glm/gtc/matrix_transform.hpp>
 
+#include "game/FacadeTrim.h"
 #include "game/Geometry.h"
 
 namespace tactics {
@@ -1349,6 +1350,86 @@ std::vector<WorldChange> PlanExplosion(const Scene& scene, const BombSpec& bomb)
       bar(o.u0, o.u1, o.y1 - w, o.y1);
       bar(o.u0, o.u0 + w, o.y0 + w, o.y1 - w);
       bar(o.u1 - w, o.u1, o.y0 + w, o.y1 - w);
+    }
+  }
+
+  // 7b. Facade trim: whatever dressing the blast stripped off a wall (a
+  // window's lintel and shutters, balcony and fire-escape slabs, floor
+  // courses, the roof's chimney, solar array or dish) breaks off in pieces
+  // that suit what it is made of (see game/FacadeTrim.h) instead of just
+  // vanishing. It is litter: it falls and tumbles but never becomes an
+  // obstacle. What was shown before the cuts and is not after is what broke.
+  {
+    constexpr size_t kMaxTrimChunks = 120;
+    size_t trimLeft = kMaxTrimChunks;
+    const auto shedTrim = [&](const std::vector<TrimPiece>& pieces, const TrimWall& wall) {
+      const glm::vec2 d = wall.dir, inward = Perp(d), out = -inward;
+      const glm::vec2 outward = glm::dot(bombXZ - wall.a, inward) > 0.0f ? out : inward;
+      for (const TrimPiece& piece : pieces) {
+        if (trimLeft == 0 || piece.hi - piece.lo < 1e-3f) continue;
+        const size_t before = chunks.size();
+        if (piece.side) {
+          wallChunk(piece.shape, wall.a + d * (0.5f * (piece.lo + piece.hi)), out, outward,
+                    piece.hi - piece.lo);
+        } else {
+          wallChunk(piece.shape, wall.a + out * (0.5f * (piece.lo + piece.hi)), d, outward,
+                    piece.hi - piece.lo);
+        }
+        if (chunks.size() == before) continue;
+        chunks.back().litter = true;
+        --trimLeft;
+      }
+    };
+    for (size_t bi = 0; bi < scene.buildings.size(); ++bi) {
+      const Building& b = scene.buildings[bi];
+      if (b.dead || b.simplified || b.frontageEdge < 0 || b.obstacle < 0 ||
+          b.obstacle >= static_cast<int>(scene.obstacles.size())) {
+        continue;
+      }
+      const Obstacle& base = scene.obstacles[b.obstacle];
+      glm::vec2 lo, hi;
+      Bounds2(base.footprint, &lo, &hi);
+      if (bombXZ.x < lo.x - removedRadius || bombXZ.x > hi.x + removedRadius ||
+          bombXZ.y < lo.y - removedRadius || bombXZ.y > hi.y + removedRadius ||
+          Indestructible(scene, static_cast<int>(bi), base.footprint)) {
+        continue;
+      }
+      std::vector<int> edges;
+      for (size_t i = 0; i < baseOpenings; ++i) {
+        const FacadeOpening& o = scene.facadeOpenings[i];
+        if (o.building != static_cast<int>(bi) || o.kind == FacadeOpening::Kind::Breach) continue;
+        if (std::find(edges.begin(), edges.end(), o.wallEdge) == edges.end()) edges.push_back(o.wallEdge);
+        if (!OpeningTrimShown(scene, static_cast<int>(i)) ||
+            OpeningTrimShown(scratch, static_cast<int>(i))) {
+          continue;
+        }
+        TrimWall wall;
+        if (!TrimWallFrame(scene, static_cast<int>(bi),
+                           o.wallEdge, &wall)) {
+          continue;
+        }
+        std::vector<TrimPiece> pieces;
+        OpeningTrimPieces(scene, static_cast<int>(i), &pieces);
+        shedTrim(pieces, wall);
+      }
+      for (int edge : edges) {
+        TrimWall wall;
+        if (!WallTrimShown(scene, static_cast<int>(bi), edge) ||
+            WallTrimShown(scratch, static_cast<int>(bi), edge) ||
+            !TrimWallFrame(scene, static_cast<int>(bi), edge, &wall)) {
+          continue;
+        }
+        std::vector<TrimPiece> pieces;
+        WallTrimPieces(scene, static_cast<int>(bi), edge, &pieces);
+        shedTrim(pieces, wall);
+      }
+      TrimWall wall;
+      if (RoofTrimShown(scene, static_cast<int>(bi)) && !RoofTrimShown(scratch, static_cast<int>(bi)) &&
+          TrimWallFrame(scene, static_cast<int>(bi), b.frontageEdge, &wall)) {
+        std::vector<TrimPiece> pieces;
+        RoofTrimPieces(scene, static_cast<int>(bi), &pieces);
+        shedTrim(pieces, wall);
+      }
     }
   }
 

@@ -229,7 +229,7 @@ void CheckRenderer() {
   Require(otherColoredPixels < redFigurePixels, "Thermal world has a color tint beyond the figure");
 
   // Adding trim to the same wall must refresh the cached facade. In
-  // both thermal modes it shares the existing batch and drops out at LOD.
+  // both thermal modes it shares the existing batch and stays visible from afar.
   scene.obstacles[0].building = 0;
   scene.obstacles[0].footprint = {{-2, -2}, {2, -2}, {2, 2}, {-2, 2}};
   tactics::Building house;
@@ -258,7 +258,7 @@ void CheckRenderer() {
     Require(after.drawCalls == before.drawCalls, "Facade details need an extra draw");
     camera.FitToExtent(40);
     const auto far = drawHouse(detailed);
-    Require(far.triangles == drawHouse(plain).triangles, "Distant facade kept close-up trim");
+    Require(far.triangles > drawHouse(plain).triangles, "Distant facade lost its trim");
   }
 
   renderer.Destroy();

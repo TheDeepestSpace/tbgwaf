@@ -269,6 +269,12 @@ struct ReachField;
 // such an edge (issue #292).
 void FillLevelEdgeDistances(const Scene& scene, ReachField* field);
 
+// True when a figure standing at `position` (feet) stands on a stair-flight
+// WalkSurface (a building stair or roof flight; terrain stairs are ground,
+// not surfaces). Drives the visual climb gait (Unit::climbBlend): simulator,
+// followers and replays all derive it from the same scene + position.
+bool OnStairSurface(const Scene& scene, const glm::vec3& position);
+
 // For each entry of Scene::buildings: 1 when the building is enterable and at
 // least one of `points` lies inside it (within the footprint, from the floor
 // up to the underside of the roof slab; the roof top is outside). The camera
@@ -277,5 +283,17 @@ void FillLevelEdgeDistances(const Scene& scene, ReachField* field);
 // translucent shell.
 std::vector<char> BuildingsContainingPoints(const Scene& scene,
                                             const std::vector<glm::vec3>& points);
+
+// Index of the roof-access building (Building::roofSurfaces non-empty) whose
+// walkable roof `point` stands on -- inside the footprint, at or above the
+// top of the roof slab, below the next storey's worth of height -- or -1.
+// The camera see-through view keeps a building whose roof the player's
+// figure stands on solid: its rooftop parts (parapets, bulkhead) fade only
+// on their own, and the floors under the figure's feet are not x-rayed.
+int BuildingRoofUnder(const Scene& scene, const glm::vec3& point);
+
+// Top of a building's roof slab (Building::obstacle's bounds.max.y), or
+// -infinity when it has none.
+float RoofSlabTop(const Scene& scene, const Building& building);
 
 }  // namespace tactics

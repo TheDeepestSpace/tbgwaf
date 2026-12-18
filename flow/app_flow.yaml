@@ -13,6 +13,9 @@
 # only) lists this device's stored two-player matches: open one to resume it (active) or
 # replay it (finished). `continue_game` -- on the Splash and on My Games -- resumes the last
 # match this device played.
+# `squad` (Squad on the Splash, online only) is the per-figure gun menu: three figures, one gun
+# each, autosaved to the server on every change; the saved squad arms this device's team in
+# its next two-player or vs-Jev match.
 initial: splash
 states:
   - {id: splash, label: Splash}
@@ -23,11 +26,13 @@ states:
   - {id: opponent, label: Opponent}
   - {id: room, label: Room}
   - {id: my_games, label: My Games}
+  - {id: squad, label: Squad}
   - {id: gameplay, label: Gameplay}
 transitions:
   - {from: splash, event: new_game, to: game_mode}
   - {from: splash, event: continue_game, to: gameplay}
   - {from: splash, event: select_my_games, to: my_games}
+  - {from: splash, event: select_squad, to: squad}
   - {from: game_mode, event: select_regular, to: map_select}
   - {from: game_mode, event: select_ctf, to: map_select}
   - {from: game_mode, event: select_builder, to: builder}
@@ -51,3 +56,4 @@ transitions:
   - {from: my_games, event: continue_game, to: gameplay}
   - {from: my_games, event: open_game, to: gameplay}
   - {from: my_games, event: back, to: splash}
+  - {from: squad, event: back, to: splash}

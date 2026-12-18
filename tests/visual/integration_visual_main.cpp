@@ -684,7 +684,7 @@ class Recorder : public RunnerHooks {
         room.error = a.error;
         uint32_t seed = 1;
         tactics::ui::DrawMenu(a.screen, w, h, &seed, /*onlineAvailable=*/true, &room, nullptr,
-                              &games, &actor.menu);
+                              &games, nullptr, &actor.menu);
       }
       Badge(actor);
     };

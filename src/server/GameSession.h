@@ -8,6 +8,7 @@
 
 #include "ai/JevPlanner.h"
 #include "game/GameLogic.h"
+#include "game/Squad.h"
 #include "net/Json.h"
 #include "net/Protocol.h"
 
@@ -19,8 +20,11 @@ namespace tactics::server {
 class GameSession {
  public:
   // `roundLimit` > 0 ends the match as a draw after that many rounds.
+  // `squads` (Blue's, Red's) arm each team's figures; the default is the
+  // standard loadout.
   explicit GameSession(uint32_t seed, std::string mapKind = "", bool ctf = false,
-                       int roundLimit = 0);
+                       int roundLimit = 0,
+                       std::array<Squad, 2> squads = {DefaultSquad(), DefaultSquad()});
   // A match on a fixed, explicitly built scene (test control tap); `new_match`
   // restarts on the same scene.
   explicit GameSession(const Scene& scene);
@@ -33,6 +37,10 @@ class GameSession {
   const std::string& mapKind() const { return mapKind_; }
   bool ctf() const { return ctf_; }
   int roundLimit() const { return roundLimit_; }
+  const std::array<Squad, 2>& squads() const { return squads_; }
+  // Marks the teams Jev plays: after `new_match` their squad is picked again
+  // from the new seed (a human seat keeps its squad).
+  void SetJevSeats(bool blue, bool red) { jev_ = {blue, red}; }
   const GameLogic& game() const { return game_; }
 
   struct Result {
@@ -114,6 +122,8 @@ class GameSession {
   std::string mapKind_;  // See GenerateMapByKind; "" = default city.
   bool ctf_ = false;     // Capture the Flag objective on generated maps.
   int roundLimit_ = 0;
+  std::array<Squad, 2> squads_{DefaultSquad(), DefaultSquad()};
+  std::array<bool, 2> jev_{false, false};
   std::optional<Scene> fixedScene_;
   static net::Json OrdersOf(const GameLogic& game, Team team);
   GameLogic game_;

@@ -10,8 +10,9 @@ permissions:
   packages: read
 
 concurrency:
-  group: pages
+  group: gh-pages-deploy
   cancel-in-progress: false
+  queue: max
 
 jobs:
   build:

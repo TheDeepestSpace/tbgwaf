@@ -242,7 +242,16 @@ void Courses(const Wall& w, const Building& b, float top, bool front, bool rear,
       if (o->floor == lastFloor || o->floor < (b.kind == Kind::MixedUse ? 2 : 1)) continue;
       if ((o->u0 < end * 0.5f) != (column == 0)) continue;
       lastFloor = o->floor;
-      Landing(w, o->u0 - 0.42f, o->u1 + 0.42f, o->y0 - 0.56f, false);
+      // The window opens onto the balcony: extend it down to the slab as a
+      // glazed doorway.
+      float slab = o->y0 - 0.56f;
+      for (const auto& fl : b.floors)
+        if (fl.y0 > y + 0.1f && fl.y0 <= o->y0 - 0.3f) slab = std::min(slab, fl.y0);
+      w.Strip(o->u0, o->u1, slab, o->y0 - slab, 0.012f, Finish::Glass);
+      for (float u : {o->u0 - 0.07f, o->u1})
+        w.Box(u, u + 0.07f, slab, o->y1 - slab, 0, 0.09f, Finish::Iron);
+      w.Box(o->u0, o->u1, o->y0 - 0.04f, 0.08f, 0, 0.09f, Finish::Iron);
+      Landing(w, o->u0 - 0.42f, o->u1 + 0.42f, slab, false);
     }
   }
   if (front && b.kind == Kind::MixedUse) ShopSign(w, y + b.groundFloorHeight - 0.7f, b.exteriorSeed);

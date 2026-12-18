@@ -5195,8 +5195,8 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     if (base.dead) return false;
     auto bounds = base.bounds;
     bounds.min.y = building.baseY;
-    if (detail || building.enterable) {
-      const float distance = detail ? 55.0f : frameDistance;
+    if (!detail && building.enterable) {
+      const float distance = frameDistance;
       const glm::vec3 delta = bounds.Center() - eye;
       if (glm::dot(delta, delta) > distance * distance) return true;
     }

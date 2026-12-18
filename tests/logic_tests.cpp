@@ -4329,6 +4329,31 @@ void TestThrowPlanningRangeSupplyAndPreview() {
   CHECK(dry.Mode() == InputMode::ActionMenu);
 }
 
+// A throw click must not land on a nav-only wall: the round map's boundary
+// ring is 200 high and never drawn, so a ray past the edge used to put the
+// mark in mid-air on its face (PR #347 review).
+void TestThrowClickIgnoresNavOnlyWalls() {
+  tactics::Scene scene = GrenadeScene();
+  scene.obstacles.clear();
+  tactics::Obstacle invisible;
+  invisible.bounds = tactics::AABB{glm::vec3(10.0f, -50.0f, -5.0f), glm::vec3(11.0f, 200.0f, 5.0f)};
+  invisible.navOnly = true;
+  scene.obstacles.push_back(invisible);
+  GameLogic game(scene);
+  game.ClickUnit(0, Team::Blue);
+  game.ChooseThrow();
+  CHECK(game.Mode() == InputMode::AwaitingThrowTarget);
+  // Camera up and behind the thrower, looking down past the wall to (15, 0, 0).
+  const glm::vec3 eye(-5.0f, 20.0f, 0.0f);
+  const glm::vec3 dir = glm::vec3(15.0f, 0.0f, 0.0f) - eye;
+  const auto resolved = game.ResolveThrowRay(eye, dir);
+  CHECK(resolved.has_value());
+  if (resolved) CHECK(std::fabs(resolved->y) < 1e-3f && std::fabs(resolved->x - 15.0f) < 1e-2f);
+  game.ClickThrowRay(eye, dir, Team::Blue);
+  CHECK(game.GetAimPreview().has_value());
+  if (game.GetAimPreview()) CHECK(std::fabs(game.GetAimPreview()->point.y) < 1e-3f);
+}
+
 // Chest-low barrier (1.2 high, crouch cover on its -Z side) between Blue 0
 // (south, z=0) and Red 1 (north, z=10, facing south). Used by the issue #292
 // crouch-geometry tests below.
@@ -6775,6 +6800,7 @@ void TestLitterRemovedChangeAndCodec() {
 
 int main() {
   TestThrowPlanningRangeSupplyAndPreview();
+  TestThrowClickIgnoresNavOnlyWalls();
   TestGrenadeBlastKillsCoverAndSupply();
   TestGrenadeBlastFriendlyFire();
   TestDebugGrenadeAimLandsOnTarget();

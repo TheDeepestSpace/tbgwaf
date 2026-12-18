@@ -3069,7 +3069,7 @@ namespace {
 
 // Nearest aimable-surface hit along a camera ray: the ground (flat plane or
 // sampled terrain, inside the map square), slab tops, walk surfaces
-// (decks/ramps) and obstacle faces -- a wall is a legitimate aim surface
+// (decks/ramps) and drawn obstacle faces -- a wall is a legitimate aim surface
 // (area denial). Mirrors what the renderer draws, so the "+" selector lands
 // where the player actually pointed.
 bool IntersectAimSurface(const glm::vec3& origin, const glm::vec3& dir, const Scene& scene,
@@ -3122,6 +3122,10 @@ bool IntersectAimSurface(const glm::vec3& origin, const glm::vec3& dir, const Sc
 
   float t = 0.0f;
   for (const Obstacle& obstacle : obstacles) {
+    // Nav-only walls are never drawn (the 200-high boundary ring past a round
+    // map's edge, cliff/stair guards, tree trunks): aiming at one would put
+    // the mark in mid-air where the player sees nothing.
+    if (obstacle.navOnly) continue;
     if (RayIntersectsObstacle(origin, dir, obstacle, &t)) consider(t);
   }
   for (const AABB& slab : scene.sidewalks) {

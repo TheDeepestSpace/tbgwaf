@@ -243,6 +243,7 @@ class SceneRenderer {
     glm::vec3 cameraPos{0.0f};
     uint64_t geometryKey = 0;
     std::vector<glm::vec3> probes;
+    std::vector<char> roofHeld;  // Buildings whose roof holds one of the team's figures.
     std::vector<char> fadeObstacle, fadeSurface, fadeMassing, fadeBuilding;
     std::vector<char> directSurface;  // Surfaces crossing a probe ray themselves.
     std::vector<char> fadeChunk;      // Per debris chunk (debrisChunks_).

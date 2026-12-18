@@ -3461,6 +3461,15 @@ void TestEnterableBuildingsHaveDoorways() {
           for (int ni : s.neighbors) {
             const WalkSurface& other = scene.walkSurfaces[ni];
             CHECK(other.building == static_cast<int>(bi));
+            // A facade balcony slab at the storey's height overlaps the floor
+            // through its doorway instead of sharing an edge.
+            const bool balcony =
+                !other.stair && std::find(b.floorSurfaces.begin(), b.floorSurfaces.end(), ni) ==
+                                    b.floorSurfaces.end();
+            if (balcony) {
+              CHECK(std::fabs(other.vertices.front().y - s.vertices.front().y) < kEps);
+              continue;
+            }
             int shared = 0;
             for (const glm::vec3& v : s.vertices) {
               for (const glm::vec3& w : other.vertices) shared += glm::distance(v, w) < 1e-3f;

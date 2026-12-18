@@ -150,8 +150,9 @@ and fire escapes facing open courtyards. A separate seed stream selects
 finishes and roof features without changing the layout. This trim is
 visual only. It adds no paths, collision or sight blockers. Damage drops
 trim that spans a broken wall, while individual frames follow surviving
-openings. Each balcony's window extends down to its slab as a glazed
-doorway. The extra geometry stays drawn at any distance (frustum-culled
+openings. On solid buildings each balcony's window extends down to its slab as a
+glazed doorway; on enterable ones the balcony is a real open doorway cut
+to the floor, with a walkable slab linked to that storey. The extra geometry stays drawn at any distance (frustum-culled
 only); the renderer omits subpixel frames on hollow buildings at city scale.
 
 By default eligible parcels (`MapGeneratorConfig::enterableChance`, own seed

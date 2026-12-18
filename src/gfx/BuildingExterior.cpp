@@ -203,7 +203,7 @@ void Courses(const Wall& w, const Building& b, float top, bool front, bool rear,
   const bool apartment = b.kind == Kind::Residential || b.kind == Kind::MixedUse;
   float left = end, right = end;
   for (const Opening* o : openings) {
-    if (o->kind == Opening::Kind::Door) {
+    if (o->kind == Opening::Kind::Door && o->floor == 0) {
       left = o->u0;
       right = o->u1;
     }
@@ -239,11 +239,22 @@ void Courses(const Wall& w, const Building& b, float top, bool front, bool rear,
     const int column = b.exteriorSeed % 2;
     int lastFloor = -1;
     for (const Opening* o : openings) {
+      // Enterable buildings carry a real balcony doorway (a Door record on
+      // an upper floor); solid ones paint the same doorway over a window.
+      const bool real = o->kind == Opening::Kind::Door && o->floor >= 1;
+      if (real) {
+        const float slab = o->y0;
+        for (float u : {o->u0 - 0.1f, o->u1})
+          w.Box(u, u + 0.1f, slab, o->y1 - slab + 0.08f, 0, 0.12f, Finish::Iron);
+        w.Box(o->u0 - 0.1f, o->u1 + 0.1f, o->y1, 0.08f, 0, 0.12f, Finish::Iron);
+        Landing(w, o->u0 - 0.42f, o->u1 + 0.42f, slab, false);
+        continue;
+      }
+      if (b.enterable || o->kind != Opening::Kind::Window) continue;
       if (o->floor == lastFloor || o->floor < (b.kind == Kind::MixedUse ? 2 : 1)) continue;
       if ((o->u0 < end * 0.5f) != (column == 0)) continue;
       lastFloor = o->floor;
-      // The window opens onto the balcony: extend it down to the slab as a
-      // glazed doorway.
+      // Painted doorway: the window extends down to the slab as glass.
       float slab = o->y0 - 0.56f;
       for (const auto& fl : b.floors)
         if (fl.y0 > y + 0.1f && fl.y0 <= o->y0 - 0.3f) slab = std::min(slab, fl.y0);
@@ -471,7 +482,7 @@ void AppendBuildingExteriors(const tactics::Scene& scene,
         broken |= o->dead || o->detached;
         if (o->dead || wallLost) continue;
         if (o->kind == Opening::Kind::Window) Window(w, b, *o, front, seed >> 16);
-        else Entrance(w, b, *o, front);
+        else if (o->floor == 0) Entrance(w, b, *o, front);
       }
       if (!broken) Courses(w, b, base.bounds.max.y, front, rear, openings);
       if (!front || base.dead) continue;

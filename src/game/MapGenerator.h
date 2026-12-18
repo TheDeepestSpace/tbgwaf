@@ -105,6 +105,15 @@ struct MapGeneratorConfig {
   float enterableChance = 1.0f;  // Share of parcels built hollow (#157); 1 = all enterable (#321).
   float rearDoorOpenChance = 0.5f;     // Enterable: chance the rear wall has an open doorway.
   float bayHalfClosedChance = 0.5f;    // Enterable warehouses: chance the bay is half shuttered.
+  // Roof access (issue #160, roadmap 5.6/5.7): every multi-storey enterable
+  // building gets a climbable stair from its top floor through a hatch in the
+  // roof slab onto a walkable roof -- either one more flight in the main
+  // stairwell or a free flight on another interior wall, the hatch open or
+  // under a bulkhead (both drawn from a dedicated seed stream, so toggling
+  // this never moves a wall). false keeps every roof slab solid.
+  bool roofAccess = true;
+  float roofStairFreeChance = 0.5f;  // Free flight (vs stairwell continuation) when one fits.
+  float roofBulkheadChance = 0.5f;   // Hatch under a bulkhead (vs open to the sky).
   int towerCount = 2;           // Tall landmark buildings scattered across the city.
   // Arterial city: residential/mixed/office buildings follow a smooth height
   // field, so similar heights cluster, up to this cap (maxBuildingHeight

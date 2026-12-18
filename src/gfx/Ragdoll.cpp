@@ -81,11 +81,46 @@ bool DropsWeapon(int id) {
   return (h & 1u) != 0u;
 }
 
-// Map obstacles the ragdoll collides with (bounding boxes only), set by the
-// renderer. Changing them drops every cached trajectory.
+// Map obstacles the ragdoll collides with, set by the renderer. Changing them
+// drops every cached trajectory.
 std::vector<tactics::AABB>& Colliders() {
   static std::vector<tactics::AABB> boxes;
   return boxes;
+}
+// Convex CCW XZ footprint of each collider (Obstacle::footprint), empty for a
+// plain box. A rotated building's storey or wall prism has a bounding box
+// that reaches well past its faces; colliding with that box held a body shot
+// off a balcony up in the air beside the building.
+std::vector<std::vector<glm::vec2>>& Footprints() {
+  static std::vector<std::vector<glm::vec2>> footprints;
+  return footprints;
+}
+
+// Signed XZ distance (outside positive) of `p` from collider `index`: the
+// largest over its faces, so a point within `r` of the solid has a value
+// below `r`. `normal` receives that face's outward normal.
+float ColliderDistance(size_t index, const glm::vec2& p, glm::vec2* normal) {
+  const tactics::AABB& b = Colliders()[index];
+  const std::vector<glm::vec2>& fp = Footprints()[index];
+  if (fp.size() < 3) {
+    // Box faces in -X, +X, -Z, +Z order (ties keep the first).
+    const float d[4] = {b.min.x - p.x, p.x - b.max.x, b.min.z - p.y, p.y - b.max.z};
+    const glm::vec2 n[4] = {{-1.0f, 0.0f}, {1.0f, 0.0f}, {0.0f, -1.0f}, {0.0f, 1.0f}};
+    int best = 0;
+    for (int i = 1; i < 4; ++i) if (d[i] > d[best]) best = i;
+    *normal = n[best];
+    return d[best];
+  }
+  float best = -1e30f;
+  for (size_t i = 0; i < fp.size(); ++i) {
+    const glm::vec2 e = fp[(i + 1) % fp.size()] - fp[i];
+    const float len = glm::length(e);
+    if (len < 1e-6f) continue;
+    const glm::vec2 en(e.y / len, -e.x / len);  // Outward for CCW.
+    const float d = glm::dot(en, p - fp[i]);
+    if (d > best) { best = d; *normal = en; }
+  }
+  return best;
 }
 
 // Uniform XZ grid over Colliders(): the ragdoll solver queries walls per joint
@@ -197,8 +232,10 @@ float FloorAt(float x, float z, float refY, float r, float base) {
   Grid().Query(x, z, r, &near);
   for (const int index : near) {
     const tactics::AABB& b = Colliders()[static_cast<size_t>(index)];
-    if (x < b.min.x - r || x > b.max.x + r || z < b.min.z - r || z > b.max.z + r) continue;
-    if (refY >= b.max.y - 0.1f) floorY = std::max(floorY, b.max.y);
+    if (refY < b.max.y - 0.1f || b.max.y <= floorY) continue;
+    glm::vec2 n;
+    if (ColliderDistance(static_cast<size_t>(index), glm::vec2(x, z), &n) > r) continue;
+    floorY = b.max.y;
   }
   return floorY;
 }
@@ -226,15 +263,13 @@ glm::vec3 PushOutOfWalls(glm::vec3& p, float refY, float r) {
   for (const int index : near) {
     const tactics::AABB& b = Colliders()[static_cast<size_t>(index)];
     if (refY >= b.max.y - 0.1f || p.y > b.max.y + r || p.y < b.min.y - r) continue;
-    const float dxMin = p.x - (b.min.x - r), dxMax = (b.max.x + r) - p.x;
-    const float dzMin = p.z - (b.min.z - r), dzMax = (b.max.z + r) - p.z;
-    if (dxMin <= 0.0f || dxMax <= 0.0f || dzMin <= 0.0f || dzMax <= 0.0f) continue;
-    const float m = std::min(std::min(dxMin, dxMax), std::min(dzMin, dzMax));
+    glm::vec2 n;
+    const float m = r - ColliderDistance(static_cast<size_t>(index), glm::vec2(p.x, p.z), &n);
+    if (m <= 0.0f) continue;
     const float push = std::min(m, kMaxPushPerIter);
-    if (m == dxMin) { p.x -= push; normal = glm::vec3(-1, 0, 0); }
-    else if (m == dxMax) { p.x += push; normal = glm::vec3(1, 0, 0); }
-    else if (m == dzMin) { p.z -= push; normal = glm::vec3(0, 0, -1); }
-    else { p.z += push; normal = glm::vec3(0, 0, 1); }
+    p.x += n.x * push;
+    p.z += n.y * push;
+    normal = glm::vec3(n.x, 0.0f, n.y);
   }
   return normal;
 }
@@ -442,9 +477,12 @@ Trajectory Simulate(const Unit& unit) {
   // A figure shot while standing on top of an obstacle falls to the real
   // ground (y = 0); otherwise the ground is wherever it was standing.
   float groundY = unit.position.y - unit.knockdownDrop;
-  for (const tactics::AABB& b : Colliders()) {
+  for (size_t i = 0; i < Colliders().size(); ++i) {
+    const tactics::AABB& b = Colliders()[i];
+    glm::vec2 n;
     if (unit.position.x >= b.min.x && unit.position.x <= b.max.x && unit.position.z >= b.min.z &&
-        unit.position.z <= b.max.z && std::fabs(unit.position.y - b.max.y) < 0.15f) {
+        unit.position.z <= b.max.z && std::fabs(unit.position.y - b.max.y) < 0.15f &&
+        ColliderDistance(i, glm::vec2(unit.position.x, unit.position.z), &n) <= 0.0f) {
       groundY = 0.0f;
     }
   }
@@ -627,16 +665,23 @@ void SetRagdollKeepInFlight(bool keep) { KeepInFlight() = keep; }
 
 void SetRagdollObstacles(const std::vector<tactics::Obstacle>& obstacles) {
   std::vector<tactics::AABB> boxes;
+  std::vector<std::vector<glm::vec2>> footprints;
   boxes.reserve(obstacles.size());
-  for (const tactics::Obstacle& o : obstacles) boxes.push_back(o.bounds);
+  footprints.reserve(obstacles.size());
+  for (const tactics::Obstacle& o : obstacles) {
+    boxes.push_back(o.bounds);
+    footprints.push_back(o.footprint);
+  }
   std::vector<tactics::AABB>& cur = Colliders();
   const bool same = boxes.size() == cur.size() &&
                     std::equal(boxes.begin(), boxes.end(), cur.begin(),
                                [](const tactics::AABB& a, const tactics::AABB& b) {
                                  return a.min == b.min && a.max == b.max;
-                               });
+                               }) &&
+                    footprints == Footprints();
   if (same) return;
   cur = std::move(boxes);
+  Footprints() = std::move(footprints);
   Grid().Build(cur);
   OnCollidersChanged();
 }

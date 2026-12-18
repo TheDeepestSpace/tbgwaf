@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <unordered_map>
 #include <vector>
@@ -355,9 +356,9 @@ class SceneRenderer {
   // change. Drawn in the shadow and lit passes only.
   LitTriangleMesh massingMesh_;
   unsigned long long massingKey_ = 0;
-  // Facade openings as pane extrusions (issue #152): one static mesh
-  // (frames, sills, mullions, niche reveals/backs; building color) rebuilt when the scene's opening records change. Drawn in the lit pass
-  // right after the building prisms. Recessed openings (doors, factory
+  // One static facade mesh for frames, recesses and near-camera exterior
+  // details. Rebuilt on scene change or damage. Only receives FOV tint,
+  // never casts. Recessed openings (doors, factory
   // windows) also cut holes into their wall faces: the rectangles per
   // obstacle/edge are cached alongside the meshes.
   LitTriangleMesh facadeMesh_;
@@ -411,7 +412,7 @@ class SceneRenderer {
   // as it found them.
   void DrawFovMasks(const std::vector<FovMask>& masks, const glm::vec4& color,
                     const glm::mat4& viewProj, bool drawTerrain, float mapHalfExtent,
-                    float mapRadius, bool drawTrees);
+                    float mapRadius, bool drawTrees, const std::function<bool(int)>& skipFacade);
   void DestroyFovMaps(FovMapSlot* slot);
 };
 

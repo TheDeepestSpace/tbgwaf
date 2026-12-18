@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cstdint>
 #include <functional>
 #include <vector>
 
@@ -132,9 +133,15 @@ class LitTriangleMesh {
   // skip whole cells. `triangleGroups` (optional) tags each triangle with an
   // id (the obstacle or building it belongs to) that DrawVisible can leave
   // out; within a cell triangles are ordered by group, otherwise keeping
-  // their original order.
+  // their original order. Optional detail indices are sorted into a
+  // second grid after the main one so dropping them at distance still
+  // submits the entire base mesh in one contiguous range.
   void SetChunkedMesh(const std::vector<Vertex>& vertices, const std::vector<GLuint>& indices,
-                      int gridCells, const std::vector<int>* triangleGroups = nullptr);
+                      int gridCells, const std::vector<int>* triangleGroups = nullptr,
+                      size_t firstDetailIndex = SIZE_MAX);
+  // Optional one-byte material per vertex, separate from the common
+  // position/normal buffer. Meshes without it read zero at location 2.
+  void SetMaterials(const std::vector<uint8_t>& materials);
   void Draw() const;
   // Draws only the chunks whose bounds `visible` accepts (everything when
   // the mesh is not chunked), minus any triangle group `skipGroup` rejects,
@@ -163,6 +170,7 @@ class LitTriangleMesh {
   GLuint vbo_ = 0;
   GLuint ebo_ = 0;
   GLsizei indexCount_ = 0;
+  GLuint materials_ = 0;
   std::vector<Chunk> chunks_;
   std::vector<GroupRange> groups_;
 };

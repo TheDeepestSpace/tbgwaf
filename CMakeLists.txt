@@ -136,6 +136,7 @@ set(APP_GFX_SOURCES
   src/gfx/AmbientOcclusion.cpp
   src/gfx/Ragdoll.cpp
   src/gfx/SceneRenderer.cpp
+  src/gfx/BuildingExterior.cpp
   src/gfx/StreetFixtureMesh.cpp
   src/gfx/Trees.cpp
 )
@@ -202,6 +203,7 @@ if(EMSCRIPTEN)
     src/gfx/Camera.cpp
     src/gfx/AmbientOcclusion.cpp
     src/gfx/SceneRenderer.cpp
+    src/gfx/BuildingExterior.cpp
     src/gfx/StreetFixtureMesh.cpp
     src/gfx/Trees.cpp
     src/gfx/FrontierField.cpp
@@ -410,12 +412,17 @@ else()
       src/gfx/AmbientOcclusion.cpp
       src/gfx/Ragdoll.cpp
       src/gfx/SceneRenderer.cpp
+      src/gfx/BuildingExterior.cpp
       src/gfx/StreetFixtureMesh.cpp
       src/gfx/Trees.cpp
       src/gfx/FrontierField.cpp
     )
     target_include_directories(tactics_gfx PUBLIC src)
     target_link_libraries(tactics_gfx PUBLIC tactics_logic PkgConfig::GLESV2 glm::glm)
+
+    add_executable(tactics_building_exterior_tests tests/building_exterior_tests.cpp)
+    target_link_libraries(tactics_building_exterior_tests PRIVATE tactics_gfx)
+    add_test(NAME building_exterior_tests COMMAND tactics_building_exterior_tests)
 
     # Per-team HUD (Turn panel, action menu, team label), shared by the
     # interactive app and the visual scenario runner.

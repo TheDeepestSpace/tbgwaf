@@ -130,6 +130,7 @@ int main(int argc, char** argv) {
     float frontierBudget = 0.0f;
     bool thermal = false;
     bool distantCity = false;  // Issues #397/#398: draw Scene::distantCity.
+    bool whiteHot = false;
   };
   std::vector<MapCase> cases;
   // Overpass presence is seed-driven by default (issue #130); every golden
@@ -143,6 +144,20 @@ int main(int argc, char** argv) {
                      tactics::GenerateUrbanMap(seed, gradeConfig), kCityCameraZoom,
                      /*showNavMesh=*/false});
   }
+  // Street-level detail (#423). The same flat seed already in the suite,
+  // close enough to see the mixed-use shop, balconies and rear stairs.
+  const auto exterior = [&](const char* name, glm::vec3 target, float zoom, float pitch,
+                            float yaw, bool thermal, bool whiteHot) {
+    MapCase shot{name, cases.front().scene, zoom, false, pitch, yaw};
+    shot.cameraTarget = target;
+    shot.thermal = thermal;
+    shot.whiteHot = whiteHot;
+    cases.push_back(std::move(shot));
+  };
+  exterior("city_rooftops_seed_7", {34.7f, 11, 26.4f}, 7, -0.44f, -0.5f, false, false);
+  exterior("city_shopfront_seed_7", {-9.3f, 4.0f, -24.6f}, -5, -0.81f, -0.23f, false, false);
+  exterior("city_balconies_black_hot_seed_7", {19.8f, 6, 38.9f}, -1, -0.68f, 3.62f, true, false);
+  exterior("city_escape_white_hot_seed_7", {-42.4f, 15, -13.6f}, -6, -0.45f, 2.1f, true, true);
   tactics::MapGeneratorConfig terrainConfig = gradeConfig;
   terrainConfig.features.terrain.mode = tactics::FeatureMode::On;
   for (const uint32_t seed : kCitySeeds) {
@@ -441,6 +456,7 @@ int main(int argc, char** argv) {
     gfx::PaneOverlays overlays;
     gfx::RenderDebugOptions debug;
     debug.thermal = mapCase.thermal;
+    debug.thermalBlackHot = !mapCase.whiteHot;
     debug.distantCity = mapCase.distantCity;
     tactics::ReachField reach;
     if (mapCase.frontierFrom) {

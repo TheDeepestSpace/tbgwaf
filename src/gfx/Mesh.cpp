@@ -256,6 +256,8 @@ void LitTriangleMesh::Init() {
 }
 
 void LitTriangleMesh::Destroy() {
+  if (materials_) glDeleteBuffers(1, &materials_);
+  materials_ = 0;
   if (ebo_) glDeleteBuffers(1, &ebo_);
   if (vbo_) glDeleteBuffers(1, &vbo_);
   if (vao_) glDeleteVertexArrays(1, &vao_);
@@ -265,6 +267,11 @@ void LitTriangleMesh::Destroy() {
 
 void LitTriangleMesh::SetMesh(const std::vector<Vertex>& vertices,
                               const std::vector<GLuint>& indices) {
+  if (materials_) {
+    glBindVertexArray(vao_);
+    glDisableVertexAttribArray(2);
+    glBindVertexArray(0);
+  }
   chunks_.clear();
   groups_.clear();
   indexCount_ = static_cast<GLsizei>(indices.size());
@@ -279,9 +286,21 @@ void LitTriangleMesh::SetMesh(const std::vector<Vertex>& vertices,
   glBindVertexArray(0);
 }
 
+void LitTriangleMesh::SetMaterials(const std::vector<uint8_t>& materials) {
+  if (materials.empty()) return;
+  if (!materials_) glGenBuffers(1, &materials_);
+  glBindVertexArray(vao_);
+  glBindBuffer(GL_ARRAY_BUFFER, materials_);
+  glBufferData(GL_ARRAY_BUFFER, materials.size(), materials.data(), GL_STATIC_DRAW);
+  glEnableVertexAttribArray(2);
+  glVertexAttribPointer(2, 1, GL_UNSIGNED_BYTE, GL_FALSE, 0, nullptr);
+  glBindVertexArray(0);
+}
+
 void LitTriangleMesh::SetChunkedMesh(const std::vector<Vertex>& vertices,
                                      const std::vector<GLuint>& indices, int gridCells,
-                                     const std::vector<int>* triangleGroups) {
+                                     const std::vector<int>* triangleGroups,
+                                     size_t firstDetailIndex) {
   const size_t triangles = indices.size() / 3;
   if (triangles == 0 || gridCells < 2) {
     SetMesh(vertices, indices);
@@ -304,7 +323,8 @@ void LitTriangleMesh::SetChunkedMesh(const std::vector<Vertex>& vertices,
     }
     const glm::ivec2 c = glm::clamp(glm::ivec2((centroid - lo) / cellSize), glm::ivec2(0),
                                     glm::ivec2(gridCells - 1));
-    return c.y * gridCells + (c.y % 2 == 0 ? c.x : gridCells - 1 - c.x);
+    const int grid = 3 * triangle >= firstDetailIndex ? gridCells * gridCells : 0;
+    return grid + c.y * gridCells + (c.y % 2 == 0 ? c.x : gridCells - 1 - c.x);
   };
   const auto groupOf = [&](size_t triangle) {
     return triangleGroups ? (*triangleGroups)[triangle] : 0;

@@ -225,6 +225,11 @@ struct Building {
   std::vector<int> stairSurfaces;
   int stairEdge = -1;
   float stairU0 = 0.0f, stairU1 = 0.0f;
+  // Renderer hints from the facade pass. The courtyard edge must face
+  // open ground even when it has no rear door. -1 leaves the wall bare.
+  int frontageEdge = -1;
+  int courtyardEdge = -1;
+  uint32_t exteriorSeed = 0;
   // Every prism of the building was removed by a world change.
   bool dead = false;
 

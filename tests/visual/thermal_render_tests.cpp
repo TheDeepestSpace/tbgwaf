@@ -228,6 +228,39 @@ void CheckRenderer() {
   Require(redFigurePixels > 10, "Visible figure lost its team color in thermal view");
   Require(otherColoredPixels < redFigurePixels, "Thermal world has a color tint beyond the figure");
 
+  // Adding trim to the same wall must refresh the cached facade. In
+  // both thermal modes it shares the existing batch and drops out at LOD.
+  scene.obstacles[0].building = 0;
+  scene.obstacles[0].footprint = {{-2, -2}, {2, -2}, {2, 2}, {-2, 2}};
+  tactics::Building house;
+  house.obstacle = 0;
+  scene.buildings.push_back(house);
+  scene.facadeOpenings.push_back({tactics::FacadeOpening::Kind::Window, 0, 0, 2,
+                                  1.2f, 2.8f, 1.0f, 2.5f});
+  tactics::GameLogic plain(scene);
+  scene.buildings[0].frontageEdge = 2;
+  tactics::GameLogic detailed(scene);
+  auto drawHouse = [&](const tactics::GameLogic& world) {
+    gfx::RenderFrameStats stats;
+    options.stats = &stats;
+    renderer.RenderPane(world, tactics::Team::Blue, false, {}, camera,
+                        x, y, width, height, {}, fbo, options);
+    options.stats = nullptr;
+    Require(glGetError() == GL_NO_ERROR, "Building finish render failed");
+    return stats;
+  };
+  for (bool black : {false, true}) {
+    options.thermalBlackHot = black;
+    camera.FitToExtent(6);
+    const auto before = drawHouse(plain);
+    const auto after = drawHouse(detailed);
+    Require(after.triangles > before.triangles, "Missing close-up facade");
+    Require(after.drawCalls == before.drawCalls, "Facade details need an extra draw");
+    camera.FitToExtent(40);
+    const auto far = drawHouse(detailed);
+    Require(far.triangles == drawHouse(plain).triangles, "Distant facade kept close-up trim");
+  }
+
   renderer.Destroy();
   glBindFramebuffer(GL_FRAMEBUFFER, 0);
   glDeleteRenderbuffers(1, &depth);

@@ -175,6 +175,11 @@ void main() {
     // Alpha 0 marks a surface drawn in its own color (team-colored figures).
     bool keepsColor = normalSample.a < 0.5;
     vec2 texel = 1.0 / uPaneSize;
+    // Project the receiver plane once. Each blur tap then needs only
+    // the distance along its normal, not a complete world position.
+    // dot(q - p, n) = dot(clip, plane) / dot(clip, worldW).
+    vec4 plane = vec4(n, -dot(p, n)) * uInverseViewProjection;
+    vec4 worldW = vec4(0.0, 0.0, 0.0, 1.0) * uInverseViewProjection;
     float total = 0.0, weightSum = 0.0;
     // Bilateral blur removes sampling grain without smearing contact
     // shading across roof silhouettes, thin parapets or distant surfaces.
@@ -183,10 +188,13 @@ void main() {
         vec2 uv = clamp(vUV + vec2(x, y) * texel, texel * 0.5, 1.0 - texel * 0.5);
         float d = texture(uDepth, uv * uUvScale).r;
         if (d >= 1.0) continue;
-        vec3 q = WorldPosition(uv, d);
+        vec4 clip = vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
+        float separation = dot(clip, plane) / dot(clip, worldW);
         vec3 sampleNormal = normalize(texture(uNormal, uv * uUvScale).xyz * 2.0 - 1.0);
-        float weight = pow(max(dot(n, sampleNormal), 0.0), 8.0) *
-                       exp(-abs(dot(q - p, n)) * 20.0) / float(1 + x*x + y*y);
+        float cosine = max(dot(n, sampleNormal), 0.0);
+        float squared = cosine * cosine;
+        float fourth = squared * squared;
+        float weight = fourth * fourth * exp(-abs(separation) * 20.0) / float(1 + x*x + y*y);
         total += texture(uOcclusion, uv * uUvScale).r * weight;
         weightSum += weight;
       }

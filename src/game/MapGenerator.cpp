@@ -44,6 +44,7 @@ namespace {
 //   0x3a27e41bu   extra arteries  how many avenues are widened into arteries, and which
 //   0x4c4f4e47u   long blocks      apartment row vs. street-divided block subdivisions
 //   0x7d3a94c5u   pier form        T-bent vs twin-column bent draw (ResolvePierForm)
+//   0x732fc581u   exterior         facade and rooftop decoration
 //   0x74ee270bu   trees            visual-only placement, variant, scale, yaw, tint
 constexpr uint32_t kStreetStream = 0xb10c5eedu;
 constexpr uint32_t kPierFormStream = 0x7d3a94c5u;
@@ -5712,6 +5713,7 @@ void EmitMassing(Scene* scene, const std::vector<Parcel>& parcels, uint32_t seed
 
 // --- Facade openings (issue #152, roadmap 3.4) -------------------------------
 
+constexpr uint32_t kExteriorStream = 0x732fc581u;
 constexpr uint32_t kFacadeStream = 0x51f0a3c9u;  // Doors, stoops, platforms, window grids.
 
 // Per-kind window pane proportions: sill above the floor, pane height, pane
@@ -5842,6 +5844,7 @@ void EmitFacades(Scene* scene, const CityPlan& city, const std::vector<Parcel>& 
   if (scene->buildings.empty()) return;
   if (c.features.facades.mode == FeatureMode::Off) return;
   Rng rng(seed ^ kFacadeStream);
+  Rng exterior(seed ^ kExteriorStream);
   if (c.features.facades.mode == FeatureMode::Auto && !rng.Chance(c.features.facades.chance)) {
     return;
   }
@@ -5920,7 +5923,7 @@ void EmitFacades(Scene* scene, const CityPlan& city, const std::vector<Parcel>& 
   };
 
   for (size_t bi = firstBuilding; bi < scene->buildings.size(); ++bi) {
-    const Building& b = scene->buildings[bi];
+    Building& b = scene->buildings[bi];
     // No-detail buildings past the playable circle (issue #398): bare
     // walls, no windows, doors, stoops or platforms.
     if (b.simplified) continue;
@@ -5988,6 +5991,9 @@ void EmitFacades(Scene* scene, const CityPlan& city, const std::vector<Parcel>& 
       }
     }
 
+    b.frontageEdge = frontage;
+    b.courtyardEdge = rearEdge;
+    b.exteriorSeed = exterior.Int(0, 0x7ffffffe);
     const DoorSpec door = DoorSpecFor(b.kind);
     // Door u-ranges per edge, so the ground-floor window grid skips them.
     std::vector<glm::vec2> doorSpans(n, glm::vec2(0.0f, -1.0f));

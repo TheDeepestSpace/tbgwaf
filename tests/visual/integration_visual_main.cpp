@@ -245,6 +245,11 @@ struct Actor {
   bool dirty = true;
   gfx::OrbitCamera camera;
   std::string cameraKey;  // Game id + map size the camera was fitted to.
+  // Screenshots use their own camera, fitted when the match is first
+  // screenshotted: video mode renders (and fits) earlier than --no-video, and
+  // the goldens must not depend on the mode.
+  gfx::OrbitCamera shotCamera;
+  std::string shotCameraKey;
   std::optional<std::string> typing;  // Room code being typed (shown in the box).
   bool notOpen = false;  // Renders the "app not open yet" card.
   // My games card thumbnails (GL textures), one per list row, re-rendered
@@ -381,7 +386,11 @@ class Recorder : public RunnerHooks {
       return false;
     }
     actor->dirty = true;
+    std::swap(actor->camera, actor->shotCamera);
+    std::swap(actor->cameraKey, actor->shotCameraKey);
     Render(*actor);
+    std::swap(actor->camera, actor->shotCamera);
+    std::swap(actor->cameraKey, actor->shotCameraKey);
     const Image actual = visual::CaptureFramebuffer(options_.width, options_.height);
     actor->dirty = true;
     const fs::path golden = options_.goldensDir / dir_.filename() / (name + ".png");

@@ -9,7 +9,8 @@
 namespace tactics {
 
 float ThrowDistance(const Unit& unit, const glm::vec3& point) {
-  return std::hypot(point.x - unit.position.x, point.z - unit.position.z);
+  const auto from = unit.PlanningPosition();
+  return std::hypot(point.x - from.x, point.z - from.z);
 }
 
 bool CanThrowAt(const Unit& unit, const glm::vec3& point) {
@@ -184,7 +185,7 @@ ThrowPreview SimulateThrow(const Unit& unit, const glm::vec3& point,
                            const std::vector<WalkSurface>& walkSurfaces,
                            const HeightField& terrain) {
   ThrowPreview out;
-  const glm::vec3 from = unit.position + glm::vec3(0.0f, constants::kThrowReleaseHeight, 0.0f);
+  const glm::vec3 from = unit.PlanningPosition() + glm::vec3(0.0f, constants::kThrowReleaseHeight, 0.0f);
 
   // Constant gravity and a flight time proportional to the 3D distance to the
   // target, so the grenade moves at the same pace whatever the target's

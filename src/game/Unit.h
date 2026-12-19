@@ -5,7 +5,7 @@
 
 #include <glm/glm.hpp>
 
-#include "game/Types.h"
+#include "game/Traversal.h"
 #include "game/Weapon.h"
 
 namespace tactics {
@@ -24,19 +24,10 @@ namespace tactics {
 // recon or attack by configuration), and pulls back automatically.
 enum class PlannedActionType { None, Move, Shoot, Pass, Throw, Peek };
 
-// A traverse step inside a move path: the segment path[segment] ->
-// path[segment + 1] is a ride on scene.ziplines[zipline] rather than a walk.
-// Its cost is ZiplineRideCost (length * kZiplineCostFactor), not its length.
-struct PathRide {
-  int segment = 0;
-  int zipline = 0;
-  bool operator==(const PathRide& o) const { return segment == o.segment && zipline == o.zipline; }
-};
-
 struct PlannedAction {
   PlannedActionType type = PlannedActionType::None;
-  std::vector<glm::vec3> movePath;  // Resolved via NavMesh::FindPath, for type == Move.
-  std::vector<PathRide> moveRides;  // Zipline traverse steps within movePath (usually empty).
+  std::vector<glm::vec3> movePath;  // Resolved by NavMesh::FindMovePath.
+  std::vector<PathRide> moveRides;  // Zipline and traversal steps within movePath (usually empty).
   // Rides of queuedLegs[i]; may be shorter than queuedLegs (missing = walk only).
   std::vector<std::vector<PathRide>> queuedLegRides;
   // Further legs the player chained after movePath, one per later round.
@@ -215,6 +206,7 @@ struct Unit {
   // arm can swing onto the target even when it sits off-center in the FOV.
   float shootElapsed = -1.0f;
   float shootAimYaw = 0.0f;
+  TraversalState traversal;
   // Visual-only zipline ride (drives the mount / hang / dismount pose):
   // distance travelled along the cable (<0 = not riding), the cable's
   // length and its slope (rise over run, + = riding uphill).
@@ -239,10 +231,13 @@ struct Unit {
   int grenades = constants::kStartingGrenades;
   PlannedAction plan;  // This figure's plan for the current/upcoming round commit.
 
+  // A frozen crossing finishes before the next editable action.
+  glm::vec3 PlanningPosition() const { return traversal.Active() ? traversal.link.to : position; }
+
   // How far this figure can move in one round's fixed execution window --
   // the length of one planned leg (longer routes are chained leg by leg, see
   // PlannedAction::queuedLegs).
-  float MoveBudget() const { return runSpeed * constants::kRoundDuration; }
+  float MoveBudget() const { return runSpeed * (constants::kRoundDuration - traversal.Remaining()); }
 
   // 0..1 how far out an executing peek's lean is right now: eases out over
   // kPeekOutSeconds, holds at 1, eases back over kPeekReturnSeconds. The
@@ -301,6 +296,7 @@ struct Unit {
   // 0..1 how deep into the crouch pose the body is right now. The lean
   // (coverKind 1) keeps the standing silhouette; only the crouch shrinks it.
   float CrouchAmount() const {
+    if (alive && traversal.Active()) return traversal.Tuck();
     return alive && coverKind == 2 ? coverBlend : 0.0f;
   }
 

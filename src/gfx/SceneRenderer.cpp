@@ -24,6 +24,7 @@
 #include <glm/gtc/constants.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 
+#include "game/ActionChain.h"
 #include "game/Cover.h"
 #include "game/Geometry.h"
 #include "game/WorldChange.h"
@@ -53,7 +54,8 @@ PaneOverlays BuildPaneOverlays(const tactics::GameLogic& game, tactics::Team pan
     overlays.movePreviewRides = &game.MovePreviewRides();
     // A later leg is drawn at 50% alpha; the first leg is solid green.
     overlays.moveFrontierSubsequentLeg = selected->plan.type == tactics::PlannedActionType::Move &&
-                                         selected->plan.movePath.size() >= 2;
+                                         selected->plan.movePath.size() >= 2 &&
+                                         !game.AppendAwaitingAction();
     if (game.MovePreviewValid()) {
       overlays.movePreviewPath = &game.MovePreviewPath();
     } else if (hoveredGroundPoint) {
@@ -2210,20 +2212,20 @@ void DrawPlantedFlagDepth(const Shader& shader, const CubeMesh& cube, const Sphe
   }
 }
 
-// Frozen stand-in for `unit` at the end of its planned move: the destination,
-// the planned final facing and the pose (cover crouch/lean, attack-position
-// lean) the figure will take on arrival. Drawn as the translucent ghost, and its
-// eye is where the preview FOV is cast from.
-// The planned peek's stand-in: the figure on its own tile, held at the fully
-// leaned-out aimed stance (so EyePosition() is the corner-peeking eye, and its
-// facing is the wall it peeks around). False if the plan's corner isn't open.
-bool BuildPeekGhost(const GameLogic& game, const Unit& unit, Unit* out,
+// The planned peek's stand-in: the figure on the tile the peek starts from
+// (`from`: its own tile, or the end of a move chained before it), held at the
+// fully leaned-out aimed stance (so EyePosition() is the corner-peeking eye,
+// and its facing is the wall it peeks around). `legYaw` is the facing the
+// figure arrives with. False if the peek's corner isn't open from `from`.
+bool BuildPeekGhost(const GameLogic& game, const Unit& unit, const tactics::PlannedAction& peek,
+                    const glm::vec3& from, float legYaw, Unit* out,
                     tactics::PeekOption* optionOut = nullptr) {
-  for (const tactics::PeekOption& option :
-       tactics::PeekOptions(game.SightObstacles(), unit.position)) {
-    if (option.side != unit.plan.peekSide) continue;
+  for (const tactics::PeekOption& option : tactics::PeekOptions(game.SightObstacles(), from)) {
+    if (option.side != peek.peekSide) continue;
     Unit ghost = unit;
+    ghost.position = from;
     ghost.facingYaw = option.wallYaw;
+    ghost.facingPitch = 0.0f;
     ghost.turnLag = 0.0f;
     ghost.idleElapsed = 0.0f;
     ghost.walkPhase = 0.0f;
@@ -2237,9 +2239,17 @@ bool BuildPeekGhost(const GameLogic& game, const Unit& unit, Unit* out,
     // peekWallYaw drives the drawn swing (the rig sweeps it on the beat's
     // envelope), so the ghost must carry the option's wall.
     ghost.peekElapsed = tactics::constants::kPeekOutSeconds;
+    // A peek that overruns the turn freezes at the 5 s mark: the ghost holds
+    // that last frame (still mid-lean), not the fully leaned-out pose. Only
+    // the last action of the chain (`plan`) can overrun.
+    if (&peek == &unit.plan && tactics::OverrunSeconds(unit) > tactics::kChainEpsilon) {
+      const float frozenAt = tactics::kTurnBudgetSeconds - tactics::PlanStartSeconds(unit) +
+                             unit.plan.progress;
+      ghost.peekElapsed = glm::clamp(frozenAt, 0.0f, tactics::constants::kPeekTotalSeconds);
+    }
     ghost.peekYaw = option.stepYaw;
     ghost.peekLean = option.lean;
-    ghost.peekLegYaw = unit.facingYaw;
+    ghost.peekLegYaw = legYaw;
     ghost.peekWallYaw = option.wallYaw;
     *out = ghost;
     if (optionOut) *optionOut = option;
@@ -2248,10 +2258,14 @@ bool BuildPeekGhost(const GameLogic& game, const Unit& unit, Unit* out,
   return false;
 }
 
-Unit BuildMoveGhost(const GameLogic& game, const Unit& unit) {
+// Frozen stand-in for `unit` at the end of a planned move: the destination,
+// the planned final facing and the pose (cover crouch/lean, attack-position
+// lean) the figure will take on arrival. Drawn as the translucent ghost, and its
+// eye is where the preview FOV is cast from.
+Unit BuildMoveGhost(const GameLogic& game, const Unit& unit, const tactics::PlannedAction& move) {
   Unit ghost = unit;
-  ghost.position = unit.plan.movePath.back();
-  ghost.facingYaw = unit.plan.endFacingYaw;
+  ghost.position = move.movePath.back();
+  ghost.facingYaw = move.endFacingYaw;
   ghost.turnLag = 0.0f;
   // Frozen stand-in: the copy would otherwise inherit the live figure's
   // idle/walk clocks and cover pose (which belongs to its current tile).
@@ -2260,6 +2274,10 @@ Unit BuildMoveGhost(const GameLogic& game, const Unit& unit) {
   ghost.walkBlend = 0.0f;
   ghost.climbBlend = 0.0f;
   ghost.facingPitch = 0.0f;
+  // A figure frozen mid-peek still carries the beat's clock and lean; the
+  // destination stand-in is a regular standing pose, not the frozen lean.
+  ghost.peekElapsed = -1.0f;
+  ghost.peekLean = 0.0f;
   // The cover pose belongs to the destination, not the current tile:
   // classify it so a ghost ending behind cover crouches (or leans) as
   // the figure will on arrival.
@@ -2278,7 +2296,7 @@ Unit BuildMoveGhost(const GameLogic& game, const Unit& unit) {
                                         &normalYaw)) {
       ghost.coverKind = 3;
       ghost.coverYaw = tactics::ClampAttackFacing(ghost.facingYaw, normalYaw);
-      ghost.facingPitch = tactics::ClampAttackPitch(unit.plan.endFacingPitch);
+      ghost.facingPitch = tactics::ClampAttackPitch(move.endFacingPitch);
     }
     ghost.coverBlend = ghost.coverKind != 0 ? 1.0f : 0.0f;
   }
@@ -2286,6 +2304,63 @@ Unit BuildMoveGhost(const GameLogic& game, const Unit& unit) {
   ghost.rideTravel = -1.0f;
   ghost.grabElapsed = -1.0f;
   return ghost;
+}
+
+// One translucent stand-in of a figure's planned chain this turn.
+struct ChainGhost {
+  Unit figure;
+  const tactics::PlannedAction* action = nullptr;  // The move/peek it stands for.
+  bool peek = false;
+  glm::vec3 peekFrom{0.0f};  // Peek only: the tile it leans from...
+  glm::vec3 peekSpot{0.0f};  // ...and the lean point past the corner.
+};
+
+// Multi-action turns (issue #399): a ghost for every move and peek planned
+// this turn (planPrefix, then plan), each placed where the chain has taken the
+// figure by then -- so a move keeps its destination ghost after another
+// action is chained behind it, and a chained peek leans from the end of the
+// move before it. A move directly followed by a peek leaves no standing ghost
+// of its own: the peek's ghost stands on that same tile. Last round's carried
+// remainder only advances the start position (it is drawn in amber).
+std::vector<ChainGhost> BuildChainGhosts(const GameLogic& game, const Unit& unit) {
+  std::vector<ChainGhost> out;
+  glm::vec3 pos = unit.position;
+  float yaw = unit.facingYaw;
+  for (const tactics::PlannedAction& a : unit.carry) {
+    if (a.type == tactics::PlannedActionType::Move && a.movePath.size() >= 2) {
+      pos = a.movePath.back();
+      yaw = a.endFacingYaw;
+    }
+  }
+  std::vector<const tactics::PlannedAction*> planned;
+  for (const tactics::PlannedAction& a : unit.planPrefix) planned.push_back(&a);
+  if (unit.plan.type != tactics::PlannedActionType::None) planned.push_back(&unit.plan);
+  for (size_t i = 0; i < planned.size(); ++i) {
+    const tactics::PlannedAction& a = *planned[i];
+    if (a.type == tactics::PlannedActionType::Move && a.movePath.size() >= 2) {
+      const bool peekNext =
+          i + 1 < planned.size() && planned[i + 1]->type == tactics::PlannedActionType::Peek;
+      if (!peekNext) {
+        ChainGhost g;
+        g.figure = BuildMoveGhost(game, unit, a);
+        g.action = &a;
+        out.push_back(std::move(g));
+      }
+      pos = a.movePath.back();
+      yaw = a.endFacingYaw;
+    } else if (a.type == tactics::PlannedActionType::Peek) {
+      ChainGhost g;
+      tactics::PeekOption option;
+      if (BuildPeekGhost(game, unit, a, pos, yaw, &g.figure, &option)) {
+        g.action = &a;
+        g.peek = true;
+        g.peekFrom = pos;
+        g.peekSpot = option.spot;
+        out.push_back(std::move(g));
+      }
+    }
+  }
+  return out;
 }
 
 // Half-transparent solid stand-in for `unit`: the full figure in one flat
@@ -4564,24 +4639,14 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     if (planningMoves && !debug.disableFov) {
       for (const Unit& unit : game.GetScene().units) {
         if (!unit.alive || (!overlays.spectatorFov && unit.team != team)) continue;
-        // A planned peek previews the FOV from its furthest lean, facing the
-        // wall it peeks around.
-        if (unit.plan.type == tactics::PlannedActionType::Peek) {
-          Unit peekGhost;
-          if (BuildPeekGhost(game, unit, &peekGhost)) {
-            ghostFovMasks.push_back({AcquireFovMaps(peekGhost, 3, peekGhost.facingYaw,
-                                                    drawTerrain, mapHalfExtent),
-                                     tactics::constants::kShootHalfFovDegrees});
-          }
-          continue;
+        // Every ghost of the chain previews the FOV from its pose: a move's
+        // at the destination and final facing, a peek's from its furthest
+        // lean, facing the wall it peeks around.
+        for (const ChainGhost& g : BuildChainGhosts(game, unit)) {
+          ghostFovMasks.push_back({AcquireFovMaps(g.figure, 3, g.figure.facingYaw, drawTerrain,
+                                                  mapHalfExtent),
+                                   tactics::constants::kShootHalfFovDegrees});
         }
-        if (unit.plan.type != tactics::PlannedActionType::Move || unit.plan.movePath.size() < 2) {
-          continue;
-        }
-        const Unit ghost = BuildMoveGhost(game, unit);
-        ghostFovMasks.push_back({AcquireFovMaps(ghost, 3, ghost.facingYaw, drawTerrain,
-                                                mapHalfExtent),
-                                 tactics::constants::kShootHalfFovDegrees});
       }
     }
     // Free-aim (issue #129): three 120-degree sectors (each within the two
@@ -6004,8 +6069,11 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
         glDepthFunc(GL_LEQUAL);
         // With a free-aim point placed, the cone previews that shot: it
         // leaves the turned figure and may pitch toward a sky/elevated aim.
+        // After a chained move the shot leaves from where the figure will
+        // stand, not where it stands now.
+        const Unit shooterAtStart = game.SlotStartUnit(*selected);
         DrawShotCone(colorShader_, coneSurfaceShader_, shotConeMesh_, cubeMesh_, sphereMesh_,
-                     viewProj, *selected, coneLitUnits(*selected), obstacles,
+                     viewProj, shooterAtStart, coneLitUnits(*selected), obstacles,
                      game.GetScene().sidewalks, game.GetScene().mapHalfExtent,
                      overlays.aimConeTarget ? &*overlays.aimConeTarget : nullptr);
         glDepthFunc(GL_LESS);
@@ -6031,10 +6099,15 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
         coneAim = lockTarget->position +
                   glm::vec3(0.0f, tactics::constants::kTorsoAimHeight, 0.0f);
       }
+      // The shot leaves from where the chain before it has taken the figure.
+      std::vector<const tactics::PlannedAction*> before;
+      for (const tactics::PlannedAction& a : unit.carry) before.push_back(&a);
+      for (const tactics::PlannedAction& a : unit.planPrefix) before.push_back(&a);
+      const Unit shooterAtStart = tactics::ChainStandIn(unit, before);
       glEnable(GL_DEPTH_TEST);
       glDepthFunc(GL_LEQUAL);
       DrawShotCone(colorShader_, coneSurfaceShader_, shotConeMesh_, cubeMesh_, sphereMesh_,
-                   viewProj, unit, coneLitUnits(unit), obstacles,
+                   viewProj, shooterAtStart, coneLitUnits(unit), obstacles,
                    game.GetScene().sidewalks, game.GetScene().mapHalfExtent,
                    coneAim ? &*coneAim : nullptr);
       glDepthFunc(GL_LESS);
@@ -6857,30 +6930,50 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   if (planning) {
     for (const Unit& unit : game.GetScene().units) {
       if (!unit.alive || (!overlays.spectatorFov && unit.team != team)) continue;
-      if (unit.plan.type == tactics::PlannedActionType::Move && unit.plan.movePath.size() >= 2) {
-        drawMovePath(unit.plan.movePath, unit.plan.moveRides,
-                     glm::vec4(pathGreen, 1.0f));
-        // Half-transparent figure at the destination, showing the planned
-        // final facing (persists until the turn is committed).
-        const Unit ghost = BuildMoveGhost(game, unit);
-        // Common highlight green for both teams (darker in the black-hot view).
-        const glm::vec3 ghostGreen = debug.thermal ? thermalGreen : glm::vec3(0.3f, 0.9f, 0.4f);
+      // Multi-action turns (issue #399): the rest of a move frozen at last
+      // round's 5 s mark (amber: it resumes first, not editable) and moves
+      // chained earlier in this turn (the plan's green).
+      for (const tactics::PlannedAction& carried : unit.carry) {
+        if (carried.type == tactics::PlannedActionType::Move && carried.movePath.size() >= 2) {
+          drawMovePath(carried.movePath, carried.moveRides, glm::vec4(1.0f, 0.65f, 0.2f, 1.0f));
+        }
+      }
+      for (const tactics::PlannedAction& earlier : unit.planPrefix) {
+        if (earlier.type == tactics::PlannedActionType::Move && earlier.movePath.size() >= 2) {
+          drawMovePath(earlier.movePath, earlier.moveRides, glm::vec4(pathGreen, 1.0f));
+        }
+      }
+      // Half-transparent figures for the chain's moves and peeks: a move's at
+      // its destination with the planned final facing, a peek's leaning out
+      // from the tile it starts on (plus a short line to the lean point past
+      // the corner). They persist until the turn is committed.
+      // Common highlight green for both teams (darker in the black-hot view).
+      const glm::vec3 ghostGreen = debug.thermal ? thermalGreen : glm::vec3(0.3f, 0.9f, 0.4f);
+      for (const ChainGhost& g : BuildChainGhosts(game, unit)) {
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-        DrawGhostFigure(unlitShader_, cubeMesh_, sphereMesh_, viewProj, ghost,
+        if (g.peek) {
+          static const std::vector<tactics::PathRide> kNoPeekRides;
+          drawMovePath({g.peekFrom, g.peekSpot}, kNoPeekRides, glm::vec4(pathGreen, 1.0f));
+        }
+        DrawGhostFigure(unlitShader_, cubeMesh_, sphereMesh_, viewProj, g.figure,
                         glm::vec4(ghostGreen, 0.5f));
         glDepthMask(GL_TRUE);
         glDisable(GL_BLEND);
         // Attack position: the two-axis aim gizmo floats in front of the
-        // ghost, outside the window frame (issue #370), in the same green
-        // as the ghost it steers.
+        // editable move's ghost, outside the window frame (issue #370), in
+        // the same green as the ghost it steers.
         float gizmoNormal = 0.0f;
-        if (ghost.coverKind == 3 &&
-            tactics::ClassifyAttackPosition(game.SightObstacles(), ghost.position, &gizmoNormal)) {
-          DrawAimGizmo(unlitShader_, pathLine_, viewProj, ghost.position, gizmoNormal,
-                       ghost.coverYaw, ghost.facingPitch,
-                       glm::vec4(ghostGreen, 1.0f));
+        if (g.action == &unit.plan && !g.peek && g.figure.coverKind == 3 &&
+            tactics::ClassifyAttackPosition(game.SightObstacles(), g.figure.position,
+                                            &gizmoNormal)) {
+          DrawAimGizmo(unlitShader_, pathLine_, viewProj, g.figure.position, gizmoNormal,
+                       g.figure.coverYaw, g.figure.facingPitch, glm::vec4(ghostGreen, 1.0f));
         }
+      }
+      if (unit.plan.type == tactics::PlannedActionType::Move && unit.plan.movePath.size() >= 2) {
+        drawMovePath(unit.plan.movePath, unit.plan.moveRides,
+                     glm::vec4(pathGreen, 1.0f));
         // Chained legs for later rounds: the same green at 50% alpha, with a
         // marker at each leg end so they read apart from the leg about to
         // execute (solid).
@@ -6913,26 +7006,6 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       }
       if (unit.plan.type == tactics::PlannedActionType::Throw && unit.plan.hasAimPoint) {
         drawThrow(game.CachedThrowFor(unit, unit.plan.aimPoint), 1.0f);
-      }
-      // Planned peek (issue #291, reworked in PR #371): a short line from
-      // the tile to the lean point past the corner plus a translucent
-      // stand-in *on the tile itself*, twisted into the leaned-out hold, so
-      // the plan reads as "this figure will peek from here around that
-      // corner" -- the feet never move.
-      if (unit.plan.type == tactics::PlannedActionType::Peek) {
-        Unit ghost;
-        tactics::PeekOption option;
-        if (BuildPeekGhost(game, unit, &ghost, &option)) {
-          glEnable(GL_BLEND);
-          glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-          static const std::vector<tactics::PathRide> kNoPeekRides;
-          drawMovePath({unit.position, option.spot}, kNoPeekRides, glm::vec4(pathGreen, 1.0f));
-          DrawGhostFigure(unlitShader_, cubeMesh_, sphereMesh_, viewProj, ghost,
-                          glm::vec4(debug.thermal ? thermalGreen : glm::vec3(0.3f, 0.9f, 0.4f),
-                                    0.5f));
-          glDepthMask(GL_TRUE);
-          glDisable(GL_BLEND);
-        }
       }
       // Planned locked shots draw no line here: the shot cone aimed at the
       // target's torso (plus the "+" marker) is the whole preview, same as

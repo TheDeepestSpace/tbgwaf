@@ -1,0 +1,61 @@
+name: turn_overrun_mid_peek_frozen_exposed
+description: >
+  Overrun mid-peek (issue #399). Blue runs 12 units onto the corner tile (3.0 s), then
+  peeks: the 3.0 s beat starts at 3.0 s, so the chain needs 6.0 s -- 1.0 s past the
+  turn's budget. At the 5 s mark the figure freezes mid-hold, leaned out past the
+  corner, and stays that way through the whole planning phase: Red, which cannot see
+  the tile itself, sees the exposed head and upper body (partial exposure counts) and
+  can lock on and fire. Blue's next turn starts with the 1.0 s remainder of the peek,
+  so it only has 4.0 s (16 units) left to plan. Red's sniper shot lands at once on the
+  still-leaned figure.
+
+shot_rolls: [0.0]
+
+map:
+  obstacles:
+    - {center: [-3, 4], half_extent: [3, 0.4], height: 2.0}
+
+units:
+  - {id: 0, team: blue, position: [-0.5, 0, -8.9], facing_degrees: 90}
+  - {id: 1, team: red, position: [0.55, 0, 10], facing_degrees: 270}
+  - {id: 2, team: blue, position: [-12, 0, -12], facing_degrees: 0}  # Keeps the match going.
+
+script:
+  - action: move
+    actor: 0
+    destination: [-0.5, 0, 3.1]
+  - action: peek
+    description: Then... peek from the tile the move ends on; the beat runs past 5 s.
+    actor: 0
+    then: true
+    side: left
+  - assert: {unit: 0, chain_actions: 2, budget_used: 6.0, move_range: 0.0}
+  - action: pass
+    actor: 1
+  - action: pass
+    actor: 2
+  - action: commit
+
+  - assert: {round: 2}
+  - assert: {unit: 0, position: [-0.5, 0, 3.1], comment: On the tile}
+  - assert: {unit: 0, carry_type: peek, carry_seconds: 1.0, comment: The last second of the beat carries over}
+  - assert: {unit: 0, peeking: true, comment: Frozen leaned out at the 5 s mark}
+  - assert: {unit: 0, visible_to: red, visible: true, comment: The leaned head and torso are in Red's view}
+  - assert: {unit: 0, move_range: 16.0, needs_plan: true, comment: 4 s of the new turn left}
+  - action: move
+    description: 17 units no longer fit what is left of the turn.
+    actor: 0
+    destination: [16.5, 0, 3.1]
+    expect_unreachable: true
+  - action: pass
+    actor: 0
+  - action: shoot
+    description: Red locks onto the frozen, exposed figure.
+    actor: 1
+    target: 0
+    shots: 1
+  - action: pass
+    actor: 2
+  - action: commit
+  - assert: {unit: 0, alive: false, comment: Shot while frozen mid-peek}
+  - assert: {unit: 0, carry_seconds: 0.0}

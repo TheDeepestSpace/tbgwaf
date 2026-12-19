@@ -30,6 +30,7 @@
 #include <vector>
 
 #include "ai/JevPlanner.h"
+#include "game/ActionChain.h"
 #include "game/BuilderScene.h"
 #include "game/GameLogic.h"
 #include "game/Geometry.h"
@@ -2165,6 +2166,7 @@ int main() {
           if (hud.move) game.ChooseMove();
           if (hud.shoot) game.ChooseShoot();
           if (hud.pass) game.ChoosePass();
+          if (hud.then) game.ChooseThen();
           if (hud.throwGrenade) game.ChooseThrow();
           if (hud.peek) game.ChoosePeek(*hud.peek);
           if (hud.cancel) game.CancelAction();
@@ -2392,6 +2394,45 @@ int main() {
           // and Fire commits) and otherwise places/moves the free-aim "+"
           // selector on a surface in the shooter's 360-degree LOS.
           game.ClickAimRay(clickRay.origin, clickRay.direction, clickTeam);
+        } else if (hitUnit < 0 && (game.Mode() == InputMode::AwaitingSelection ||
+                                   game.Mode() == InputMode::ActionMenu) &&
+                   std::fabs(clickRay.direction.y) > 1e-4f &&
+                   [&] {
+                     // Issue #399: clicking the end ghost of a figure's planned
+                     // move offers the next action of its turn ("then").
+                     for (const Unit& unit : game.GetScene().units) {
+                       // The chain's last ghost stands where its last move
+                       // or peek leaves the figure.
+                       if (!unit.alive || (!builderHotseat && unit.team != clickTeam) ||
+                           !tactics::CanAppendAction(unit)) {
+                         continue;
+                       }
+                       const auto ghosted = [](const tactics::PlannedAction& a) {
+                         return (a.type == tactics::PlannedActionType::Move &&
+                                 a.movePath.size() >= 2) ||
+                                a.type == tactics::PlannedActionType::Peek;
+                       };
+                       bool hasGhost = ghosted(unit.plan);
+                       for (const tactics::PlannedAction& a : unit.planPrefix) {
+                         hasGhost = hasGhost || ghosted(a);
+                       }
+                       if (!hasGhost) continue;
+                       const glm::vec3 dest =
+                           unit.plan.type == tactics::PlannedActionType::Move &&
+                                   !unit.plan.queuedLegs.empty()
+                               ? unit.plan.queuedLegs.back().back()
+                               : tactics::ChainEndPosition(unit, tactics::ChainActions(unit));
+                       const float t = (dest.y + 0.9f - clickRay.origin.y) / clickRay.direction.y;
+                       if (t <= 0.0f) continue;
+                       const glm::vec3 hit = clickRay.origin + clickRay.direction * t;
+                       if (glm::length(glm::vec2(hit.x - dest.x, hit.z - dest.z)) > 0.7f) continue;
+                       game.ClickUnit(unit.id, builderHotseat ? unit.team : clickTeam);
+                       game.ChooseThen();
+                       return true;
+                     }
+                     return false;
+                   }()) {
+          // Handled: ghost click armed "then".
         } else if (hitUnit >= 0) {
           // Hotseat: any figure is selectable -- the click acts for the
           // clicked figure's own team.

@@ -2,7 +2,8 @@ name: zipline_opposing_teams_same_direction
 description: >
   Issue #166: the one-rider-at-a-time rule is team-blind. Blue and Red both
   plan the same line eastward in the same round; one rides first, the other
-  waits at the anchor and, with rounds a fixed 5 s, is cut off short of its destination.
+  waits at the anchor and, with rounds a fixed 5 s, freezes mid-walk at the 5 s mark and finishes its
+  route first thing next round (issue #399).
 
 map:
   half_extent: 40
@@ -24,4 +25,12 @@ script:
     destination: [20, 0, 1]
   - action: commit
   - assert: {unit: 0, position: [20, 0, 0], tolerance: 0.05}
-  - assert: {unit: 1, position: [15.207, 0, 0.521], tolerance: 0.05, comment: Cut off when the fixed 5 s window closes}
+  - assert: {unit: 1, position: [15.075, 0, 0.507], tolerance: 0.05, comment: Frozen mid-walk at the 5 s mark}
+  - assert: {unit: 1, carry_type: move, needs_plan: true, comment: The rest of the route carries over}
+  - action: pass
+    actor: 0
+  - action: pass
+    actor: 1
+  - action: commit
+  - assert: {unit: 1, position: [20, 0, 1], tolerance: 0.05, comment: Resumed first thing next round}
+  - assert: {unit: 1, carry_seconds: 0.0}

@@ -1062,6 +1062,7 @@ int main() {
   // Local-only debug panel state (defaults: FOV and shadows on, FPS shown).
   bool showRotationDome = true;  // Debug-panel flag (issue #298); on by default.
   gfx::RenderDebugOptions debugOptions;
+  debugOptions.animateOcclusionFade = true;
   // AO view is on by default, including in the smoke test (software GL needs
   // the longer smoke_test timeout).
   // Default look: AO view in the "Dark mode" profile (white-hot arrangement,

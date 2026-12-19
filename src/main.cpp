@@ -2231,6 +2231,9 @@ int main() {
               case CardKind::Shoot:
                 if (selectCardUnit()) game.ChooseShoot();
                 break;
+              case CardKind::Throw:
+                if (selectCardUnit()) game.ChooseThrow();
+                break;
               case CardKind::Peek:
                 if (selectCardUnit()) game.ChoosePeek(card.peekSide);
                 break;

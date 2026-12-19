@@ -190,12 +190,13 @@ void DrawShotLevelBar(const GameLogic& game, const Unit& shooter,
 // action menu over the selected figure and the squad cards' order rows. Every
 // glyph is laid out on a 16 x 16 design grid and scaled into the button.
 
-enum class OrderIcon { Move, Shoot, Peek, PeekLeft, PeekRight, PeekOver, Pass, Done, Fire, Cancel };
+enum class OrderIcon { Move, Shoot, Throw, Peek, PeekLeft, PeekRight, PeekOver, Pass, Done, Fire, Cancel };
 
 const char* OrderIconLabel(OrderIcon icon) {
   switch (icon) {
     case OrderIcon::Move: return "Move";
     case OrderIcon::Shoot: return "Shoot";
+    case OrderIcon::Throw: return "Throw";
     case OrderIcon::Peek: return "Peek";
     case OrderIcon::PeekLeft: return "Peek L";
     case OrderIcon::PeekRight: return "Peek R";
@@ -268,6 +269,13 @@ void DrawOrderIcon(ImDrawList* dl, OrderIcon icon, const ImVec2& mn, const ImVec
       Line(0.5f, 8.0f, 5.0f, 8.0f);
       Line(11.0f, 8.0f, 15.5f, 8.0f);
       Dot(8.0f, 8.0f, 1.0f);
+      break;
+    case OrderIcon::Throw:  // Grenade: round body, neck, spoon lever and pull ring.
+      Ring(7.0f, 10.0f, 4.5f);
+      dl->AddRectFilled(P(5.5f, 3.5f), P(8.5f, 6.0f), color);
+      Line(8.5f, 3.5f, 13.0f, 3.5f);  // Lever.
+      Stroke({P(8.5f, 3.5f), P(11.5f, 1.5f)}, t);
+      Ring(3.0f, 3.5f, 1.5f);
       break;
     case OrderIcon::Fire:  // Reticle closed on the target: filled core, corner brackets.
       Ring(8.0f, 8.0f, 4.0f);
@@ -468,22 +476,26 @@ HudActions DrawHud(const GameLogic& game, Team team, bool planning, const PaneRe
           return pressed;
         };
         if (game.Mode() == InputMode::ActionMenu) {
+          // Two rows: Move / Shoot / Throw, then every peek glyph (greyed
+          // unless that side is open -- tactical peek, issue #291: offered
+          // while the figure stands beside an open corner) and Pass.
           if (IconButton(OrderIcon::Move)) actions.move = true;
           ImGui::SameLine();
           if (IconButton(OrderIcon::Shoot)) actions.shoot = true;
           ImGui::SameLine();
-          // Tactical peek (issue #291): offered while the figure stands
-          // within the tactical stretch beside an open corner (anywhere in
-          // the zone drawn tactical, corner included); one button per side.
-          for (const tactics::PeekOption& option : game.PeekOptionsForSelected()) {
-            if (IconButton(PeekIcon(option.side))) actions.peek = option.side;
+          ImGui::BeginDisabled(selected->grenades <= 0);
+          if (IconButton(OrderIcon::Throw)) actions.throwGrenade = true;
+          ImGui::EndDisabled();
+          const std::vector<tactics::PeekOption> peekOptions = game.PeekOptionsForSelected();
+          for (int side : {0, tactics::kPeekOver, 1}) {
+            const bool open = std::any_of(peekOptions.begin(), peekOptions.end(),
+                                          [&](const tactics::PeekOption& o) { return o.side == side; });
+            ImGui::BeginDisabled(!open);
+            if (IconButton(PeekIcon(side))) actions.peek = side;
+            ImGui::EndDisabled();
             ImGui::SameLine();
           }
           if (IconButton(OrderIcon::Pass)) actions.pass = true;
-          ImGui::SameLine();
-          ImGui::BeginDisabled(selected->grenades <= 0);
-          if (Button("Throw")) actions.throwGrenade = true;
-          ImGui::EndDisabled();
         } else {
           if (game.Mode() == InputMode::AwaitingMoveDestination) {
             if (IconButton(OrderIcon::Done)) actions.done = true;
@@ -497,7 +509,7 @@ HudActions DrawHud(const GameLogic& game, Team team, bool planning, const PaneRe
             ImGui::SameLine();
           }
           if (game.Mode() == InputMode::AwaitingThrowTarget && game.GetAimPreview()) {
-            if (Button("Throw")) actions.fire = true;
+            if (IconButton(OrderIcon::Throw)) actions.fire = true;
             ImGui::SameLine();
           }
           if (IconButton(OrderIcon::Cancel)) actions.cancel = true;
@@ -790,13 +802,14 @@ SquadPanelActions DrawSquadPanel(const GameLogic& game, Team team, bool planning
   constexpr float kPad = 4.0f;
   constexpr float kSlot = 24.0f;     // Order icon button side.
   constexpr float kSlotGap = 4.0f;
-  constexpr int kSlots = 4;          // Move, Shoot, Peek, Pass.
+  constexpr float kRowPitch = kSlot + kSlotGap;
+  constexpr int kSlots = 4;          // Slots per row: row 1 Move, Shoot, Throw; row 2 Peek L/over/R, Pass.
   constexpr float kCardWidth = 2.0f * kPad + kSlots * kSlot + (kSlots - 1) * kSlotGap;
   constexpr float kBarTop = 4.0f, kBarHeight = 5.0f;
   constexpr float kPhotoTop = kBarTop + kBarHeight + 3.0f;
   constexpr float kPhotoHeight = 70.0f;
   constexpr float kRowTop = kPhotoTop + kPhotoHeight + 4.0f;
-  constexpr float kCardHeight = kRowTop + kSlot + kPad;
+    constexpr float kCardHeight = kRowTop + 2.0f * kSlot + kSlotGap + kPad;
 
   const ImU32 cardBg = thermal ? IM_COL32(8, 42, 16, 200) : IM_COL32(35, 35, 45, 200);
   const ImU32 photoBg = thermal ? IM_COL32(4, 24, 10, 255) : IM_COL32(20, 20, 28, 255);
@@ -888,68 +901,57 @@ SquadPanelActions DrawSquadPanel(const GameLogic& game, Team team, bool planning
                      ImVec2(mx.x + kBoxPad, mx.y + kBoxPad), track, trackFaint, trackLabel);
     }
 
-    // Order row: live only in planning, and only for a living figure. Built
+    // Order rows: live only in planning, and only for a living figure. Built
     // from the figures' settled positions -- never recomputed while the
     // round plays out. Otherwise (the round playing out, or a dead figure)
-    // the default row stays on the card, greyed out. Unavailable orders are
-    // greyed slots too.
+    // the default rows stay on the card, greyed out. Unavailable orders are
+    // greyed slots too. Row 1: Move, Shoot, Throw; row 2: Peek left, Peek
+    // over, Peek right, Pass (every peek glyph is always shown).
     const ImVec2 rowMin(top.x + kPad, top.y + kRowTop);
+    auto SlotPos = [&](int row, int col) {
+      return ImVec2(rowMin.x + col * kRowPitch, rowMin.y + row * kRowPitch);
+    };
+    using K = SquadCardAction::Kind;
     if (!(planning && unit.alive)) {
       ImGui::BeginDisabled();
-      int slot = 0;
-      for (OrderIcon icon : {OrderIcon::Move, OrderIcon::Shoot, OrderIcon::Peek, OrderIcon::Pass}) {
-        ImGui::SetCursorScreenPos(ImVec2(rowMin.x + slot * (kSlot + kSlotGap), rowMin.y));
-        ++slot;
-        OrderIconButton(icon, kSlot);
+      const OrderIcon defaults[2][4] = {
+          {OrderIcon::Move, OrderIcon::Shoot, OrderIcon::Throw, OrderIcon::Move},
+          {OrderIcon::PeekLeft, OrderIcon::PeekOver, OrderIcon::PeekRight, OrderIcon::Pass}};
+      for (int row = 0; row < 2; ++row) {
+        for (int col = 0; col < (row == 0 ? 3 : 4); ++col) {
+          ImGui::SetCursorScreenPos(SlotPos(row, col));
+          OrderIconButton(defaults[row][col], kSlot);
+        }
       }
       ImGui::EndDisabled();
     } else {
-      auto Report = [&](SquadCardAction::Kind kind, int peekSide = 0) {
-        actions.card = SquadCardAction{unit.id, kind, peekSide};
-      };
-      int slot = 0;
-      auto Slot = [&](OrderIcon icon, bool enabled, SquadCardAction::Kind kind) {
-        ImGui::SetCursorScreenPos(ImVec2(rowMin.x + slot * (kSlot + kSlotGap), rowMin.y));
-        ++slot;
+      auto Slot = [&](OrderIcon icon, bool enabled, K kind, int row, int col, int peekSide = 0) {
+        ImGui::SetCursorScreenPos(SlotPos(row, col));
         ImGui::BeginDisabled(!enabled);
         const bool pressed = OrderIconButton(icon, kSlot);
         ImGui::EndDisabled();
-        if (pressed) Report(kind);
+        if (pressed) actions.card = SquadCardAction{unit.id, kind, peekSide};
         return pressed;
       };
-      using K = SquadCardAction::Kind;
       if (isSelected && game.Mode() == InputMode::AwaitingMoveDestination) {
-        Slot(OrderIcon::Done, true, K::Done);
-        Slot(OrderIcon::Cancel, true, K::Cancel);
+        Slot(OrderIcon::Done, true, K::Done, 0, 0);
+        Slot(OrderIcon::Cancel, true, K::Cancel, 0, 1);
       } else if (isSelected && game.Mode() == InputMode::AwaitingShootTarget) {
-        Slot(OrderIcon::Fire, game.GetAimPreview() || game.GetLockPreview(), K::Fire);
-        Slot(OrderIcon::Cancel, true, K::Cancel);
+        Slot(OrderIcon::Fire, game.GetAimPreview() || game.GetLockPreview(), K::Fire, 0, 0);
+        Slot(OrderIcon::Cancel, true, K::Cancel, 0, 1);
       } else {
-        Slot(OrderIcon::Move, true, K::Move);
-        Slot(OrderIcon::Shoot, true, K::Shoot);
-        // One Peek slot: the side's own glyph when there is a single open
-        // side, else the bare eye opening a row of the sides on offer.
+        Slot(OrderIcon::Move, true, K::Move, 0, 0);
+        Slot(OrderIcon::Shoot, true, K::Shoot, 0, 1);
+        Slot(OrderIcon::Throw, unit.grenades > 0, K::Throw, 0, 2);
         const std::vector<tactics::PeekOption> peeks =
             tactics::PeekOptions(game.SightObstacles(), unit.position);
-        if (peeks.size() == 1) {
-          ImGui::SetCursorScreenPos(ImVec2(rowMin.x + slot * (kSlot + kSlotGap), rowMin.y));
-          ++slot;
-          if (OrderIconButton(PeekIcon(peeks[0].side), kSlot)) Report(K::Peek, peeks[0].side);
-        } else if (Slot(OrderIcon::Peek, !peeks.empty(), K::Focus)) {
-          actions.card.reset();  // The eye only opens the side picker.
-          ImGui::OpenPopup("peek");
+        int col = 0;
+        for (int side : {0, tactics::kPeekOver, 1}) {
+          const bool open = std::any_of(peeks.begin(), peeks.end(),
+                                        [&](const tactics::PeekOption& o) { return o.side == side; });
+          Slot(PeekIcon(side), open, K::Peek, 1, col++, side);
         }
-        if (ImGui::BeginPopup("peek")) {
-          for (size_t p = 0; p < peeks.size(); ++p) {
-            if (p > 0) ImGui::SameLine();
-            if (OrderIconButton(PeekIcon(peeks[p].side), kSlot)) {
-              Report(K::Peek, peeks[p].side);
-              ImGui::CloseCurrentPopup();
-            }
-          }
-          ImGui::EndPopup();
-        }
-        Slot(OrderIcon::Pass, true, K::Pass);
+        Slot(OrderIcon::Pass, true, K::Pass, 1, 3);
       }
     }
     // Reserve the whole card, whatever the row drew.

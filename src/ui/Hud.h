@@ -119,7 +119,7 @@ HudActions DrawHud(const tactics::GameLogic& game, tactics::Team team, bool plan
 // round executes / a replay is showing. The other kinds mirror the floating
 // action menu's buttons for the card's figure.
 struct SquadCardAction {
-  enum class Kind { Focus, Move, Shoot, Peek, Pass, Cancel, Done, Fire };
+  enum class Kind { Focus, Move, Shoot, Throw, Peek, Pass, Cancel, Done, Fire };
   int unitId = -1;
   Kind kind = Kind::Focus;
   int peekSide = 0;  // Peek only: 0 left / 1 right / kPeekOver.
@@ -136,7 +136,7 @@ struct SquadPanelActions {
 // struck through): HP bar on top, a full-body wireframe portrait (standing,
 // arms at sides; gfx::BuildFigureRestPose), squad number top-left,
 // weapon glyph bottom-right, and a bottom row of order icons (Move / Shoot /
-// Peek / Pass; Done or Fire + Cancel for the selected figure's mode) --
+// Throw / Peek L, over, R / Pass, on two rows; Done or Fire + Cancel for the selected figure's mode) --
 // the same glyphs as the floating action menu. Hovering a card puts a
 // drone-style tracker box (square corner brackets + track label) on its
 // figure (own figures are never fogged). The order row is drawn only while

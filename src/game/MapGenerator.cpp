@@ -45,6 +45,7 @@ namespace {
 //   0x3a27e41bu   extra arteries  how many avenues are widened into arteries, and which
 //   0x4c4f4e47u   long blocks      apartment row vs. street-divided block subdivisions
 //   0x7d3a94c5u   pier form        T-bent vs twin-column bent draw (ResolvePierForm)
+//   0x732fc581u   exterior         facade and rooftop decoration
 //   0x74ee270bu   trees            visual-only placement, variant, scale, yaw, tint
 constexpr uint32_t kStreetStream = 0xb10c5eedu;
 constexpr uint32_t kPierFormStream = 0x7d3a94c5u;
@@ -6036,6 +6037,7 @@ void EmitMassing(Scene* scene, const std::vector<Parcel>& parcels, uint32_t seed
 
 // --- Facade openings (issue #152, roadmap 3.4) -------------------------------
 
+constexpr uint32_t kExteriorStream = 0x732fc581u;
 constexpr uint32_t kFacadeStream = 0x51f0a3c9u;  // Doors, stoops, platforms, window grids.
 
 // Per-kind window pane proportions: sill above the floor, pane height, pane
@@ -6166,6 +6168,7 @@ void EmitFacades(Scene* scene, const CityPlan& city, const std::vector<Parcel>& 
   if (scene->buildings.empty()) return;
   if (c.features.facades.mode == FeatureMode::Off) return;
   Rng rng(seed ^ kFacadeStream);
+  Rng exterior(seed ^ kExteriorStream);
   if (c.features.facades.mode == FeatureMode::Auto && !rng.Chance(c.features.facades.chance)) {
     return;
   }
@@ -6244,7 +6247,7 @@ void EmitFacades(Scene* scene, const CityPlan& city, const std::vector<Parcel>& 
   };
 
   for (size_t bi = firstBuilding; bi < scene->buildings.size(); ++bi) {
-    const Building& b = scene->buildings[bi];
+    Building& b = scene->buildings[bi];
     // No-detail buildings past the playable circle (issue #398): bare
     // walls, no windows, doors, stoops or platforms.
     if (b.simplified) continue;
@@ -6314,6 +6317,9 @@ void EmitFacades(Scene* scene, const CityPlan& city, const std::vector<Parcel>& 
       }
     }
 
+    b.frontageEdge = frontage;
+    b.courtyardEdge = rearEdge;
+    b.exteriorSeed = exterior.Int(0, 0x7ffffffe);
     const DoorSpec door = DoorSpecFor(b.kind);
     // Door u-ranges per edge, so the ground-floor window grid skips them.
     std::vector<glm::vec2> doorSpans(n, glm::vec2(0.0f, -1.0f));
@@ -6491,10 +6497,62 @@ void EmitFacades(Scene* scene, const CityPlan& city, const std::vector<Parcel>& 
         const float y0 = floorBase + sill;
         const float y1 = std::min(floorBase + head, floorTop - 0.2f);
         if (y1 - y0 < 0.4f) continue;
+        bool balconyDone = false;
         for (const auto& [u0, u1] : FacadeColumns(len, w, gap, kEndMargin)) {
           if (floor == 0 && doorSpan.y > doorSpan.x && u1 > doorSpan.x - kDoorClearance &&
               u0 < doorSpan.y + kDoorClearance) {
             continue;  // The entrance takes this bay.
+          }
+          // Enterable apartments: one bay per upper floor on the frontage
+          // (the one the renderer would dress with a balcony) is a real
+          // walkable doorway onto a balcony slab linked to that floor.
+          if (b.enterable && !balconyDone && static_cast<int>(e) == frontage && floor >= 1 &&
+              floor >= (shopfront ? 2 : 1) && len > 4.0f && u1 - u0 >= 0.9f &&
+              (b.kind == BuildingKind::Residential || shopfront) &&
+              (u0 < len * 0.5f) == (b.exteriorSeed % 2 == 0) &&
+              floor < static_cast<int>(b.floors.size())) {
+            const float floorY = b.floors[floor].y0;
+            const float head = std::min(floorY + 2.1f, floorTop - 0.2f);
+            const glm::vec2 dir = (q - a) / len;
+            const glm::vec2 out(dir.y, -dir.x);
+            constexpr float kInnerFace = 0.3f + 0.25f;  // Wall thickness + floor inset.
+            constexpr float kBalconyDepth = 0.95f;
+            const glm::vec2 i0 = a + dir * u0 - out * (kInnerFace + 0.1f);
+            const glm::vec2 i1 = a + dir * u1 - out * (kInnerFace + 0.1f);
+            const glm::vec2 o0 = a + dir * u0 + out * kBalconyDepth;
+            const glm::vec2 o1 = a + dir * u1 + out * kBalconyDepth;
+            const glm::vec2 probe = a + dir * (0.5f * (u0 + u1)) - out * (kInnerFace + 0.05f);
+            int floorPiece = -1;
+            for (int s : b.floorSurfaces) {
+              const WalkSurface& surf = scene->walkSurfaces[s];
+              if (surf.vertices.empty() || std::fabs(surf.vertices[0].y - floorY) > 0.01f) continue;
+              std::vector<glm::vec2> xz;
+              for (const glm::vec3& v : surf.vertices) xz.emplace_back(v.x, v.z);
+              if (PointInConvexPolygon(probe, xz, 1e-3f)) floorPiece = s;
+            }
+            const std::vector<glm::vec2> slab = {o0, o1, i1, i0};
+            bool free = floorPiece >= 0 && head - floorY >= 1.7f && InsidePlayableArea(*scene, o0.x, o0.y, 0.2f) &&
+                        InsidePlayableArea(*scene, o1.x, o1.y, 0.2f);
+            for (size_t k = 0; free && k < footprints.size(); ++k) {
+              if (scene->obstacles[k].building != static_cast<int>(bi) && PolygonsOverlap({o0, o1, a + dir * u1 + out * 0.05f,
+                                              a + dir * u0 + out * 0.05f}, footprints[k])) {
+                free = false;
+              }
+            }
+            if (free) {
+              const int balcony = pushSurface({{o0.x, floorY, o0.y}, {o1.x, floorY, o1.y},
+                                               {i1.x, floorY, i1.y}, {i0.x, floorY, i0.y}},
+                                              /*connectsToGround=*/false);
+              scene->walkSurfaces[balcony].building = static_cast<int>(bi);
+              scene->walkSurfaces[balcony].neighbors.push_back(floorPiece);
+              scene->walkSurfaces[floorPiece].neighbors.push_back(balcony);
+              scene->facadeOpenings.push_back(FacadeOpening{
+                  FacadeOpening::Kind::Door, static_cast<int>(bi), b.obstacle,
+                  static_cast<int>(e), u0, u1, floorY, head, floor});
+              windowCuts.push_back(WindowCut{static_cast<int>(bi), a, q, u0, u1, floorY, head});
+              balconyDone = true;
+              continue;
+            }
           }
           scene->facadeOpenings.push_back(FacadeOpening{
               FacadeOpening::Kind::Window, static_cast<int>(bi), b.obstacle,

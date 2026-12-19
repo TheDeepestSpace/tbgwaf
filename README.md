@@ -135,27 +135,28 @@ massing -- parapets, roof furniture, awnings over shopfronts, set-back office
 top floors. Massing blocks sight lines and FOV (`SightObstacles`) but not
 movement; the set-back top floor is full obstacle geometry.
 
-Buildings also carry **facade openings** (issue #152, `Scene::facadeOpenings`):
-a per-kind window grid per floor on every street facade (shopfront glazing on
-mixed-use ground floors, a sparser grid on the courtyard wall) and the doors,
-each recorded as data (wall edge, u-range, floor, kind) and rendered as pane
-extrusions -- window frames extruded out of the wall (with exterior sills on
-some residential buildings, flatter thinner frames on office ribbon glazing),
-while doors and the factory-style grid windows of commercial halls are
-recessed into the building body through a real hole in the drawn wall face --
-so a later stage can turn the same records into gameplay holes without
-re-rolling where they are. Nearly every building gets a street
-entrance on its frontage: some entrances climb a short stoop walk-up while
-the rest open straight off the ground, and some buildings add a rear
-courtyard door, usually raised on a little platform whose access ramp lands
-on one of its three free sides (seed-drawn). Stoops and platforms are real
-`WalkSurface`s -- knee-high concrete a figure can stand on -- while the
-windows and doors themselves stay visual for now. Switch the openings off
-with `MapGeneratorConfig::features.facades` or scenario YAML
-`map.generate.features: {facades: off}`.
+Buildings carry **facade openings** (issue #152, `Scene::facadeOpenings`).
+Each window or door records its wall edge, span, height and floor. The
+renderer uses these records to place frames and sills around the openings.
+On solid buildings, doors and factory windows sit in recessed niches.
+Some entrances have a short walk-up or a rear platform with a ramp on one
+of its three free sides. These ramps and platforms are real `WalkSurface`s.
+Switch off the facade pass with `MapGeneratorConfig::features.facades` or
+scenario YAML `map.generate.features: {facades: off}`.
 
-About half the parcels (`MapGeneratorConfig::enterableChance`, own seed
-stream) are built **enterable** (issues #157, #158, #159): thin wall
+At street level, the same mesh adds **exterior detail** (issue #423).
+Look for shop signs, office piers, garage rails, apartment balconies
+and fire escapes facing open courtyards. A separate seed stream selects
+finishes and roof features without changing the layout. This trim is
+visual only. It adds no paths, collision or sight blockers. Damage drops
+trim that spans a broken wall, while individual frames follow surviving
+openings. On solid buildings each balcony's window extends down to its slab as a
+glazed doorway; on enterable ones the balcony is a real open doorway cut
+to the floor, with a walkable slab linked to that storey. The extra geometry stays drawn at any distance (frustum-culled
+only); the renderer omits subpixel frames on hollow buildings at city scale.
+
+By default eligible parcels (`MapGeneratorConfig::enterableChance`, own seed
+stream) are built **enterable** (issues #157, #158, #159) with thin wall
 `Obstacle`s around the footprint instead of a solid prism, a real doorway on
 the frontage (plus a rear doorway for some), windows cut out of the walls on
 every floor (jambs, sill and head pieces, so an eye sees through the hole while
@@ -468,7 +469,11 @@ empty-mag clip dumps the whole magazine at the weapon's own fire interval,
 each bullet leaving its own scattered tracer line (drag to orbit,
 scroll to zoom, play/pause and scrub the loop) — and a turntable for every
 street fixture model the urban map places (sedan, SUV, pickup, coach bus,
-bench, newsstand, planter, dumpster, trash bin), each at its in-game size. The catalog, framing, and
+bench, newsstand, planter, dumpster, trash bin), each at its in-game size, plus one
+item per building kind (residential, mixed-use, office, commercial hall, civic tower,
+parking garage): a real generated building cut out of its city
+(`src/gallery/BuildingShowcase.*`) and drawn by the game's own renderer, the camera
+circling it once per loop. The catalog, framing, and
 renderer live in `src/gallery/GalleryScene.*`, shared verbatim between the
 web viewer (`src/gallery/gallery_main.cpp` + `web/gallery.html`) and a
 native interactive build, `build/tactics_gallery_app` (left/right switch item, space pauses).

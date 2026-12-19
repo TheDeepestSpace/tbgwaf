@@ -2379,6 +2379,14 @@ void TestFacadeOpeningsDoorsStoopsAndPlatforms() {
     // moving anything else.
     {
       const Scene again = GenerateUrbanMap(seed, FlatConfig());
+      CHECK(again.buildings.size() == scene.buildings.size());
+      for (size_t i = 0; i < std::min(again.buildings.size(), scene.buildings.size()); ++i) {
+        const auto& b = scene.buildings[i];
+        CHECK(b.exteriorSeed == again.buildings[i].exteriorSeed);
+        CHECK(b.courtyardEdge == again.buildings[i].courtyardEdge);
+        CHECK(b.frontageEdge == (b.simplified ? -1 : parcels[b.parcel].frontageEdge));
+        CHECK(b.courtyardEdge < 0 || b.courtyardEdge != b.frontageEdge);
+      }
       bool same = again.facadeOpenings.size() == scene.facadeOpenings.size();
       for (size_t i = 0; same && i < scene.facadeOpenings.size(); ++i) {
         const FacadeOpening& x = scene.facadeOpenings[i];
@@ -2392,6 +2400,7 @@ void TestFacadeOpeningsDoorsStoopsAndPlatforms() {
       bare.features.facades.mode = FeatureMode::Off;
       const Scene bareScene = GenerateUrbanMap(seed, bare);
       CHECK(bareScene.facadeOpenings.empty());
+      for (const auto& b : bareScene.buildings) CHECK(b.frontageEdge == -1);
       CHECK(bareScene.walkSurfaces.size() <= scene.walkSurfaces.size());
       // Facades never move a wall, but cover items keep clear of the stoops
       // and platforms they add, so only those may differ (never grow).
@@ -3463,6 +3472,15 @@ void TestEnterableBuildingsHaveDoorways() {
           for (int ni : s.neighbors) {
             const WalkSurface& other = scene.walkSurfaces[ni];
             CHECK(other.building == static_cast<int>(bi));
+            // A facade balcony slab at the storey's height overlaps the floor
+            // through its doorway instead of sharing an edge.
+            const bool balcony =
+                !other.stair && std::find(b.floorSurfaces.begin(), b.floorSurfaces.end(), ni) ==
+                                    b.floorSurfaces.end();
+            if (balcony) {
+              CHECK(std::fabs(other.vertices.front().y - s.vertices.front().y) < kEps);
+              continue;
+            }
             int shared = 0;
             for (const glm::vec3& v : s.vertices) {
               for (const glm::vec3& w : other.vertices) shared += glm::distance(v, w) < 1e-3f;

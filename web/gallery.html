@@ -242,9 +242,10 @@
           buttons[i] = b;
         }
         // The catalog is weapon turntables first, then animations, then
-        // street fixtures (see gallery::Catalog()); group the sidebar the
-        // same way.
-        var kinds = [[0, "Weapon models"], [1, "Animations"], [2, "Street fixtures"]];
+        // street fixtures, then buildings (see gallery::Catalog()); group
+        // the sidebar the same way.
+        var kinds = [[0, "Weapon models"], [1, "Animations"], [2, "Street fixtures"],
+                     [3, "Buildings"]];
         kinds.forEach(function (group) {
           addGroup(group[1]);
           for (var i = 0; i < count; ++i) {

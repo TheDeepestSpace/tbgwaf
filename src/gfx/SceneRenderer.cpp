@@ -1,4 +1,5 @@
 #include "gfx/SceneRenderer.h"
+#include "gfx/BuildingExterior.h"
 #include "gfx/StreetFixtureMesh.h"
 
 #include "gfx/FrontierField.h"
@@ -94,6 +95,13 @@ constexpr int kShadowMapSize = 2048;
 // LitTriangleMesh::SetChunkedMesh) so passes that see only part of the map
 // -- each FOV depth map, the FOV mask, a zoomed-in camera -- skip the rest.
 constexpr int kCullGridCells = 8;
+
+// Keep building chunks about one block wide on the larger maps too.
+// At street level a single 8x8 cell could submit several hidden blocks.
+int BuildingGrid(const tactics::Scene& scene) {
+  return scene.mapHalfExtent > 100.0f ? 12 : kCullGridCells;
+}
+
 // Deck/ramp slabs form one continuous ribbon but are submitted as separate
 // shadow casters. A stronger-than-default slope bias keeps each shallow
 // joint from shadowing the next slab while the deck still shadows geometry
@@ -246,11 +254,21 @@ layout(location = 1) in vec3 aNormal;
 uniform mat4 uMVP;
 uniform mat4 uModel;
 uniform mat4 uLightSpaceMatrix;
+layout(location = 2) in float aFinish;
+// LitTriangleMesh::SurfaceFrame: a debris chunk's courses, carried from its wall.
+layout(location = 3) in vec3 aWallTangent;
+layout(location = 4) in vec2 aWallUv;
+flat out int vFinish;
+out vec3 vWallTangent;
+out vec2 vWallUv;
 out vec3 vWorldPos;
 out vec3 vWorldNormal;
 out vec4 vLightSpacePos;
 void main() {
   vec4 world = uModel * vec4(aPos, 1.0);
+  vFinish = int(aFinish);
+  vWallTangent = mat3(uModel) * aWallTangent;
+  vWallUv = aWallUv;
   vWorldPos = world.xyz;
   vWorldNormal = transpose(inverse(mat3(uModel))) * aNormal;
   vLightSpacePos = uLightSpaceMatrix * world;
@@ -261,6 +279,9 @@ void main() {
 const char* kLitFragmentShaderSrc = R"(#version 300 es
 precision highp float;
 precision highp int;
+flat in int vFinish;
+in vec3 vWallTangent;
+in vec2 vWallUv;
 in vec3 vWorldPos;
 in vec3 vWorldNormal;
 in vec4 vLightSpacePos;
@@ -307,6 +328,84 @@ float ThermalNoise(vec2 p) {
   vec2 u = f * f * (3.0 - 2.0 * f);
   return mix(mix(ThermalHash(i), ThermalHash(i + vec2(1.0, 0.0)), u.x),
              mix(ThermalHash(i + vec2(0.0, 1.0)), ThermalHash(i + vec2(1.0, 1.0)), u.x), u.y);
+}
+
+// The wall plane at this fragment for `n` (facing the viewer): `t` along
+// the courses (unnormalized), `up` across them and (u, y) on the wall. A
+// debris chunk carries its frame from the wall it left (vWallTangent set),
+// so the courses ride along however it tumbles; everything else projects
+// its world position. False for a face that is no wall.
+bool WallFrame(vec3 n, out vec3 t, out vec3 up, out vec2 uv) {
+  if (dot(vWallTangent, vWallTangent) > 0.25) {
+    // Seen from behind, mirror like a static wall does (t follows n).
+    float s = dot(n, vWorldNormal) < 0.0 ? -1.0 : 1.0;
+    t = s * normalize(vWallTangent);
+    up = normalize(cross(t, n));
+    uv = vec2(s * vWallUv.x, vWallUv.y);
+    return true;
+  }
+  if (abs(n.y) > 0.01) return false;
+  t = vec3(-n.z, 0.0, n.x);
+  up = vec3(0.0, 1.0, 0.0);
+  uv = vec2(dot(vWorldPos.xz, t.xz), vWorldPos.y);
+  return true;
+}
+
+// BuildingExterior.h Finish. Project masonry in the plane of the wall
+// so angled frontages keep their bond and adjacent jambs line up.
+// Fade the courses before they become subpixel. No texture fetches.
+vec3 FacadeColor(vec3 n) {
+  if (vFinish == 0 || gl_FragCoord.w < 1.0 / 72.0) return uColor.rgb;
+  if (vFinish == 4) return vec3(0.76, 0.74, 0.68);
+  if (vFinish == 5) return vec3(0.24, 0.28, 0.32);
+  if (vFinish == 6) return vec3(0.19, 0.29, 0.36);
+  if (vFinish == 7) return vec3(0.23, 0.48, 0.47);
+  if (vFinish == 8) return vec3(0.57, 0.35, 0.24);
+  vec3 t, up;
+  vec2 uv;
+  if (!WallFrame(n, t, up, uv)) return uColor.rgb;
+  float fade = 1.0 - smoothstep(0.04, 0.12, length(fwidth(uv)));
+  if (fade == 0.0) return uColor.rgb;
+  float stain = ThermalHash(uv * vec2(2.1, 0.29)) - 0.5;
+  vec3 paint = vFinish == 2 ? vec3(0.71, 0.65, 0.56) : vec3(0.57, 0.58, 0.59);
+  if (vFinish == 1) {
+    vec2 brick = uv * vec2(2.4, 5.8);
+    brick.x += 0.5 * mod(floor(brick.y), 2.0);
+    vec2 joint = abs(fract(brick) - 0.5);
+    float mortar = smoothstep(0.415, 0.5, max(joint.x, joint.y));
+    paint = vec3(0.64, 0.44, 0.36) + (ThermalHash(brick) - 0.5) * 0.08 + mortar * 0.10;
+  }
+  return mix(uColor.rgb, paint + stain * 0.045, fade);
+}
+
+// Brick relief (Finish::Brick walls): the bond from FacadeColor as a height
+// field -- 1 on a brick face, 0 deep in a mortar joint -- so the courses
+// read from shading alone. The thermal views draw no paint, so without it
+// a brick wall is as flat as render. Shading only: the G-buffer keeps the
+// geometric normal, so contact shading and outlines ignore the relief.
+float BrickHeight(vec2 uv) {
+  vec2 brick = uv * vec2(2.4, 5.8);
+  brick.x += 0.5 * mod(floor(brick.y), 2.0);
+  vec2 joint = abs(fract(brick) - 0.5);
+  return 1.0 - smoothstep(0.40, 0.48, max(joint.x, joint.y));
+}
+
+// Bumped normal for `n` (already facing the viewer); `cavity` is 1 in a
+// joint. Fades out with the painted courses before they go subpixel.
+vec3 BrickRelief(vec3 n, out float cavity) {
+  cavity = 0.0;
+  vec3 t, up;
+  vec2 uv;
+  if (vFinish != 1 || gl_FragCoord.w < 1.0 / 72.0 || !WallFrame(n, t, up, uv)) return n;
+  t = normalize(t);
+  float fade = 1.0 - smoothstep(0.04, 0.12, length(fwidth(uv)));
+  if (fade == 0.0) return n;
+  const float e = 0.003;    // Metres; well under the 15 mm bevel.
+  const float depth = 0.012;  // Joint depth in metres.
+  vec2 grad = vec2(BrickHeight(uv + vec2(e, 0.0)) - BrickHeight(uv - vec2(e, 0.0)),
+                   BrickHeight(uv + vec2(0.0, e)) - BrickHeight(uv - vec2(0.0, e))) / (2.0 * e);
+  cavity = (1.0 - BrickHeight(uv)) * fade;
+  return normalize(n - fade * depth * (grad.x * t + grad.y * up));
 }
 
 vec4 WithBoundary(vec4 color) {
@@ -360,8 +459,12 @@ void main() {
                  : (uFadedMark == 2 ? 0.5
                  : (uFadedMark == 3 ? 0.625 : (uFadedMark == 4 ? 0.375 : 1.0)));
   WorldNormal = vec4(normal * 0.5 + 0.5, fadedTag);
+  // Lit and thermal shading see the brick courses; shadows, texture
+  // projection and the G-buffer keep the flat wall.
+  float cavity;
+  vec3 bumped = BrickRelief(normal, cavity);
 
-  float diffuse = max(dot(normal, -uLightDir), 0.0);
+  float diffuse = max(dot(uNpr != 0 ? normal : bumped, -uLightDir), 0.0);
   float shadow = ComputeShadow(normal);
   const float kAmbient = 0.35;
   float lit = kAmbient + (1.0 - shadow) * diffuse * 0.65;
@@ -383,7 +486,7 @@ void main() {
       FragColor = vec4(uColor.rgb * shade, uColor.a);
       return;
     }
-    float gray = dot(uColor.rgb, vec3(0.299, 0.587, 0.114));
+    float gray = dot(FacadeColor(normal), vec3(0.299, 0.587, 0.114));
     // Lift toward mid-gray so the comic palette stays soft, not harsh.
     gray = mix(0.55, gray, 0.6);
     FragColor = WithBoundary(vec4(vec3(gray * (kAmbient + cel * 0.65)), uColor.a));
@@ -403,7 +506,7 @@ void main() {
       return;
     }
     float heat;
-    float skyFacing = clamp(normal.y, 0.0, 1.0);
+    float skyFacing = clamp(bumped.y, 0.0, 1.0);
     // Project onto the dominant face: walls get 2D texture too, instead
     // of stretching ground noise into vertical stripes. Fine detail fades
     // out when smaller than a pixel so distant roofs do not shimmer.
@@ -422,11 +525,11 @@ void main() {
       // shading then darkens crevices exactly as in black-hot.
       const float roofT = 0.62, wallT = 0.38, paveT = 0.50, roadT = 0.44, glassT = 0.15;
       float tone;
-      if (uThermalMaterial == 6) {
+      if (uThermalMaterial == 6 || vFinish == 6) {
         tone = glassT + textureHeat * 0.02;
       } else if (uThermalMaterial == 3) {
         tone = mix(wallT, roofT, skyFacing) + textureHeat * mix(0.06, 0.05, skyFacing);
-        tone -= max(-normal.y, 0.0) * 0.15;
+        tone -= max(-bumped.y, 0.0) * 0.15;
       } else if (uThermalMaterial == 2) {
         tone = roadT + textureHeat * 0.05;
       } else if (uThermalMaterial == 1) {
@@ -436,11 +539,13 @@ void main() {
       } else {
         tone = paveT - 0.04 + textureHeat * 0.07;
       }
-      if (uThermalMaterial != 6) {
-        float side = dot(normalize(vec3(normal.x, 0.0, normal.z) + vec3(1e-5)),
+      if (uThermalMaterial != 6 && vFinish != 6) {
+        float side = dot(normalize(vec3(bumped.x, 0.0, bumped.z) + vec3(1e-5)),
                          normalize(vec3(-0.6, 0.0, 0.8)));
-        tone += side * (1.0 - abs(normal.y)) * 0.07;
+        tone += side * (1.0 - abs(bumped.y)) * 0.07;
       }
+      // Mortar joints sit back from the face: a shallow crevice.
+      tone -= cavity * 0.06;
       // Debug sliders: contrast pivots on the road tone, gray level shifts
       // the whole image (the void follows it on the CPU side).
       tone = (tone - roadT) * uWhiteHotTone.y + roadT + uWhiteHotTone.x;
@@ -451,7 +556,7 @@ void main() {
       heat = mix(0.15, 0.018, skyFacing) +
              textureHeat * mix(0.035, 0.015, skyFacing);
       // Undersides retain a darker tone; never use visible-light shadows.
-      heat += max(-normal.y, 0.0) * 0.15;
+      heat += max(-bumped.y, 0.0) * 0.15;
     } else if (uThermalMaterial == 2) {
       heat = 0.20 + textureHeat * 0.045;
     } else if (uThermalMaterial == 1) {
@@ -461,12 +566,13 @@ void main() {
     } else {
       heat = 0.09 + textureHeat * 0.05;
     }
-    heat += (1.0 - max(dot(normal, viewDir), 0.0)) * 0.018;
+    heat += (1.0 - max(dot(bumped, viewDir), 0.0)) * 0.018;
+    heat += cavity * 0.06;  // Recessed mortar joints read dark.
     float gray = 1.0 - heat;
     FragColor = WithBoundary(vec4(vec3(clamp(gray, 0.0, 1.0)), uColor.a));
     return;
   }
-  vec3 base = uColor.rgb;
+  vec3 base = FacadeColor(normal);
   if (uMonochrome != 0) base = vec3(dot(base, vec3(0.299, 0.587, 0.114)));
   FragColor = WithBoundary(vec4(base * lit, uColor.a));
 }
@@ -866,8 +972,9 @@ StreetPropParts BuildStreetPropParts(const tactics::StreetProp& prop) {
 void AppendQuad(glm::vec3 a, glm::vec3 right, glm::vec3 up, LitVertices* vertices,
                 std::vector<GLuint>* indices) {
   const glm::vec3 n = glm::normalize(glm::cross(up, right));
-  AppendTriangle(a, a + right, a + right + up, n, vertices, indices);
-  AppendTriangle(a, a + right + up, a + up, n, vertices, indices);
+  const GLuint i = static_cast<GLuint>(vertices->size());
+  vertices->insert(vertices->end(), {{a, n}, {a + right, n}, {a + right + up, n}, {a + up, n}});
+  indices->insert(indices->end(), {i, i + 1, i + 2, i, i + 2, i + 3});
 }
 
 // One wall face of a prism (edge a->b, heights lo..hi) minus the `holes`
@@ -990,8 +1097,9 @@ void AppendPolygonPrism(const tactics::Obstacle& obstacle, LitVertices* vertices
     const glm::vec3 normal(edge.y, 0.0f, -edge.x);
     const glm::vec3 a0(a.x, lo, a.y), a1(a.x, hi, a.y);
     const glm::vec3 b0(b.x, lo, b.y), b1(b.x, hi, b.y);
-    triangle(a0, b0, b1, normal);
-    triangle(a0, b1, a1, normal);
+    const GLuint j = static_cast<GLuint>(vertices->size());
+    vertices->insert(vertices->end(), {{a0, normal}, {b0, normal}, {b1, normal}, {a1, normal}});
+    indices->insert(indices->end(), {j, j + 1, j + 2, j, j + 2, j + 3});
   }
 }
 
@@ -1636,7 +1744,7 @@ void BuildFovSceneMesh(const tactics::Scene& scene, LitTriangleMesh* mesh) {
   for (const tactics::TerrainStair& stair : scene.terrainStairs) {
     AppendTerrainStair(stair, &vertices, &indices);
   }
-  mesh->SetChunkedMesh(vertices, indices, kCullGridCells);
+  mesh->SetChunkedMesh(vertices, indices, BuildingGrid(scene));
 }
 
 // Pavement is a mask receiver but not a caster (issue #319): gameplay LOS
@@ -1825,6 +1933,7 @@ unsigned long long MassingFingerprint(const tactics::Scene& scene) {
   };
   for (const tactics::MassingDetail& d : scene.massing) {
     mix(&d.kind, sizeof(d.kind));
+    mix(&d.dead, sizeof(d.dead));
     mix(&d.y0, sizeof(d.y0));
     mix(&d.y1, sizeof(d.y1));
     mix(&d.building, sizeof(d.building));
@@ -1835,8 +1944,8 @@ unsigned long long MassingFingerprint(const tactics::Scene& scene) {
   return h;
 }
 
-// Content hash of Scene::facadeOpenings, so the decal meshes rebuild only
-// when the openings themselves change.
+// Hash of opening records and the facade styling inputs. The cache also
+// depends on the obstacle and massing keys (wall and roof damage).
 unsigned long long FacadeFingerprint(const tactics::Scene& scene) {
   unsigned long long h = 1469598103934665603ULL ^ scene.facadeOpenings.size();
   auto mix = [&](const void* data, size_t bytes) {
@@ -1852,13 +1961,33 @@ unsigned long long FacadeFingerprint(const tactics::Scene& scene) {
     mix(&o.edgeA, sizeof(o.edgeA));
     mix(&o.edgeB, sizeof(o.edgeB));
     mix(&o.kind, sizeof(o.kind));
-    mix(&o.building, sizeof(o.building));  // The pane style reads the building's archetype.
+    mix(&o.building, sizeof(o.building));
+    mix(&o.floor, sizeof(o.floor));
     mix(&o.obstacle, sizeof(o.obstacle));
     mix(&o.wallEdge, sizeof(o.wallEdge));
     mix(&o.u0, sizeof(o.u0));
     mix(&o.u1, sizeof(o.u1));
     mix(&o.y0, sizeof(o.y0));
     mix(&o.y1, sizeof(o.y1));
+  }
+  for (const auto& b : scene.buildings) {
+    mix(&b.kind, sizeof(b.kind));
+    mix(&b.style, sizeof(b.style));
+    mix(&b.obstacle, sizeof(b.obstacle));
+    mix(&b.upperObstacle, sizeof(b.upperObstacle));
+    mix(&b.enterable, sizeof(b.enterable));
+    mix(&b.dead, sizeof(b.dead));
+    mix(&b.simplified, sizeof(b.simplified));
+    mix(&b.frontageEdge, sizeof(b.frontageEdge));
+    mix(&b.courtyardEdge, sizeof(b.courtyardEdge));
+    mix(&b.exteriorSeed, sizeof(b.exteriorSeed));
+    mix(&b.baseY, sizeof(b.baseY));
+    mix(&b.groundFloorHeight, sizeof(b.groundFloorHeight));
+    mix(b.floors.data(), b.floors.size() * sizeof(tactics::Building::Floor));
+  }
+  for (const auto& line : scene.ziplines) {
+    mix(&line.a, sizeof(line.a));
+    mix(&line.b, sizeof(line.b));
   }
   return h;
 }
@@ -1874,7 +2003,11 @@ void BuildFacadeMesh(const tactics::Scene& scene, LitTriangleMesh* mesh) {
     AppendFacadeOpening(scene, opening, &vertices, &indices);
     groups.resize(indices.size() / 3, opening.building);
   }
-  mesh->SetChunkedMesh(vertices, indices, kCullGridCells, &groups);
+  const size_t firstDetail = indices.size();
+  std::vector<uint8_t> materials(vertices.size(), 0);
+  AppendBuildingExteriors(scene, &vertices, &indices, &groups, &materials);
+  mesh->SetChunkedMesh(vertices, indices, BuildingGrid(scene), &groups, firstDetail);
+  mesh->SetMaterials(materials);
 }
 
 // Opening rectangles each obstacle's wall faces must cut out (recessed
@@ -1944,7 +2077,7 @@ void BuildDeckMesh(const tactics::Scene& scene, LitTriangleMesh* mesh) {
     }
     groups.resize(indices.size() / 3, static_cast<int>(i));
   }
-  mesh->SetChunkedMesh(vertices, indices, kCullGridCells, &groups);
+  mesh->SetChunkedMesh(vertices, indices, BuildingGrid(scene), &groups);
 }
 
 // One walk surface exactly as the deck mesh draws it (slab with shared chain
@@ -1972,7 +2105,7 @@ void BuildMassingMesh(const tactics::Scene& scene, LitTriangleMesh* mesh) {
     AppendMassingDetail(d, &vertices, &indices);
     groups.resize(indices.size() / 3, static_cast<int>(&d - scene.massing.data()));
   }
-  mesh->SetChunkedMesh(vertices, indices, kCullGridCells, &groups);
+  mesh->SetChunkedMesh(vertices, indices, BuildingGrid(scene), &groups);
 }
 
 // For each walk surface, the building it belongs to: its explicit tag
@@ -2033,6 +2166,7 @@ void BuildObstacleMeshes(const tactics::Scene& scene,
                          const std::unordered_map<int, std::vector<std::vector<glm::vec4>>>& holes,
                          LitTriangleMesh* drawn, LitTriangleMesh* caster) {
   LitVertices drawnVertices, casterVertices;
+  std::vector<uint8_t> materials;
   std::vector<GLuint> drawnIndices, casterIndices;
   std::vector<int> groups;
   for (size_t i = 0; i < scene.obstacles.size(); ++i) {
@@ -2050,10 +2184,12 @@ void BuildObstacleMeshes(const tactics::Scene& scene,
                          obstacleHoles == holes.end() ? nullptr : &obstacleHoles->second);
       AppendPolygonPrism(obstacle, &casterVertices, &casterIndices);
     }
+    AppendWallMaterials(scene, i, drawnVertices, &materials);
     groups.resize(drawnIndices.size() / 3, static_cast<int>(i));
   }
-  drawn->SetChunkedMesh(drawnVertices, drawnIndices, kCullGridCells, &groups);
-  caster->SetChunkedMesh(casterVertices, casterIndices, kCullGridCells);
+  drawn->SetChunkedMesh(drawnVertices, drawnIndices, BuildingGrid(scene), &groups);
+  drawn->SetMaterials(materials);
+  caster->SetChunkedMesh(casterVertices, casterIndices, BuildingGrid(scene));
 }
 
 // Grid-bucketed index over the sidewalk surface patches: answers "which
@@ -3846,6 +3982,7 @@ void SceneRenderer::Destroy() {
   debrisHasGeometry_ = false;
   debrisFovHasGeometry_ = false;
   debrisKey_ = 0;
+  debrisTrim_.clear();
   streetFurnitureMesh_.Destroy();
   streetPropDepthMesh_.Destroy();
   for (LitTriangleMesh& mesh : streetPropMeshes_) mesh.Destroy();
@@ -4047,7 +4184,8 @@ int SceneRenderer::AcquireFovMaps(const Unit& unit, int sector, float facingYaw,
 
 void SceneRenderer::DrawFovMasks(const std::vector<FovMask>& masks, const glm::vec4& color,
                                  const glm::mat4& viewProj, bool drawTerrain,
-                                 float mapHalfExtent, float mapRadius, bool drawTrees) {
+                                 float mapHalfExtent, float mapRadius, bool drawTrees,
+                                 const std::function<bool(int)>& skipFacade) {
   std::vector<FovMask> live;
   for (const FovMask& mask : masks) {
     if (mask.slot >= 0) live.push_back(mask);
@@ -4153,7 +4291,11 @@ void SceneRenderer::DrawFovMasks(const std::vector<FovMask>& masks, const glm::v
     if (debrisFovHasGeometry_) drawReceiver(debrisFovMesh_);
     // Facade pane extrusions receive the tint like the walls they sit on: the
     // extruded frames stand proud of the wall and need their own coverage.
-    if (facadeMesh_.HasGeometry()) drawReceiver(facadeMesh_);
+    if (facadeMesh_.HasGeometry()) {
+      fovMaskShader_.SetMat4("uModel", glm::mat4(1.0f));
+      fovMaskShader_.SetMat4("uMVP", viewProj);
+      facadeMesh_.DrawVisible(receives, skipFacade);
+    }
     // Trees receive the tint like any other static mesh: their own geometry
     // is in the depth maps, so self-occlusion works the regular way (only
     // when drawn -- tinting undrawn trees would paint mid-air ghosts).
@@ -4164,7 +4306,10 @@ void SceneRenderer::DrawFovMasks(const std::vector<FovMask>& masks, const glm::v
 
 void SceneRenderer::UpdateDebris(const tactics::GameLogic& game) {
   const auto& log = game.WorldLog();
-  if (log.size() < debrisLogSeen_) debrisStarted_.clear();  // New match / rewind.
+  if (log.size() < debrisLogSeen_) {  // New match / rewind.
+    debrisStarted_.clear();
+    debrisTrim_.clear();
+  }
   debrisLogSeen_ = log.size();
   const double now =
       std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch())
@@ -4222,6 +4367,8 @@ void SceneRenderer::UpdateDebris(const tactics::GameLogic& game) {
   if (!moving && !debrisMoving_ && key == debrisKey_) return;
   LitVertices vertices, fovVertices;
   std::vector<GLuint> indices, fovIndices;
+  std::vector<uint8_t> materials;
+  std::vector<LitTriangleMesh::SurfaceFrame> frames;
   debrisChunks_.clear();
   for (const auto& [change, t] : falls) {
     const tactics::WorldChange& c = *change;
@@ -4234,21 +4381,89 @@ void SceneRenderer::UpdateDebris(const tactics::GameLogic& game) {
                .count(rubbleKey(tactics::DebrisRestObstacle(piece, flight)))) {
         continue;
       }
+      // A cell of a dressed wall takes its share of the facade with it,
+      // worked out once at launch and carried like the prism.
+      const auto [trim, fresh] =
+          debrisTrim_.try_emplace((static_cast<unsigned long long>(c.id) << 24) ^ i);
+      DebrisTrim& dress = trim->second;
+      if (fresh) {
+        AppendChunkExterior(game.GetScene(), piece, &dress.vertices, &dress.indices,
+                            &dress.materials);
+        LitVertices prism;
+        std::vector<GLuint> prismIndices;
+        AppendDebrisPrism(shape, &prism, &prismIndices);
+        AppendChunkWallMaterials(game.GetScene(), piece, prism, &dress.prismMaterials);
+        // Masonry frames at launch, where the chunk still lies in its wall:
+        // the same projection FacadeColor makes of a standing wall.
+        const auto frame = [](const LitTriangleMesh::Vertex& v, uint8_t* material) {
+          LitTriangleMesh::SurfaceFrame f;
+          const bool coursed = *material >= static_cast<uint8_t>(Finish::Brick) &&
+                               *material <= static_cast<uint8_t>(Finish::Concrete);
+          if (!coursed) return f;
+          if (std::abs(v.normal.y) > 0.01f) {
+            *material = 0;  // Drawn in the base color all the same.
+            return f;
+          }
+          f.tangent = glm::normalize(glm::vec3(-v.normal.z, 0.0f, v.normal.x));
+          f.uv = glm::vec2(v.pos.x * -v.normal.z + v.pos.z * v.normal.x, v.pos.y);
+          return f;
+        };
+        bool any = false;
+        for (size_t v = 0; v < prism.size(); ++v) {
+          dress.frames.push_back(frame(prism[v], &dress.prismMaterials[v]));
+          any |= dress.prismMaterials[v] != 0;
+        }
+        for (size_t v = 0; v < dress.vertices.size(); ++v) {
+          dress.frames.push_back(frame(dress.vertices[v], &dress.materials[v]));
+          any |= dress.materials[v] != 0;
+        }
+        if (!any) {
+          dress.prismMaterials.clear();
+          dress.frames.clear();
+        }
+      }
       // The chunk's launch prism, carried along its recorded track.
       const glm::mat4 pose = tactics::DebrisPose(flight, t);
       const glm::mat3 turn(pose);
-      const auto append = [&](LitVertices* vs, std::vector<GLuint>* is) {
+      const auto append = [&](LitVertices* vs, std::vector<GLuint>* is, bool dressed) {
         const size_t first = vs->size();
         AppendDebrisPrism(shape, vs, is);
+        if (dressed) {
+          const GLuint base = static_cast<GLuint>(vs->size());
+          vs->insert(vs->end(), dress.vertices.begin(), dress.vertices.end());
+          for (const GLuint k : dress.indices) is->push_back(base + k);
+        }
         for (size_t v = first; v < vs->size(); ++v) {
           (*vs)[v].pos = glm::vec3(pose * glm::vec4((*vs)[v].pos, 1.0f));
           (*vs)[v].normal = turn * (*vs)[v].normal;
         }
       };
-      append(&vertices, &indices);
+      // Material and posed frame per vertex of append(..., true), prism first.
+      const auto dressing = [&](size_t count, std::vector<uint8_t>* ms,
+                                std::vector<LitTriangleMesh::SurfaceFrame>* fs) {
+        const size_t prismCount = count - dress.vertices.size();
+        if (dress.frames.size() != count) {
+          ms->resize(ms->size() + prismCount, 0);
+          ms->insert(ms->end(), dress.materials.begin(), dress.materials.end());
+          fs->resize(fs->size() + count);
+          return;
+        }
+        ms->insert(ms->end(), dress.prismMaterials.begin(), dress.prismMaterials.end());
+        ms->insert(ms->end(), dress.materials.begin(), dress.materials.end());
+        for (LitTriangleMesh::SurfaceFrame f : dress.frames) {
+          f.tangent = turn * f.tangent;
+          fs->push_back(f);
+        }
+      };
+      const size_t before = vertices.size();
+      append(&vertices, &indices, true);
+      materials.resize(before, 0);
+      frames.resize(before);
+      dressing(vertices.size() - before, &materials, &frames);
       {
         DebrisChunk chunk;
-        append(&chunk.vertices, &chunk.indices);
+        append(&chunk.vertices, &chunk.indices, true);
+        dressing(chunk.vertices.size(), &chunk.materials, &chunk.frames);
         if (!chunk.indices.empty()) {
           chunk.min = glm::vec3(std::numeric_limits<float>::infinity());
           chunk.max = glm::vec3(-std::numeric_limits<float>::infinity());
@@ -4261,11 +4476,17 @@ void SceneRenderer::UpdateDebris(const tactics::GameLogic& game) {
       }
       // Solid chunks block sight like any obstacle -- from where they are
       // now, mid-flight included -- so they join the figures' depth maps.
-      if (flight.solid) append(&fovVertices, &fovIndices);
+      if (flight.solid) append(&fovVertices, &fovIndices, false);
     }
   }
   ++debrisGeneration_;
   debrisMesh_.SetMesh(vertices, indices);
+  if (std::any_of(materials.begin(), materials.end(), [](uint8_t m) { return m != 0; })) {
+    materials.resize(vertices.size(), 0);
+    debrisMesh_.SetMaterials(materials);
+    frames.resize(vertices.size());
+    debrisMesh_.SetSurfaceFrames(frames);
+  }
   debrisHasGeometry_ = !indices.empty();
   debrisFovMesh_.SetMesh(fovVertices, fovIndices);
   debrisFovHasGeometry_ = !fovIndices.empty();
@@ -4425,9 +4646,10 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       massingKey_ = massingKey;
     }
   }
-  // Facade decals (issue #152), rebuilt when the opening records change.
+  // A wall piece can break without changing a single opening.
+  const auto obstacleKey = ObstacleFingerprint(game.GetScene());
   {
-    const unsigned long long facadeKey = FacadeFingerprint(game.GetScene());
+    const auto facadeKey = FacadeFingerprint(game.GetScene()) ^ obstacleKey ^ massingKey_;
     if (facadeKey != facadeKey_) {
       BuildFacadeMesh(game.GetScene(), &facadeMesh_);
       facadeRecessHoles_ = RecessHolesByObstacle(game.GetScene());
@@ -4437,13 +4659,10 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   }
   // Building prisms and other obstacles, rebuilt when they (or the facade
   // holes cut into them) change.
-  {
-    const unsigned long long obstacleKey = ObstacleFingerprint(game.GetScene());
-    if (obstacleKey != obstacleKey_) {
-      BuildObstacleMeshes(game.GetScene(), facadeRecessHoles_, &obstacleMesh_,
-                          &obstacleCasterMesh_);
-      obstacleKey_ = obstacleKey;
-    }
+  if (obstacleKey != obstacleKey_) {
+    BuildObstacleMeshes(game.GetScene(), facadeRecessHoles_, &obstacleMesh_,
+                        &obstacleCasterMesh_);
+    obstacleKey_ = obstacleKey;
   }
   // Batched walk-surface slabs, rebuilt when the surfaces change.
   {
@@ -5140,21 +5359,68 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   // so camera-faded occluders are skipped here and re-drawn translucent
   // after the figures, without re-tessellating the rest every frame.
   // The posed debris chunks whose fade flag equals `faded`, as one mesh.
+  // Uploads them to geometryMesh_ (with their facade materials); false when
+  // there are none.
   const auto buildChunkMesh = [&](bool faded) {
-    std::pair<std::vector<LitTriangleMesh::Vertex>, std::vector<GLuint>> mesh;
+    std::vector<LitTriangleMesh::Vertex> vertices;
+    std::vector<GLuint> indices;
+    std::vector<uint8_t> materials;
+    std::vector<LitTriangleMesh::SurfaceFrame> frames;
+    bool dressed = false;
     for (size_t c = 0; c < debrisChunks_.size(); ++c) {
       if ((c < fadeChunk.size() && fadeChunk[c] != 0) != faded) continue;
-      const GLuint base = static_cast<GLuint>(mesh.first.size());
-      mesh.first.insert(mesh.first.end(), debrisChunks_[c].vertices.begin(),
-                        debrisChunks_[c].vertices.end());
-      for (const GLuint i : debrisChunks_[c].indices) mesh.second.push_back(base + i);
+      const DebrisChunk& chunk = debrisChunks_[c];
+      const GLuint base = static_cast<GLuint>(vertices.size());
+      vertices.insert(vertices.end(), chunk.vertices.begin(), chunk.vertices.end());
+      for (const GLuint i : chunk.indices) indices.push_back(base + i);
+      materials.insert(materials.end(), chunk.materials.begin(), chunk.materials.end());
+      frames.insert(frames.end(), chunk.frames.begin(), chunk.frames.end());
+      dressed |= std::any_of(chunk.materials.begin(), chunk.materials.end(),
+                             [](uint8_t m) { return m != 0; });
     }
-    return mesh;
+    if (indices.empty()) return false;
+    geometryMesh_.SetMesh(vertices, indices);
+    if (dressed) {
+      geometryMesh_.SetMaterials(materials);
+      geometryMesh_.SetSurfaceFrames(frames);
+    }
+    return true;
   };
   const auto fadedBuilding = [&](int b) {
     return b >= 0 && b < static_cast<int>(fadeBuilding.size()) && fadeBuilding[b];
   };
-  const auto skipFadedBuilding = [&](int b) { return fadedBuilding(b); };
+  // Grouped by building, so crossing a cull cell never splits a balcony
+  // or stair flight. Both the opaque pass and FOV receivers use this LOD.
+  const auto& buildings = game.GetScene().buildings;
+  const int buildingCount = static_cast<int>(buildings.size());
+  const auto eye = camera.Position();
+  // A 9 cm frame at less than 0.4 px is mostly aliasing. On hollow
+  // buildings the actual wall cutouts still read at city scale. Solid
+  // buildings always retain their closed recesses, even at a distance.
+  const float frameDistance = std::max(55.0f, 0.09f * height * proj[1][1] / 0.8f);
+  const auto skipFacade = [&](int group) {
+    const bool detail = group >= buildingCount;
+    const int b = detail ? group - buildingCount : group;
+    if (b < 0 || b >= buildingCount) return false;
+    if (fadedBuilding(b)) return true;
+    const auto& building = buildings[b];
+    if (building.obstacle < 0 || building.obstacle >= static_cast<int>(obstacles.size()))
+      return false;
+    const auto& base = obstacles[building.obstacle];
+    // A fractured prism is parked below the world. Its surviving openings
+    // keep their own world-space edges and the mesh's normal chunk culling.
+    if (base.dead) return false;
+    auto bounds = base.bounds;
+    bounds.min.y = building.baseY;
+    if (!detail && building.enterable) {
+      const float distance = frameDistance;
+      const glm::vec3 delta = bounds.Center() - eye;
+      if (glm::dot(delta, delta) > distance * distance) return true;
+    }
+    if (detail && building.upperObstacle >= 0) bounds.max.y += building.floorHeight;
+    const glm::vec3 pad = detail ? glm::vec3(1.6f, 2.8f, 1.6f) : glm::vec3(0.3f);
+    return !cameraFrustum.Intersects(bounds.min - pad, bounds.max + pad);
+  };
   const auto skipFadedMassing = [&](int i) { return fadeMassing[i] != 0; };
   const auto skipFadedSurface = [&](int i) { return fadeSurface[i] != 0; };
   const auto skipFadedObstacle = [&](int i) { return fadeObstacle[i] != 0; };
@@ -5194,7 +5460,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   // otherwise hang opaque in front of its translucent walls).
   if (facadeMesh_.HasGeometry()) {
     DrawLitVisible(litShader_, facadeMesh_, viewProj, lightSpaceMatrix_,
-                   glm::vec4(kObstacleColor, 1.0f), onScreen, unlessFaded(skipFadedBuilding));
+                   glm::vec4(kObstacleColor, 1.0f), onScreen, skipFacade);
   }
 
   // Building and overpass massing: parapets, roof furniture, awnings,
@@ -5240,9 +5506,8 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     if (std::find(fadeChunk.begin(), fadeChunk.end(), char(1)) == fadeChunk.end()) {
       DrawLitModel(litShader_, debrisMesh_, viewProj, lightSpaceMatrix_, glm::mat4(1.0f),
                    glm::vec4(kObstacleColor * 0.82f, 1.0f));
-    } else if (const auto solid = buildChunkMesh(false); !solid.second.empty()) {
+    } else if (buildChunkMesh(false)) {
       // Chunks that block a sightline are re-drawn translucent below.
-      geometryMesh_.SetMesh(solid.first, solid.second);
       DrawLitModel(litShader_, geometryMesh_, viewProj, lightSpaceMatrix_, glm::mat4(1.0f),
                    glm::vec4(kObstacleColor * 0.82f, 1.0f));
     }
@@ -5414,9 +5679,8 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     const auto drawShellGeometry = [&](bool mark) {
       if (mark) litShader_.SetInt("uFadedMark", 1);
       // Debris chunks that block a sightline: each faded on its own.
-      if (const auto chunks = buildChunkMesh(true); !chunks.second.empty()) {
+      if (buildChunkMesh(true)) {
         thermalMaterial(ThermalMaterial::Building);
-        geometryMesh_.SetMesh(chunks.first, chunks.second);
         DrawLitModel(litShader_, geometryMesh_, viewProj, lightSpaceMatrix_, glm::mat4(1.0f),
                      glm::vec4(kObstacleColor * 0.82f, kOccluderFadeOpacity));
       }
@@ -5911,7 +6175,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       const glm::vec4 teamColor = fovTeam == Team::Blue ? glm::vec4(0.2f, 0.45f, 0.95f, fovAlpha)
                                                         : glm::vec4(0.9f, 0.25f, 0.22f, fovAlpha);
       DrawFovMasks(fovTeam == team ? teamFovMasks : otherFovMasks, teamColor, viewProj,
-                   drawTerrain, mapHalfExtent, game.GetScene().mapRadius, !debug.disableTrees);
+                   drawTerrain, mapHalfExtent, game.GetScene().mapRadius, !debug.disableTrees, skipFacade);
       colorShader_.Use();
     } else {
       const auto build = [&](const Unit& unit) {
@@ -5959,7 +6223,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     glStencilMask(0xFF);
     glClear(GL_STENCIL_BUFFER_BIT);
     DrawFovMasks(aimFovMasks, glm::vec4(aimColor, 0.22f), viewProj, drawTerrain, mapHalfExtent,
-                 game.GetScene().mapRadius, !debug.disableTrees);
+                 game.GetScene().mapRadius, !debug.disableTrees, skipFacade);
     colorShader_.Use();
   }
   // Planned-move ghosts' preview FOV, in the highlight green of the ghost
@@ -5972,7 +6236,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     glStencilMask(0xFF);
     glClear(GL_STENCIL_BUFFER_BIT);
     DrawFovMasks(ghostFovMasks, glm::vec4(ghostFovColor, 0.11f), viewProj, drawTerrain,
-                 mapHalfExtent, game.GetScene().mapRadius, !debug.disableTrees);
+                 mapHalfExtent, game.GetScene().mapRadius, !debug.disableTrees, skipFacade);
     colorShader_.Use();
   }
   glDisable(GL_STENCIL_TEST);

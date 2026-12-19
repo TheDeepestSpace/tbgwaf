@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <unordered_map>
 #include <vector>
@@ -360,9 +361,9 @@ class SceneRenderer {
   // change. Drawn in the shadow and lit passes only.
   LitTriangleMesh massingMesh_;
   unsigned long long massingKey_ = 0;
-  // Facade openings as pane extrusions (issue #152): one static mesh
-  // (frames, sills, mullions, niche reveals/backs; building color) rebuilt when the scene's opening records change. Drawn in the lit pass
-  // right after the building prisms. Recessed openings (doors, factory
+  // One static facade mesh for frames, recesses and near-camera exterior
+  // details. Rebuilt on scene change or damage. Only receives FOV tint,
+  // never casts. Recessed openings (doors, factory
   // windows) also cut holes into their wall faces: the rectangles per
   // obstacle/edge are cached alongside the meshes.
   LitTriangleMesh facadeMesh_;
@@ -391,6 +392,8 @@ class SceneRenderer {
   struct DebrisChunk {
     std::vector<LitTriangleMesh::Vertex> vertices;
     std::vector<GLuint> indices;
+    std::vector<uint8_t> materials;                     // Per vertex.
+    std::vector<LitTriangleMesh::SurfaceFrame> frames;  // Per vertex, posed.
     glm::vec3 min{0.0f}, max{0.0f};
   };
   std::vector<DebrisChunk> debrisChunks_;
@@ -401,6 +404,19 @@ class SceneRenderer {
   bool debrisMoving_ = false;
   unsigned long long debrisKey_ = 0;
   std::unordered_map<int, double> debrisStarted_;  // Change id -> local clock start.
+  // The facade each wall chunk took with it, at launch (AppendChunkExterior),
+  // keyed by Debris change id and piece. `prismMaterials` tag the chunk's
+  // own faces that were outer wall (AppendChunkWallMaterials); `frames`
+  // hold every vertex's masonry frame at launch, prism then trim, so the
+  // courses travel with the chunk instead of sliding over it.
+  struct DebrisTrim {
+    std::vector<LitTriangleMesh::Vertex> vertices;
+    std::vector<GLuint> indices;
+    std::vector<uint8_t> materials;
+    std::vector<uint8_t> prismMaterials;
+    std::vector<LitTriangleMesh::SurfaceFrame> frames;
+  };
+  std::unordered_map<unsigned long long, DebrisTrim> debrisTrim_;
   size_t debrisLogSeen_ = 0;
   std::vector<int> surfaceBuilding_;  // Roof slab -> building, see RoofBuildings.
   unsigned long long surfaceBuildingKey_ = 0;
@@ -416,7 +432,7 @@ class SceneRenderer {
   // as it found them.
   void DrawFovMasks(const std::vector<FovMask>& masks, const glm::vec4& color,
                     const glm::mat4& viewProj, bool drawTerrain, float mapHalfExtent,
-                    float mapRadius, bool drawTrees);
+                    float mapRadius, bool drawTrees, const std::function<bool(int)>& skipFacade);
   void DestroyFovMaps(FovMapSlot* slot);
 };
 

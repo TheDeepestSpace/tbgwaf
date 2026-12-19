@@ -84,6 +84,7 @@ set(GAME_LOGIC_SOURCES
   src/game/Visibility.cpp
   src/game/ActionChain.cpp
   src/game/GameLogic.cpp
+  src/game/Throw.cpp
   src/game/TurnTimeline.cpp
   src/game/Json.cpp
   src/game/ReproLog.cpp

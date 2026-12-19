@@ -80,6 +80,16 @@ bool ApplyPlanAction(GameLogic& game, Team team, const Action& action, std::stri
       case ActionKind::Pass:
         game.ChoosePass();
         return nullptr;
+      case ActionKind::Throw:
+        if (!step.aimPoint) return "throw needs an aim point";
+        game.ChooseThrow();
+        if (game.Mode() != InputMode::AwaitingThrowTarget) return "no grenades to throw";
+        game.PlaceThrowPoint(*step.aimPoint, team);
+        game.ConfirmThrow(team);
+        if (game.Mode() != InputMode::AwaitingSelection) {
+          return "throw target out of range (or no grenades)";
+        }
+        return nullptr;
       case ActionKind::Peek:
         game.ChoosePeek(step.side);
         if (game.Mode() != InputMode::AwaitingSelection) {
@@ -150,6 +160,10 @@ Action ActionFromPlanned(int unitId, const PlannedAction& plan) {
       a.shots = plan.shots;
       break;
     case PlannedActionType::Pass: a.kind = ActionKind::Pass; break;
+    case PlannedActionType::Throw:
+      a.kind = ActionKind::Throw;
+      if (plan.hasAimPoint) a.aimPoint = plan.aimPoint;
+      break;
     case PlannedActionType::Peek:
       a.kind = ActionKind::Peek;
       a.side = plan.peekSide;

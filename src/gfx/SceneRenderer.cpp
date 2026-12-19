@@ -2221,6 +2221,7 @@ bool BuildPeekGhost(const GameLogic& game, const Unit& unit, Unit* out,
     ghost.idleElapsed = 0.0f;
     ghost.walkPhase = 0.0f;
     ghost.walkBlend = 0.0f;
+    ghost.climbBlend = 0.0f;
     ghost.coverKind = 0;
     ghost.coverBlend = 0.0f;
     ghost.shootElapsed = -1.0f;
@@ -2250,6 +2251,7 @@ Unit BuildMoveGhost(const GameLogic& game, const Unit& unit) {
   ghost.idleElapsed = 0.0f;
   ghost.walkPhase = 0.0f;
   ghost.walkBlend = 0.0f;
+  ghost.climbBlend = 0.0f;
   ghost.facingPitch = 0.0f;
   // The cover pose belongs to the destination, not the current tile:
   // classify it so a ghost ending behind cover crouches (or leans) as
@@ -2383,6 +2385,7 @@ void DrawSighting(const Shader& shader, LineMesh& lines, const CubeMesh& cube,
   ghost.turnLag = 0.0f;
   ghost.walkPhase = s.walkPhase;
   ghost.walkBlend = s.walkBlend;
+  ghost.climbBlend = s.climbBlend;
   ghost.idleElapsed = s.idleElapsed;
   ghost.alive = s.alive;
   ghost.knockdownElapsed = s.knockdownElapsed;
@@ -3561,8 +3564,13 @@ void DrawAimMarker(const Shader& colorShader, ColorTriangleMesh& mesh,
 // indicators (preview/planned paths, destination ghosts) and remembered-
 // sighting ghosts/arrows -- as world-space probe points. Any obstacle or
 // deck slab crossing a camera->probe segment is drawn see-through.
+// `selectedRoof`: the roof-access building whose roof the selected figure
+// stands on (tactics::BuildingRoofUnder), or -1. Its movement frontier down
+// the hatch into that building's storeys is not probed: x-raying the whole
+// building under the figure's feet only to show the reach below hides the
+// roof the figure is actually standing on.
 std::vector<glm::vec3> CollectSeeThroughProbes(const GameLogic& game, Team team, bool fogActive,
-                                               const PaneOverlays& overlays) {
+                                               const PaneOverlays& overlays, int selectedRoof) {
   // The omniscient spectator keeps both teams' figures and plans visible.
   const bool allTeams = overlays.spectatorFov;
   // Probes hover slightly above their surface so grazing contact with the
@@ -3588,15 +3596,22 @@ std::vector<glm::vec3> CollectSeeThroughProbes(const GameLogic& game, Team team,
     }
   };
   if (overlays.movePreviewPath) addPolyline(*overlays.movePreviewPath);
+  const auto underRoof = [&](const glm::vec3& p) {
+    if (selectedRoof < 0 || selectedRoof >= static_cast<int>(scene.buildings.size())) return false;
+    const tactics::Building& b = scene.buildings[selectedRoof];
+    return p.y < tactics::RoofSlabTop(scene, b) - 0.1f &&
+           tactics::PointInConvexPolygon(glm::vec2(p.x, p.z), b.footprint);
+  };
   if (overlays.moveFrontier && overlays.moveFrontier->nx > 0) {
     const tactics::ReachField& f = *overlays.moveFrontier;
     const int stride =
         std::max(1, static_cast<int>(std::round(kOcclusionProbeSpacing / f.step)));
     for (int iz = 0; iz < f.nz; iz += stride) {
       for (int ix = 0; ix < f.nx; ix += stride) {
-        if (f.Reached(ix, iz)) {
-          probes.push_back(f.Node(ix, iz) + glm::vec3(0.0f, kSurfaceLift, 0.0f));
-        }
+        if (!f.Reached(ix, iz)) continue;
+        const glm::vec3 node = f.Node(ix, iz);
+        if (underRoof(node)) continue;
+        probes.push_back(node + glm::vec3(0.0f, kSurfaceLift, 0.0f));
       }
     }
   }
@@ -4644,7 +4659,23 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   std::vector<char> plainBuilding;
   bool anyFaded = false;
   if (!debug.disableOcclusionFade) {
-    std::vector<glm::vec3> probes = CollectSeeThroughProbes(game, team, fogActive, overlays);
+    const tactics::Scene& scene = game.GetScene();
+    // Roofs the player's figures stand on (issue #160 review): a figure on a
+    // walkable roof sees its own rooftop -- parapet, bulkhead -- right next
+    // to it, and any of those hiding a corner of its body used to fade the
+    // whole building down to the street. Those rooftop parts now fade on
+    // their own (below) and the building stays solid under the figure.
+    std::vector<char> roofHeld(scene.buildings.size(), 0);
+    for (const Unit& unit : scene.units) {
+      if (!overlays.spectatorFov && unit.team != team) continue;
+      const int b = tactics::BuildingRoofUnder(scene, unit.position);
+      if (b >= 0) roofHeld[b] = 1;
+    }
+    const int selectedRoof = overlays.selectionHighlight
+                                 ? tactics::BuildingRoofUnder(scene, *overlays.selectionHighlight)
+                                 : -1;
+    std::vector<glm::vec3> probes =
+        CollectSeeThroughProbes(game, team, fogActive, overlays, selectedRoof);
     std::vector<char> engagedBuilding = BuildingsContainingPoints(game.GetScene(), probes);
     {
       std::vector<glm::vec3> opponents;
@@ -4662,6 +4693,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     FadeCache& fadeCache = fadeCache_[team == tactics::Team::Blue ? 0 : 1];
     if (fadeCache.valid && fadeCache.cameraPos == cameraPos &&
         fadeCache.geometryKey == geometryKey && fadeCache.probes == probes &&
+        fadeCache.roofHeld == roofHeld &&
         fadeCache.debrisGeneration == debrisGeneration_) {
       fadeObstacle = fadeCache.fadeObstacle;
       fadeSurface = fadeCache.fadeSurface;
@@ -4864,14 +4896,26 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       const auto markBuilding = [&](int b) {
         if (b >= 0 && b < static_cast<int>(fadeBuilding.size())) fadeBuilding[b] = 1;
       };
+      // A part standing on a held roof (see roofHeld) fades alone.
+      const auto rooftopPart = [&](int b, float minY) {
+        return b >= 0 && b < static_cast<int>(roofHeld.size()) && roofHeld[b] &&
+               minY >= tactics::RoofSlabTop(scene, scene.buildings[b]) - 0.1f;
+      };
       for (size_t i = 0; i < obstacles.size(); ++i) {
-        if (fadeObstacle[i]) markBuilding(obstacles[i].building);
+        if (fadeObstacle[i] && !rooftopPart(obstacles[i].building, obstacles[i].bounds.min.y)) {
+          markBuilding(obstacles[i].building);
+        }
       }
       for (size_t i = 0; i < walkSurfaces.size(); ++i) {
-        if (fadeSurface[i]) markBuilding(surfaceBuilding[i]);
+        if (!fadeSurface[i]) continue;
+        float minY = std::numeric_limits<float>::infinity();
+        for (const glm::vec3& v : walkSurfaces[i].vertices) minY = std::min(minY, v.y);
+        if (!rooftopPart(surfaceBuilding[i], minY)) markBuilding(surfaceBuilding[i]);
       }
       for (size_t i = 0; i < massing.size(); ++i) {
-        if (fadeMassing[i]) markBuilding(massing[i].building);
+        if (fadeMassing[i] && !rooftopPart(massing[i].building, massing[i].y0)) {
+          markBuilding(massing[i].building);
+        }
       }
       // Only what still stands joins the group: a part a blast removed is
       // gone from the picture, so it must not fade (or draw) as a silhouette.
@@ -4934,6 +4978,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       fadeCache.cameraPos = cameraPos;
       fadeCache.geometryKey = geometryKey;
       fadeCache.probes = std::move(probes);
+      fadeCache.roofHeld = roofHeld;
       fadeCache.fadeObstacle = fadeObstacle;
       fadeCache.fadeSurface = fadeSurface;
       fadeCache.fadeMassing = fadeMassing;

@@ -7,6 +7,7 @@
 #include <set>
 #include <vector>
 
+#include "game/Cover.h"
 #include "game/GameLogic.h"
 #include "test_shard.h"
 #include "game/Geometry.h"
@@ -494,6 +495,16 @@ void TestMassingStaysOnItsBuilding() {
               }
             }
           }
+          break;
+        }
+        case MassingDetail::Kind::Bulkhead: {
+          // The cap over a roof-access hatch (issue #160): a thin slab at
+          // headroom above the roof, inside the building outline.
+          CHECK(b.roofBulkhead && b.roofStair >= 0);
+          CHECK(std::fabs(d.y0 - (b.baseY + b.Height() + 2.05f + 0.05f)) < kEps);
+          CHECK(d.y1 - d.y0 <= 0.3f);
+          const std::vector<glm::vec2> outline = ExpandConvexPolygon(b.footprint, 1e-3f);
+          for (const glm::vec2& v : d.footprint) CHECK(PointInConvexPolygon(v, outline));
           break;
         }
         case MassingDetail::Kind::Awning: {
@@ -3380,7 +3391,7 @@ void TestEnterableBuildingsHaveDoorways() {
       CHECK(scene.obstacles[b.obstacle].bounds.min.y >= constants::kUnitHeight);
       bool lintel = false;
       glm::vec2 centre(0.0f);
-      const auto& roof = scene.obstacles[b.obstacle].footprint;
+      const auto& roof = b.footprint;  // Full outline; b.obstacle may be one slab piece (#160).
       for (const glm::vec2& p : roof) centre += p;
       centre /= static_cast<float>(roof.size());
       for (const Obstacle& o : scene.obstacles) {
@@ -3556,7 +3567,7 @@ void TestWindowsAreWallCutouts() {
       const float floorY = b.floors[static_cast<size_t>(o.floor)].y0;
       const float sill = o.y0 - floorY, head = o.y1 - floorY;
       if (sill < 0.7f || head < 1.7f) continue;  // Needs a sill that hides the foot probe.
-      const auto& fp = scene.obstacles[b.obstacle].footprint;
+      const auto& fp = b.footprint;  // Full outline; b.obstacle may be one slab piece (#160).
       const size_t e = static_cast<size_t>(o.wallEdge), n = fp.size();
       const glm::vec2 a = fp[e], d = glm::normalize(fp[(e + 1) % n] - a);
       const glm::vec2 in(-d.y, d.x);
@@ -3611,7 +3622,7 @@ void TestEnterableFloorsReachableByStairs() {
     for (size_t bi = 0; bi < scene.buildings.size(); ++bi) {
       const Building& b = scene.buildings[bi];
       if (!b.enterable || b.floorSurfaces.empty()) continue;
-      const auto& fp = scene.obstacles[b.obstacle].footprint;
+      const auto& fp = b.footprint;
       const size_t n = fp.size();
       const size_t door = static_cast<size_t>(parcels[b.parcel].frontageEdge) % n;
       CHECK(b.stairEdge != static_cast<int>(door));
@@ -3675,6 +3686,174 @@ void TestEnterableFloorsReachableByStairs() {
   }
   CHECK(buildingsTested > 0);
   CHECK(floorsTested > 0);
+}
+
+// Roof access (issue #160, roadmap 5.6/5.7): every multi-storey enterable
+// building's roof is walkable and reachable from inside the door, up the
+// interior stairs and the roof flight through the hatch, never through a
+// wall or slab. Both flight variants (anchored in the stairwell / free on
+// another wall) and both hatch entries (open / bulkhead) occur across the
+// seeds; roofs with access carry no random massing furniture and take no
+// zipline; MapGeneratorConfig::roofAccess = false seals every slab again.
+void TestRoofReachableByStairs() {
+  MapGeneratorConfig c = OldSizeConfig();
+  c.enterableChance = 1.0f;
+  int roofsTested = 0, anchored = 0, freeStairs = 0, bulkheads = 0, open = 0;
+  for (uint32_t seed : kSeeds) {
+    const Scene scene = GenerateUrbanMap(seed, c);
+    const std::vector<UrbanParcel> parcels = UrbanParcels(seed, c);
+    const std::vector<Obstacle> sightObstacles = SightObstacles(scene);
+    NavMesh mesh;
+    mesh.Build(scene.obstacles, scene.mapHalfExtent, constants::kAgentRadius, &scene.ground,
+               &scene.walkSurfaces);
+    int sampled = 0;
+    for (size_t bi = 0; bi < scene.buildings.size(); ++bi) {
+      const Building& b = scene.buildings[bi];
+      if (b.roofSurfaces.empty() && b.roofStair < 0) {
+        // No roof access only for solid or single-storey shells.
+        CHECK(!b.enterable || b.floors.size() < 2);
+        continue;
+      }
+      CHECK(b.enterable && b.floors.size() >= 2);
+      CHECK(b.roofStair >= 0 && !b.roofSurfaces.empty());
+      const WalkSurface& flight = scene.walkSurfaces[b.roofStair];
+      CHECK(flight.stair && flight.building == static_cast<int>(bi) && !flight.connectsToGround);
+      const float roofY = b.baseY + b.Height() + 0.05f;
+      // The flight climbs from the top floor to the roof walk level.
+      float lo = 1e30f, hi = -1e30f;
+      for (const glm::vec3& v : flight.vertices) {
+        lo = std::min(lo, v.y);
+        hi = std::max(hi, v.y);
+      }
+      CHECK(std::fabs(lo - b.floors.back().y0) < 1e-3f);
+      CHECK(std::fabs(hi - roofY) < 1e-3f);
+      (b.roofStairEdge == b.stairEdge ? anchored : freeStairs) += 1;
+      (b.roofBulkhead ? bulkheads : open) += 1;
+      // The roof pieces sit at the walk level, within the footprint, and no
+      // random massing furniture stands on them (multi-patch routes do not
+      // honour blockers); the bulkhead variant has real walls above the slab.
+      int aboveRoof = 0;
+      for (const Obstacle& o : scene.obstacles) {
+        if (o.building == static_cast<int>(bi) && o.bounds.min.y > roofY - 0.2f) ++aboveRoof;
+      }
+      CHECK(aboveRoof == (b.roofBulkhead ? 3 : 0));  // The bulkhead walls.
+      int caps = 0;
+      for (const MassingDetail& d : scene.massing) {
+        if (d.building == static_cast<int>(bi)) {
+          CHECK(d.kind != MassingDetail::Kind::RoofFixture);
+          caps += d.kind == MassingDetail::Kind::Bulkhead ? 1 : 0;
+        }
+      }
+      CHECK(caps == (b.roofBulkhead ? 1 : 0));
+      for (const Zipline& line : scene.ziplines) {
+        for (const glm::vec3& foot : {line.a, line.b}) {
+          const bool onThisRoof = std::fabs(foot.y - roofY) < 0.3f &&
+                                  PointInConvexPolygon({foot.x, foot.z}, b.footprint, 1e-3f);
+          CHECK(!onThisRoof);
+        }
+      }
+      for (int si : b.roofSurfaces) {
+        const WalkSurface& s = scene.walkSurfaces[si];
+        CHECK(!s.stair && !s.connectsToGround && s.building == static_cast<int>(bi));
+        for (const glm::vec3& v : s.vertices) {
+          CHECK(std::fabs(v.y - roofY) < 1e-3f);
+          CHECK(PointInConvexPolygon({v.x, v.z}, b.footprint, 1e-3f));
+        }
+      }
+      // The walkable roof is always wrapped by a parapet at elbow height
+      // (issue #160 review): standing at the roof's edge, mid-side, is an
+      // attack position facing out over that side.
+      // The round map's circle cut (issue #398) leaves at most that one wall
+      // open: no parapet runs along it, so it is no attack position either.
+      const size_t nEdges = b.footprint.size();
+      std::vector<bool> edgeWrapped(nEdges, false);
+      int parapets = 0;
+      for (const MassingDetail& d : scene.massing) {
+        if (d.building != static_cast<int>(bi) || d.kind != MassingDetail::Kind::Parapet) continue;
+        ++parapets;
+        for (size_t e = 0; e < nEdges; ++e) {
+          if (glm::distance(d.footprint[0], b.footprint[e]) < 1e-3f &&
+              glm::distance(d.footprint[1], b.footprint[(e + 1) % nEdges]) < 1e-3f) {
+            edgeWrapped[e] = true;
+          }
+        }
+        CHECK(d.y1 - roofY >= kAttackMinHeight && d.y1 - roofY <= kAttackMaxHeight);
+      }
+      CHECK(parapets == static_cast<int>(nEdges) || parapets == static_cast<int>(nEdges) - 1);
+      int edgeSpots = 0;
+      for (size_t e = 0; e < b.footprint.size(); ++e) {
+        if (!edgeWrapped[e]) continue;
+        const glm::vec2 a = b.footprint[e], q = b.footprint[(e + 1) % b.footprint.size()];
+        const glm::vec2 d = glm::normalize(q - a);
+        const glm::vec2 in(-d.y, d.x);  // CCW outline: left of the edge is inside.
+        const glm::vec2 spot = 0.5f * (a + q) + in * 0.6f;  // Just inside the walk edge.
+        bool onRoof = false;
+        for (int si : b.roofSurfaces) onRoof |= SurfaceContainsXZ(scene.walkSurfaces[si], spot.x, spot.y);
+        if (!onRoof) continue;  // The hatch / bulkhead side.
+        ++edgeSpots;
+        float yaw = 0.0f;
+        const bool attack =
+            ClassifyAttackPosition(sightObstacles, glm::vec3(spot.x, roofY, spot.y), &yaw);
+        CHECK(attack);
+        if (attack) CHECK(glm::dot(glm::vec2(std::cos(yaw), std::sin(yaw)), -in) > 0.99f);
+      }
+      CHECK(edgeSpots >= (parapets < static_cast<int>(nEdges) ? 1 : 2));
+      // Every third roof: full-city path searches are slow.
+      if (sampled++ % 3 != 0) continue;
+      const auto& fp = b.footprint;
+      const size_t n = fp.size();
+      const size_t door = static_cast<size_t>(parcels[b.parcel].frontageEdge) % n;
+      const glm::vec2 a = fp[door], q = fp[(door + 1) % n];
+      const glm::vec2 d = glm::normalize(q - a);
+      const glm::vec2 in(-d.y, d.x);
+      const glm::vec2 inside = a + d * (0.5f * glm::distance(a, q)) + in * 0.9f;
+      const glm::vec3 start(inside.x, b.baseY, inside.y);
+      if (!mesh.IsWalkable(start.x, start.z)) continue;  // Cramped interior; skip.
+      ++roofsTested;
+      for (int si : b.roofSurfaces) {
+        const glm::vec3 goal = SurfaceCenter(scene.walkSurfaces[si]);
+        std::vector<glm::vec3> up;
+        const bool climbed = mesh.FindPath(start, goal, &up);
+        CHECK(climbed);
+        if (!climbed) {
+          std::fprintf(stderr, "seed %u building %zu: roof surface %d unreachable\n", seed, bi,
+                       si);
+          continue;
+        }
+        CHECK(std::fabs(up.back().y - goal.y) < 1e-3f);
+        for (const glm::vec3& p : up) CHECK(PointInConvexPolygon({p.x, p.z}, fp, 1e-3f));
+        // Only ever via the stairs: no leg steeper than a flight.
+        for (size_t i = 0; i + 1 < up.size(); ++i) {
+          const glm::vec3& p = up[i];
+          const glm::vec3& r = up[i + 1];
+          const float run = std::hypot(r.x - p.x, r.z - p.z);
+          CHECK(std::fabs(r.y - p.y) <= constants::kMaxWalkSlope * run + 1e-3f);
+        }
+        std::vector<glm::vec3> down;
+        CHECK(mesh.FindPath(goal, start, &down));
+        CHECK(!down.empty() && std::fabs(down.back().y - start.y) < 1e-3f);
+      }
+    }
+  }
+  CHECK(roofsTested > 0);
+  CHECK(anchored > 0);
+  CHECK(freeStairs > 0);
+  CHECK(bulkheads > 0);
+  CHECK(open > 0);
+
+  // The switch seals every roof again, deterministically.
+  MapGeneratorConfig off = c;
+  off.roofAccess = false;
+  for (uint32_t seed : kSeeds) {
+    const Scene scene = GenerateUrbanMap(seed, off);
+    for (const Building& b : scene.buildings) {
+      CHECK(b.roofSurfaces.empty() && b.roofStair < 0);
+      if (b.enterable) {
+        CHECK(b.obstacle >= 0);
+        CHECK(scene.obstacles[b.obstacle].footprint == b.footprint);
+      }
+    }
+  }
 }
 
 void TestTreesStayOnEmptyBlocksAndAreSolid() {
@@ -3963,6 +4142,7 @@ int main(int argc, char** argv) {
       TBG_TEST(TestAllBuildingsEnterableAcrossSeeds),
       TBG_TEST(TestWindowsAreWallCutouts),
       TBG_TEST(TestEnterableFloorsReachableByStairs),
+      TBG_TEST(TestRoofReachableByStairs),
       TBG_TEST(TestTreesStayOnEmptyBlocksAndAreSolid),
       TBG_TEST(TestRoadPatchesDoNotZFight),
       TBG_TEST(TestFeatureFlagsAndStreetGraph),

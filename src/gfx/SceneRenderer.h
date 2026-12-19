@@ -388,6 +388,8 @@ class SceneRenderer {
   struct DebrisChunk {
     std::vector<LitTriangleMesh::Vertex> vertices;
     std::vector<GLuint> indices;
+    std::vector<uint8_t> materials;                     // Per vertex.
+    std::vector<LitTriangleMesh::SurfaceFrame> frames;  // Per vertex, posed.
     glm::vec3 min{0.0f}, max{0.0f};
   };
   std::vector<DebrisChunk> debrisChunks_;
@@ -399,11 +401,16 @@ class SceneRenderer {
   unsigned long long debrisKey_ = 0;
   std::unordered_map<int, double> debrisStarted_;  // Change id -> local clock start.
   // The facade each wall chunk took with it, at launch (AppendChunkExterior),
-  // keyed by Debris change id and piece.
+  // keyed by Debris change id and piece. `prismMaterials` tag the chunk's
+  // own faces that were outer wall (AppendChunkWallMaterials); `frames`
+  // hold every vertex's masonry frame at launch, prism then trim, so the
+  // courses travel with the chunk instead of sliding over it.
   struct DebrisTrim {
     std::vector<LitTriangleMesh::Vertex> vertices;
     std::vector<GLuint> indices;
     std::vector<uint8_t> materials;
+    std::vector<uint8_t> prismMaterials;
+    std::vector<LitTriangleMesh::SurfaceFrame> frames;
   };
   std::unordered_map<unsigned long long, DebrisTrim> debrisTrim_;
   size_t debrisLogSeen_ = 0;

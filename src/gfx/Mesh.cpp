@@ -257,7 +257,8 @@ void LitTriangleMesh::Init() {
 
 void LitTriangleMesh::Destroy() {
   if (materials_) glDeleteBuffers(1, &materials_);
-  materials_ = 0;
+  if (frames_) glDeleteBuffers(1, &frames_);
+  materials_ = frames_ = 0;
   if (ebo_) glDeleteBuffers(1, &ebo_);
   if (vbo_) glDeleteBuffers(1, &vbo_);
   if (vao_) glDeleteVertexArrays(1, &vao_);
@@ -267,9 +268,13 @@ void LitTriangleMesh::Destroy() {
 
 void LitTriangleMesh::SetMesh(const std::vector<Vertex>& vertices,
                               const std::vector<GLuint>& indices) {
-  if (materials_) {
+  if (materials_ || frames_) {
     glBindVertexArray(vao_);
-    glDisableVertexAttribArray(2);
+    if (materials_) glDisableVertexAttribArray(2);
+    if (frames_) {
+      glDisableVertexAttribArray(3);
+      glDisableVertexAttribArray(4);
+    }
     glBindVertexArray(0);
   }
   chunks_.clear();
@@ -294,6 +299,22 @@ void LitTriangleMesh::SetMaterials(const std::vector<uint8_t>& materials) {
   glBufferData(GL_ARRAY_BUFFER, materials.size(), materials.data(), GL_STATIC_DRAW);
   glEnableVertexAttribArray(2);
   glVertexAttribPointer(2, 1, GL_UNSIGNED_BYTE, GL_FALSE, 0, nullptr);
+  glBindVertexArray(0);
+}
+
+void LitTriangleMesh::SetSurfaceFrames(const std::vector<SurfaceFrame>& frames) {
+  if (frames.empty()) return;
+  if (!frames_) glGenBuffers(1, &frames_);
+  glBindVertexArray(vao_);
+  glBindBuffer(GL_ARRAY_BUFFER, frames_);
+  glBufferData(GL_ARRAY_BUFFER, frames.size() * sizeof(SurfaceFrame), frames.data(),
+               GL_DYNAMIC_DRAW);
+  glEnableVertexAttribArray(3);
+  glVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, sizeof(SurfaceFrame),
+                        reinterpret_cast<void*>(offsetof(SurfaceFrame, tangent)));
+  glEnableVertexAttribArray(4);
+  glVertexAttribPointer(4, 2, GL_FLOAT, GL_FALSE, sizeof(SurfaceFrame),
+                        reinterpret_cast<void*>(offsetof(SurfaceFrame, uv)));
   glBindVertexArray(0);
 }
 

@@ -142,6 +142,15 @@ class LitTriangleMesh {
   // Optional one-byte material per vertex, separate from the common
   // position/normal buffer. Meshes without it read zero at location 2.
   void SetMaterials(const std::vector<uint8_t>& materials);
+  // Optional masonry frame per vertex (locations 3 and 4), for geometry that
+  // moves off its wall (debris): the wall's tangent where the vertex now is,
+  // and the vertex's (u, y) on the wall it left, so the courses ride along.
+  // Meshes without it read a zero tangent: the shader projects in world space.
+  struct SurfaceFrame {
+    glm::vec3 tangent{0.0f};
+    glm::vec2 uv{0.0f};
+  };
+  void SetSurfaceFrames(const std::vector<SurfaceFrame>& frames);
   void Draw() const;
   // Draws only the chunks whose bounds `visible` accepts (everything when
   // the mesh is not chunked), minus any triangle group `skipGroup` rejects,
@@ -171,6 +180,7 @@ class LitTriangleMesh {
   GLuint ebo_ = 0;
   GLsizei indexCount_ = 0;
   GLuint materials_ = 0;
+  GLuint frames_ = 0;
   std::vector<Chunk> chunks_;
   std::vector<GroupRange> groups_;
 };

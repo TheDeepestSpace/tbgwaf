@@ -35,4 +35,11 @@ bool AppendChunkExterior(const tactics::Scene& scene, const tactics::Obstacle& p
                          std::vector<LitTriangleMesh::Vertex>* vertices,
                          std::vector<GLuint>* indices, std::vector<uint8_t>* materials);
 
+// AppendWallMaterials for a debris chunk's own prism (`vertices`, in world
+// space at launch): the faces that were the building's outer wall keep its
+// finish. Nothing for a chunk thrown again (it no longer sits in its wall).
+void AppendChunkWallMaterials(const tactics::Scene& scene, const tactics::Obstacle& piece,
+                              const std::vector<LitTriangleMesh::Vertex>& vertices,
+                              std::vector<uint8_t>* materials);
+
 }  // namespace gfx

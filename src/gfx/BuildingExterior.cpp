@@ -952,6 +952,61 @@ void AppendBuildingExteriors(const tactics::Scene& scene,
   }
 }
 
+void AppendChunkWallMaterials(const tactics::Scene& scene, const tactics::Obstacle& piece,
+                              const std::vector<LitTriangleMesh::Vertex>& vertices,
+                              std::vector<uint8_t>* materials) {
+  const size_t first = materials->size();
+  materials->resize(vertices.size(), 0);
+  if (piece.rubble.outline.size() >= 3) return;
+  const Building* b = nullptr;
+  if (piece.building >= 0 && piece.building < static_cast<int>(scene.buildings.size())) {
+    b = &scene.buildings[piece.building];
+  } else {
+    const std::vector<glm::vec2> fp = tactics::ObstacleFootprint(piece);
+    if (fp.size() < 3) return;
+    glm::vec2 c(0);
+    for (const auto& p : fp) c += p / static_cast<float>(fp.size());
+    for (const Building& candidate : scene.buildings) {
+      if (candidate.footprint.size() >= 3 && tactics::PointInConvexPolygon(c, candidate.footprint)) {
+        b = &candidate;
+        break;
+      }
+    }
+  }
+  if (!b) return;
+  const Finish finish = WallFinish(*b);
+  if (finish == Finish::Plain) return;
+  // The outlines the static walls take their finish from (AppendWallMaterials):
+  // the building's, and a stepped-back top floor's.
+  std::vector<const std::vector<glm::vec2>*> outlines{&b->footprint};
+  if (b->upperObstacle >= 0 && b->upperObstacle < static_cast<int>(scene.obstacles.size()))
+    outlines.push_back(&scene.obstacles[b->upperObstacle].footprint);
+  for (const auto* outline : outlines) {
+    const auto& fp = *outline;
+    if (fp.size() < 3) continue;
+    glm::vec2 c(0);
+    for (const auto& p : fp) c += p / static_cast<float>(fp.size());
+    for (size_t k = 0; k < fp.size(); ++k) {
+      const glm::vec2 a = fp[k], d = fp[(k + 1) % fp.size()] - a;
+      const float length = glm::length(d);
+      if (length < 1e-4f) continue;
+      const glm::vec2 dir = d / length;
+      glm::vec2 out(dir.y, -dir.x);
+      if (glm::dot(c - a, out) > 0.0f) out = -out;
+      for (size_t j = first; j < vertices.size(); ++j) {
+        const auto& v = vertices[j];
+        if (std::abs(v.normal.y) > 0.01f) continue;
+        const glm::vec2 n(v.normal.x, v.normal.z), p = glm::vec2(v.pos.x, v.pos.z) - a;
+        const float u = glm::dot(p, dir);
+        if (glm::dot(n, out) > 0.999f && std::abs(glm::dot(p, out)) < kOnLine &&
+            u > -kOnLine && u < length + kOnLine) {
+          (*materials)[j] = static_cast<uint8_t>(finish);
+        }
+      }
+    }
+  }
+}
+
 bool AppendChunkExterior(const tactics::Scene& scene, const tactics::Obstacle& piece,
                          std::vector<LitTriangleMesh::Vertex>* vertices,
                          std::vector<GLuint>* indices, std::vector<uint8_t>* materials) {

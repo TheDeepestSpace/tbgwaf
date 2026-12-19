@@ -56,6 +56,9 @@ PaneOverlays BuildPaneOverlays(const tactics::GameLogic& game, tactics::Team pan
                                          selected->plan.movePath.size() >= 2;
     if (game.MovePreviewValid()) {
       overlays.movePreviewPath = &game.MovePreviewPath();
+      if (game.MovePreviewBlockedTail().size() >= 2) {
+        overlays.movePreviewBlockedTail = &game.MovePreviewBlockedTail();
+      }
     } else if (hoveredGroundPoint) {
       overlays.invalidHoverHighlight = hoveredGroundPoint;
     }
@@ -3596,6 +3599,7 @@ std::vector<glm::vec3> CollectSeeThroughProbes(const GameLogic& game, Team team,
     }
   };
   if (overlays.movePreviewPath) addPolyline(*overlays.movePreviewPath);
+  if (overlays.movePreviewBlockedTail) addPolyline(*overlays.movePreviewBlockedTail);
   const auto underRoof = [&](const glm::vec3& p) {
     if (selectedRoof < 0 || selectedRoof >= static_cast<int>(scene.buildings.size())) return false;
     const tactics::Building& b = scene.buildings[selectedRoof];
@@ -6776,6 +6780,14 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
                  previewColor);
     // Mark the final position with the same ring used for selection.
     DrawHighlightOnSurface(overlays.movePreviewPath->back(), previewColor);
+    // Cut short by another figure's planned movement (issue #431): the rest
+    // of the way to the hovered point, which the figure won't walk, in red.
+    if (overlays.movePreviewBlockedTail && overlays.movePreviewBlockedTail->size() >= 2) {
+      const glm::vec4 blockedColor(0.9f, 0.15f, 0.15f,
+                                   overlays.moveFrontierSubsequentLeg ? 0.5f : 1.0f);
+      drawMovePath(*overlays.movePreviewBlockedTail, kNoRides, blockedColor);
+      DrawHighlightOnSurface(overlays.movePreviewBlockedTail->back(), blockedColor);
+    }
     glDisable(GL_BLEND);
   } else if (overlays.invalidHoverHighlight) {
     DrawHighlightOnSurface(*overlays.invalidHoverHighlight,

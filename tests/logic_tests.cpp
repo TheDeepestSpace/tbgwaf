@@ -761,10 +761,12 @@ void MakePassive(GameLogic& game) {
 
 // Issue #267: planned walks must not make figures overlap. Where a route
 // around the other figures' planned movements exists, planning re-routes
-// onto it; only destinations with no valid route are rejected.
+// onto it; otherwise the walk is cut short where the figure can still stop
+// safely (issue #431), and only a walk with no such stop is rejected.
 void TestMovePlansRejectFigureOverlap() {
-  // A destination another figure stops on stays rejected outright: wherever
-  // the mover routes, both would stand there once the round ends.
+  // A destination another figure stops on can't be reached: wherever the
+  // mover routes, both would stand there once the round ends. The walk is
+  // cut short instead, with the untraversable rest previewed as blocked.
   {
     GameLogic game(LegacyScene());
     MakePassive(game);
@@ -777,19 +779,33 @@ void TestMovePlansRejectFigureOverlap() {
     game.ClickUnit(4, Team::Red);
     game.ChooseMove();
     game.HoverGround(glm::vec3(0.0f, 0.0f, 0.0f), Team::Red);
-    CHECK(!game.MovePreviewValid());
+    CHECK(game.MovePreviewValid());
     CHECK(game.MovePreviewBlockedByFigure());
+    const std::vector<glm::vec3> cut = game.MovePreviewPath();
+    const std::vector<glm::vec3>& tail = game.MovePreviewBlockedTail();
+    CHECK(tail.size() >= 2);
+    CHECK(!cut.empty() && !tail.empty() && glm::distance(cut.back(), tail.front()) < 1e-4f);
+    CHECK(!tail.empty() && glm::distance(tail.back(), glm::vec3(0.0f)) < 1e-3f);
+    CHECK(!cut.empty() && glm::distance(cut.back(), glm::vec3(0.0f)) >= 0.8f);
     game.ClickGround(glm::vec3(0.0f, 0.0f, 0.0f), Team::Red);
-    CHECK(game.FindUnit(4)->plan.type == PlannedActionType::None);
+    CHECK(game.FindUnit(4)->plan.type == PlannedActionType::Move);
+    CHECK(!cut.empty() && glm::distance(game.FindUnit(4)->plan.movePath.back(), cut.back()) < 1e-4f);
+    CHECK(!game.HasPlanOverlap());
+    game.FinishMovePlan();
+
+    // Re-planned onto free ground, the walk is clear again.
+    game.ClickUnit(4, Team::Red);
+    game.ChooseMove();
     game.HoverGround(glm::vec3(4.0f, 0.0f, 0.0f), Team::Red);
     CHECK(game.MovePreviewValid());
     CHECK(!game.MovePreviewBlockedByFigure());
+    CHECK(game.MovePreviewBlockedTail().empty());
     game.ClickGround(glm::vec3(4.0f, 0.0f, 0.0f), Team::Red);
     CHECK(game.FindUnit(4)->plan.type == PlannedActionType::Move);
     CHECK(!game.HasPlanOverlap());
   }
-  // A figure standing still: destinations beside it stay rejected, while a
-  // destination past it now plans a detour around it instead of failing.
+  // A figure standing still: a destination beside it is cut short of it,
+  // while a destination past it plans a detour around it instead.
   {
     GameLogic game(LegacyScene());
     MakePassive(game);
@@ -797,8 +813,11 @@ void TestMovePlansRejectFigureOverlap() {
     game.ChoosePass();
     game.ClickUnit(1, Team::Blue);  // At (-8, 0).
     game.ChooseMove();
-    game.ClickGround(glm::vec3(-8.0f, 0.0f, 3.5f), Team::Blue);  // 0.5 from the stander.
-    CHECK(game.FindUnit(1)->plan.type == PlannedActionType::None);
+    game.HoverGround(glm::vec3(-8.0f, 0.0f, 3.5f), Team::Blue);  // 0.5 from the stander.
+    CHECK(game.MovePreviewValid());
+    CHECK(game.MovePreviewBlockedByFigure());
+    CHECK(!game.MovePreviewPath().empty() &&
+          game.MovePreviewPath().back().z < 4.0f - 2.0f * constants::kAgentRadius);
     game.HoverGround(glm::vec3(-8.0f, 0.0f, 6.0f), Team::Blue);
     CHECK(game.MovePreviewValid());  // Preview already shows the detour.
     game.ClickGround(glm::vec3(-8.0f, 0.0f, 6.0f), Team::Blue);
@@ -1121,18 +1140,120 @@ void TestFutureLegOverlapRejected() {
 
   // Red4 chains a first leg clear of everything, then a second leg onto P:
   // fine on round 1 (Blue1 is not there yet when Red4 starts), but on round 2
-  // Red4 would end on top of the standing Blue1, so that leg is rejected.
+  // Red4 would end on top of the standing Blue1. Like a leg this round
+  // (issue #431), it can still be placed: the preview marks the stretch
+  // Blue1 blocks and the leg is cut short where Red4 can stop safely.
   game.ClickUnit(4, Team::Red);
   game.ChooseMove();
   const glm::vec3 first(4.0f, 0.0f, 0.0f);
   game.ClickGround(first, Team::Red);
   CHECK(game.FindUnit(4)->plan.type == PlannedActionType::Move);
+  game.HoverGround(P, Team::Red);
+  CHECK(game.MovePreviewValid());
+  CHECK(game.MovePreviewBlockedByFigure());
+  const std::vector<glm::vec3> cut = game.MovePreviewPath();
+  const std::vector<glm::vec3> tail = game.MovePreviewBlockedTail();
+  CHECK(cut.size() >= 2 && glm::distance(cut.front(), first) < 1e-3f);
+  CHECK(tail.size() >= 2 && glm::distance(tail.back(), P) < 1e-3f);
+  CHECK(!cut.empty() && !tail.empty() && glm::distance(cut.back(), tail.front()) < 1e-4f);
+  CHECK(!cut.empty() && glm::distance(cut.back(), P) >= 2.0f * constants::kAgentRadius);
   game.ClickGround(P, Team::Red);
-  CHECK(game.FindUnit(4)->plan.queuedLegs.empty());
-  game.ClickGround(glm::vec3(4.0f, 0.0f, 3.0f), Team::Red);
-  CHECK(game.FindUnit(4)->plan.queuedLegs.size() == 1);
+  const auto& queued = game.FindUnit(4)->plan.queuedLegs;
+  CHECK(queued.size() == 1);
+  CHECK(queued.size() == 1 && !cut.empty() && glm::distance(queued[0].back(), cut.back()) < 1e-4f);
+  CHECK(!game.FutureLegOverlapsFigure(*game.FindUnit(4), queued.at(0), {}, 1));
+  game.ClickGround(game.MoveChainEnd() + glm::vec3(3.0f, 0.0f, 0.0f), Team::Red);
+  CHECK(game.FindUnit(4)->plan.queuedLegs.size() == 2);
   game.FinishMovePlan();
   CHECK(!game.HasPlanOverlap());
+}
+
+// Issue #431: a chained leg that would meet another figure's later leg in
+// time is routed around it, exactly as this round's legs are, and the move
+// frontier for that leg is carved by where the others will be then.
+void TestFutureLegDodgesPlannedFigure() {
+  GameLogic game(LegacyScene());
+  MakePassive(game);
+  // Blue1 (-8, 0): round 1 to (-4, 0), round 2 across the middle lane to (4, 0).
+  game.ClickUnit(1, Team::Blue);
+  game.ChooseMove();
+  game.ClickGround(glm::vec3(-4.0f, 0.0f, 0.0f), Team::Blue);
+  game.ClickGround(glm::vec3(4.0f, 0.0f, 0.0f), Team::Blue);
+  game.FinishMovePlan();
+  CHECK(game.FindUnit(1)->plan.queuedLegs.size() == 1);
+
+  // Red4 (8, 0): round 1 to (6, 0), round 2 head-on down the same lane.
+  game.ClickUnit(4, Team::Red);
+  game.ChooseMove();
+  game.ClickGround(glm::vec3(6.0f, 0.0f, 0.0f), Team::Red);
+  const glm::vec3 goal(-2.0f, 0.0f, 0.0f);
+  const Unit* red = game.FindUnit(4);
+  std::vector<glm::vec3> straight{glm::vec3(6.0f, 0.0f, 0.0f), goal};
+  CHECK(game.FutureLegOverlapsFigure(*red, straight, {}, 1));  // Head-on collision.
+  game.HoverGround(goal, Team::Red);
+  CHECK(game.MovePreviewValid());
+  CHECK(!game.MovePreviewBlockedByFigure());
+  CHECK(game.MovePreviewBlockedTail().empty());
+  game.ClickGround(goal, Team::Red);
+  CHECK(red->plan.queuedLegs.size() == 1);
+  if (red->plan.queuedLegs.size() == 1) {
+    const auto& leg = red->plan.queuedLegs[0];
+    CHECK(glm::distance(leg.back(), goal) < 0.4f);
+    CHECK(leg.size() > 2);  // Bends around Blue1 rather than running straight at it.
+    CHECK(!game.FutureLegOverlapsFigure(*red, leg, {}, 1));
+  }
+  game.FinishMovePlan();
+  CHECK(!game.HasPlanOverlap());
+}
+
+// Issue #431: a dodge route around another figure's planned walk is smooth:
+// no lattice staircase, no hook at the goal, few corners -- across a sweep
+// of nearby destinations (a hovering cursor), not just one lucky click.
+void TestDodgeRouteIsSmooth() {
+  tactics::Scene scene;
+  const auto add = [&](int id, Team team, glm::vec3 p) {
+    tactics::Unit u;
+    u.id = id;
+    u.team = team;
+    u.position = p;
+    scene.units.push_back(u);
+  };
+  add(0, Team::Blue, glm::vec3(-5.0f, 0.0f, -0.4f));
+  add(1, Team::Red, glm::vec3(5.0f, 0.0f, 0.4f));
+  add(2, Team::Blue, glm::vec3(-9.0f, 0.0f, 8.0f));
+  add(3, Team::Red, glm::vec3(9.0f, 0.0f, 8.0f));
+  int dodged = 0;
+  for (const float gz : {0.0f, 0.4f, 0.8f}) {
+    for (const float gx : {2.0f, 3.0f, 4.0f, 5.0f}) {
+      GameLogic game(scene);
+      MakePassive(game);
+      game.ClickUnit(1, Team::Red);  // Walks head-on down blue0's lane.
+      game.ChooseMove();
+      game.ClickGround(glm::vec3(-3.0f, 0.0f, 0.4f), Team::Red);
+      game.FinishMovePlan();
+      game.ClickUnit(0, Team::Blue);
+      game.ChooseMove();
+      const glm::vec3 goal(gx, 0.0f, gz);
+      game.ClickGround(goal, Team::Blue);
+      const Unit* blue = game.FindUnit(0);
+      CHECK(blue->plan.type == PlannedActionType::Move);
+      const auto& path = blue->plan.movePath;
+      if (path.size() < 2) continue;
+      CHECK(!game.HasPlanOverlap());
+      CHECK(glm::distance(path.back(), goal) < 0.4f);
+      if (path.size() > 2) ++dodged;
+      // Few, real corners: every waypoint turns the path, and short hooks
+      // (lattice steps, the snapped-node-to-goal jog) are gone.
+      CHECK(path.size() <= 4);
+      for (size_t i = 1; i + 1 < path.size(); ++i) {
+        const glm::vec3 a = path[i] - path[i - 1];
+        const glm::vec3 b = path[i + 1] - path[i];
+        CHECK(glm::length(a) > 0.3f && glm::length(b) > 0.3f);
+        CHECK(glm::dot(glm::normalize(a), glm::normalize(b)) < 0.9999f);
+      }
+    }
+  }
+  CHECK(dodged >= 8);  // The sweep really exercised the dodge.
 }
 
 void TestManualReplanClearsQueuedLegs() {
@@ -6513,6 +6634,8 @@ int main() {
   TestClickChainsLegsAcrossRounds();
   TestManualReplanClearsQueuedLegs();
   TestFutureLegOverlapRejected();
+  TestFutureLegDodgesPlannedFigure();
+  TestDodgeRouteIsSmooth();
   TestQueuedLegsSnapshotRoundTrip();
   TestPendingShotFiresWhenTargetWalksIntoView();
   TestDefaultSceneSquadsStartHidden();

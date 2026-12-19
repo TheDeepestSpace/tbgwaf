@@ -9,35 +9,6 @@
 
 namespace tactics {
 
-const PathRide* RideAtSegment(const std::vector<PathRide>& rides, size_t segment) {
-  for (const PathRide& ride : rides) {
-    if (ride.segment >= 0 && static_cast<size_t>(ride.segment) == segment) return &ride;
-  }
-  return nullptr;
-}
-
-float MovePathCost(const std::vector<glm::vec3>& path, const std::vector<PathRide>& rides) {
-  float cost = 0.0f;
-  for (size_t i = 0; i + 1 < path.size(); ++i) {
-    const float length = glm::distance(path[i], path[i + 1]);
-    cost += RideAtSegment(rides, i) ? length * constants::kZiplineCostFactor : length;
-  }
-  return cost;
-}
-
-glm::vec3 PathPositionAt(const std::vector<glm::vec3>& path, const std::vector<PathRide>& rides,
-                         float runSpeed, float t) {
-  if (path.empty()) return glm::vec3(0.0f);
-  float budget = t * runSpeed;
-  for (size_t i = 0; i + 1 < path.size(); ++i) {
-    const float length = glm::distance(path[i], path[i + 1]);
-    const float cost = RideAtSegment(rides, i) ? length * constants::kZiplineCostFactor : length;
-    if (cost > budget) return cost > 1e-6f ? glm::mix(path[i], path[i + 1], budget / cost) : path[i];
-    budget -= cost;
-  }
-  return path.back();
-}
-
 float ShootActionSeconds(WeaponType weapon, int shots) {
   return static_cast<float>(std::max(1, shots)) * StatsOf(weapon).shotIntervalSeconds;
 }
@@ -50,7 +21,7 @@ bool IsChainAction(const PlannedAction& action) {
 float ActionTotalSeconds(const Unit& unit, const PlannedAction& action) {
   switch (action.type) {
     case PlannedActionType::Move:
-      return unit.runSpeed > 0.0f ? MovePathCost(action.movePath, action.moveRides) / unit.runSpeed
+      return unit.runSpeed > 0.0f ? MovePathCost(action.movePath, action.moveRides, unit.runSpeed) / unit.runSpeed
                                   : 0.0f;
     case PlannedActionType::Peek:
       return constants::kPeekTotalSeconds;
@@ -135,6 +106,7 @@ Unit ChainStandIn(const Unit& unit, const std::vector<const PlannedAction*>& act
     out.position = a->movePath.back();
     out.facingYaw = a->endFacingYaw;
   }
+  out.traversal = {};
   out.turnLag = 0.0f;
   return out;
 }
@@ -169,7 +141,7 @@ void WriteActionList(std::ostream& out, const std::vector<PlannedAction>& action
         << a.movePath.size();
     for (const glm::vec3& p : a.movePath) out << ' ' << p.x << ' ' << p.y << ' ' << p.z;
     out << ' ' << a.moveRides.size();
-    for (const PathRide& r : a.moveRides) out << ' ' << r.segment << ' ' << r.zipline;
+    for (const PathRide& r : a.moveRides) WriteRide(out, r);
   }
 }
 
@@ -201,7 +173,7 @@ bool ReadActionList(std::istream& in, std::vector<PlannedAction>* actions) {
     if (!(in >> rides) || rides > kMaxPoints) return false;
     a.moveRides.resize(rides);
     for (PathRide& r : a.moveRides) {
-      if (!(in >> r.segment >> r.zipline)) return false;
+      if (!ReadRide(in, &r)) return false;
     }
   }
   *actions = std::move(list);

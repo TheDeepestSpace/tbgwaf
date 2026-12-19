@@ -165,10 +165,18 @@ are split by `DecomposeToConvex` and linked as neighbours) over a ceiling slab,
 reached by a straight stair -- one steep flight `WalkSurface` per storey, drawn
 as steps, stacked in a stairwell notched out of the floors above. Figures path
 in through the door, up the stairs and to a window on any floor like anywhere
-else; a figure at an upper window covers the street below. Nothing is
-"climbable" by flag any more (issue #40): crates and parked cars carry a top
-`WalkSurface` plus a little ramp (`AddClimbRamp`), and every raised place is
-reached over a ramp or stair.
+else. Crates and parked cars can carry a top `WalkSurface` and a ramp
+(`AddClimbRamp`).
+
+**Traversal (#434).** Pick a move destination as usual. Gold dashes mark
+where the route crosses a window sill, climbs a ledge up to 0.9 units,
+jumps a gap up to 1.875 units (2.5 steps) between nearly level surfaces,
+or drops up to 3.6 units. A drop takes 0.5 s and the other crossings take
+1 s each. A figure can be hit during a crossing and resumes firing only
+after landing. If the five seconds run out in midair, the ghost shows the
+freeze point. The figure finishes the crossing first next turn and has
+that much less time to move. Routes use generated links shared with Jev.
+The server resolves them from the submitted waypoints and live geometry.
 
 Urban maps carry pre-built **ziplines** (0-2 per block, seed-deterministic,
 `MapGeneratorConfig::maxZiplinesPerBlock`): two-way cables between anchor

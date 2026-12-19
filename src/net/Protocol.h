@@ -37,6 +37,9 @@
 //                                                  run=false/true pauses/starts Jev vs Jev; retry
 //                                                  re-asks after an error; fallback=true switches to
 //                                                  the explicit deterministic (non-Jev) planner
+//   Traversal links are derived on the server. During a crossing, frame
+//   rows append kind and phase. State includes "traversal": [kind,phase]
+//   with [from,to,sill] appended only for the owner and spectators.
 //   {"t":"move","unit":3,"waypoints":[[x,y,z],...],"facing":yaw,"pitch":p}   pitch: up/down look at an
 //                                                  attack destination (issue #370), optional
 //   {"t":"shoot","unit":3,"target":4}

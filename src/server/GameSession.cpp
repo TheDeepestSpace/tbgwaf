@@ -142,7 +142,7 @@ std::array<Json, 3> GameSession::RunRound() {
         // it a client would draw the peeker idle and its local sighting
         // memory would never see the exposure.
         // pitch is the attack position's up/down look (issue #370).
-        list.Push(Json(Json::Array{Num(u.id), Num(u.position.x), Num(u.position.y), Num(u.position.z),
+        Json row(Json::Array{Num(u.id), Num(u.position.x), Num(u.position.y), Num(u.position.z),
                                    Num(u.facingYaw), Num(u.alive ? 1 : 0),
                                    Num(game_.IsUnitMoving(u.id) ? 1 : 0), Num(u.coverKind),
                                    Num(std::round(u.coverBlend * 1000.0) / 1000.0),
@@ -152,7 +152,12 @@ std::array<Json, 3> GameSession::RunRound() {
                                    Num(std::round(u.peekLean * 1000.0) / 1000.0),
                                    Num(std::round(u.peekLegYaw * 1000.0) / 1000.0),
                                    Num(std::round(u.peekWallYaw * 1000.0) / 1000.0),
-                                   Num(std::round(u.facingPitch * 1000.0) / 1000.0)}));
+                                   Num(std::round(u.facingPitch * 1000.0) / 1000.0)});
+        if (u.traversal.Active()) {
+          row.Push(Num(static_cast<int>(u.traversal.link.kind)));
+          row.Push(Num(u.traversal.phase));
+        }
+        list.Push(std::move(row));
       }
       Json frame;
       frame.Set("t", Num(std::round(t * 100.0) / 100.0));
@@ -305,6 +310,16 @@ Json GameSession::StateBody(std::optional<Team> viewer) const {
     // Grenade supply is own-team (or spectator) info only: an enemy's
     // remaining grenades stay hidden even while the figure is visible.
     if (own || !viewer) j.Set("grenades", Num(u.grenades));
+    if (u.traversal.Active()) {
+      const auto& l = u.traversal.link;
+      Json beat(Json::Array{Num(static_cast<int>(l.kind)), Num(u.traversal.phase)});
+      if (own || !viewer) {
+        beat.Push(net::EncodeVec3(l.from));
+        beat.Push(net::EncodeVec3(l.to));
+        beat.Push(Num(l.sill));
+      }
+      j.Set("traversal", std::move(beat));
+    }
     list.Push(std::move(j));
   }
   body.Set("units", std::move(list));

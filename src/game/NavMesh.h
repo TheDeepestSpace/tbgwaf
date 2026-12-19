@@ -6,7 +6,7 @@
 
 #include <glm/glm.hpp>
 
-#include "game/Types.h"
+#include "game/Traversal.h"
 
 namespace tactics {
 
@@ -263,6 +263,14 @@ class NavMesh {
   // waypoints tracks the ground.
   bool FindPath(glm::vec3 start, glm::vec3 goal, std::vector<glm::vec3>* outPath) const;
 
+  // Build once per movement origin, never per hover. Ordinary FindPath
+  // remains walk-only (e.g. for taking cover or approaching a zipline).
+  void PrepareTraversals(const std::vector<Obstacle>& obstacles, glm::vec3 start,
+                         float speed, float budget);
+  bool FindMovePath(glm::vec3 start, glm::vec3 goal, float budget,
+                    std::vector<glm::vec3>* path, std::vector<PathRide>* rides) const;
+  const std::vector<TraversalLink>& TraversalLinks() const { return links_; }
+
   // World-space Y of the ground at (x, z): the terrain height (0 when flat).
   float SurfaceY(const NavCell&, float x, float z) const { return ground_.HeightAt(x, z); }
 
@@ -344,6 +352,25 @@ class NavMesh {
                               std::vector<glm::vec3>* outPath) const;
   const std::vector<int>& SurfaceCandidates(float x, float z) const;
 
+  void GenerateLinks(const std::vector<Obstacle>& obstacles);
+  bool LinkApproach(glm::vec3 from, glm::vec3 to, std::vector<glm::vec3>* path) const;
+  struct LinkRoute {
+    // A final link can straddle the cut if we reach its entrance this
+    // turn. Keep the walk off the landing within the unused walk budget.
+    float WalkOutBudget(float budget, float speed) const {
+      if (cost <= budget) return budget - cost;
+      const float left = budget - (cost - rides.back().traversal.Remaining() * speed);
+      return left > 0.0f ? left : -1.0f;
+    }
+    float cost = 0.0f;
+    int surface = -1;
+    std::vector<glm::vec3> path;
+    std::vector<PathRide> rides;
+  };
+  glm::vec3 routeOrigin_{0.0f};
+  float routeSpeed_ = 0.0f;
+  std::vector<TraversalLink> links_;
+  std::vector<LinkRoute> linkRoutes_;
   std::vector<NavCell> cells_;
   std::vector<std::vector<int>> neighbors_;      // neighbors_[cellIndex] = adjacent cell indices.
   std::vector<AABB> paddedFootprints_;           // Agent-radius-inflated obstacle footprints.

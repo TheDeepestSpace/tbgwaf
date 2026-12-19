@@ -1,0 +1,40 @@
+name: traversal_roof_jump
+description: >
+  Blue chains two moves, runs for 4.5 s, freezes at the apex of a 1.5-unit roof jump,
+  and finishes the jump and walk next turn. The street is too far below to drop to.
+camera:
+  target: [0.75, 0]
+  zoom: -73
+map:
+  half_extent: 40
+  obstacles:
+    - {center: [-10, 0], half_extent: [10, 1.5], height: 4, roof_slab: true}
+    - {center: [3.5, 0], half_extent: [2, 1.5], height: 4, roof_slab: true}
+units:
+  - {id: 0, team: blue, position: [-18.52, 4.05, 0], facing_degrees: 0}
+  - {id: 1, team: red, position: [-22, 0, 25], facing_degrees: 90}
+script:
+  - action: move
+    actor: 0
+    destination: [-18, 0, 4]
+    expect_unreachable: true
+  - action: move
+    actor: 0
+    destination: [-10.52, 4.05, 0]
+  - action: move
+    actor: 0
+    then: true
+    destination: [3, 4.05, 0]
+  - assert: {unit: 0, chain_actions: 2, budget_used: 5.745}
+  - action: pass
+    actor: 1
+  - action: commit
+  - assert: {unit: 0, position: [0.75, 4.70, 0], tolerance: 0.02}
+  - assert: {unit: 0, carry_type: move, carry_seconds: 0.745}
+  - action: pass
+    actor: 0
+  - action: pass
+    actor: 1
+  - action: commit
+  - assert: {unit: 0, position: [3, 4.05, 0], tolerance: 0.02}
+  - assert: {round: 3}

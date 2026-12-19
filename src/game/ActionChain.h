@@ -42,15 +42,6 @@ constexpr float kTurnBudgetSeconds = constants::kRoundDuration;
 // short is "done", a chain ending this close to the budget "fits".
 constexpr float kChainEpsilon = 0.05f;
 
-const PathRide* RideAtSegment(const std::vector<PathRide>& rides, size_t segment);
-// Move-budget cost of a path: walked segments cost their length, ride
-// segments the zipline's length-proportional ride cost.
-float MovePathCost(const std::vector<glm::vec3>& path, const std::vector<PathRide>& rides);
-// Where a figure following `path` (rides priced like MovePathCost) is `t`
-// seconds after it set off; it stands at the path's end afterwards.
-glm::vec3 PathPositionAt(const std::vector<glm::vec3>& path, const std::vector<PathRide>& rides,
-                         float runSpeed, float t);
-
 // Seconds one shooting action of `shots` bullets takes: bullet k leaves at
 // k intervals in, and the action ends one interval after the last.
 float ShootActionSeconds(WeaponType weapon, int shots);

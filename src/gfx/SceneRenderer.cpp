@@ -2223,6 +2223,7 @@ bool BuildPeekGhost(const GameLogic& game, const Unit& unit, const tactics::Plan
   for (const tactics::PeekOption& option : tactics::PeekOptions(game.SightObstacles(), from)) {
     if (option.side != peek.peekSide) continue;
     Unit ghost = unit;
+    ghost.traversal = {};
     ghost.position = from;
     ghost.facingYaw = option.wallYaw;
     ghost.facingPitch = 0.0f;
@@ -2264,6 +2265,7 @@ bool BuildPeekGhost(const GameLogic& game, const Unit& unit, const tactics::Plan
 // eye is where the preview FOV is cast from.
 Unit BuildMoveGhost(const GameLogic& game, const Unit& unit, const tactics::PlannedAction& move) {
   Unit ghost = unit;
+  ghost.traversal = {};
   ghost.position = move.movePath.back();
   ghost.facingYaw = move.endFacingYaw;
   ghost.turnLag = 0.0f;
@@ -2303,6 +2305,17 @@ Unit BuildMoveGhost(const GameLogic& game, const Unit& unit, const tactics::Plan
   ghost.shootElapsed = -1.0f;
   ghost.rideTravel = -1.0f;
   ghost.grabElapsed = -1.0f;
+  if (&move == &unit.plan && !move.moveRides.empty()) {
+    const auto atCut = tactics::PathPositionAt(move.movePath, move.moveRides, unit.runSpeed,
+        tactics::constants::kRoundDuration - tactics::PlanStartSeconds(unit), &ghost.traversal);
+    if (ghost.traversal.Active()) {
+      ghost.position = atCut;
+      const auto& link = ghost.traversal.link;
+      ghost.facingYaw = std::atan2(link.to.z - link.from.z, link.to.x - link.from.x);
+      ghost.coverKind = 0;
+      ghost.coverBlend = 0.0f;
+    }
+  }
   return ghost;
 }
 
@@ -2467,6 +2480,7 @@ void DrawSighting(const Shader& shader, LineMesh& lines, const CubeMesh& cube,
   ghost.turnLag = 0.0f;
   ghost.walkPhase = s.walkPhase;
   ghost.walkBlend = s.walkBlend;
+  ghost.traversal = s.traversal;
   ghost.climbBlend = s.climbBlend;
   ghost.idleElapsed = s.idleElapsed;
   ghost.alive = s.alive;
@@ -6882,7 +6896,22 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       const size_t seg = static_cast<size_t>(std::max(ride.segment, 0));
       if (seg + 1 >= path.size() || seg < begin) continue;
       drawRange(begin, seg, walkColor);
-      drawRange(seg, seg + 1, rideColor);
+      if (ride.traversal.Active()) {
+        // A dashed arc follows the same curve as the simulated feet.
+        unlitShader_.SetVec4("uColor", glm::vec4(1.0f, 0.73f, 0.12f, walkColor.a));
+        const auto& link = ride.traversal.link;
+        const glm::vec3 lift(0.0f, 0.10f, 0.0f);
+        std::vector<glm::vec3> dashes;
+        dashes.reserve(10);
+        for (int i = 0; i < 5; ++i) {
+          dashes.push_back(link.Position(i / 5.0f) + lift);
+          dashes.push_back(link.Position((i + 0.7f) / 5.0f) + lift);
+        }
+        pathLine_.SetPoints(dashes);
+        pathLine_.DrawSegments();
+      } else {
+        drawRange(seg, seg + 1, rideColor);
+      }
       begin = seg + 1;
     }
     drawRange(begin, path.size() - 1, walkColor);

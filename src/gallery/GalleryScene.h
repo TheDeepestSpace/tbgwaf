@@ -29,6 +29,7 @@ enum class ItemKind {
 // downhill (roof to street) or uphill (street to roof).
 // EmptyMag: the whole magazine fired at the weapon's own pace (issue #140),
 // every bullet leaving its own scattered tracer line.
+// Throw: the overarm grenade throw (cock, release, follow-through).
 // PeekLeft / PeekRight: one tactical peek beat around each corner side
 // (PR #371), the side named as in the game's Peek L / Peek R buttons --
 // relative to the figure once it faces its wall.
@@ -40,6 +41,7 @@ enum class AnimKind {
   ZipDown,
   ZipUp,
   EmptyMag,
+  Throw,
   CoverLean,
   CoverCrouch,
   PeekLeft,
@@ -64,9 +66,9 @@ struct GalleryItem {
   tactics::BuildingKind building = tactics::BuildingKind::Residential;
 };
 
-// 3 weapon turntables, every AnimKind per weapon (idle through flag grab),
-// then every street fixture model (vehicles first), then one item per
-// BuildingKind.
+// 3 weapon turntables, every AnimKind per weapon (idle through flag grab,
+// including throw), then every street fixture model (vehicles first), then
+// one item per BuildingKind.
 const std::vector<GalleryItem>& Catalog();
 
 // The obstacle a StreetFixture item renders: its gameplay box centered on

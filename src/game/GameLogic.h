@@ -179,6 +179,7 @@ struct GameSnapshot {
     float idleElapsed = 0.0f;
     float shootElapsed = -1.0f;
     float shootAimYaw = 0.0f;
+    TraversalState traversal;
     float rideTravel = -1.0f;
     float rideLength = 0.0f;
     float rideSlope = 0.0f;
@@ -426,6 +427,7 @@ class GameLogic {
     float facingYaw = 0.0f;
     glm::vec3 moveDirection{0.0f};
     // Animation state at sample time, so the ghost holds the captured pose.
+    TraversalState traversal;
     float walkPhase = 0.0f;
     float walkBlend = 0.0f;
     float climbBlend = 0.0f;  // Stair-climb gait blend (issue #160).
@@ -847,10 +849,13 @@ class GameLogic {
   // slicing lands the same exposure at the same times.
   struct ActivePeek {
     int unitId = -1;
+    float startAt = 0.0f;
     float returnFacingYaw = 0.0f;  // Restored when the hold ends.
   };
   // Advances/finishes every active peek at the current execution clock.
   void AdvancePeeks();
+  void StartStationaryAction(Unit& unit, const PlannedAction& plan, float at);
+  bool LinksIntact(const Unit& unit, const std::vector<PathRide>& rides, size_t segment);
   // Take cover on return fire (issue #291): dives every figure queued by
   // this tick's resolved shots (fired at, survived, playbook flag on) to
   // the nearest reachable cover tile -- or stops it if already on one.
@@ -1145,6 +1150,7 @@ class GameLogic {
     int throwerId = -1;
     Team team = Team::Blue;
     ThrowPreview flight;
+    float startAt = 0.0f;
     bool exploded = false;
     bool debug = false;  // Debug-menu grenade: throwerId < 0, spares nobody.
   };

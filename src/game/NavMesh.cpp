@@ -379,6 +379,8 @@ void NavMesh::Build(const std::vector<Obstacle>& allObstacles, const NavRegion& 
       obstacles.push_back(std::move(part));
     }
   }
+  links_.clear();
+  linkRoutes_.clear();
   ground_ = ground ? *ground : HeightField{};
   // Only the walk surfaces touching the window: a windowed build covers what
   // one move can reach, and a surface wholly outside it (an upper floor
@@ -719,8 +721,26 @@ ReachField NavMesh::ComputeReachField(const glm::vec3& start, float budget, floa
   const int startSurface = FindWalkSurfaceContaining(start.x, start.z, start.y);
   if (startSurface < 0 && !IsWalkable(start.x, start.z)) return field;
 
+  // Pre-price each reachable landing once. The click may be on the far
+  // side of a link whose animation will finish next turn.
+  struct Landing {
+    const LinkRoute* route;
+    float cost;
+  };
+  std::vector<Landing> groundLandings, surfaceLandings;
+  float reach = budget;
+  if (start == routeOrigin_) {
+    for (const LinkRoute& route : linkRoutes_) {
+      const float left = route.WalkOutBudget(budget, routeSpeed_);
+      if (left < 0.0f) continue;
+      auto& landings = route.surface < 0 ? groundLandings : surfaceLandings;
+      landings.push_back({&route, budget - left});
+      const glm::vec3 d = glm::abs(route.path.back() - start);
+      reach = std::max(reach, std::max(d.x, d.z) + left);
+    }
+  }
   // Align the grid so the source is exactly a node.
-  const int radius = static_cast<int>(std::ceil(budget / step));
+  const int radius = static_cast<int>(std::ceil(reach / step));
   field.minX = start.x - radius * step;
   field.minZ = start.z - radius * step;
   field.nx = field.nz = 2 * radius + 1;
@@ -932,6 +952,19 @@ ReachField NavMesh::ComputeReachField(const glm::vec3& start, float budget, floa
         }
       }
     }
+    // Seed the same flood at reachable landings. These roots deliberately
+    // have no grid parent, so a dodge can never smooth away a traversal.
+    for (const Landing& landing : groundLandings) {
+      const glm::vec3 exit = landing.route->path.back();
+      const int x = static_cast<int>(std::lround((exit.x - field.minX) / step));
+      const int z = static_cast<int>(std::lround((exit.z - field.minZ) / step));
+      if (x < 0 || z < 0 || x >= field.nx || z >= field.nz || !nodeWalkable(x, z)) continue;
+      const int idx = z * field.nx + x;
+      const float d = landing.cost + glm::distance(exit, nodeWorld(x, z));
+      if (d > budget || d >= field.dist[idx]) continue;
+      field.dist[idx] = d;
+      open.push({d, idx});
+    }
     while (!open.empty()) {
       const auto [d, idx] = open.top();
       open.pop();
@@ -1081,6 +1114,15 @@ ReachField NavMesh::ComputeReachField(const glm::vec3& start, float budget, floa
             if (!found || total < distance) distance = total;
             found = true;
           }
+        }
+        for (const Landing& landing : surfaceLandings) {
+          const LinkRoute& route = *landing.route;
+          const float bound = landing.cost + glm::distance(route.path.back(), goal);
+          if (bound > budget || (found && bound >= distance)) continue;
+          if (!FindSurfacePath(route.surface, route.path.back(), surface, goal, &path)) continue;
+          const float cost = landing.cost + pathLength(path);
+          if (!found || cost < distance) distance = cost;
+          found = true;
         }
         if (!found) continue;
         if (distance <= budget) layerCands.push_back({distance, goal.y, 1});

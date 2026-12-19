@@ -86,12 +86,6 @@ float XZDistance(const glm::vec3& a, const glm::vec3& b) {
   return std::hypot(a.x - b.x, a.z - b.z);
 }
 
-float PathLength(const std::vector<glm::vec3>& path) {
-  float length = 0.0f;
-  for (size_t i = 0; i + 1 < path.size(); ++i) length += glm::length(path[i + 1] - path[i]);
-  return length;
-}
-
 // Shortest navmesh route from the actor toward `goal` (around buildings,
 // along the graded roads and stairs between terrain levels), searched in a
 // window of kRouteWindowBudgets move budgets; a goal beyond the window is
@@ -100,7 +94,8 @@ float PathLength(const std::vector<glm::vec3>& path) {
 // length still ahead after that move.
 bool RouteToward(const GameLogic& game, const Unit& actor, const glm::vec3& goal,
                  glm::vec3* destination, float* remaining) {
-  glm::vec3 toGoal = goal - actor.position;
+  const glm::vec3 origin = actor.PlanningPosition();
+  glm::vec3 toGoal = goal - origin;
   toGoal.y = 0.0f;
   const float distance = glm::length(toGoal);
   if (distance < kMinMoveProgress) return false;
@@ -110,14 +105,15 @@ bool RouteToward(const GameLogic& game, const Unit& actor, const glm::vec3& goal
   const float reach = kRouteWindowBudgets * budget + 2.0f * constants::kAgentRadius;
   const float half = scene.mapHalfExtent;
   NavRegion region;
-  region.xMin = std::max(-half, actor.position.x - reach);
-  region.xMax = std::min(half, actor.position.x + reach);
-  region.zMin = std::max(-half, actor.position.z - reach);
-  region.zMax = std::min(half, actor.position.z + reach);
+  region.xMin = std::max(-half, origin.x - reach);
+  region.xMax = std::min(half, origin.x + reach);
+  region.zMin = std::max(-half, origin.z - reach);
+  region.zMax = std::min(half, origin.z + reach);
   NavMesh mesh;
   mesh.Build(scene.obstacles, region, constants::kAgentRadius, &scene.ground,
              &scene.walkSurfaces, &scene.terrainTunnels);
 
+  mesh.PrepareTraversals(scene.obstacles, origin, actor.runSpeed, budget);
   const float margin = 2.0f * constants::kAgentRadius;
   const auto inWindow = [&](const glm::vec3& p) {
     return p.x > region.xMin + margin && p.x < region.xMax - margin &&
@@ -145,7 +141,7 @@ bool RouteToward(const GameLogic& game, const Unit& actor, const glm::vec3& goal
   for (const float fraction : {0.9f, 0.6f, 0.3f}) {
     const float along = reach * fraction;
     if (along >= distance) continue;
-    glm::vec3 target = actor.position + toGoal * (along / distance);
+    glm::vec3 target = origin + toGoal * (along / distance);
     target.x = std::clamp(target.x, region.xMin + margin, region.xMax - margin);
     target.z = std::clamp(target.z, region.zMin + margin, region.zMax - margin);
     targets.push_back(snapped(target));
@@ -177,12 +173,15 @@ bool RouteToward(const GameLogic& game, const Unit& actor, const glm::vec3& goal
     }
     return true;
   };
-  const auto pointAlong = [](const std::vector<glm::vec3>& path, float along) {
+  std::vector<PathRide> rides;
+  const auto pointAlong = [&](const std::vector<glm::vec3>& path, float along) {
     float walked = 0.0f;
     for (size_t i = 0; i + 1 < path.size(); ++i) {
       const glm::vec3 segment = path[i + 1] - path[i];
-      const float length = glm::length(segment);
+      const auto* ride = RideAtSegment(rides, i);
+      const float length = SegmentCost(glm::length(segment), ride, actor.runSpeed);
       if (walked + length >= along) {
+        if (ride) return path[i + (walked + length <= budget ? 1 : 0)];
         return path[i] + segment * ((along - walked) / std::max(length, 1e-4f));
       }
       walked += length;
@@ -191,8 +190,9 @@ bool RouteToward(const GameLogic& game, const Unit& actor, const glm::vec3& goal
   };
   for (const glm::vec3& target : targets) {
     std::vector<glm::vec3> path;
-    if (!mesh.FindPath(actor.position, target, &path) || path.size() < 2) continue;
-    const float total = PathLength(path);
+    if (!mesh.FindMovePath(origin, target, reach, &path, &rides) ||
+        path.size() < 2) continue;
+    const float total = MovePathCost(path, rides, actor.runSpeed);
     if (total < kMinMoveProgress) continue;
     constexpr float kBackStep = 0.5f;
     for (float along = std::min(total, budget - kRouteSlack); along >= kMinMoveProgress;

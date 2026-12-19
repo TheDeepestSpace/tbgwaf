@@ -1,0 +1,374 @@
+#include "game/Traversal.h"
+
+#include <algorithm>
+#include <cmath>
+#include <istream>
+#include <ostream>
+#include <queue>
+
+#include "game/Geometry.h"
+#include "game/NavMesh.h"
+
+namespace tactics {
+
+glm::vec3 TraversalLink::Position(float phase) const {
+  const float t = std::clamp(phase, 0.0f, 1.0f);
+  glm::vec3 p = glm::mix(from, to, t);
+  switch (kind) {
+    case TraversalKind::Window: {
+      // Pull up, pass the sill tucked, then lower the feet.
+      p = glm::mix(from, to, glm::smoothstep(0.18f, 0.82f, t));
+      p.y = glm::mix(from.y, sill, glm::smoothstep(0.0f, 0.30f, t));
+      p.y = glm::mix(p.y, to.y, glm::smoothstep(0.70f, 1.0f, t));
+      break;
+    }
+    case TraversalKind::Climb:
+      p = glm::mix(from, to, glm::smoothstep(0.25f, 1.0f, t));
+      p.y = glm::mix(from.y, to.y, glm::smoothstep(0.0f, 0.55f, t));
+      break;
+    case TraversalKind::Jump:
+      p.y += 4.0f * 0.65f * t * (1.0f - t);
+      break;
+    case TraversalKind::Drop: {
+      // Push off the edge, accelerate downward, leave time for the landing.
+      p = glm::mix(from, to, glm::smoothstep(0.0f, 0.75f, t));
+      const float fall = std::clamp((t - 0.38f) / 0.48f, 0.0f, 1.0f);
+      p.y = glm::mix(from.y, to.y, fall * fall);
+      break;
+    }
+    case TraversalKind::None: break;
+  }
+  return p;
+}
+
+float TraversalState::Tuck() const {
+  if (!Active()) return 0.0f;
+  if (link.kind == TraversalKind::Window) {
+    return glm::smoothstep(0.0f, 0.25f, phase) * (1.0f - glm::smoothstep(0.75f, 1.0f, phase));
+  }
+  if (link.kind == TraversalKind::Drop) {
+    return 0.65f * glm::smoothstep(0.68f, 0.86f, phase) * (1.0f - glm::smoothstep(0.86f, 1.0f, phase));
+  }
+  return 0.4f * std::sin(3.14159265f * phase);
+}
+
+const PathRide* RideAtSegment(const std::vector<PathRide>& rides, size_t segment) {
+  for (const PathRide& ride : rides) {
+    if (ride.segment >= 0 && static_cast<size_t>(ride.segment) == segment) return &ride;
+  }
+  return nullptr;
+}
+
+float SegmentCost(float length, const PathRide* ride, float speed) {
+  if (!ride) return length;
+  if (ride->traversal.Active()) return speed * ride->traversal.Remaining();
+  return length * constants::kZiplineCostFactor;
+}
+
+float MovePathCost(const std::vector<glm::vec3>& path, const std::vector<PathRide>& rides,
+                   float speed) {
+  float cost = 0.0f;
+  for (size_t i = 0; i + 1 < path.size(); ++i) {
+    cost += SegmentCost(glm::distance(path[i], path[i + 1]), RideAtSegment(rides, i), speed);
+  }
+  return cost;
+}
+
+glm::vec3 PathPositionAt(const std::vector<glm::vec3>& path, const std::vector<PathRide>& rides,
+                         float speed, float seconds, TraversalState* pose) {
+  if (pose) *pose = {};
+  if (path.empty()) return glm::vec3(0.0f);
+  float budget = seconds * speed;
+  for (size_t i = 0; i + 1 < path.size(); ++i) {
+    const PathRide* ride = RideAtSegment(rides, i);
+    const float cost = SegmentCost(glm::distance(path[i], path[i + 1]), ride, speed);
+    if (cost > budget) {
+      const float t = budget / cost;
+      if (ride && ride->traversal.Active()) {
+        const float phase = glm::mix(ride->traversal.phase, 1.0f, t);
+        if (pose) *pose = {ride->traversal.link, phase};
+        return ride->traversal.link.Position(phase);
+      }
+      return glm::mix(path[i], path[i + 1], t);
+    }
+    budget -= cost;
+  }
+  return path.back();
+}
+
+void WriteTraversal(std::ostream& out, const TraversalState& state) {
+  const auto& l = state.link;
+  out << ' ' << static_cast<int>(l.kind) << ' ' << state.phase << ' ' << l.sill
+      << ' ' << l.from.x << ' ' << l.from.y << ' ' << l.from.z
+      << ' ' << l.to.x << ' ' << l.to.y << ' ' << l.to.z;
+}
+
+bool ReadTraversal(std::istream& in, TraversalState* state) {
+  int kind;
+  auto& l = state->link;
+  if (!(in >> kind >> state->phase >> l.sill >> l.from.x >> l.from.y >> l.from.z
+           >> l.to.x >> l.to.y >> l.to.z)) return false;
+  if (kind < 1 || kind > static_cast<int>(TraversalKind::Drop) ||
+      !(state->phase >= 0.0f && state->phase < 1.0f)) return false;
+  l.kind = static_cast<TraversalKind>(kind);
+  return true;
+}
+
+void WriteRide(std::ostream& out, const PathRide& ride) {
+  out << ' ' << ride.segment << ' ' << ride.zipline;
+  if (ride.traversal.Active()) WriteTraversal(out, ride.traversal);
+}
+
+bool ReadRide(std::istream& in, PathRide* ride) {
+  if (!(in >> ride->segment >> ride->zipline) || ride->segment < 0) return false;
+  return ride->zipline >= 0 || (ride->zipline == -1 && ReadTraversal(in, &ride->traversal));
+}
+
+namespace {
+
+glm::vec2 XZ(glm::vec3 p) { return {p.x, p.z}; }
+glm::vec3 At(glm::vec2 p, float y) { return {p.x, y, p.y}; }
+
+constexpr float kInset = constants::kAgentRadius + 0.12f;
+constexpr float kLevel = 0.20f;
+constexpr float kEpsilon = 1e-4f;
+
+}  // namespace
+
+void NavMesh::GenerateLinks(const std::vector<Obstacle>& obstacles) {
+  links_.clear();
+  // Keep the clearance pass local even when the scene has thousands of
+  // building fragments. Window sills are explicitly marked by CutWindows.
+  std::vector<const Obstacle*> nearby;
+  for (const auto& o : obstacles) {
+    const auto& b = o.bounds;
+    if (o.dead || b.max.x < region_.xMin || b.min.x > region_.xMax ||
+        b.max.z < region_.zMin || b.min.z > region_.zMax) continue;
+    nearby.push_back(&o);
+  }
+  auto standable = [&](glm::vec3 p) {
+    if (p.x < region_.xMin || p.x > region_.xMax || p.z < region_.zMin || p.z > region_.zMax)
+      return false;
+    const int s = FindWalkSurfaceContaining(p.x, p.z, p.y);
+    return s < 0 ? IsWalkable(p.x, p.z) : !SurfaceBlocked(s, p.x, p.z);
+  };
+  auto clear = [&](const TraversalLink& link, const Obstacle* sill) {
+    if (!standable(link.from) || !standable(link.to)) return false;
+    const glm::vec3 lo = glm::min(link.from, link.to), hi = glm::max(link.from, link.to);
+    constexpr float r = constants::kUnitHalfWidth;
+    for (const Obstacle* o : nearby) {
+      const auto& b = o->bounds;
+      if (o == sill || b.max.x < lo.x - r || b.min.x > hi.x + r ||
+          b.max.z < lo.z - r || b.min.z > hi.z + r || b.max.y <= lo.y + kEpsilon) continue;
+      // A supporting prism ends at the upper lip. A wall rising above
+      // the lip, or a lintel lower than a tucked figure, blocks the link.
+      float top = hi.y + constants::kUnitHeight;
+      if (sill) top = std::max(top, link.sill + constants::kCrouchedHeight);
+      if (link.kind == TraversalKind::Jump) top += 0.65f;
+      if (b.min.y >= top - kEpsilon) continue;
+      if (!sill && b.max.y <= hi.y + kEpsilon) {
+        const auto footprint = ObstacleFootprint(*o);
+        const glm::vec3 upper = link.from.y < link.to.y ? link.to : link.from;
+        if (PointInConvexPolygon(XZ(upper), footprint)) continue;
+      }
+      const auto padded = ExpandConvexPolygon(ObstacleFootprint(*o), r);
+      if (SegmentEntersConvexPolygon(XZ(link.from), XZ(link.to), padded)) return false;
+    }
+    return true;
+  };
+
+  for (const Obstacle* o : nearby) {
+    if (!o->leanable || o->navOnly || !o->profile.empty()) continue;
+    const auto f = ObstacleFootprint(*o);
+    if (f.size() != 4) continue;
+    const glm::vec2 u = f[1] - f[0], v = f[3] - f[0];
+    const float width = std::max(glm::length(u), glm::length(v));
+    const float depth = std::min(glm::length(u), glm::length(v));
+    if (width < 2.0f * constants::kAgentRadius || depth > 0.5f || depth < kEpsilon) continue;
+    const glm::vec2 n = (glm::length(u) < glm::length(v) ? u : v) / depth;
+    const glm::vec2 mid = 0.5f * (f[0] + f[2]);
+    const float sill = o->bounds.max.y;
+    auto foot = [&](float sign) {
+      const glm::vec2 p = mid + n * (sign * (0.5f * depth + kInset));
+      return At(p, ResolveSurfaceY(p.x, p.y, sill - 0.75f));
+    };
+    const glm::vec3 a = foot(-1), b = foot(1);
+    if (std::abs(a.y - b.y) > kLevel || sill <= std::max(a.y, b.y) ||
+        sill - std::min(a.y, b.y) > kMaxClimb + kEpsilon) continue;
+    const TraversalLink link{TraversalKind::Window, a, b, sill};
+    if (!clear(link, o)) continue;
+    links_.push_back(link);
+    links_.push_back({TraversalKind::Window, b, a, sill});
+  }
+
+  // Sample real exposed slab edges, including oblique roofs. A lip can
+  // lead down to the next support, or across open air to a facing edge.
+  // Ramps, stairs and tunnel proxies already have explicit transitions.
+  for (size_t s = 0; s < walkSurfaces_.size(); ++s) {
+    const WalkSurface& surface = walkSurfaces_[s];
+    const auto& f = surfaceFootprints_[s];
+    if (surface.dead || surface.stair || surface.terrain || f.size() < 3) continue;
+    const float y = surface.vertices.front().y;
+    if (std::any_of(surface.vertices.begin(), surface.vertices.end(),
+                    [&](glm::vec3 p) { return std::abs(p.y - y) > kEpsilon; })) continue;
+    const float sign = PolygonSignedArea(f) > 0.0f ? 1.0f : -1.0f;
+    for (size_t i = 0; i < f.size(); ++i) {
+      const glm::vec2 edge = f[(i + 1) % f.size()] - f[i];
+      const float length = glm::length(edge);
+      if (length < 2.0f * constants::kAgentRadius) continue;
+      const glm::vec2 n = glm::vec2(edge.y, -edge.x) * (sign / length);
+      const int samples = std::max(1, static_cast<int>(std::ceil(length / 3.0f)));
+      for (int j = 0; j < samples; ++j) {
+        const glm::vec2 edgePoint = f[i] + edge * ((j + 0.5f) / samples);
+        const glm::vec2 inside = edgePoint - n * kInset;
+        const glm::vec2 outside = edgePoint + n * kInset;
+        if (!SurfaceContains(s, inside.x, inside.y) || SurfaceBlocked(s, inside.x, inside.y)) continue;
+        const glm::vec3 high = At(inside, y);
+        if (!standable(high)) continue;
+        float below = ground_.HeightAt(outside.x, outside.y);
+        for (int other : SurfaceCandidates(outside.x, outside.y)) {
+          if (!SurfaceContains(other, outside.x, outside.y)) continue;
+          const float h = SurfaceHeightAt(walkSurfaces_[other], outside.x, outside.y);
+          if (h < y + constants::kUnitHeight) below = std::max(below, h);
+        }
+        // Skip seams (including a stairwell's subdivisions). Jumping
+        // requires an actual gap immediately beyond the take-off edge.
+        const glm::vec2 probe = edgePoint + n * 0.01f;
+        bool seam = false;
+        for (int other : SurfaceCandidates(probe.x, probe.y)) {
+          if (other == static_cast<int>(s) || !SurfaceContains(other, probe.x, probe.y)) continue;
+          const float h = SurfaceHeightAt(walkSurfaces_[other], probe.x, probe.y);
+          if (std::abs(h - y) <= kLevel) seam = true;
+        }
+        if (seam) continue;
+        const float drop = y - below;
+        if (drop > kLevel && drop <= kMaxDrop + kEpsilon) {
+          const glm::vec3 low = At(outside, below);
+          const TraversalLink down{TraversalKind::Drop, high, low};
+          if (clear(down, nullptr)) {
+            links_.push_back(down);
+            if (drop <= kMaxClimb + kEpsilon) links_.push_back({TraversalKind::Climb, low, high});
+          }
+        }
+
+        // Intersect the outward ray with the other polygon's boundary.
+        // Measure the actual gap, excluding both standing insets.
+        for (size_t t = 0; t < walkSurfaces_.size(); ++t) {
+          if (s == t || walkSurfaces_[t].stair || walkSurfaces_[t].terrain ||
+              std::abs(surfaceCenters_[t].y - y) > kLevel) continue;
+          const auto& bounds = surfaceBounds_[t];
+          if (edgePoint.x < bounds.x - kMaxJumpGap || edgePoint.y < bounds.y - kMaxJumpGap ||
+              edgePoint.x > bounds.z + kMaxJumpGap || edgePoint.y > bounds.w + kMaxJumpGap) continue;
+          const auto& g = surfaceFootprints_[t];
+          for (size_t k = 0; k < g.size(); ++k) {
+            const glm::vec2 across = g[(k + 1) % g.size()] - g[k];
+            const glm::vec2 normal(across.y, -across.x);
+            const float denom = glm::dot(normal, n);
+            if (std::abs(denom) < kEpsilon) continue;
+            const float gap = glm::dot(normal, g[k] - edgePoint) / denom;
+            if (gap <= kEpsilon || gap > kMaxJumpGap + kEpsilon) continue;
+            const glm::vec2 hit = edgePoint + n * gap;
+            const float u = glm::dot(hit - g[k], across) / glm::dot(across, across);
+            if (u < 0.0f || u > 1.0f) continue;
+            const glm::vec2 land = hit + n * kInset;
+            if (!SurfaceContains(t, land.x, land.y) || SurfaceBlocked(t, land.x, land.y)) continue;
+            const float h = SurfaceHeightAt(walkSurfaces_[t], land.x, land.y);
+            if (std::abs(h - y) > kLevel) continue;
+            const TraversalLink jump{TraversalKind::Jump, high, At(land, h)};
+            if (clear(jump, nullptr)) links_.push_back(jump);
+          }
+        }
+      }
+    }
+  }
+}
+
+// Ground hops between portals are visibility edges. Avoid running a
+// polygon shortest-path search for every pair of windows on urban maps.
+bool NavMesh::LinkApproach(glm::vec3 from, glm::vec3 to, std::vector<glm::vec3>* path) const {
+  const int a = FindWalkSurfaceContaining(from.x, from.z, from.y);
+  const int b = FindWalkSurfaceContaining(to.x, to.z, to.y);
+  if (a >= 0 && b >= 0) return FindSurfacePath(a, from, b, to, path);
+  if (a >= 0 || b >= 0 || !IsWalkable(to.x, to.z)) return false;
+  if (!GroundSegmentTraversable(XZ(from), XZ(to))) {
+    // The rectangular mesh also has a cheap funnel route around corners.
+    return !polygonMode_ && FindGroundPath(from, to, path);
+  }
+  to.y = ground_.HeightAt(to.x, to.z);
+  *path = {from, to};
+  LiftGroundPathOntoTerrain(path);
+  return true;
+}
+
+void NavMesh::PrepareTraversals(const std::vector<Obstacle>& obstacles, glm::vec3 start,
+                                float speed, float budget) {
+  GenerateLinks(obstacles);
+  linkRoutes_.clear();
+  routeOrigin_ = start;
+  routeSpeed_ = speed;
+  if (links_.empty() || speed <= 0.0f) return;
+  // Dijkstra over directed links. Cache the cheapest prefix through each
+  // exit; subsequent cursor samples need only the walk from exit to goal.
+  using Entry = std::pair<float, int>;
+  std::priority_queue<Entry, std::vector<Entry>, std::greater<Entry>> open;
+  std::vector<LinkRoute> routes(links_.size());
+  for (auto& r : routes) r.cost = std::numeric_limits<float>::infinity();
+  open.push({0.0f, -1});
+  while (!open.empty()) {
+    const auto [cost, index] = open.top();
+    open.pop();
+    if (index >= 0 && routes[index].cost < cost) continue;
+    const glm::vec3 from = index < 0 ? start : links_[index].to;
+    if (index >= 0) linkRoutes_.push_back(routes[index]);
+    if (cost >= budget) continue;
+    for (size_t i = 0; i < links_.size(); ++i) {
+      const auto& link = links_[i];
+      const float price = link.Seconds() * speed;
+      const float bound = cost + glm::distance(from, link.from);
+      if (bound >= budget || bound + price >= routes[i].cost) continue;
+      std::vector<glm::vec3> walk;
+      if (!LinkApproach(from, link.from, &walk) || walk.empty()) continue;
+      const float arrival = cost + MovePathCost(walk, {}, speed);
+      if (arrival >= budget || arrival + price >= routes[i].cost) continue;
+      auto& route = routes[i];
+      if (index >= 0) route = routes[index];
+      route.cost = arrival + price;
+      route.path.insert(route.path.end(), walk.begin() + (index >= 0 ? 1 : 0), walk.end());
+      route.rides.push_back({static_cast<int>(route.path.size()) - 1, -1, {link}});
+      route.path.push_back(link.to);
+      route.surface = FindWalkSurfaceContaining(link.to.x, link.to.z, link.to.y);
+      open.push({route.cost, static_cast<int>(i)});
+    }
+  }
+}
+
+bool NavMesh::FindMovePath(glm::vec3 start, glm::vec3 goal, float budget,
+                          std::vector<glm::vec3>* path, std::vector<PathRide>* rides) const {
+  rides->clear();
+  float best = std::numeric_limits<float>::infinity();
+  if (FindPath(start, goal, path)) {
+    const float cost = MovePathCost(*path, {}, routeSpeed_);
+    if (cost <= budget) best = cost;
+  }
+  if (start == routeOrigin_) {
+    for (const auto& route : linkRoutes_) {
+      const float left = route.WalkOutBudget(budget, routeSpeed_);
+      const float bound = glm::distance(route.path.back(), goal);
+      if (bound > left || route.cost + bound >= best) continue;
+      std::vector<glm::vec3> walk;
+      if (!LinkApproach(route.path.back(), goal, &walk) || walk.empty()) continue;
+      const float walkCost = MovePathCost(walk, {}, routeSpeed_);
+      const float cost = route.cost + walkCost;
+      if (cost >= best || walkCost > left) continue;
+      *path = route.path;
+      path->insert(path->end(), walk.begin() + 1, walk.end());
+      *rides = route.rides;
+      best = cost;
+    }
+  }
+  if (std::isfinite(best)) return true;
+  path->clear();
+  return false;
+}
+
+}  // namespace tactics

@@ -16,8 +16,9 @@ permissions:
 
 # Publishing serially keeps every observation in the gh-pages history.
 concurrency:
-  group: performance-suite-pages
+  group: gh-pages-deploy
   cancel-in-progress: false
+  queue: max
 
 jobs:
   measure:

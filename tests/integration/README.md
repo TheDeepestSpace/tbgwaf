@@ -1,0 +1,61 @@
+# Integration scenarios
+
+`tactics_integration_tests` (ctest `integration_tests`) runs every `*.yaml`
+here against a real `tbgwaf_server_testctl` with a temporary SQLite database
+on localhost. Build target: `tactics_integration_tests`; run one scenario with
+`--only <name>`.
+
+A scenario is `name`, `description`, optional `round_limit: N` (the server ends matches as a draw after N rounds, so a match can finish quickly) and `steps`; each step is a one-key map:
+
+| step | meaning |
+| --- | --- |
+| `server: start\|stop\|restart\|crash` | `restart` = SIGTERM + start, `crash` = SIGKILL + start; the DB file survives |
+| `app: [alice, bob]` | headless apps (menu flow + device token + last game, as in the browser) |
+| `click: {app, button, row?}` | press a menu button by its label (`src/ui/MenuButtons.h`); on My games, `Resume`/`Replay` + `row` |
+| `type_room_code: {app, from}` | type `from`'s room code into `app`'s Room box |
+| `round: {apps: [..], count?}` | plan every figure, commit, play the round out |
+| `plan: app` / `commit: app` | plan (and commit) one app only |
+| `reload: app` | the app is killed / the tab closed: socket dropped, back to the splash (token and last game stay) |
+| `snapshot: {app, name}` | remember the app's visible state |
+| `screenshot: {app, name}` | the app's picture must match `tests/integration_goldens/<scenario>/<name>.png` (checked by `integration_visual_tests`; the headless suite ignores it) |
+| `assert: {app, ...}` | `screen`, `status`, `round`, `self_ready`, `peer_ready`, `peer_away`, `game_over`, `has_reveal`, `error`, `games_total/active/finished`, `same_as` (a snapshot), `game_id_differs_from` (another app) |
+
+## Filmed review page
+
+`tactics_integration_visual` runs the same scenarios through the same runner
+(`tests/net/IntegrationRunner.*`) and films every app as the browser client
+draws it — menus through `ui::DrawMenu`, the match through the scene renderer
+and HUD — one WebM per app, all on one clock. Clicks (menu buttons, figures,
+ground points, HUD buttons) get a cursor marker; rounds play in real time.
+Per scenario it writes `<out>/<stem>/{<app>.webm, timeline.json}` (steps with
+their sidebar text and frame spans; per-frame 3D scene and GUI render time, cumulative
+WebSocket bytes per app, RSS of the filming process and the server).
+`scripts/generate_integration_review_page.py` builds the page; the PR preview
+workflow publishes it at `pr-preview/pr-<N>/integration/`. With `--base`/`--head`
+each scenario gets a new / changed / existing pill.
+
+```sh
+xvfb-run --auto-servernum --server-args='-screen 0 1280x1024x24' \
+  build/tactics_integration_visual --server build/tbgwaf_server_testctl \
+    --out site/integration/media --only restart_rejoin_same_state
+python3 scripts/generate_integration_review_page.py --out site/integration
+```
+
+The sidebar text of each step comes from `DescribeStep` in
+`IntegrationRunner.cpp`; a new step verb should get a phrase there.
+
+## Screenshot goldens
+
+`screenshot` steps pin the important screens (My games cards, the end state,
+a resumed match). The `integration_visual_tests` ctest runs every scenario
+through `tactics_integration_visual --strict --no-video` and diffs each
+screenshot against its golden with a low tolerance (a pixel differs past a
+per-channel delta of 6; the step fails past 0.02% differing pixels). The
+server runs with `TBGWAF_RNG_SEED=1`, so map seeds and room codes (printed
+on the My games cards) are the same every run. On failure the `.actual.png`
+and `.diff.png` land under `build/integration_visual_out/<scenario>/screenshots/`
+(uploaded as a CI artifact). When a change is intentional:
+
+```sh
+scripts/update_golden_baselines.sh   # also refreshes the other goldens
+```

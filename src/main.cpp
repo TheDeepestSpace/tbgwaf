@@ -43,11 +43,14 @@
 #include "gfx/AimGizmo.h"
 #include "gfx/Camera.h"
 #include "gfx/SceneRenderer.h"
+#include "net/GamesClient.h"
+#include "net/Protocol.h"
 #include "net/RemoteClient.h"
 #include "AppFlow.h"
 #include "net/BuilderSceneSync.h"
 #include "ui/BuilderPanel.h"
 #include "ui/Hud.h"
+#include "ui/GameThumbnail.h"
 #include "ui/Menu.h"
 
 using tactics::DeserializeSnapshot;
@@ -211,6 +214,42 @@ EM_JS(char*, tbgwaf_server_room_intent, (), {
   const ptr = _malloc(size);
   stringToUTF8(text, ptr, size);
   return ptr;
+});
+
+// Anonymous per-device identity for stored matches (no accounts): a random
+// token kept in localStorage, plus the id of the last match this device
+// played (Continue). Both are empty-string/no-op when storage is unavailable.
+EM_JS(char*, tbgwaf_device_token, (), {
+  let token = "";
+  try {
+    token = window.localStorage.getItem("tbgwaf.token") || "";
+    if (!/^[A-Za-z0-9_-]{16,64}$/.test(token)) {
+      const bytes = new Uint8Array(16);
+      window.crypto.getRandomValues(bytes);
+      token = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+      window.localStorage.setItem("tbgwaf.token", token);
+    }
+  } catch (e) {
+    // Storage blocked: a per-page-load token still lets this session play,
+    // it just cannot be resumed after a reload.
+    if (!token) token = Math.random().toString(16).slice(2).padEnd(16, "0") +
+                        Math.random().toString(16).slice(2).padEnd(16, "0");
+  }
+  const size = lengthBytesUTF8(token) + 1;
+  const ptr = _malloc(size);
+  stringToUTF8(token, ptr, size);
+  return ptr;
+});
+EM_JS(char*, tbgwaf_last_game_get, (), {
+  let id = "";
+  try { id = window.localStorage.getItem("tbgwaf.lastGame") || ""; } catch (e) {}
+  const size = lengthBytesUTF8(id) + 1;
+  const ptr = _malloc(size);
+  stringToUTF8(id, ptr, size);
+  return ptr;
+});
+EM_JS(void, tbgwaf_last_game_set, (const char* id), {
+  try { window.localStorage.setItem("tbgwaf.lastGame", UTF8ToString(id)); } catch (e) {}
 });
 
 // Back to the page's start screen (drops the connection, fresh game).
@@ -493,73 +532,46 @@ void FitCameraToBuilderScene(gfx::OrbitCamera* camera, const tactics::BuilderSce
 // the Builder screen shows. `*texture` is created on first use and reused
 // (re-rendered in place) after the scene is edited; the caller deletes it
 // with the card.
-constexpr int kThumbnailWidth = 320;
-constexpr int kThumbnailHeight = 180;
+using tactics::ui::kThumbnailHeight;
+using tactics::ui::kThumbnailWidth;
+using tactics::ui::RenderGameThumbnail;
+using tactics::ui::RenderIntoThumbnail;
 
 void RenderBuilderThumbnail(gfx::SceneRenderer& renderer, const tactics::BuilderScene& bs,
                             GLuint* texture, int index,
                             gfx::RenderDebugOptions options) {
-  if (*texture == 0) {
-    glGenTextures(1, texture);
-    glBindTexture(GL_TEXTURE_2D, *texture);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, kThumbnailWidth, kThumbnailHeight, 0, GL_RGBA,
-                 GL_UNSIGNED_BYTE, nullptr);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glBindTexture(GL_TEXTURE_2D, 0);
-  }
-  GLuint fbo = 0, depthStencil = 0;
-  // The scene pass uses depth and stencil.
-  glGenRenderbuffers(1, &depthStencil);
-  glBindRenderbuffer(GL_RENDERBUFFER, depthStencil);
-  glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, kThumbnailWidth, kThumbnailHeight);
-  glBindRenderbuffer(GL_RENDERBUFFER, 0);
-  glGenFramebuffers(1, &fbo);
-  glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, *texture, 0);
-  glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER,
-                            depthStencil);
-  const bool complete = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
-  glBindFramebuffer(GL_FRAMEBUFFER, 0);
-  if (complete) {
-    GameLogic preview(tactics::BuildScene(bs));
-    preview.UpdateSightingMemory(0.0f);
-    gfx::OrbitCamera camera;
-    FitCameraToBuilderScene(&camera, bs);
-    gfx::PaneOverlays overlays = gfx::BuildPaneOverlays(preview, Team::Blue, std::nullopt);
-    overlays.spectatorFov = true;
-    renderer.RenderPane(preview, Team::Blue, /*fogActive=*/false, TeamVisibility{}, camera, 0, 0,
-                        kThumbnailWidth, kThumbnailHeight, overlays, fbo, options);
+  RenderIntoThumbnail(texture, [&](GLuint fbo) {
+  GameLogic preview(tactics::BuildScene(bs));
+  preview.UpdateSightingMemory(0.0f);
+  gfx::OrbitCamera camera;
+  FitCameraToBuilderScene(&camera, bs);
+  gfx::PaneOverlays overlays = gfx::BuildPaneOverlays(preview, Team::Blue, std::nullopt);
+  overlays.spectatorFov = true;
+  renderer.RenderPane(preview, Team::Blue, /*fogActive=*/false, TeamVisibility{}, camera, 0, 0,
+                      kThumbnailWidth, kThumbnailHeight, overlays, fbo, options);
 #ifndef __EMSCRIPTEN__
-    // TBGWAF_THUMBNAIL_DUMP=<dir>: write each card's render as
-    // <dir>/builder-<index>.ppm (debug aid for the offscreen path, which no
-    // golden covers).
-    if (const char* dumpDir = std::getenv("TBGWAF_THUMBNAIL_DUMP")) {
-      std::vector<unsigned char> pixels(static_cast<size_t>(kThumbnailWidth) * kThumbnailHeight * 4);
-      glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-      glReadPixels(0, 0, kThumbnailWidth, kThumbnailHeight, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
-      glBindFramebuffer(GL_FRAMEBUFFER, 0);
-      std::ofstream out(std::string(dumpDir) + "/builder-" + std::to_string(index) + ".ppm",
-                        std::ios::binary);
-      out << "P6\n" << kThumbnailWidth << ' ' << kThumbnailHeight << "\n255\n";
-      for (int y = kThumbnailHeight - 1; y >= 0; --y) {  // GL rows are bottom-up.
-        for (int x = 0; x < kThumbnailWidth; ++x) {
-          const unsigned char* p = &pixels[(static_cast<size_t>(y) * kThumbnailWidth + x) * 4];
-          out.write(reinterpret_cast<const char*>(p), 3);
-        }
+  // TBGWAF_THUMBNAIL_DUMP=<dir>: write each card's render as
+  // <dir>/builder-<index>.ppm (debug aid for the offscreen path, which no
+  // golden covers).
+  if (const char* dumpDir = std::getenv("TBGWAF_THUMBNAIL_DUMP")) {
+    std::vector<unsigned char> pixels(static_cast<size_t>(kThumbnailWidth) * kThumbnailHeight * 4);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glReadPixels(0, 0, kThumbnailWidth, kThumbnailHeight, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    std::ofstream out(std::string(dumpDir) + "/builder-" + std::to_string(index) + ".ppm",
+                      std::ios::binary);
+    out << "P6\n" << kThumbnailWidth << ' ' << kThumbnailHeight << "\n255\n";
+    for (int y = kThumbnailHeight - 1; y >= 0; --y) {  // GL rows are bottom-up.
+      for (int x = 0; x < kThumbnailWidth; ++x) {
+        const unsigned char* p = &pixels[(static_cast<size_t>(y) * kThumbnailWidth + x) * 4];
+        out.write(reinterpret_cast<const char*>(p), 3);
       }
     }
-#else
-    (void)index;
-#endif
-  } else {
-    std::fprintf(stderr, "builder thumbnail framebuffer incomplete\n");
   }
-  glDeleteFramebuffers(1, &fbo);
-  glDeleteRenderbuffers(1, &depthStencil);
-  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+#else
+  (void)index;
+#endif
+  });
 }
 
 // The Builder's first card, and the scene TBGWAF_SMOKE_BUILDER plays: two
@@ -755,6 +767,7 @@ int main() {
   // issue #130); TBGWAF_MAP=urban forces it off, urban-elevated forces it on;
   // urban-full forces every optional feature layer on.
   std::string mapType = "urban-auto";
+  std::string onlineMapKind = "urban";  // Server name of the map last picked on Map Select.
 #ifdef __EMSCRIPTEN__
   // Splash pick (the same ids the Map Select screen maps to below).
   if (const int choice = tbgwaf_map_choice(); choice == 1) mapType = "urban-auto-x1";
@@ -924,8 +937,27 @@ int main() {
   // connectOnline). Empty on native builds and when the page names a room.
   std::string onlineServerUrl;
   bool connectedFromMenu = false;
+  bool connectedFromResume = false;  // The menu connection resumes a stored match.
   tactics::ui::RoomForm roomForm;
+  // My games / Continue: stored two-player matches, keyed by an anonymous
+  // per-device token (empty natively: there is no server connection there).
+  std::string deviceToken;
+  std::string lastGameId;
+  bool gamesSocketOpen = false;  // Web build only.
+  bool gamesAttempted = false;   // One fetch per visit to My games (no reconnect loop).
+  Uint32 gamesOpenedAt = 0;
+  tactics::ui::GamesMenu gamesMenu;
+  std::vector<GLuint> gameThumbnails;       // One per gamesMenu row (0 = not rendered yet).
+  std::vector<bool> gameThumbnailDirty;
 #ifdef __EMSCRIPTEN__
+  {
+    char* tokenRaw = tbgwaf_device_token();
+    deviceToken = tokenRaw;
+    std::free(tokenRaw);
+    char* lastRaw = tbgwaf_last_game_get();
+    lastGameId = lastRaw;
+    std::free(lastRaw);
+  }
   {
     char* urlRaw = tbgwaf_server_url();
     const std::string serverUrl(urlRaw);
@@ -939,6 +971,7 @@ int main() {
         fixedTeam = Team::Blue;  // One pane; a local mirror until a room is chosen.
       } else {
         remote = std::make_unique<tactics::net::RemoteClient>(&game, roomRaw, intentRaw, spectate);
+        remote->SetToken(deviceToken);
         char* botModeRaw = tbgwaf_server_bot_mode();
         remote->SetBotMode(botModeRaw);
         {
@@ -959,6 +992,7 @@ int main() {
     }
   }
 #endif
+  tactics::net::GamesClient gamesClient(deviceToken);
   bool remoteMode = remote != nullptr;
   const bool networked = fixedTeam.has_value();
   // The Blue instance (or the lone native window) simulates rounds; the Red
@@ -1339,6 +1373,61 @@ int main() {
         pendingServerScenes.reset();
       }
     }
+    // My games: a short-lived socket fetches this device's stored matches.
+    if (!onlineServerUrl.empty() && !remoteMode) {
+      const bool wantGamesSocket = screen == tbgwaf_flow::State::MyGames;
+      if (!wantGamesSocket) gamesAttempted = false;
+      if (wantGamesSocket && !gamesSocketOpen && !gamesAttempted && !sceneSocketOpen) {
+        gamesAttempted = true;
+        gamesMenu.loaded = false;
+        gamesMenu.status.clear();
+        tbgwaf_ws_open(onlineServerUrl.c_str());
+        gamesSocketOpen = true;
+        gamesOpenedAt = SDL_GetTicks();
+      }
+      while (gamesSocketOpen) {
+        char* raw = tbgwaf_ws_next();
+        if (!raw) break;
+        const std::string event(raw);
+        std::free(raw);
+        if (event == "O") {
+          gamesClient.OnOpen();
+          for (const std::string& frame : gamesClient.TakeOutgoing()) tbgwaf_ws_send(frame.c_str());
+        } else if (event == "C") {
+          gamesClient.OnClose();
+          gamesSocketOpen = false;
+          if (!gamesMenu.loaded) gamesMenu.status = "Could not reach the server.";
+        } else if (event.size() > 1 && event[0] == 'M') {
+          if (gamesClient.OnMessage(event.substr(1))) {
+            gamesMenu.loaded = true;
+            gamesMenu.rows.clear();
+            for (GLuint texture : gameThumbnails) {
+              if (texture != 0) glDeleteTextures(1, &texture);
+            }
+            gameThumbnails.assign(gamesClient.entries().size(), 0);
+            gameThumbnailDirty.assign(gamesClient.entries().size(), true);
+            for (const auto& entry : gamesClient.entries()) {
+              gamesMenu.rows.push_back(
+                  {entry.id, tactics::net::GamesClient::Title(entry), entry.finished});
+            }
+          } else if (!gamesClient.lastError().empty()) {
+            gamesMenu.status = "Server: " + gamesClient.lastError();
+          }
+        }
+      }
+      if (wantGamesSocket && gamesSocketOpen && !gamesMenu.loaded &&
+          SDL_GetTicks() - gamesOpenedAt > 8000) {
+        tbgwaf_ws_close();
+        gamesClient.OnClose();
+        gamesSocketOpen = false;
+        gamesMenu.status = "Could not reach the server.";
+      }
+      if (!wantGamesSocket && gamesSocketOpen) {
+        tbgwaf_ws_close();
+        gamesClient.OnClose();
+        gamesSocketOpen = false;
+      }
+    }
     if (remoteMode) {
       while (char* raw = tbgwaf_ws_next()) {
         const std::string event(raw);
@@ -1348,6 +1437,10 @@ int main() {
         else if (event.size() > 1 && event[0] == 'M') remote->OnMessage(event.substr(1));
       }
       if (remote->team()) fixedTeam = remote->team();
+      if (!remote->game_id().empty() && remote->game_id() != lastGameId) {
+        lastGameId = remote->game_id();
+        tbgwaf_last_game_set(lastGameId.c_str());
+      }
       if (remote->ConsumeMatchStarted()) {
         pendingJevRequest.reset();
         jevBuilder.reset();
@@ -1361,12 +1454,21 @@ int main() {
       // back to the Room screen with the reason.
       if (connectedFromMenu && remote->status() == tactics::net::RemoteClient::Status::Rejected) {
         roomForm.error = remote->lastError();
+        if (connectedFromResume) gamesMenu.status = remote->lastError();
         tbgwaf_ws_close();
         remote.reset();
         remoteMode = false;
         isSimulator = true;
         connectedFromMenu = false;
-        screen = tbgwaf_flow::State::Room;
+        if (connectedFromResume) {
+          // The stored game is gone (database reset, or never existed): forget it.
+          lastGameId.clear();
+          tbgwaf_last_game_set("");
+          screen = tbgwaf_flow::State::MyGames;
+        } else {
+          screen = tbgwaf_flow::State::Room;
+        }
+        connectedFromResume = false;
       }
     } else if (networked) {
       // Builder screens/games are local: the peer's messages are drained
@@ -1759,9 +1861,24 @@ int main() {
         builderMenu.lastLogAvailable = reproRecorder.Started();
         builderMenu.status = builderStatus;
       }
+      if (screen == tbgwaf_flow::State::MyGames && gamesMenu.loaded &&
+          gameThumbnails.size() == gamesMenu.rows.size() &&
+          gameThumbnails.size() == gamesClient.entries().size()) {
+        gfx::RenderDebugOptions thumbnailOptions = debugOptions;
+        thumbnailOptions.stats = nullptr;
+        for (size_t i = 0; i < gameThumbnails.size(); ++i) {
+          if (gameThumbnailDirty[i]) {
+            RenderGameThumbnail(renderer, gamesClient.entries()[i], &gameThumbnails[i],
+                                thumbnailOptions);
+            gameThumbnailDirty[i] = false;
+          }
+          gamesMenu.rows[i].thumbnailTexture = gameThumbnails[i];
+        }
+      }
+      gamesMenu.canContinue = !lastGameId.empty() || gamesClient.LatestActive() != nullptr;
       std::optional<tbgwaf_flow::Event> flowEvent =
           tactics::ui::DrawMenu(screen, windowWidth, windowHeight, &mapSeed,
-                                !onlineServerUrl.empty(), &roomForm, &builderMenu);
+                                !onlineServerUrl.empty(), &roomForm, &builderMenu, &gamesMenu);
       if (builderMenu.downloadLastLog) {
         const std::string where = DownloadReproLog(reproRecorder, builderLogSceneId);
         builderStatus = where.empty() ? "Download failed" : "Saved " + where;
@@ -1779,6 +1896,7 @@ int main() {
       if (autoEnterGameplay && !flowEvent) {
         switch (screen) {
           case tbgwaf_flow::State::Splash: flowEvent = tbgwaf_flow::Event::NewGame; break;
+          case tbgwaf_flow::State::Opponent: flowEvent = tbgwaf_flow::Event::StartLocal; break;
           case tbgwaf_flow::State::Room: break;  // Needs a typed code or a click.
           case tbgwaf_flow::State::GameMode:
             flowEvent = isSmokeBuilder ? tbgwaf_flow::Event::SelectBuilder
@@ -1805,20 +1923,62 @@ int main() {
         }
       }
       if (flowEvent && (*flowEvent == tbgwaf_flow::Event::CreateRoom ||
+                        *flowEvent == tbgwaf_flow::Event::CreateAiRoom ||
                         *flowEvent == tbgwaf_flow::Event::JoinRoom)) {
 #ifdef __EMSCRIPTEN__
         // Connect now: "create" has the server pick the code (shown in-game
         // while waiting); "join" enters an existing room by code. The server
         // picks the map, so the room goes straight to gameplay.
-        const bool create = *flowEvent == tbgwaf_flow::Event::CreateRoom;
+        const bool ai = *flowEvent == tbgwaf_flow::Event::CreateAiRoom;
+        const bool create = ai || *flowEvent == tbgwaf_flow::Event::CreateRoom;
         remote = std::make_unique<tactics::net::RemoteClient>(
             &game, create ? "" : roomForm.code, create ? "create" : "join", false);
+        remote->SetToken(deviceToken);
+        // The map and mode picked before the Opponent step (a joiner gets the host's).
+        if (create) remote->SetMatchSetup(onlineMapKind, mapSeed, ctfMode);
+        if (ai) remote->SetBotMode("player-v-ai");  // Stored and resumable like a human match.
+        connectedFromResume = false;
         remoteMode = true;
         isSimulator = false;
         connectedFromMenu = true;
         roomForm.error.clear();
         tbgwaf_ws_open(onlineServerUrl.c_str());
 #endif
+      }
+      if (flowEvent && (*flowEvent == tbgwaf_flow::Event::ContinueGame ||
+                        *flowEvent == tbgwaf_flow::Event::OpenGame)) {
+        // Resume (active) or replay (finished) a stored match with this
+        // device's token. Continue picks the newest active match the server
+        // listed, else the last one played here.
+        std::string gameId = lastGameId;
+        if (*flowEvent == tbgwaf_flow::Event::OpenGame) {
+          gameId = gamesMenu.openIndex >= 0 &&
+                           gamesMenu.openIndex < static_cast<int>(gamesMenu.rows.size())
+                       ? gamesMenu.rows[gamesMenu.openIndex].id
+                       : "";
+        } else if (screen == tbgwaf_flow::State::MyGames && gamesClient.LatestActive()) {
+          gameId = gamesClient.LatestActive()->id;
+        }
+        if (gameId.empty() || onlineServerUrl.empty()) {
+          flowEvent.reset();  // Nothing to resume: stay on this screen.
+        } else {
+#ifdef __EMSCRIPTEN__
+          if (gamesSocketOpen) {
+            tbgwaf_ws_close();
+            gamesClient.OnClose();
+            gamesSocketOpen = false;
+          }
+          remote = std::make_unique<tactics::net::RemoteClient>(&game, "", "", false);
+          remote->SetToken(deviceToken);
+          remote->SetResume(gameId);
+          connectedFromResume = true;
+          remoteMode = true;
+          isSimulator = false;
+          connectedFromMenu = true;
+          roomForm.error.clear();
+          tbgwaf_ws_open(onlineServerUrl.c_str());
+#endif
+        }
       }
       if (flowEvent) {
         if (*flowEvent == tbgwaf_flow::Event::SelectRegular ||
@@ -1852,12 +2012,19 @@ int main() {
           if (*flowEvent == tbgwaf_flow::Event::SelectHills) mapType = "hilly";
           else if (*flowEvent == tbgwaf_flow::Event::SelectUrbanX4) mapType = "urban-auto";
           else mapType = "urban-auto-x1";
+          onlineMapKind = *flowEvent == tbgwaf_flow::Event::SelectHills     ? "hills"
+                          : *flowEvent == tbgwaf_flow::Event::SelectUrbanX4 ? "urban-x4"
+                                                                           : "urban";
           game.Reset(makeMap());
           timeline.Reset(game);
           for (auto& playback : timelinePlayback) playback.Reset();
           for (auto& camera : cameras) camera.FitToExtent(game.GetScene().mapHalfExtent);
         }
         if (flowEvent) screen = tbgwaf_flow::Next(screen, *flowEvent);
+        // Nobody to pick without a game server: the Opponent step is Local.
+        if (screen == tbgwaf_flow::State::Opponent && onlineServerUrl.empty()) {
+          screen = tbgwaf_flow::Next(screen, tbgwaf_flow::Event::StartLocal);
+        }
         lastFrameTicks = SDL_GetTicks();
       }
       glViewport(0, 0, windowWidth, windowHeight);

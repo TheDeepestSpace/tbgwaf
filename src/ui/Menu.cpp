@@ -2,6 +2,8 @@
 
 #include <imgui.h>
 
+#include "ui/MenuButtons.h"
+
 #include <algorithm>
 #include <cfloat>
 #include <cstdint>
@@ -17,7 +19,9 @@ using tbgwaf_flow::State;
 
 std::optional<Event> DrawMenu(State state, int windowWidth, int windowHeight,
                                   uint32_t* mapSeed, bool onlineAvailable, RoomForm* room,
-                                  BuilderMenu* builder) {
+                                  BuilderMenu* builder, GamesMenu* games, MenuLayout* layout) {
+  if (layout) layout->buttons.clear();
+  if (games) games->openIndex = -1;
   if (builder) {
     builder->openIndex = -1;
     builder->newScene = false;
@@ -25,7 +29,7 @@ std::optional<Event> DrawMenu(State state, int windowWidth, int windowHeight,
     builder->downloadLastLog = false;
   }
   if (state != State::Splash && state != State::GameMode && state != State::MapSelect &&
-      state != State::Builder && state != State::Room) {
+      state != State::Builder && state != State::Opponent && state != State::Room && state != State::MyGames) {
     return std::nullopt;
   }
 
@@ -36,6 +40,15 @@ std::optional<Event> DrawMenu(State state, int windowWidth, int windowHeight,
                           ImVec2(0.5f, 0.5f));
   const ImVec2 button(220.0f, 40.0f);
   std::optional<Event> fired;
+  // ImGui::Button that also reports where it was drawn.
+  auto Button = [layout](const char* label, const ImVec2& size = ImVec2(0.0f, 0.0f)) {
+    const bool pressed = ImGui::Button(label, size);
+    if (layout) {
+      const ImVec2 lo = ImGui::GetItemRectMin(), hi = ImGui::GetItemRectMax();
+      layout->buttons.push_back({label, (lo.x + hi.x) * 0.5f, (lo.y + hi.y) * 0.5f});
+    }
+    return pressed;
+  };
 
   if (state == State::Splash) {
     ImGui::Begin("Firestep", nullptr, flags | ImGuiWindowFlags_NoTitleBar);
@@ -43,30 +56,43 @@ std::optional<Event> DrawMenu(State state, int windowWidth, int windowHeight,
     ImGui::TextUnformatted("Firestep");
     ImGui::SetWindowFontScale(1.0f);
     ImGui::Spacing();
-    if (ImGui::Button("New Game", button)) fired = Event::NewGame;
+    if (Button(kButtonNewGame, button)) fired = Event::NewGame;
+    if (onlineAvailable && games && games->canContinue &&
+        Button(kButtonContinue, button)) {
+      fired = Event::ContinueGame;
+    }
+    if (onlineAvailable && Button(kButtonMyGames, button)) fired = Event::SelectMyGames;
     ImGui::End();
   } else if (state == State::GameMode) {
     ImGui::Begin("Game Mode", nullptr, flags);
-    if (ImGui::Button("Regular", button)) fired = Event::SelectRegular;
-    if (ImGui::Button("Capture the Flag", button)) fired = Event::SelectCtf;
-    if (ImGui::Button("Builder", button)) fired = Event::SelectBuilder;
-    if (onlineAvailable && ImGui::Button("Online (2 players)", button)) fired = Event::SelectOnline;
+    if (Button(kButtonRegular, button)) fired = Event::SelectRegular;
+    if (Button(kButtonCtf, button)) fired = Event::SelectCtf;
+    if (Button(kButtonBuilder, button)) fired = Event::SelectBuilder;
     ImGui::Spacing();
-    if (ImGui::Button("Back", ImVec2(100.0f, 0.0f))) fired = Event::Back;
+    if (Button(kButtonBack, ImVec2(100.0f, 0.0f))) fired = Event::Back;
+    ImGui::End();
+  } else if (state == State::Opponent) {
+    ImGui::Begin("Opponent", nullptr, flags);
+    if (Button(kButtonLocal, button)) fired = Event::StartLocal;
+    if (Button(kButtonOnline, button)) fired = Event::SelectOnline;
+    if (Button(kButtonPlayAi, button)) fired = Event::CreateAiRoom;
+    ImGui::Spacing();
+    if (Button(kButtonBack, ImVec2(100.0f, 0.0f))) fired = Event::Back;
     ImGui::End();
   } else if (state == State::Room) {
     ImGui::Begin("Online match", nullptr, flags);
-    if (ImGui::Button("New room", button)) fired = Event::CreateRoom;
+    if (Button(kButtonNewRoom, button)) fired = Event::CreateRoom;
     ImGui::Spacing();
     ImGui::TextUnformatted("Room code");
     static char codeText[40] = "";
+    if (room && room->fill) std::snprintf(codeText, sizeof codeText, "%s", room->fill->c_str());
     ImGui::SetNextItemWidth(button.x - 70.0f);
     const bool entered = ImGui::InputText("##roomcode", codeText, sizeof codeText,
                                           ImGuiInputTextFlags_CharsUppercase |
                                               ImGuiInputTextFlags_CharsNoBlank |
                                               ImGuiInputTextFlags_EnterReturnsTrue);
     ImGui::SameLine();
-    if (ImGui::Button("Join") || entered) {
+    if (Button(kButtonJoin) || entered) {
       // Same alphabet and length the server accepts: [A-Z0-9_-]{1,32}.
       std::string code(codeText);
       bool valid = !code.empty() && code.size() <= 32;
@@ -89,7 +115,69 @@ std::optional<Event> DrawMenu(State state, int windowWidth, int windowHeight,
       ImGui::PopStyleColor();
     }
     ImGui::Spacing();
-    if (ImGui::Button("Back", ImVec2(100.0f, 0.0f))) fired = Event::Back;
+    if (Button(kButtonBack, ImVec2(100.0f, 0.0f))) fired = Event::Back;
+    ImGui::End();
+  } else if (state == State::MyGames) {
+    ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f),
+                                        ImVec2(windowWidth - 20.0f, windowHeight - 20.0f));
+    ImGui::Begin("My games", nullptr, flags);
+    if (games && games->canContinue && Button(kButtonContinue, button)) {
+      fired = Event::ContinueGame;
+    }
+    ImGui::Spacing();
+    if (!games || !games->loaded) {
+      ImGui::TextUnformatted(games && !games->status.empty() ? games->status.c_str()
+                                                              : "Loading...");
+    } else if (games->rows.empty()) {
+      ImGui::TextUnformatted("No games yet: start an online match.");
+    }
+    if (games) {
+      // Two sections of thumbnail cards: active games (Resume) and finished
+      // ones (Replay). The thumbnail shows the last committed state.
+      constexpr float kCardWidth = 240.0f;
+      constexpr float kThumbHeight = 135.0f;
+      constexpr float kCardGap = 16.0f;
+      const int cardsPerRow = std::max(
+          1, std::min(4, static_cast<int>((windowWidth - 60.0f + kCardGap) / (kCardWidth + kCardGap))));
+      for (const bool finishedSection : {false, true}) {
+        int shown = 0;
+        for (int i = 0; i < static_cast<int>(games->rows.size()); ++i) {
+          const GameRow& row = games->rows[i];
+          if (row.finished != finishedSection) continue;
+          if (shown == 0) {
+            ImGui::Spacing();
+            ImGui::TextUnformatted(finishedSection ? "Complete games" : "Active games");
+          }
+          if (shown % cardsPerRow != 0) ImGui::SameLine(0.0f, kCardGap);
+          ImGui::PushID(i);
+          ImGui::BeginGroup();
+          ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + kCardWidth);
+          ImGui::TextUnformatted(row.title.c_str());
+          ImGui::PopTextWrapPos();
+          if (row.thumbnailTexture != 0) {
+            // Offscreen renders come out bottom-up; flip the V axis.
+            ImGui::Image(
+                static_cast<ImTextureID>(static_cast<std::uintptr_t>(row.thumbnailTexture)),
+                ImVec2(kCardWidth, kThumbHeight), ImVec2(0.0f, 1.0f), ImVec2(1.0f, 0.0f));
+          } else {
+            const ImVec2 p = ImGui::GetCursorScreenPos();
+            ImGui::GetWindowDrawList()->AddRectFilled(
+                p, ImVec2(p.x + kCardWidth, p.y + kThumbHeight), IM_COL32(40, 44, 52, 255));
+            ImGui::Dummy(ImVec2(kCardWidth, kThumbHeight));
+          }
+          if (Button(row.finished ? "Replay" : "Resume", ImVec2(kCardWidth, 32.0f))) {
+            fired = Event::OpenGame;
+            games->openIndex = i;
+          }
+          ImGui::EndGroup();
+          ImGui::PopID();
+          ++shown;
+        }
+      }
+      if (games->loaded && !games->status.empty()) ImGui::TextUnformatted(games->status.c_str());
+    }
+    ImGui::Spacing();
+    if (Button(kButtonBack, ImVec2(100.0f, 0.0f))) fired = Event::Back;
     ImGui::End();
   } else if (state == State::Builder) {
     // One card per player-built scene (thumbnail, a button with its name,
@@ -127,7 +215,7 @@ std::optional<Event> DrawMenu(State state, int windowWidth, int windowHeight,
       ImGui::BeginGroup();
       if (i == cardCount) {
         placeholder("+");
-        if (ImGui::Button("New Scene", ImVec2(kCardWidth, 36.0f))) {
+        if (Button("New Scene", ImVec2(kCardWidth, 36.0f))) {
           fired = Event::OpenBuilderScene;
           if (builder) builder->newScene = true;
         }
@@ -141,7 +229,7 @@ std::optional<Event> DrawMenu(State state, int windowWidth, int windowHeight,
         } else {
           placeholder(nullptr);
         }
-        if (ImGui::Button(card.name.empty() ? "(unnamed)" : card.name.c_str(),
+        if (Button(card.name.empty() ? "(unnamed)" : card.name.c_str(),
                           ImVec2(kCardWidth, 36.0f))) {
           fired = Event::OpenBuilderScene;
           builder->openIndex = i;
@@ -153,10 +241,10 @@ std::optional<Event> DrawMenu(State state, int windowWidth, int windowHeight,
     }
     ImGui::Spacing();
     if (builder && builder->lastLogAvailable) {
-      if (ImGui::Button("Download last game's log")) builder->downloadLastLog = true;
+      if (Button("Download last game's log")) builder->downloadLastLog = true;
     }
     if (builder && !builder->status.empty()) ImGui::TextUnformatted(builder->status.c_str());
-    if (ImGui::Button("Back", ImVec2(100.0f, 0.0f))) fired = Event::ExitBuilder;
+    if (Button("Back", ImVec2(100.0f, 0.0f))) fired = Event::ExitBuilder;
     ImGui::End();
   } else {
     ImGui::Begin("Map Select", nullptr, flags);
@@ -178,13 +266,13 @@ std::optional<Event> DrawMenu(State state, int windowWidth, int windowHeight,
       shownSeed = *mapSeed;
     }
     ImGui::SameLine();
-    if (ImGui::Button("Random")) *mapSeed = std::random_device{}();
+    if (Button("Random")) *mapSeed = std::random_device{}();
     ImGui::Spacing();
-    if (ImGui::Button("Urban", button)) fired = Event::SelectUrban;
-    if (ImGui::Button("Urban x4", button)) fired = Event::SelectUrbanX4;
-    if (ImGui::Button("Hills", button)) fired = Event::SelectHills;
+    if (Button(kButtonUrban, button)) fired = Event::SelectUrban;
+    if (Button(kButtonUrbanX4, button)) fired = Event::SelectUrbanX4;
+    if (Button(kButtonHills, button)) fired = Event::SelectHills;
     ImGui::Spacing();
-    if (ImGui::Button("Back", ImVec2(100.0f, 0.0f))) fired = Event::Back;
+    if (Button(kButtonBack, ImVec2(100.0f, 0.0f))) fired = Event::Back;
     ImGui::End();
   }
   return fired;

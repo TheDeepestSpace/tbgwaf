@@ -1,0 +1,688 @@
+#include "IntegrationRunner.h"
+
+#include <signal.h>
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <optional>
+
+namespace tactics::testing::integration {
+
+namespace fs = std::filesystem;
+
+Runner::~Runner() {
+  apps_.clear();
+  server_.Stop();
+  for (const char* suffix : {"", "-wal", "-shm"}) std::remove((dbPath_ + suffix).c_str());
+}
+
+App* Runner::Get(const YAML::Node& node, const char* key) {
+  const std::string name = node[key] ? node[key].as<std::string>() : "";
+  auto it = apps_.find(name);
+  if (it == apps_.end()) {
+    Fail("unknown app '" + name + "' (declare it with `app:`)");
+    return nullptr;
+  }
+  return it->second.get();
+}
+
+bool Runner::StartServer() {
+  std::string error;
+  std::vector<std::string> args = {"--db", dbPath_};
+  if (roundLimit_ > 0) args.insert(args.end(), {"--round-limit", std::to_string(roundLimit_)});
+  if (!server_.Start(serverBinary_, &error, args, kIntegrationWaitMs)) return Fail("server: " + error);
+  return true;
+}
+
+void Runner::Send(App& a, const std::string& text) {
+  a.bytesOut += text.size();
+  a.ws.Send(text);
+}
+
+void Runner::SendOutgoing(App& a) {
+  if (!a.wsOpen) return;
+  if (a.wsIsGames) {
+    for (const std::string& f : a.games.TakeOutgoing()) Send(a, f);
+  } else if (a.remote) {
+    for (const std::string& f : a.remote->TakeOutgoing()) Send(a, f);
+  }
+}
+
+void Runner::Dispatch(App& a, const std::string& text) {
+  a.bytesIn += text.size();
+  if (std::getenv("NETDBG")) std::fprintf(stderr, "[%s] %.200s\n", a.name.c_str(), text.c_str());
+  if (a.wsIsGames) {
+    a.games.OnMessage(text);
+    return;
+  }
+  Json m;
+  if (Json::Parse(text, &m)) {
+    const std::string& type = m["t"].AsString();
+    const int seq = static_cast<int>(m["seq"].AsNumber(0));
+    const bool isBarrier = type == "ack" && seq == 1000000 + a.barrierSeq;
+    if (type == "ack" && !m["ok"].AsBool(true) && !isBarrier) {
+      Fail(a.name + ": server rejected an action: " + m["error"].AsString());
+    }
+    if (type == "error") a.error = m["error"].AsString();
+    if (type == "reveal") a.reveal = text;
+    if (isBarrier) a.barrierAcked = true;
+    else if (type == "plans" && a.barrierAcked) a.barrierDone = true;
+  }
+  if (a.remote) a.remote->OnMessage(text);
+}
+
+// Receives what is pending on every open socket (waits up to `ms` on the
+// first). True if any message arrived.
+bool Runner::Pump(int ms) {
+  bool any = false;
+  for (auto& [name, a] : apps_) {
+    if (!a->wsOpen) continue;
+    std::vector<std::string> messages;
+    if (!a->ws.Poll(ms, &messages)) {
+      a->wsOpen = false;
+      if (a->wsIsGames) a->games.OnClose();
+      else if (a->remote) a->remote->OnClose();
+    }
+    for (const std::string& text : messages) Dispatch(*a, text);
+    // The app remembers the match it is in (localStorage) as soon as it knows it.
+    if (a->remote && !a->remote->game_id().empty()) a->lastGameId = a->remote->game_id();
+    any = any || !messages.empty();
+    ms = 0;
+  }
+  return any;
+}
+
+// Pumps until the wire has been quiet for a moment, then lets any round
+// playback run out (as the frame loop would).
+bool Runner::Settle() {
+  int quiet = 0;
+  const int64_t deadline = NowMs() + kIntegrationWaitMs;
+  while (quiet < 4 && NowMs() < deadline) {
+    quiet = Pump(10) ? 0 : quiet + 1;
+    for (auto& [name, a] : apps_) {
+      if (a->remote) SendOutgoing(*a);
+    }
+  }
+  return PlayOut();
+}
+
+bool Runner::PlayOut() {
+  const float tick = hooks_->PlaybackTick();
+  const int maxTicks = static_cast<int>(4000.0f / tick);  // 4000 s of game time.
+  for (int i = 0; i < maxTicks; ++i) {
+    bool playing = false;
+    for (auto& [name, a] : apps_) {
+      if (!a->remote || !a->remote->playingBack()) continue;
+      playing = true;
+      a->remote->Update(tick);
+      a->game.UpdateSightingMemory(tick);
+    }
+    if (!playing) return true;
+    hooks_->OnPlaybackTick();
+  }
+  return Fail("round playback never finished");
+}
+
+bool Runner::Connect(App& a, bool games) {
+  std::string error;
+  if (!a.ws.Connect(server_.gamePort, &error)) return Fail(a.name + ": connect: " + error);
+  a.wsOpen = true;
+  a.wsIsGames = games;
+  if (games) a.games.OnOpen();
+  else a.remote->OnOpen();
+  SendOutgoing(a);
+  return true;
+}
+
+void Runner::Disconnect(App& a) {
+  a.ws.Close();
+  a.wsOpen = false;
+  if (a.wsIsGames) a.games.OnClose();
+}
+
+bool Runner::Barrier(App& a) {
+  net::Action ping;
+  ping.kind = net::ActionKind::Reaction;
+  ping.playbook = a.game.Playbook(*a.remote->team());
+  ping.seq = 1000000 + (++a.barrierSeq);
+  a.barrierAcked = a.barrierDone = false;
+  Send(a, net::EncodeAction(ping).Dump());
+  if (!PumpUntil([&] { return a.barrierDone; })) {
+    return Fail(a.name + ": barrier timed out (server stopped answering?)");
+  }
+  return true;
+}
+
+bool Runner::Sync(App& a) {
+  a.remote->Update(0.0f);
+  SendOutgoing(a);
+  return Barrier(a);
+}
+
+bool Runner::CommitApp(App& a) {
+  if (!a.game.CanCommitRound()) return Fail(a.name + ": cannot commit: a living figure has no plan");
+  hooks_->OnHudClick(a, "Commit Round");
+  a.remote->RequestCommit();
+  SendOutgoing(a);
+  return Barrier(a);
+}
+
+void Runner::PlanAllLocally(App& a) {
+  const Team team = *a.remote->team();
+  const bool filming = hooks_ != &noHooks_;
+  for (const Unit& u : a.game.GetScene().units) {
+    if (u.team != team || !u.alive || u.plan.type != PlannedActionType::None) continue;
+    // Try destinations 5 m out around the figure until one is accepted. A
+    // filmed run finds it on a scratch copy first, so the video shows only
+    // the clicks that take (figure, Move, ground point).
+    std::optional<GameLogic> probe;
+    if (filming) probe.emplace(a.game);
+    GameLogic& g = probe ? *probe : a.game;
+    bool done = false;
+    glm::vec3 dest{0.0f};
+    for (int i = 0; i < 16 && !done; ++i) {
+      const float ang = static_cast<float>(i) * 0.3927f;
+      dest = u.position + glm::vec3(std::cos(ang) * 5.0f, 0.0f, std::sin(ang) * 5.0f);
+      g.ClickUnit(u.id, team);
+      g.ChooseMove();
+      g.ClickGround(dest, team);
+      g.FinishMovePlan();
+      done = g.Mode() == InputMode::AwaitingSelection;
+      if (!done) {
+        g.CancelAction();
+        g.CancelAction();
+      }
+    }
+    if (filming) {
+      hooks_->OnUnitClick(a, u.id);
+      a.game.ClickUnit(u.id, team);
+      if (done) {
+        hooks_->OnHudClick(a, "Move");
+        a.game.ChooseMove();
+        hooks_->OnGroundClick(a, dest);
+        a.game.ClickGround(dest, team);
+        a.game.FinishMovePlan();
+      } else {
+        hooks_->OnHudClick(a, "Pass");
+        a.game.ChoosePass();
+      }
+    } else if (!done) {
+      a.game.ClickUnit(u.id, team);
+      a.game.ChoosePass();
+    }
+  }
+}
+
+bool Runner::PlayRound(const std::vector<App*>& who) {
+  for (App* a : who) {
+    PlanAllLocally(*a);
+    if (!Sync(*a)) return false;
+  }
+  for (App* a : who) {
+    if (!CommitApp(*a)) return false;
+  }
+  return Settle();
+}
+
+bool Runner::StartMatchClient(App& a, std::unique_ptr<net::RemoteClient> client, bool waitForMatch) {
+  a.remote = std::move(client);
+  a.remote->SetToken(a.token);
+  a.error.clear();
+  a.reveal.clear();
+  if (!Connect(a, false)) return false;
+  using Status = net::RemoteClient::Status;
+  if (!PumpUntil([&] { return a.remote->status() != Status::Connecting; })) {
+    return Fail(a.name + ": the server never answered the join");
+  }
+  if (a.remote->status() == Status::Rejected) return true;  // The caller reverts the screen.
+  if (waitForMatch &&
+      !PumpUntil([&] { return a.remote->status() == Status::Playing; })) {
+    return Fail(a.name + ": match never started (" + a.remote->StatusText() + ")");
+  }
+  return Settle();
+}
+
+bool Runner::Click(App& a, const std::string& button, int row) {
+  flow::Event event;
+  if (a.screen == flow::State::MyGames && (button == "Resume" || button == "Replay")) {
+    if (row < 0 || row >= static_cast<int>(a.games.entries().size())) {
+      return Fail(a.name + ": no row " + std::to_string(row) + " on My games");
+    }
+    const bool finished = a.games.entries()[row].finished;
+    if (finished != (button == "Replay")) {
+      return Fail(a.name + ": row " + std::to_string(row) + " offers " +
+                  (finished ? "Replay" : "Resume") + ", not " + button);
+    }
+    event = flow::Event::OpenGame;
+  } else {
+    const auto found = ui::FindMenuButton(a.screen, button.c_str());
+    if (!found) {
+      return Fail(a.name + ": no button '" + button + "' on the " + ScreenName(a.screen) + " screen");
+    }
+    event = *found;
+  }
+  hooks_->OnMenuClick(a, button, row);
+  using Status = net::RemoteClient::Status;
+  switch (event) {
+    case flow::Event::SelectMyGames:
+      a.games = net::GamesClient(a.token);
+      if (!Connect(a, true)) return false;
+      if (!PumpUntil([&] { return a.games.loaded(); })) {
+        return Fail(a.name + ": My games never loaded");
+      }
+      break;
+    case flow::Event::Back:
+      if (a.screen == flow::State::MyGames) Disconnect(a);
+      break;
+    case flow::Event::CreateRoom:
+    case flow::Event::CreateAiRoom:
+    case flow::Event::JoinRoom: {
+      const bool ai = event == flow::Event::CreateAiRoom;
+      const bool create = ai || event == flow::Event::CreateRoom;
+      if (!create && a.typedCode.empty()) return Fail(a.name + ": Join needs a typed room code");
+      a.fromResume = false;
+      auto client = std::make_unique<net::RemoteClient>(
+          &a.game, create ? "" : a.typedCode, create ? "create" : "join", false);
+      if (ai) client->SetBotMode("player-v-ai");  // The match starts at once.
+      if (!StartMatchClient(a, std::move(client), /*waitForMatch=*/!create || ai)) return false;
+      if (create && !ai && a.remote->status() != Status::Waiting) {
+        return Fail(a.name + ": new room did not reach 'waiting': " + a.remote->StatusText());
+      }
+      if (a.remote->status() == Status::Rejected) {
+        a.remote.reset();
+        Disconnect(a);
+        return true;  // Stays on the Room screen (the error is in a.error).
+      }
+      break;
+    }
+    case flow::Event::ContinueGame:
+    case flow::Event::OpenGame: {
+      std::string id = a.lastGameId;
+      if (event == flow::Event::OpenGame) {
+        id = a.games.entries()[row].id;
+      } else if (a.screen == flow::State::MyGames && a.games.LatestActive()) {
+        id = a.games.LatestActive()->id;
+      }
+      if (id.empty()) return Fail(a.name + ": Continue is not offered (no game to resume)");
+      Disconnect(a);
+      a.fromResume = true;
+      auto client = std::make_unique<net::RemoteClient>(&a.game, "", "", false);
+      client->SetResume(id);
+      if (!StartMatchClient(a, std::move(client), /*waitForMatch=*/true)) return false;
+      if (a.remote->status() == Status::Rejected) {
+        // As the app does: a stored game that is gone is forgotten.
+        a.lastGameId.clear();
+        a.screen = flow::State::MyGames;
+        a.remote.reset();
+        Disconnect(a);
+        return true;
+      }
+      break;
+    }
+    default: break;
+  }
+  a.screen = flow::Next(a.screen, event);
+  if (a.remote && !a.remote->game_id().empty()) a.lastGameId = a.remote->game_id();
+  return true;
+}
+
+// Closing the tab / killing the app: the socket goes away without a word and
+// the page starts over at the splash. The token and last game (localStorage)
+// stay.
+bool Runner::Reload(App& a) {
+  Disconnect(a);
+  a.remote.reset();
+  a.screen = flow::kInitialState;
+  a.typedCode.clear();
+  a.error.clear();
+  a.reveal.clear();
+  a.games = net::GamesClient(a.token);
+  a.game.Reset(Scene{});
+  return true;
+}
+
+Snapshot Runner::Take(App& a) {
+  Snapshot s;
+  s.screen = ScreenName(a.screen);
+  s.round = a.game.RoundNumber();
+  s.over = a.game.Mode() == InputMode::GameOver;
+  if (a.remote) {
+    s.selfReady = a.remote->selfReady();
+    s.peerReady = a.remote->peerReady();
+    s.gameId = a.remote->game_id();
+  }
+  char buf[96];
+  for (const Unit& u : a.game.GetScene().units) {
+    if (u.position.x >= net::kHiddenCoord * 0.5f) continue;  // Unseen enemy.
+    std::snprintf(buf, sizeof buf, "%d:%d:%.2f:%.2f;", u.id, u.alive ? 1 : 0, u.position.x,
+                  u.position.z);
+    s.units += buf;
+  }
+  s.reveal = a.reveal;
+  return s;
+}
+
+bool Runner::Assert(const YAML::Node& node) {
+  App* a = Get(node);
+  if (!a) return false;
+  Settle();
+  bool ok = true;
+  auto check = [&](bool cond, const std::string& what) {
+    if (!cond) ok = Fail(a->name + ": expected " + what);
+  };
+  const Snapshot now = Take(*a);
+  if (node["screen"]) {
+    check(now.screen == node["screen"].as<std::string>(),
+          "screen " + node["screen"].as<std::string>() + ", got " + now.screen);
+  }
+  if (node["status"]) {
+    const std::string got = a->remote ? StatusName(a->remote->status()) : "none";
+    check(got == node["status"].as<std::string>(),
+          "status " + node["status"].as<std::string>() + ", got " + got);
+  }
+  if (node["round"]) {
+    check(now.round == node["round"].as<int>(),
+          "round " + node["round"].as<std::string>() + ", got " + std::to_string(now.round));
+  }
+  if (node["self_ready"]) check(now.selfReady == node["self_ready"].as<bool>(), "self_ready mismatch");
+  if (node["peer_ready"]) check(now.peerReady == node["peer_ready"].as<bool>(), "peer_ready mismatch");
+  if (node["peer_away"]) {
+    check((a->remote && a->remote->peerAway()) == node["peer_away"].as<bool>(), "peer_away mismatch");
+  }
+  if (node["game_over"]) check(now.over == node["game_over"].as<bool>(), "game_over mismatch");
+  if (node["has_reveal"]) {
+    check(!a->reveal.empty() == node["has_reveal"].as<bool>(), "has_reveal mismatch");
+  }
+  if (node["error"]) {
+    check(a->error.find(node["error"].as<std::string>()) != std::string::npos,
+          "error containing '" + node["error"].as<std::string>() + "', got '" + a->error + "'");
+  }
+  if (node["games_total"]) {
+    check(static_cast<int>(a->games.entries().size()) == node["games_total"].as<int>(),
+          "games_total " + node["games_total"].as<std::string>() + ", got " +
+              std::to_string(a->games.entries().size()));
+  }
+  auto countStatus = [&](bool finished) {
+    int n = 0;
+    for (const auto& e : a->games.entries()) n += e.finished == finished ? 1 : 0;
+    return n;
+  };
+  if (node["games_active"]) check(countStatus(false) == node["games_active"].as<int>(), "games_active mismatch");
+  if (node["games_finished"]) check(countStatus(true) == node["games_finished"].as<int>(), "games_finished mismatch");
+  if (node["same_as"]) {
+    const std::string name = node["same_as"].as<std::string>();
+    auto it = snapshots_.find(name);
+    if (it == snapshots_.end()) return Fail("no snapshot named '" + name + "'");
+    const Snapshot& then = it->second;
+    const bool compareReveal = !node["ignore_reveal"] || !node["ignore_reveal"].as<bool>();
+    check(now.round == then.round, "same round as snapshot " + name);
+    check(now.units == then.units, "same units as snapshot " + name + "\n    then: " + then.units +
+                                       "\n    now:  " + now.units);
+    check(now.selfReady == then.selfReady && now.peerReady == then.peerReady && now.over == then.over,
+          "same ready/over flags as snapshot " + name);
+    check(now.gameId == then.gameId, "same game id as snapshot " + name);
+    if (compareReveal) check(now.reveal == then.reveal, "same reveal as snapshot " + name);
+  }
+  if (node["game_id_differs_from"]) {
+    App* other = Get(node, "game_id_differs_from");
+    if (!other) return false;
+    check(!other->lastGameId.empty() && a->lastGameId != other->lastGameId,
+          "a different game than " + other->name + "'s");
+    for (const auto& e : a->games.entries()) {
+      check(e.id != other->lastGameId, "my games not to list " + other->name + "'s game");
+    }
+  }
+  return ok;
+}
+
+bool Runner::Step(const YAML::Node& step) {
+  if (!step.IsMap() || step.size() != 1) return Fail("a step is a one-key map");
+  const std::string verb = step.begin()->first.as<std::string>();
+  const YAML::Node arg = step.begin()->second;
+  auto appsOf = [&](const YAML::Node& list, std::vector<App*>* out) {
+    for (const YAML::Node& n : list) {
+      auto it = apps_.find(n.as<std::string>());
+      if (it == apps_.end()) return Fail("unknown app '" + n.as<std::string>() + "'");
+      out->push_back(it->second.get());
+    }
+    return true;
+  };
+  if (verb == "server") {
+    const std::string what = arg.as<std::string>();
+    if (what == "start") return StartServer();
+    if (what == "stop") {
+      server_.Stop();
+      return Settle();
+    }
+    if (what == "restart" || what == "crash") {
+      if (what == "crash") server_.Crash();
+      else server_.Stop();
+      Pump(50);  // Clients notice the closed sockets.
+      return StartServer();
+    }
+    return Fail("unknown server action " + what);
+  }
+  if (verb == "app") {
+    for (const YAML::Node& n : arg) {
+      const std::string name = n.as<std::string>();
+      // A fixed per-app device token (what localStorage would hold).
+      const std::string token = "device-token-" + name + "-0123456789";
+      apps_[name] = std::make_unique<App>(name, token);
+      hooks_->OnAppAdded(*apps_[name]);
+    }
+    return true;
+  }
+  if (verb == "click") {
+    App* a = Get(arg);
+    return a && Click(*a, arg["button"].as<std::string>(), arg["row"] ? arg["row"].as<int>() : -1);
+  }
+  if (verb == "type_room_code") {
+    App* a = Get(arg);
+    App* from = Get(arg, "from");
+    if (!a || !from) return false;
+    if (!from->remote || from->remote->room_code().empty()) {
+      return Fail(from->name + " has no room code to type");
+    }
+    hooks_->OnTypeRoomCode(*a, from->remote->room_code());
+    a->typedCode = from->remote->room_code();
+    return true;
+  }
+  if (verb == "round") {
+    std::vector<App*> who;
+    if (!appsOf(arg["apps"], &who)) return false;
+    const int count = arg["count"] ? arg["count"].as<int>() : 1;
+    for (int i = 0; i < count; ++i) {
+      if (!PlayRound(who)) return false;
+    }
+    return true;
+  }
+  if (verb == "plan" || verb == "commit") {
+    // plan: plans (and ships) one app's figures; commit: plans and commits it.
+    auto it = apps_.find(arg.as<std::string>());
+    if (it == apps_.end()) return Fail("unknown app '" + arg.as<std::string>() + "'");
+    App* a = it->second.get();
+    if (!a->remote) return Fail(a->name + " is not in a match");
+    PlanAllLocally(*a);
+    if (!Sync(*a)) return false;
+    if (verb == "commit" && !CommitApp(*a)) return false;
+    return Settle();
+  }
+  if (verb == "reload") {
+    auto it = apps_.find(arg.as<std::string>());
+    if (it == apps_.end()) return Fail("unknown app");
+    return Reload(*it->second);
+  }
+  if (verb == "settle") return Settle();
+  if (verb == "snapshot") {
+    App* a = Get(arg);
+    if (!a) return false;
+    Settle();
+    snapshots_[arg["name"].as<std::string>()] = Take(*a);
+    return true;
+  }
+  if (verb == "screenshot") {
+    App* a = Get(arg);
+    if (!a) return false;
+    if (!arg["name"]) return Fail("screenshot needs a name");
+    Settle();
+    std::string why;
+    if (!hooks_->OnScreenshot(*a, arg["name"].as<std::string>(), &why)) return Fail(why);
+    return true;
+  }
+  if (verb == "assert") return Assert(arg);
+  return Fail("unknown step '" + verb + "'");
+}
+
+bool Runner::Run(std::vector<std::string>* failures) {
+  YAML::Node root;
+  try {
+    root = YAML::LoadFile(path_);
+  } catch (const YAML::Exception& e) {
+    failures->push_back("cannot parse " + path_ + ": " + e.what());
+    return false;
+  }
+  dbPath_ = (fs::temp_directory_path() / ("tbgwaf_integ_" + std::to_string(::getpid()) + "_" +
+                                           fs::path(path_).stem().string() + ".db")).string();
+  for (const char* suffix : {"", "-wal", "-shm"}) std::remove((dbPath_ + suffix).c_str());
+  if (root["round_limit"]) roundLimit_ = root["round_limit"].as<int>();
+  try {
+    for (const YAML::Node& step : root["steps"]) {
+      const int64_t began = NowMs();
+      hooks_->OnStepBegin(step_, step);
+      const bool ok = Step(step) && failures_.empty();
+      hooks_->OnStepEnd(step_, step, ok);
+      if (std::getenv("INTEG_TRACE")) {
+        std::fprintf(stderr, "step %d (%lld ms): %s\n", step_ + 1,
+                     static_cast<long long>(NowMs() - began), YAML::Dump(step).c_str());
+      }
+      if (!ok || !failures_.empty()) break;
+      ++step_;
+    }
+  } catch (const YAML::Exception& e) {
+    Fail(std::string("bad step: ") + e.what());
+  }
+  *failures = failures_;
+  return failures_.empty();
+}
+
+
+std::vector<std::string> ListScenarios(const std::string& dir) {
+  std::vector<std::string> files;
+  if (fs::is_directory(dir)) {
+    for (const auto& entry : fs::directory_iterator(dir)) {
+      if (entry.is_regular_file() && entry.path().extension() == ".yaml") {
+        files.push_back(entry.path().string());
+      }
+    }
+  }
+  std::sort(files.begin(), files.end());
+  return files;
+}
+
+namespace {
+
+std::string Join(const std::vector<std::string>& v, const char* sep = ", ") {
+  std::string out;
+  for (size_t i = 0; i < v.size(); ++i) out += (i ? sep : "") + v[i];
+  return out;
+}
+
+std::string Scalar(const YAML::Node& n) {
+  if (n.IsScalar()) return n.as<std::string>();
+  return YAML::Dump(n);
+}
+
+}  // namespace
+
+StepText DescribeStep(const YAML::Node& step) {
+  StepText t;
+  if (!step.IsMap() || step.size() != 1) {
+    t.kind = "when";
+    t.text = YAML::Dump(step);
+    return t;
+  }
+  const std::string verb = step.begin()->first.as<std::string>();
+  const YAML::Node arg = step.begin()->second;
+  auto appOf = [&](const char* key = "app") {
+    if (arg.IsMap() && arg[key]) t.apps.push_back(arg[key].as<std::string>());
+  };
+  if (verb == "server") {
+    const std::string what = Scalar(arg);
+    t.kind = what == "start" ? "given" : "when";
+    if (what == "start") t.text = "The server starts";
+    else if (what == "stop") t.text = "The server stops";
+    else if (what == "restart") t.text = "The server restarts (SIGTERM, then start)";
+    else if (what == "crash") t.text = "The server is killed (SIGKILL) and started again";
+    else t.text = "Server: " + what;
+  } else if (verb == "app") {
+    t.kind = "given";
+    for (const YAML::Node& n : arg) t.apps.push_back(n.as<std::string>());
+    t.text = t.apps.size() == 1 ? "Opens the app" : "Open the app";
+  } else if (verb == "click") {
+    t.kind = "when";
+    appOf();
+    t.text = "Click \"" + arg["button"].as<std::string>() + "\"";
+    if (arg["row"]) t.text += " on row " + std::to_string(arg["row"].as<int>() + 1);
+  } else if (verb == "type_room_code") {
+    t.kind = "when";
+    appOf();
+    t.text = "Type " + arg["from"].as<std::string>() + "'s room code";
+  } else if (verb == "round") {
+    t.kind = "when";
+    for (const YAML::Node& n : arg["apps"]) t.apps.push_back(n.as<std::string>());
+    const int count = arg["count"] ? arg["count"].as<int>() : 1;
+    t.text = count == 1 ? "Make a move, commit, watch the round"
+                        : "Play " + std::to_string(count) + " rounds (make a move, commit, watch)";
+  } else if (verb == "plan" || verb == "commit") {
+    t.kind = "when";
+    t.apps.push_back(Scalar(arg));
+    t.text = verb == "plan" ? "Make a move" : "Make a move and commit";
+  } else if (verb == "reload") {
+    t.kind = "when";
+    t.apps.push_back(Scalar(arg));
+    t.text = "Reload the page (the socket drops, back to the splash)";
+  } else if (verb == "settle") {
+    t.kind = "when";
+    t.text = "Wait for the network to settle";
+  } else if (verb == "snapshot") {
+    t.kind = "then";
+    appOf();
+    t.text = "Remember the visible state as \"" + arg["name"].as<std::string>() + "\"";
+  } else if (verb == "screenshot") {
+    t.kind = "then";
+    appOf();
+    t.text = "Screenshot \"" + arg["name"].as<std::string>() + "\" matches its golden";
+  } else if (verb == "assert") {
+    t.kind = "then";
+    appOf();
+    std::vector<std::string> checks;
+    for (const auto& kv : arg) {
+      const std::string key = kv.first.as<std::string>();
+      const std::string value = Scalar(kv.second);
+      if (key == "app") continue;
+      const bool yes = value == "true";
+      if (key == "self_ready") checks.push_back(yes ? "committed" : "not committed");
+      else if (key == "peer_ready") checks.push_back(yes ? "opponent committed" : "opponent not committed");
+      else if (key == "peer_away") checks.push_back(yes ? "opponent away" : "opponent present");
+      else if (key == "game_over") checks.push_back(yes ? "game over" : "game not over");
+      else if (key == "has_reveal") checks.push_back(yes ? "full reveal received" : "no reveal");
+      else if (key == "same_as") checks.push_back("same as \"" + value + "\"");
+      else if (key == "game_id_differs_from") checks.push_back("a different game than " + value + "'s");
+      else if (key == "games_total") checks.push_back("My games lists " + value);
+      else if (key.rfind("games_", 0) == 0) checks.push_back(value + " " + key.substr(6));
+      else checks.push_back(key + " is " + value);
+    }
+    t.text = Join(checks);
+    if (!t.text.empty()) t.text[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(t.text[0])));
+  } else {
+    t.kind = "when";
+    t.text = verb + ": " + Scalar(arg);
+  }
+  return t;
+}
+
+}  // namespace tactics::testing::integration

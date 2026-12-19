@@ -289,6 +289,9 @@ class GameLogic {
   const Scene& GetScene() const { return scene_; }
   // Obstacles plus building massing: what blocks sight lines and FOV.
   const std::vector<Obstacle>& SightObstacles() const { return sightObstacles_; }
+  // Process-unique id of the current SightObstacles() contents; changes whenever they are rebuilt,
+  // so per-frame callers can cache queries against them.
+  unsigned long long SightRevision() const { return sightRevision_; }
   // The navmesh currently in use: windowed around the figure most recently
   // planned for (see EnsureNavMeshFor), empty until one has been.
   const NavMesh& GetNavMesh() const { return navMesh_; }
@@ -1089,6 +1092,7 @@ class GameLogic {
   // into it, or walked into after it landed this round -- knocks it down.
   void CrushFiguresUnderDebris();
   size_t rubbleAtRestCount_ = 0;  // Count RebuildSightObstacles() last saw.
+  unsigned long long sightRevision_ = 0;
   // Bumped by every RebuildSightObstacles(), i.e. whenever the geometry a
   // grenade flight is simulated against may have changed.
   uint64_t geometryRevision_ = 0;

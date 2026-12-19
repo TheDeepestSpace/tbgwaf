@@ -310,6 +310,26 @@ void TestProtocolChains() {
   steps.Push(passStep);
   bad.Set("then", steps);
   CHECK(!net::ParseAction(bad, &parsed, &error));
+  // A throw heads a chain too, and echoes back as one.
+  {
+    net::Action toss;
+    toss.kind = net::ActionKind::Throw;
+    toss.unit = 0;
+    toss.aimPoint = glm::vec3(6, 0, 0);
+    net::Action walk;
+    walk.kind = net::ActionKind::Move;
+    walk.unit = 0;
+    walk.waypoints = {{-12, 0, 0}};
+    toss.then = {walk};
+    net::Action tossParsed;
+    CHECK(net::ParseAction(net::EncodeAction(toss), &tossParsed, &error));
+    CHECK(tossParsed.kind == net::ActionKind::Throw && tossParsed.then.size() == 1);
+    GameLogic g2 = MakeGame();
+    CHECK(net::ApplyPlanAction(g2, Team::Blue, tossParsed, &error));
+    const net::Action echo = net::PlanToAction(*g2.FindUnit(0));
+    CHECK(echo.kind == net::ActionKind::Throw && echo.then.size() == 1 &&
+          echo.then[0].kind == net::ActionKind::Move);
+  }
 
   GameLogic game = MakeGame();
   CHECK(net::ApplyPlanAction(game, Team::Blue, head, &error));
@@ -399,6 +419,49 @@ void TestReproLogKnowsThen() {
 
 }  // namespace
 
+// A throw is a short chain action (issue #399): move 2 s, throw (flies from
+// where the move ended), then a second throw once the first beat is over.
+void TestThrowChains() {
+  GameLogic game = MakeGame();
+  game.ClickUnit(0, Team::Blue);
+  CHECK(PlanMove(game, 0, {-8, 0, 0}));  // 2 units: 0.? s at run speed.
+  const float moveEnd = tactics::ChainSeconds(*game.FindUnit(0));
+  auto PlanThrowAt = [&](glm::vec3 at, bool append) {
+    if (!Then(game, 0, append)) return false;
+    game.ChooseThrow();
+    game.PlaceThrowPoint(at, Team::Blue);
+    game.ConfirmThrow(Team::Blue);
+    return game.Mode() == InputMode::AwaitingSelection;
+  };
+  CHECK(PlanThrowAt({6, 0, 0}, true));
+  CHECK(game.FindUnit(0)->plan.type == PlannedActionType::Throw);
+  CHECK(game.FindUnit(0)->planPrefix.size() == 1);
+  CHECK(Near(tactics::ChainSeconds(*game.FindUnit(0)),
+             moveEnd + tactics::constants::kThrowAnimDuration));
+  // Range is judged from where the move ends: -8 -> 17 is out of reach from
+  // the start (-10) but not from the chain end.
+  CHECK(PlanThrowAt({16, 0, 0}, true));
+  CHECK(game.FindUnit(0)->planPrefix.size() == 2);
+  // Only two grenades: a third is refused.
+  CHECK(!PlanThrowAt({6, 0, 0}, true));
+  game.CancelAction();
+  game.CancelAction();
+  CHECK(game.FindUnit(0)->planPrefix.size() == 2);
+  PlanPass(game, 1);
+  PlanPass(game, 2);
+  PlanPass(game, 3);
+  CHECK(game.CanCommitRound());
+  game.CommitRound();
+  CHECK(game.Mode() == InputMode::Executing);
+  CHECK(game.FindUnit(0)->grenades == tactics::constants::kStartingGrenades);  // Move first.
+  for (int i = 0; i < 100000 && game.Mode() == InputMode::Executing; ++i) {
+    game.Update(tactics::constants::kSimStepSeconds);
+  }
+  CHECK(game.FindUnit(0)->grenades == 0);
+  CHECK(glm::distance(game.FindUnit(0)->position, glm::vec3(-8, 0, 0)) < 1e-3f);
+  CHECK(game.Grenades().empty());
+}
+
 int main() {
   TestChainPricingAndAppendRules();
   TestSnapshotRoundTripAndLegacyText();
@@ -409,6 +472,7 @@ int main() {
   TestProtocolChains();
   TestJevRespectsCarry();
   TestReproLogKnowsThen();
+  TestThrowChains();
   if (g_failures == 0) {
     std::printf("All action chain tests passed.\n");
     return 0;

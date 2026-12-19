@@ -11,6 +11,9 @@
 //   - Peek: the fixed out/hold/return beat, kPeekTotalSeconds.
 //   - Shoot: one weapon interval per shot (ShootActionSeconds), so a burst
 //     at the weapon's round-window cap exactly fills an empty turn.
+//   - Throw: the throw beat, kThrowAnimDuration; the grenade leaves at the
+//     action's start and flies on its own clock (it must detonate inside
+//     the round, so a throw is only planned while start + fuse <= 5 s).
 //   - Pass: zero (the figure just stands for whatever is left).
 // The turn budget is kTurnBudgetSeconds (5 s). An action may be added while
 // the chain so far ends strictly before the budget -- so the chain's last
@@ -52,7 +55,7 @@ glm::vec3 PathPositionAt(const std::vector<glm::vec3>& path, const std::vector<P
 // k intervals in, and the action ends one interval after the last.
 float ShootActionSeconds(WeaponType weapon, int shots);
 
-// True for the action kinds that take part in a chain (Move/Shoot/Peek).
+// True for the action kinds that take part in a chain (Move/Shoot/Peek/Throw).
 bool IsChainAction(const PlannedAction& action);
 // Full duration of `action` for `unit`, ignoring any progress already made.
 float ActionTotalSeconds(const Unit& unit, const PlannedAction& action);

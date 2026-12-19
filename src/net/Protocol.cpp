@@ -183,8 +183,9 @@ bool ParseAction(const Json& m, Action* out, std::string* error) {
       break;
   }
   if (m.Has("then")) {
-    if (a.kind != ActionKind::Move && a.kind != ActionKind::Shoot && a.kind != ActionKind::Peek) {
-      return Fail("only move/shoot/peek take a 'then' chain");
+    if (a.kind != ActionKind::Move && a.kind != ActionKind::Shoot && a.kind != ActionKind::Peek &&
+        a.kind != ActionKind::Throw) {
+      return Fail("only move/shoot/peek/throw take a 'then' chain");
     }
     if (!m["then"].IsArray()) return Fail("bad then");
     const auto& steps = m["then"].AsArray();
@@ -196,8 +197,8 @@ bool ParseAction(const Json& m, Action* out, std::string* error) {
       Action next;
       if (!ParseAction(copy, &next, error)) return false;
       if (next.kind != ActionKind::Move && next.kind != ActionKind::Shoot &&
-          next.kind != ActionKind::Peek) {
-        return Fail("a chained action must be move/shoot/peek");
+          next.kind != ActionKind::Peek && next.kind != ActionKind::Throw) {
+        return Fail("a chained action must be move/shoot/peek/throw");
       }
       next.seq = 0;
       a.then.push_back(std::move(next));

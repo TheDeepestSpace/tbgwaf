@@ -41,7 +41,7 @@
 //                                                  attack destination (issue #370), optional
 //   {"t":"shoot","unit":3,"target":4}
 //   {"t":"pass","unit":3}
-//   {"t":"move"|"shoot"|"peek",...,"then":[{"t":"shoot","target":4},{"t":"peek","side":"left"}]}
+//   {"t":"move"|"shoot"|"peek"|"throw",...,"then":[{"t":"shoot","target":4},{"t":"peek","side":"left"}]}
 //                                                     multi-action turn (issue #399): the listed actions
 //                                                     follow in order inside the 5 s budget; a chain that
 //                                                     cannot fit (an action starting at/after 5 s, a move
@@ -151,9 +151,9 @@ struct Action {
   std::optional<float> pitch;
   tactics::SquadPlaybook playbook;  // Reaction only.
   int seq = 0;
-  // Multi-action turns (issue #399), Move/Shoot/Peek only: further actions
+  // Multi-action turns (issue #399), Move/Shoot/Peek/Throw: further actions
   // of the same unit's turn, played after this one in order (each a
-  // move/shoot/peek; no nesting, no unit of their own). The whole chain is
+  // move/shoot/peek/throw; no nesting, no unit of their own). The whole chain is
   // validated atomically against the 5 s budget.
   std::vector<Action> then;
 };

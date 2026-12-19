@@ -979,15 +979,24 @@ void ApplyPlan(const GameSnapshot::UnitState& u, Unit* unit) {
   unit->plan.queuedLegRides = u.planQueuedLegRides;
   unit->plan.endFacingYaw = u.planEndFacingYaw;
   // A peer can never ship a throw the thrower could not have planned itself.
-  if (unit->plan.type == PlannedActionType::Throw &&
-      (!unit->plan.hasAimPoint || !CanThrowAt(*unit, unit->plan.aimPoint))) {
-    unit->plan = PlannedAction{};
-  }
+  // Judged from where the carried-over and earlier chained actions leave it,
+  // with each earlier throw having spent a grenade (issue #399).
+  Unit thrower = *unit;
+  const auto Advance = [&](const PlannedAction& a) {
+    if (a.type == PlannedActionType::Move && !a.movePath.empty()) thrower.position = a.movePath.back();
+    if (a.type == PlannedActionType::Throw) --thrower.grenades;
+  };
+  const auto ThrowOk = [&](const PlannedAction& a) {
+    return a.hasAimPoint && CanThrowAt(thrower, a.aimPoint);
+  };
+  for (const PlannedAction& a : u.carry) Advance(a);
   // Re-clamped like the burst size: a peer can never ship a look outside
   // the attack arc (issue #370).
   unit->plan.endFacingPitch = ClampAttackPitch(u.planEndFacingPitch);
   unit->planPrefix = u.planPrefix;
   for (PlannedAction& a : unit->planPrefix) {
+    if (a.type == PlannedActionType::Throw && !ThrowOk(a)) a = PlannedAction{};
+    Advance(a);
     a.shots = std::clamp(a.shots, 1, MaxShotsPerAction(unit->weapon, constants::kRoundDuration));
     a.peekSide = std::clamp(a.peekSide, 0, kPeekOver);
     a.endFacingPitch = ClampAttackPitch(a.endFacingPitch);
@@ -995,6 +1004,9 @@ void ApplyPlan(const GameSnapshot::UnitState& u, Unit* unit) {
     a.queuedLegRides.clear();
     a.progress = 0.0f;
     a.shotsDone = 0;
+  }
+  if (unit->plan.type == PlannedActionType::Throw && !ThrowOk(unit->plan)) {
+    unit->plan = PlannedAction{};
   }
 }
 
@@ -2147,7 +2159,7 @@ void GameLogic::AdvanceExecutingTick(float dtSeconds) {
   // first tick the execution clock passes its fuse, killing at this tick's
   // figure positions (so the 30 Hz server/scenario step is deterministic).
   for (ActiveGrenade& grenade : activeGrenades_) {
-    if (grenade.exploded || executionElapsed_ < grenade.flight.fuse) continue;
+    if (grenade.exploded || executionElapsed_ < grenade.launchAt + grenade.flight.fuse) continue;
     grenade.exploded = true;
     DetonateGrenade(grenade);
   }
@@ -2883,7 +2895,14 @@ void GameLogic::ChooseThrow() {
   if (mode_ != InputMode::ActionMenu) return;
   const Unit* unit = FindUnit(selectedUnitId_.value_or(-1));
   if (!unit || unit->grenades <= 0) return;  // No supply: nothing to plan.
-  ClearQueuedLegs(selectedUnitId_);
+  // Judged where a "then..." throw would start (issue #399).
+  if (AppendArmedFor(*unit)) {
+    int spent = 0;
+    for (const PlannedAction* a : SlotActions(*unit)) spent += a->type == PlannedActionType::Throw;
+    if (spent >= unit->grenades || SlotBudgetSeconds(*unit) <= kChainEpsilon) return;
+  } else {
+    ClearQueuedLegs(selectedUnitId_);
+  }
   aimPreview_.reset();
   lockPreviewId_.reset();
   mode_ = InputMode::AwaitingThrowTarget;
@@ -2891,8 +2910,18 @@ void GameLogic::ChooseThrow() {
 
 std::optional<ThrowPreview> GameLogic::PreviewThrow(const glm::vec3& point) const {
   const Unit* thrower = FindUnit(selectedUnitId_.value_or(-1));
-  if (!thrower || !CanThrowAt(*thrower, point)) return std::nullopt;
-  return CachedThrowFor(*thrower, point);
+  if (!thrower || !CanPlanThrowAt(*thrower, point)) return std::nullopt;
+  return CachedThrowFor(SlotStartUnit(*thrower), point);
+}
+
+bool GameLogic::CanPlanThrowAt(const Unit& unit, const glm::vec3& point) const {
+  Unit from = SlotStartUnit(unit);
+  for (const PlannedAction* a : SlotActions(unit)) {
+    if (a->type == PlannedActionType::Throw) --from.grenades;
+  }
+  if (!CanThrowAt(from, point)) return false;
+  return SlotStartSeconds(unit) + CachedThrowFor(from, point).fuse <=
+         constants::kRoundDuration + kChainEpsilon;
 }
 
 ThrowPreview GameLogic::PredictThrowFor(const Unit& thrower, const glm::vec3& point) const {
@@ -2935,7 +2964,7 @@ void GameLogic::RefreshGrenadeViews() {
     GameSnapshot::Grenade view;
     view.thrower = grenade.throwerId;
     view.team = grenade.team;
-    view.position = ThrowPositionAt(grenade.flight, executionElapsed_);
+    view.position = ThrowPositionAt(grenade.flight, executionElapsed_ - grenade.launchAt);
     grenadeViews_.push_back(view);
   }
 }
@@ -2947,7 +2976,7 @@ void GameLogic::DetonateGrenade(const ActiveGrenade& grenade) {
   explosion.radius = grenade.flight.blastRadius;
   // Stamped with the fixed fuse, not the tick that crossed it, so the wire
   // timing is identical however the frame loop slices the round.
-  explosion.at = grenade.flight.fuse;
+  explosion.at = grenade.launchAt + grenade.flight.fuse;
   explosion.seed = static_cast<uint32_t>(roundNumber_) * 0x9e3779b9u ^
                    static_cast<uint32_t>(grenade.throwerId + 1);
   explosions_.push_back(explosion);
@@ -3013,7 +3042,7 @@ void GameLogic::PlaceThrowPoint(const glm::vec3& point, Team byTeam) {
   if (mode_ != InputMode::AwaitingThrowTarget) return;
   const Unit* thrower = FindUnit(selectedUnitId_.value_or(-1));
   if (!thrower || thrower->team != byTeam) return;
-  if (!CanThrowAt(*thrower, point)) return;  // Out of range / no supply: ignored.
+  if (!CanPlanThrowAt(*thrower, point)) return;  // Out of range / no supply: ignored.
   aimPreview_ = AimPreview{point};
 }
 
@@ -3024,13 +3053,15 @@ void GameLogic::ConfirmThrow(Team byTeam) {
   if (mode_ != InputMode::AwaitingThrowTarget || !aimPreview_) return;
   Unit* thrower = FindUnit(selectedUnitId_.value_or(-1));
   if (!thrower || thrower->team != byTeam) return;
-  if (!CanThrowAt(*thrower, aimPreview_->point)) return;
+  if (!CanPlanThrowAt(*thrower, aimPreview_->point)) return;
+  BeginSlotWrite(*thrower);
   thrower->plan = PlannedAction{};
   thrower->plan.type = PlannedActionType::Throw;
   thrower->plan.hasAimPoint = true;
   thrower->plan.aimPoint = aimPreview_->point;
   aimPreview_.reset();
   selectedUnitId_.reset();
+  DisarmAppend();
   mode_ = InputMode::AwaitingSelection;
 }
 
@@ -4062,34 +4093,6 @@ void GameLogic::CommitRound() {
       unit.plan.queuedLegRides = plan.queuedLegRides;
     }
     if (!chain.actions.empty()) chains_.push_back(std::move(chain));
-    if (plan.type == PlannedActionType::Throw && plan.hasAimPoint && unit.grenades > 0) {
-      // The whole flight is fixed now (issue #349): SimulateThrow against the
-      // committed geometry, one grenade spent. The thrower turns toward the
-      // aim point (its new standing facing, like a free-aim shot's).
-      --unit.grenades;
-      unit.throwElapsed = 0.0f;
-      // A figure in cover keeps its facing: turning toward the aim point
-      // could bring a sighted enemy into its cone, which drops the cover
-      // pose (see UpdateCoverPoses) and would leave it standing after the
-      // throw instead of back in cover.
-      const glm::vec3 toAim = plan.aimPoint - unit.position;
-      if (unit.coverKind == 0 && glm::length(glm::vec2(toAim.x, toAim.z)) > 1e-4f) {
-        unit.SetFacingYaw(std::atan2(toAim.z, toAim.x));
-      }
-      ActiveGrenade grenade;
-      grenade.throwerId = unit.id;
-      grenade.team = unit.team;
-      grenade.flight = PredictThrowFor(unit, plan.aimPoint);
-      if (recorder_.ptr) {
-        char buf[160];
-        std::snprintf(buf, sizeof buf,
-                      "throw unit=%d aim=(%.4f,%.4f,%.4f) fuse=%.2f round=%d", unit.id,
-                      plan.aimPoint.x, plan.aimPoint.y, plan.aimPoint.z, grenade.flight.fuse,
-                      roundNumber_);
-        LogSim(buf);
-      }
-      activeGrenades_.push_back(std::move(grenade));
-    }
   }
   for (ActiveChain& chain : chains_) StartChainAction(chain);
   // Debug grenades queued from the menu launch with the commit, at t = 0, and
@@ -4335,6 +4338,45 @@ void GameLogic::StartChainAction(ActiveChain& chain) {
       }
       break;
     }
+    case PlannedActionType::Throw: {
+      if (a.progress > 0.0f) {
+        // Carried over mid-beat: the grenade left last round; finish the beat.
+        chain.endsAt = at + ActionSeconds(*unit, a);
+        break;
+      }
+      if (!a.hasAimPoint || !CanThrowAt(*unit, a.aimPoint)) break;  // Nothing to throw.
+      // The whole flight is fixed now (issue #349): SimulateThrow against the
+      // geometry as it stands, one grenade spent. The thrower turns toward
+      // the aim point (its new standing facing, like a free-aim shot's).
+      ActiveGrenade grenade;
+      grenade.throwerId = unit->id;
+      grenade.team = unit->team;
+      grenade.launchAt = at;
+      grenade.flight = PredictThrowFor(*unit, a.aimPoint);
+      // It must go off inside the round; one that cannot stays in hand.
+      if (at + grenade.flight.fuse > constants::kRoundDuration + kChainEpsilon) break;
+      --unit->grenades;
+      unit->throwElapsed = 0.0f;
+      chain.endsAt = at + constants::kThrowAnimDuration;
+      // A figure in cover keeps its facing: turning toward the aim point
+      // could bring a sighted enemy into its cone, which drops the cover
+      // pose (see UpdateCoverPoses) and would leave it standing after the
+      // throw instead of back in cover.
+      const glm::vec3 toAim = a.aimPoint - unit->position;
+      if (unit->coverKind == 0 && glm::length(glm::vec2(toAim.x, toAim.z)) > 1e-4f) {
+        unit->SetFacingYaw(std::atan2(toAim.z, toAim.x));
+      }
+      if (recorder_.ptr) {
+        char buf[160];
+        std::snprintf(buf, sizeof buf,
+                      "throw unit=%d aim=(%.4f,%.4f,%.4f) fuse=%.2f at=%.4f round=%d", unit->id,
+                      a.aimPoint.x, a.aimPoint.y, a.aimPoint.z, grenade.flight.fuse, at,
+                      roundNumber_);
+        LogSim(buf);
+      }
+      activeGrenades_.push_back(std::move(grenade));
+      break;
+    }
     case PlannedActionType::Pass:
     case PlannedActionType::None:
       break;
@@ -4390,6 +4432,11 @@ void GameLogic::AdvanceChains() {
             // dropped before it ever opened up (that costs no time).
             doneAt = chain.endsAt >= 0.0f ? chain.endsAt : chain.startAt;
           }
+        } else if (a.type == PlannedActionType::Throw) {
+          // The beat runs on its fixed clock; a throw that never left the
+          // hand (no grenade, out of reach) costs no time.
+          if (chain.endsAt < 0.0f) doneAt = chain.startAt;
+          else if (executionElapsed_ >= chain.endsAt - kStartSlack) doneAt = chain.endsAt;
         } else {
           doneAt = chain.startAt;
         }
@@ -4510,6 +4557,11 @@ void GameLogic::CaptureCarry() {
         }
         // A shot still waiting on its gates at the mark is dropped: it
         // never opened fire, so there is nothing to resume.
+      } else if (c.type == PlannedActionType::Throw && chain.endsAt > executionElapsed_ + kChainEpsilon) {
+        // Frozen mid-beat: the grenade is away; only the follow-through is left.
+        c.progress = std::max(
+            kChainEpsilon, constants::kThrowAnimDuration - (chain.endsAt - executionElapsed_));
+        carry.push_back(std::move(c));
       }
     }
     for (size_t i = next; i < chain.actions.size(); ++i) carry.push_back(chain.actions[i]);

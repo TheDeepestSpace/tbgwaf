@@ -682,6 +682,10 @@ class GameLogic {
   // "then..." is armed), where the figure stands then, and how much of the
   // 5 s budget is left from there (0 = no room).
   float SlotStartSeconds(const Unit& unit) const;
+  // Whether the slot being planned may throw at `point`: range and supply
+  // judged where the chain so far leaves the figure (earlier chained throws
+  // already spent theirs), and the grenade must detonate inside the round.
+  bool CanPlanThrowAt(const Unit& unit, const glm::vec3& point) const;
   glm::vec3 SlotStartPosition(const Unit& unit) const;
   // `unit` as it stands when the slot being planned begins (after the chain
   // so far): where a shot chosen now would leave from.
@@ -1235,6 +1239,7 @@ class GameLogic {
     Team team = Team::Blue;
     ThrowPreview flight;
     bool exploded = false;
+    float launchAt = 0.0f;  // Execution time of the release (the throw action's start).
     bool debug = false;  // Debug-menu grenade: throwerId < 0, spares nobody.
   };
   struct DebugGrenadeLaunch {

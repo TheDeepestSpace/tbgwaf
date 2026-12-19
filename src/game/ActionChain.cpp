@@ -44,7 +44,7 @@ float ShootActionSeconds(WeaponType weapon, int shots) {
 
 bool IsChainAction(const PlannedAction& action) {
   return action.type == PlannedActionType::Move || action.type == PlannedActionType::Shoot ||
-         action.type == PlannedActionType::Peek;
+         action.type == PlannedActionType::Peek || action.type == PlannedActionType::Throw;
 }
 
 float ActionTotalSeconds(const Unit& unit, const PlannedAction& action) {
@@ -56,6 +56,8 @@ float ActionTotalSeconds(const Unit& unit, const PlannedAction& action) {
       return constants::kPeekTotalSeconds;
     case PlannedActionType::Shoot:
       return ShootActionSeconds(unit.weapon, action.shots);
+    case PlannedActionType::Throw:
+      return constants::kThrowAnimDuration;
     case PlannedActionType::Pass:
     case PlannedActionType::None:
       break;

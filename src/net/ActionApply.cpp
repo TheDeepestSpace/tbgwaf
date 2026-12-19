@@ -182,7 +182,8 @@ Action PlanToAction(const Unit& unit) {
   if (unit.plan.type != PlannedActionType::None || chain.empty()) chain.push_back(&unit.plan);
   Action head = ActionFromPlanned(unit.id, *chain.front());
   if (head.kind == ActionKind::Move || head.kind == ActionKind::Shoot ||
-      head.kind == ActionKind::Peek) {
+      head.kind == ActionKind::Peek ||
+      head.kind == ActionKind::Throw) {
     for (size_t i = 1; i < chain.size(); ++i) {
       Action step = ActionFromPlanned(unit.id, *chain[i]);
       if (step.kind == ActionKind::Cancel || step.kind == ActionKind::Pass) continue;

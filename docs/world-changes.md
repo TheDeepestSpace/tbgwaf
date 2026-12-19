@@ -261,6 +261,11 @@ same log to the same seeded map, so drawn == simulated geometry.
   so playback and replays blow it at the same moment). In a server-backed
   match the panel sends `place_bomb` / `detonate_bomb` to the server instead
   (seated players only); the marker there is this client's own request.
+  Grenades destroy too: a thrown grenade's detonation applies the same
+  fracture plan (after the kills, so cover still shields), seeded
+  `ExplosionSeed(matchSeed, round, 1000 + thrower)`. The panel's "Grenade
+  blast" section sets its radius and debris impulse (`grenade_blast` message
+  in a server match).
   Server: control taps
   `{"t":"place_bomb","room":..,"pos":[x,y,z],"radius":r}` and
   `{"t":"detonate_bomb","room":..}` (optional `"at":s` arms instead; an

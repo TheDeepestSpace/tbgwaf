@@ -574,7 +574,7 @@ void DrawWeaponIcon(ImDrawList* dl, tactics::WeaponType weapon, const ImVec2& or
 // body, built from its own rig (gfx::BuildFigureRestPose: standing idle,
 // unarmed, arms at its sides -- the weapon is the card's corner glyph), so
 // the portrait follows the in-game figure whenever the rig changes.
-// Orthographic three-quarter view framed head to feet. Each part is painted
+// Orthographic front view framed head to feet. Each part is painted
 // back to front: its projected silhouette filled with `bg` (hiding what it
 // covers), then its front-facing wire (lat/long rings on the rounded parts,
 // front faces' edges on the boxes) and its outline in `ink`.
@@ -582,11 +582,11 @@ void DrawFigurePortrait(ImDrawList* dl, const Unit& unit, const ImVec2& mn, cons
                         ImU32 ink, ImU32 faint, ImU32 bg) {
   const gfx::FigureParts parts = gfx::BuildFigureRestPose(unit);
 
-  // Three-quarter view from the figure's front-left (it faces +X; its
-  // left is -Z), slightly from above, framed on the whole body: feet at 0,
-  // crown at ~1.74.
+  // Straight front view (the figure faces +X), slightly from above so the
+  // pose reads left/right mirror-symmetric, framed on the whole body: feet
+  // at 0, crown at ~1.74.
   const glm::vec3 bodyCenter(0.0f, 0.86f, 0.0f);
-  const glm::vec3 eyeDir = glm::normalize(glm::vec3(1.0f, 0.22f, -0.62f));
+  const glm::vec3 eyeDir = glm::normalize(glm::vec3(1.0f, 0.12f, 0.0f));
   const glm::mat4 view = glm::lookAt(bodyCenter + eyeDir * 10.0f, bodyCenter, glm::vec3(0, 1, 0));
   const float w = mx.x - mn.x;
   const float h = mx.y - mn.y;

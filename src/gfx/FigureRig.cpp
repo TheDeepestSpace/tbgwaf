@@ -1128,9 +1128,10 @@ FigureParts BuildFigureBase(const Unit& unit, bool compactWeapon, RagdollPose* j
 
   if (unarmed) {
     // Portrait stance: no weapon, both arms hanging straight down at the
-    // sides -- splayed just enough to clear the torso, elbows soft.
-    constexpr float kRestSplay = glm::radians(12.0f);
-    constexpr float kRestElbow = glm::radians(6.0f);
+    // sides -- straight, mirror-symmetric about the figure's median plane,
+    // like a starfish with the hands lowered.
+    constexpr float kRestSplay = glm::radians(25.0f);
+    constexpr float kRestElbow = 0.0f;
     for (const float side : {-1.0f, 1.0f}) {
       const glm::mat4 upper =
           LimbFrame(figure, glm::vec3(0.0f, kShoulderHeight, side * kArmSideOffset), 0.0f, 0.0f,

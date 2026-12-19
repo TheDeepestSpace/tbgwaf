@@ -1,0 +1,58 @@
+name: roof_shooter_kills_then_is_killed
+description: >
+  PR #390 roof combat, end to end, on a real generated building (seed 1: two
+  storeys, walkable roof wrapped by a 1.1-high parapet). Blue starts mid-roof
+  and walks to the east parapet: standing against the wraparound is an attack
+  position (cover_pose attack). From there Blue shoots Red2 on the street
+  below, killing it, and Red1 answers the next round and kills Blue on the
+  roof. Rolls are pinned to hits, so every shot lands.
+
+map:
+  half_extent: 40
+  buildings:
+    - {seed: 1, center: [6, 0], half_extent: [5, 5]}
+
+shot_rolls: [0.0, 0.0]
+
+units:
+  - {id: 0, team: blue, position: [8, 5.25, -1], facing_degrees: 0}
+  - {id: 1, team: red, position: [18, 0, 2], facing_degrees: 180}
+  - {id: 2, team: red, position: [16, 0, -3], facing_degrees: 180}
+
+script:
+  - action: move
+    actor: 0
+    destination: [10.4, 5.25, -1]
+    comment: Blue walks up to the roof's east parapet.
+  - action: pass
+    actor: 1
+  - action: pass
+    actor: 2
+  - action: commit
+  - assert: {unit: 0, position: [10.4, 5.25, -1], tolerance: 0.1}
+  - assert: {unit: 0, cover_pose: attack}
+
+  - action: shoot
+    actor: 0
+    target: 2
+    comment: Blue fires down over the parapet.
+  - action: pass
+    actor: 1
+  - action: pass
+    actor: 2
+  - action: commit
+  - assert: {unit: 2, alive: false}
+  - assert: {unit: 0, alive: true}
+  - assert: {unit: 1, alive: true}
+
+  - action: shoot
+    actor: 1
+    at: [10.65, 6.75, -1]
+    comment: >
+      Red1 returns fire up at the roof. The parapet covers Blue's torso, so
+      Red1 aims at the head Blue leans out over it.
+  - action: pass
+    actor: 0
+  - action: commit
+  - assert: {unit: 0, alive: false}
+  - assert: {unit: 1, alive: true}

@@ -8,6 +8,7 @@
 
 #include <yaml-cpp/yaml.h>
 
+#include "game/Geometry.h"
 #include "game/MapGenerator.h"
 #include "net/SceneSpec.h"
 #include "game/GameLogic.h"
@@ -233,6 +234,11 @@ ScenarioAction ParseAction(const YAML::Node& node) {
     action.expectNoop = node["expect_noop"] && node["expect_noop"].as<bool>();
   } else if (kind == "begin_move") {
     action.kind = ScenarioAction::Kind::BeginMove;
+  } else if (kind == "throw") {
+    action.kind = ScenarioAction::Kind::Throw;
+    if (!node["at"]) throw std::runtime_error("script 'throw' action requires 'at'");
+    action.shootAt = ParseVec3(node["at"], "script[].at");
+    action.expectNoop = node["expect_noop"] && node["expect_noop"].as<bool>();
   } else if (kind == "pass") {
     action.kind = ScenarioAction::Kind::Pass;
   } else if (kind == "cancel") {
@@ -242,7 +248,7 @@ ScenarioAction ParseAction(const YAML::Node& node) {
   } else {
     throw std::runtime_error(
         "unknown script action '" + kind +
-        "' (expected move/begin_move/shoot/aim/pass/peek/cancel/focus/commit/new_game/"
+        "' (expected move/begin_move/shoot/aim/pass/throw/peek/cancel/focus/commit/new_game/"
         "timeline_seek/timeline_play/timeline_pause/wait/bomb)");
   }
   return action;
@@ -252,13 +258,14 @@ ScenarioAssertion ParseAssertion(const YAML::Node& node) {
   ScenarioAssertion assertion;
   if (node["unit"]) assertion.unit = node["unit"].as<int>();
   if (node["alive"]) assertion.alive = node["alive"].as<bool>();
+  if (node["grenades"]) assertion.grenades = node["grenades"].as<int>();
   if (node["position"]) assertion.position = ParseVec3(node["position"], "assert.position");
   if (node["facing_degrees"]) assertion.facingDegrees = node["facing_degrees"].as<float>();
   if (node["cover_pose"]) {
     assertion.coverPose = node["cover_pose"].as<std::string>();
     if (*assertion.coverPose != "none" && *assertion.coverPose != "stand" &&
-        *assertion.coverPose != "crouch") {
-      throw std::runtime_error("assert.cover_pose must be none, stand or crouch");
+        *assertion.coverPose != "crouch" && *assertion.coverPose != "attack") {
+      throw std::runtime_error("assert.cover_pose must be none, stand, crouch or attack");
     }
   }
   if (node["planned"]) assertion.planned = node["planned"].as<bool>();
@@ -295,17 +302,28 @@ ScenarioAssertion ParseAssertion(const YAML::Node& node) {
     assertion.flagVisibleTo =
         ParseTeam(node["flag_visible_to"].as<std::string>(), "assert.flag_visible_to");
   }
+  if (node["solid_at"]) assertion.solidAt = ParseVec3(node["solid_at"], "assert.solid_at");
+  if (node["solid"]) assertion.solid = node["solid"].as<bool>();
+  if (assertion.solidAt.has_value() != assertion.solid.has_value()) {
+    throw std::runtime_error("assert 'solid_at' and 'solid' must be set together");
+  }
+  if (node["debris_inside_circle"]) {
+    assertion.debrisInsideCircle = node["debris_inside_circle"].as<bool>();
+    if (!assertion.debrisInsideCircle) {
+      throw std::runtime_error("assert.debris_inside_circle only takes 'true'");
+    }
+  }
   if (node["winner"]) {
     assertion.checkWinner = true;
     const std::string raw = node["winner"].as<std::string>();
     assertion.expectedWinner = raw == "none" ? std::optional<Team>() : ParseTeam(raw, "assert.winner");
   }
 
-  if ((assertion.alive || assertion.position || assertion.facingDegrees ||
+  if ((assertion.alive || assertion.grenades || assertion.position || assertion.facingDegrees ||
        assertion.coverPose || assertion.planned || assertion.visible ||
        assertion.remembered || assertion.ghostAlpha) && !assertion.unit) {
     throw std::runtime_error(
-        "assert checking alive/position/facing_degrees/cover_pose/planned/visible/remembered/ghost_alpha requires 'unit'");
+        "assert checking alive/grenades/position/facing_degrees/cover_pose/planned/visible/remembered/ghost_alpha requires 'unit'");
   }
   if ((assertion.remembered || assertion.ghostAlpha) && !assertion.rememberedByTeam) {
     throw std::runtime_error("assert 'remembered'/'ghost_alpha' require 'remembered_by'");
@@ -658,6 +676,27 @@ bool ExecuteActionImpl(GameLogic& game, const Scene& scene, const ScenarioAction
       }
       return true;
     }
+    case ScenarioAction::Kind::Throw: {
+      NotifyMenuClick(actorTeam, "Throw");
+      game.ChooseThrow();
+      if (game.Mode() == InputMode::AwaitingThrowTarget) {
+        NotifyClick(actorTeam, *action.shootAt);
+        game.PlaceThrowPoint(*action.shootAt, actorTeam);
+        if (game.GetAimPreview()) {
+          NotifyMenuClick(actorTeam, "Throw");
+          game.ConfirmThrow(actorTeam);
+        }
+      }
+      const bool planned = game.Mode() == InputMode::AwaitingSelection;
+      if (action.expectNoop) {
+        if (planned) return Fail("throw was expected to be rejected, but it was planned");
+        NotifyMenuClick(actorTeam, "Cancel");
+        while (game.Mode() != InputMode::AwaitingSelection) game.CancelAction();
+        return true;
+      }
+      if (!planned) return Fail("throw could not be planned (out of range, or no grenades?)");
+      return true;
+    }
     case ScenarioAction::Kind::Pass:
       NotifyMenuClick(actorTeam, "Pass");
       game.ChoosePass();
@@ -715,6 +754,10 @@ void CheckAssertionImpl(const GameLogic& game, const ScenarioAssertion& a, int s
         Fail("unit " + std::to_string(*a.unit) + " expected alive=" +
              (*a.alive ? "true" : "false") + " but was " + (unit->alive ? "true" : "false"));
       }
+      if (a.grenades && unit->grenades != *a.grenades) {
+        Fail("unit " + std::to_string(*a.unit) + " expected grenades=" +
+             std::to_string(*a.grenades) + " but has " + std::to_string(unit->grenades));
+      }
       if (a.position) {
         const float dist = glm::distance(unit->position, *a.position);
         if (dist > a.tolerance) {
@@ -742,8 +785,8 @@ void CheckAssertionImpl(const GameLogic& game, const ScenarioAssertion& a, int s
         }
       }
       if (a.coverPose) {
-        static const char* const kPoses[] = {"none", "stand", "crouch"};
-        const char* actual = unit->coverKind < 3 ? kPoses[unit->coverKind] : "?";
+        static const char* const kPoses[] = {"none", "stand", "crouch", "attack"};
+        const char* actual = unit->coverKind < 4 ? kPoses[unit->coverKind] : "?";
         if (*a.coverPose != actual) {
           Fail("unit " + std::to_string(*a.unit) + " expected cover_pose " + *a.coverPose +
                " but was " + actual);
@@ -805,6 +848,58 @@ void CheckAssertionImpl(const GameLogic& game, const ScenarioAssertion& a, int s
   }
   if (a.flagVisibleTo && !game.FlagVisibleTo(*a.flagVisibleTo)) {
     Fail("expected the flag to be visible to " + ToString(a.flagVisibleTo));
+  }
+
+  if (a.solidAt) {
+    const glm::vec3 p = *a.solidAt;
+    const glm::vec2 xz(p.x, p.z);
+    int hit = -1;
+    const std::vector<Obstacle>& obstacles = game.GetScene().obstacles;
+    for (size_t i = 0; i < obstacles.size() && hit < 0; ++i) {
+      const Obstacle& o = obstacles[i];
+      if (o.dead || o.navOnly || o.kind == ObstacleKind::Rubble) continue;
+      if (p.y < o.bounds.min.y || p.y > o.bounds.max.y) continue;
+      const std::vector<glm::vec2> f = ObstacleFootprint(o);
+      if (f.size() < 3 || !PointInConvexPolygon(xz, f)) continue;
+      if (o.profile.size() >= 3 && glm::distance(f[0], f[1]) > 1e-5f) {
+        const glm::vec2 d = glm::normalize(f[1] - f[0]);
+        if (!PointInConvexPolygon(glm::vec2(glm::dot(xz - f[0], d), p.y), o.profile)) continue;
+      }
+      hit = static_cast<int>(i);
+    }
+    if ((hit >= 0) != *a.solid) {
+      Fail(std::string("expected ") + (*a.solid ? "solid" : "open") + " at " + ToString(p) +
+           (hit >= 0 ? " but obstacle " + std::to_string(hit) + " stands there"
+                     : " but nothing stands there"));
+    }
+  }
+
+  if (a.debrisInsideCircle) {
+    const Scene& scene = game.GetScene();
+    if (scene.mapRadius <= 0.0f) {
+      Fail("'debris_inside_circle' needs a round map (map.radius)");
+    } else {
+      const float limit = scene.mapRadius + a.tolerance;
+      int pieces = 0;
+      const auto check = [&](const Obstacle& o, const char* what, size_t i) {
+        ++pieces;
+        for (const glm::vec2& v : ObstacleFootprint(o)) {
+          if (glm::length(v) > limit) {
+            Fail(std::string(what) + " " + std::to_string(i) + " lies past the circle (r = " +
+                 std::to_string(glm::length(v)) + " > " + std::to_string(scene.mapRadius) + ")");
+            return;
+          }
+        }
+      };
+      for (size_t i = 0; i < scene.obstacles.size(); ++i) {
+        const Obstacle& o = scene.obstacles[i];
+        if (!o.dead && o.kind == ObstacleKind::Rubble) check(o, "rubble", i);
+      }
+      for (size_t i = 0; i < scene.litter.size(); ++i) {
+        if (!scene.litter[i].dead) check(scene.litter[i], "litter", i);
+      }
+      if (pieces == 0) Fail("'debris_inside_circle': no debris at all (did the blast reach?)");
+    }
   }
 
   if (a.round && game.RoundNumber() != *a.round) {

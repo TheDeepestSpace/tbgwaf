@@ -88,6 +88,9 @@ bool SceneFromSpec(const Json& spec, tactics::Scene* out, std::string* error) {
           return Fail(error, "map.generate.elevated_branch must be ramp/off-map, got '" + end + "'");
         }
       }
+      // `roof_access: false` seals every roof (issue #160); omitted keeps the
+      // default roof stairs on multi-storey enterable buildings.
+      if (gen.Has("roof_access")) config.roofAccess = gen["roof_access"].AsBool(true);
       // `extra_arteries: 0-2` pins the additional arteries; omitted draws per seed.
       if (gen["extra_arteries"].IsNumber()) {
         config.extraArteries = static_cast<int>(gen["extra_arteries"].AsNumber());
@@ -137,6 +140,16 @@ bool SceneFromSpec(const Json& spec, tactics::Scene* out, std::string* error) {
   if (map["half_extent"].IsNumber()) {
     scene.mapHalfExtent = static_cast<float>(map["half_extent"].AsNumber());
   }
+  // `radius: R` (issue #398) makes a hand-authored map round like a
+  // generated city: the playable disc of radius R inside the square, a ring
+  // of nav-only walls just past it, and `buildings` the circle crosses cut
+  // in two (full detail inside, a plain indestructible solid outside).
+  if (map["radius"].IsNumber()) {
+    if (generated) return Fail(error, "map.radius only applies to hand-authored maps");
+    scene.mapRadius = static_cast<float>(map["radius"].AsNumber());
+    if (!(scene.mapRadius > 0.0f)) return Fail(error, "map.radius must be > 0");
+    EmitBoundaryRing(&scene);
+  }
   // `ziplines: [{from: [x, y, z], to: [x, y, z]}, ...]`: pre-built two-way
   // ziplines (anchor foot positions), on top of any generated map's own.
   for (const Json& z : map["ziplines"].AsArray()) {
@@ -152,7 +165,9 @@ bool SceneFromSpec(const Json& spec, tactics::Scene* out, std::string* error) {
     if (!DecodeVec2(o["half_extent"], &half)) return Fail(error, "map.obstacles[].half_extent must be a 2-element [x, z] list");
     if (!o["height"].IsNumber()) return Fail(error, "map.obstacles[] requires 'height'");
     Obstacle obstacle;
-    obstacle.bounds = AABB{glm::vec3(center.x - half.x, 0.0f, center.y - half.y),
+    // Optional `base`: lifts the box off the ground (window sills/lintels, floating slabs).
+    const float base = o["base"].IsNumber() ? static_cast<float>(o["base"].AsNumber()) : 0.0f;
+    obstacle.bounds = AABB{glm::vec3(center.x - half.x, base, center.y - half.y),
                            glm::vec3(center.x + half.x, o["height"].AsNumber(), center.y + half.y)};
     scene.obstacles.push_back(obstacle);
     // `ramp: "-x"|"+x"|"-z"|"+z"`: a climbable crate (issue #40): a walkable

@@ -246,6 +246,65 @@ void TestSessionFogHidesEnemyPlansAndUnits() {
   }
 }
 
+// Grenades on the wire (issue #349): round frames list in-flight grenades
+// ("g"), fog-filtered -- the thrower's team and the spectator see them, a
+// team with the grenade outside its FOV does not -- and the round message
+// carries the detonations ("explosions", unfiltered) for everyone.
+void TestRoundCarriesGrenadesAndExplosions() {
+  Scene scene;
+  scene.mapHalfExtent = 40.0f;
+  Unit thrower;
+  thrower.id = 0;
+  thrower.team = Team::Blue;
+  thrower.position = glm::vec3(0.0f);
+  Unit red;
+  red.id = 1;
+  red.team = Team::Red;
+  red.position = glm::vec3(30.0f, 0.0f, 10.0f);
+  red.facingYaw = 0.0f;  // Faces +x, away from the whole flight path.
+  scene.units = {thrower, red};
+  server::GameSession s(scene);
+
+  Action toss = Plan(ActionKind::Throw, 0);
+  toss.aimPoint = glm::vec3(15.0f, 0.0f, 0.0f);
+  CHECK(s.Apply(Team::Blue, toss).ok);
+  CHECK(s.Apply(Team::Red, Plan(ActionKind::Pass, 1)).ok);
+  Action commit;
+  commit.kind = ActionKind::Commit;
+  CHECK(s.Apply(Team::Blue, commit).ok);
+  CHECK(s.Apply(Team::Red, commit).ok);
+  const auto round = s.RunRound();
+
+  CHECK(s.game().FindUnit(0)->grenades == constants::kStartingGrenades - 1);
+  const auto grenadeFrames = [](const Json& msg) {
+    int frames = 0;
+    for (const Json& f : msg["frames"].AsArray()) {
+      if (!f.Has("g")) continue;
+      ++frames;
+      for (const Json& g : f["g"].AsArray()) {
+        CHECK(g.AsArray().size() == 4);
+        CHECK(static_cast<int>(g.AsArray()[0].AsNumber()) == 0);  // Thrower id.
+      }
+    }
+    return frames;
+  };
+  CHECK(grenadeFrames(round[0]) > 0);   // The thrower's team always sees its grenade.
+  CHECK(grenadeFrames(round[1]) == 0);  // Fog: never inside Red's FOV.
+  CHECK(grenadeFrames(round[2]) > 0);   // Spectator: unfiltered.
+  for (int ti = 0; ti < 3; ++ti) {
+    const auto& explosions = round[ti]["explosions"].AsArray();
+    CHECK(explosions.size() == 1);
+    const Json& x = explosions[0];
+    CHECK(std::fabs(x["t"].AsNumber() - constants::kGrenadeFuseSeconds) < 0.011);
+    CHECK(std::fabs(x["radius"].AsNumber() - constants::kGrenadeBlastRadius) < 1e-6);
+    CHECK(x["pos"].AsArray().size() == 3);
+    const double px = x["pos"].AsArray()[0].AsNumber();
+    CHECK(px > 13.0 && px < 19.0);  // Settled near the aim point.
+    CHECK(x["seed"].AsNumber() > 0.0);
+  }
+  CHECK(s.game().FindUnit(1)->alive);  // 15+ units from the blast.
+}
+
 // In-memory transport for the lobby.
 struct Wire {
   std::map<int, std::deque<std::string>> inbox;
@@ -1809,6 +1868,83 @@ void TestRealSocketLoopback() {
   for (int i = 0; i < 20; ++i) srv.RunOnce(5);
 }
 
+// Debug memory graph: only connections that opt in with mem_watch get the
+// 1 Hz "mem" push, it bypasses the lobby (no join needed, no ack), and
+// mem_watch off stops it.
+void TestMemoryWatchPush() {
+  server::ServerConfig cfg;
+  cfg.port = 0;
+  cfg.bindAddress = "127.0.0.1";
+  server::Server srv(cfg);
+  std::string err;
+  CHECK(srv.Listen(&err));
+  const std::string handshake =
+      "GET / HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+      "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
+  int a = ConnectLoopback(srv.port()), b = ConnectLoopback(srv.port());
+  SendAll(a, handshake);
+  SendAll(b, handshake);
+  std::string ra, rb;
+  ReadUntil(srv, a, "\r\n\r\n", &ra);
+  ReadUntil(srv, b, "\r\n\r\n", &rb);
+  ra.clear();
+  rb.clear();
+  SendAll(a, MaskedFrame(ws::Opcode::Text, R"({"t":"mem_watch","on":true})"));
+  ReadUntil(srv, a, "\"rss_kb\"", &ra);
+  CHECK(ra.find("\"t\":\"mem\"") != std::string::npos);
+  CHECK(ra.find("\"rss_kb\"") != std::string::npos);
+  CHECK(ra.find("ack") == std::string::npos && ra.find("error") == std::string::npos);
+  // A second sample about a second later.
+  const size_t first = ra.find("rss_kb");
+  ReadUntil(srv, a, "<never-sent>", &ra);  // Just pumps ~2 s.
+  CHECK(ra.find("rss_kb", first + 1) != std::string::npos);
+  for (int i = 0; i < 20; ++i) {
+    srv.RunOnce(5);
+    char buf[4096];
+    const ssize_t n = recv(b, buf, sizeof buf, MSG_DONTWAIT);
+    if (n > 0) rb.append(buf, static_cast<size_t>(n));
+  }
+  CHECK(rb.find("rss_kb") == std::string::npos);  // b never asked.
+  SendAll(a, MaskedFrame(ws::Opcode::Text, R"({"t":"mem_watch","on":false})"));
+  for (int i = 0; i < 20; ++i) srv.RunOnce(5);
+  char drain[8192];
+  while (recv(a, drain, sizeof drain, MSG_DONTWAIT) > 0) {
+  }
+  ra.clear();
+  ReadUntil(srv, a, "<never-sent>", &ra);
+  CHECK(ra.find("rss_kb") == std::string::npos);
+  close(a);
+  close(b);
+  for (int i = 0; i < 20; ++i) srv.RunOnce(5);
+}
+
+// RemoteClient side: a watch requested before the socket opens goes out
+// right after the join, samples are kept oldest first and capped.
+void TestRemoteClientMemoryWatch() {
+  GameLogic game;
+  net::RemoteClient client(&game, "room");
+  client.SetMemoryWatch(true);
+  CHECK(client.TakeOutgoing().empty());
+  client.OnOpen();
+  auto out = client.TakeOutgoing();
+  CHECK(out.size() == 2);
+  CHECK(out[0].find("\"join\"") != std::string::npos);
+  CHECK(out[1].find("\"mem_watch\"") != std::string::npos && out[1].find("true") != std::string::npos);
+  client.SetMemoryWatch(true);  // No change: nothing sent.
+  CHECK(client.TakeOutgoing().empty());
+  for (size_t i = 0; i < net::RemoteClient::kMaxMemorySamples + 5; ++i) {
+    client.OnMessage(R"({"t":"mem","rss_kb":)" + std::to_string(1024 * (i + 1)) +
+                     R"(,"uptime_s":)" + std::to_string(i) + "}");
+  }
+  CHECK(client.serverMemory().size() == net::RemoteClient::kMaxMemorySamples);
+  CHECK(client.serverMemory().front().rssMib == 6.0f);
+  CHECK(client.serverMemory().back().rssMib ==
+        static_cast<float>(net::RemoteClient::kMaxMemorySamples + 5));
+  client.SetMemoryWatch(false);
+  out = client.TakeOutgoing();
+  CHECK(out.size() == 1 && out[0].find("false") != std::string::npos);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1817,10 +1953,13 @@ int main(int argc, char** argv) {
       TBG_TEST(TestBotRoomHonoursCtf),
       TBG_TEST(TestHumanRoomHonoursMapAndSeed),
       TBG_TEST(TestWebSocketPrimitives),
+      TBG_TEST(TestMemoryWatchPush),
+      TBG_TEST(TestRemoteClientMemoryWatch),
       TBG_TEST(TestFrameParser),
       TBG_TEST(TestSessionSpawnsAtOppositeCorners),
       TBG_TEST(TestSessionReadyAndRound),
       TBG_TEST(TestSessionFogHidesEnemyPlansAndUnits),
+      TBG_TEST(TestRoundCarriesGrenadesAndExplosions),
       TBG_TEST(TestSceneStore),
       TBG_TEST(TestLobbySceneStorage),
       TBG_TEST(TestLobbyPairing),

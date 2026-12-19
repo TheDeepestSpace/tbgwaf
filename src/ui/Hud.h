@@ -6,6 +6,7 @@
 // ImGui::Render(). Const w.r.t. the game: button presses are reported back
 // via HudActions for the caller to apply.
 
+#include <cstddef>
 #include <optional>
 #include <string>
 #include <utility>
@@ -57,6 +58,7 @@ struct HudActions {
   bool move = false;
   bool shoot = false;
   bool pass = false;
+  bool throwGrenade = false;  // Throw: enter throw targeting.
   bool cancel = false;
   bool done = false;
   // Free-aim (issue #129): Fire confirms the placed aim point.
@@ -161,15 +163,35 @@ struct BombPanelState {
   bool requestGround = false;
   bool requestDetonate = false;
   bool requestArm = false;
+  // Grenade blast tuning (grenades destroy buildings like the bomb does).
+  float grenadeRadius = 4.0f;
+  float grenadeImpulse = 1.0f;
+  bool grenadeEdited = false;
+  // Debug grenade: one-frame request to launch a grenade from the camera at
+  // the next commit; `queued` mirrors how many are waiting (local games).
+  bool requestCameraGrenade = false;  // Button: toggle aiming.
+  bool aimingCameraGrenade = false;   // Set by main: waiting for a map click.
+  int queuedCameraGrenades = 0;
 };
 
+// `wasmHeapBytes` is the WASM linear-memory size (nullopt on native builds,
+// shown as N/A). WASM memory never shrinks, so this is also the peak.
 void DrawDebugPanel(bool& disableFov, bool& coverView, bool& disableShadows, bool& thermal, bool& thermalBlackHot,
-                    float& thermalFovAlpha,
+                    bool& darkMode, float& thermalFovAlpha, float& whiteHotGray, float& whiteHotContrast,
                     float& aoRadius, float& aoStrength, int& aoQuality, int& aoSoftness,
                     bool& disableOcclusionFade, bool& npr, gfx::NprSettings& nprSettings,
-                    bool& showFps, bool& showRotationDome, float fps, float frameMs,
+                    bool& showFps, bool& showRotationDome, bool& showServerMemory,
+                    float fps, float frameMs,
                     float fovMs, const gfx::RenderFrameStats& stats, BombPanelState* bomb,
-                    float top);
+                    float top,
+                    std::optional<size_t> wasmHeapBytes);
+
+// Server memory graph (debug-panel flag `showServerMemory`): a draggable
+// window that opens in the top-right corner of the `windowWidth`-wide window
+// and plots `rssMib`, the server's resident set size sampled once a second
+// (oldest first), with the current / min / peak values. `note` replaces the
+// plot while there are no samples (e.g. "No server connection").
+void DrawServerMemoryPanel(const std::vector<float>& rssMib, float windowWidth, const char* note);
 
 // Camera-rotation dome (issue #298): small corner widget in the bottom-right
 // of `rect`. A wireframe half-sphere with a compass circle at its base, drawn

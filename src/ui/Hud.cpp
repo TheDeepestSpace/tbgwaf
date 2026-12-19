@@ -544,46 +544,28 @@ void DrawWeaponIcon(ImDrawList* dl, tactics::WeaponType weapon, const ImVec2& or
   }
 }
 
-// Profile picture for a card: a hidden-line wireframe bust rendered from the
-// figure's own model -- gfx::BuildFigureWireframe on an idle copy of the
-// unit, body parts only (the weapon is the card's corner glyph) -- so the
-// portrait follows the in-game figure whenever the rig changes. Orthographic three-quarter view
-// cropped to head and shoulders. Each part is painted back to front: its
-// projected silhouette filled with `bg` (hiding what it covers), then its
-// front-facing wire (lat/long rings on the rounded parts, front faces'
-// edges on the boxes) and its outline in `ink`.
-void DrawFigureBust(ImDrawList* dl, const Unit& unit, const ImVec2& mn, const ImVec2& mx,
-                    ImU32 ink, ImU32 faint, ImU32 bg) {
-  Unit sitter;  // Default-constructed: standing idle, nothing in flight.
-  sitter.id = unit.id;
-  sitter.team = unit.team;
-  sitter.weapon = unit.weapon;
-  sitter.carryingFlag = unit.carryingFlag;
-  gfx::FigureParts parts = gfx::BuildFigureWireframe(sitter);
-  // Body only: every body part shares the one team color, so drop the parts
-  // that don't (the carried weapon -- the card shows it as a glyph instead).
-  {
-    glm::vec4 body = parts.empty() ? glm::vec4(0.0f) : parts.front().color;
-    size_t best = 0;
-    for (const gfx::FigurePart& a : parts) {
-      const size_t n = static_cast<size_t>(std::count_if(
-          parts.begin(), parts.end(), [&](const gfx::FigurePart& b) { return b.color == a.color; }));
-      if (n > best) best = n, body = a.color;
-    }
-    parts.erase(std::remove_if(parts.begin(), parts.end(),
-                               [&](const gfx::FigurePart& p) { return p.color != body; }),
-                parts.end());
-  }
+// Profile picture for a card: a hidden-line wireframe of the figure's whole
+// body, built from its own rig (gfx::BuildFigureRestPose: standing idle,
+// unarmed, arms at its sides -- the weapon is the card's corner glyph), so
+// the portrait follows the in-game figure whenever the rig changes.
+// Orthographic three-quarter view framed head to feet. Each part is painted
+// back to front: its projected silhouette filled with `bg` (hiding what it
+// covers), then its front-facing wire (lat/long rings on the rounded parts,
+// front faces' edges on the boxes) and its outline in `ink`.
+void DrawFigurePortrait(ImDrawList* dl, const Unit& unit, const ImVec2& mn, const ImVec2& mx,
+                        ImU32 ink, ImU32 faint, ImU32 bg) {
+  const gfx::FigureParts parts = gfx::BuildFigureRestPose(unit);
 
   // Three-quarter view from the figure's front-left (it faces +X; its
-  // left is -Z), slightly from above, framed on the head.
-  const glm::vec3 headCenter(0.0f, 1.375f, 0.0f);
+  // left is -Z), slightly from above, framed on the whole body: feet at 0,
+  // crown at ~1.74.
+  const glm::vec3 bodyCenter(0.0f, 0.86f, 0.0f);
   const glm::vec3 eyeDir = glm::normalize(glm::vec3(1.0f, 0.22f, -0.62f));
-  const glm::mat4 view = glm::lookAt(headCenter + eyeDir * 10.0f, headCenter, glm::vec3(0, 1, 0));
+  const glm::mat4 view = glm::lookAt(bodyCenter + eyeDir * 10.0f, bodyCenter, glm::vec3(0, 1, 0));
   const float w = mx.x - mn.x;
   const float h = mx.y - mn.y;
-  const float scale = h / 1.3f;  // Pixels per world unit: ~1.3 units of height in frame.
-  const ImVec2 anchor(mn.x + w * 0.5f, mn.y + h * 0.36f);  // Head center on screen.
+  const float scale = h / 2.0f;  // Pixels per world unit: ~2 units of height in frame.
+  const ImVec2 anchor(mn.x + w * 0.5f, mn.y + h * 0.5f);  // Body center on screen.
   auto ToScreen = [&](const glm::vec3& v) {
     return ImVec2(anchor.x + v.x * scale, anchor.y - v.y * scale);
   };
@@ -787,7 +769,7 @@ SquadPanelActions DrawSquadPanel(const GameLogic& game, Team team, bool planning
 
   const bool thermal = g_thermalHudStyle;
   // Fixed card geometry (the doodle on PR #426): HP bar across the top, the
-  // bust filling the middle with the squad number top-left and the weapon
+  // full-body portrait filling the middle with the squad number top-left and the weapon
   // glyph bottom-right, and one row of order icons along the bottom. Every
   // card is this size all game long -- whatever the phase, the figure's
   // state or the selected figure's mode.
@@ -820,7 +802,7 @@ SquadPanelActions DrawSquadPanel(const GameLogic& game, Team team, bool planning
     const ImVec2 top = ImGui::GetCursorScreenPos();
     const ImVec2 bottom(top.x + kCardWidth, top.y + kCardHeight);
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    // The card body above the order row -- HP bar, bust, number, weapon --
+    // The card body above the order row -- HP bar, portrait, number, weapon --
     // is one invisible button: a click/tap focuses the figure (dead ones
     // included: focus the corpse), and hovering it puts the tracker box on
     // the figure.
@@ -829,7 +811,7 @@ SquadPanelActions DrawSquadPanel(const GameLogic& game, Team team, bool planning
     }
     const bool hovered =
         ImGui::IsItemHovered() || (forceHoverUnit && *forceHoverUnit == unit.id);
-    // Dead card: greyed everywhere (dim bust/text/icon, empty HP bar).
+    // Dead card: greyed everywhere (dim portrait/text/icon, empty HP bar).
     const ImU32 ink = unit.alive ? bright : dim;
     dl->AddRectFilled(top, bottom, cardBg);
     const ImU32 frame = isSelected ? accent : (hovered ? bright : dim);
@@ -843,12 +825,12 @@ SquadPanelActions DrawSquadPanel(const GameLogic& game, Team team, bool planning
                       thermal ? IM_COL32(25, 60, 32, 255) : IM_COL32(55, 55, 65, 255));
     if (unit.alive) dl->AddRectFilled(barMin, barMax, IM_COL32(70, 220, 90, 230));
     dl->AddRect(barMin, barMax, ink);
-    // Bust, from the figure's own model.
+    // Full-body portrait, from the figure's own model.
     const ImVec2 photoMin(top.x + kPad, top.y + kPhotoTop);
     const ImVec2 photoMax(bottom.x - kPad, top.y + kPhotoTop + kPhotoHeight);
     dl->AddRectFilled(photoMin, photoMax, photoBg);
     dl->PushClipRect(photoMin, photoMax, true);
-    DrawFigureBust(dl, unit, photoMin, photoMax, unit.alive ? ink : faint, faint, photoBg);
+    DrawFigurePortrait(dl, unit, photoMin, photoMax, unit.alive ? ink : faint, faint, photoBg);
     dl->PopClipRect();
     dl->AddRect(photoMin, photoMax, unit.alive ? dim : faint);
     if (!unit.alive) {

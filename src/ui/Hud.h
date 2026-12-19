@@ -132,8 +132,8 @@ struct SquadPanelActions {
 // turn-timeline strip: a titled, collapsible window (like the Round panel)
 // tagged with the phase -- PLANNING / LIVE / STANDBY / ENDED -- holding one
 // fixed-size profile card per own-squad figure (dead included, greyed and
-// struck through): HP bar on top, a wireframe bust rendered from the
-// figure's own model (gfx::BuildFigureWireframe), squad number top-left,
+// struck through): HP bar on top, a full-body wireframe portrait (standing,
+// arms at sides; gfx::BuildFigureRestPose), squad number top-left,
 // weapon glyph bottom-right, and a bottom row of order icons (Move / Shoot /
 // Peek / Pass; Done or Fire + Cancel for the selected figure's mode) --
 // the same glyphs as the floating action menu. Hovering a card puts a

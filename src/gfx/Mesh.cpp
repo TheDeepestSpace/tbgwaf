@@ -398,6 +398,13 @@ void LitTriangleMesh::Draw() const {
   glBindVertexArray(0);
 }
 
+void LitTriangleMesh::DrawIndexRange(GLsizei firstIndex, GLsizei indexCount) const {
+  if (indexCount <= 0 || firstIndex < 0 || firstIndex + indexCount > indexCount_) return;
+  glBindVertexArray(vao_);
+  DrawRange(firstIndex, indexCount);
+  glBindVertexArray(0);
+}
+
 void LitTriangleMesh::DrawVisible(const ChunkFilter& visible,
                                   const std::function<bool(int group)>& skipGroup) const {
   if (chunks_.empty()) {

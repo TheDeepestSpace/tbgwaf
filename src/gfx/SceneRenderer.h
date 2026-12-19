@@ -256,6 +256,40 @@ class SceneRenderer {
     bool anyFaded = false;
   };
   FadeCache fadeCache_[2];
+  // The see-through pass's translucent geometry (issue #400): every faded
+  // wall piece, slab and massing detail merged into one mesh, drawn as a few
+  // index ranges ("steps", one per run of pieces sharing shader state, in
+  // the original nearest-first order) instead of one mesh upload and draw
+  // call per piece per frame. Rebuilt only when `key` (a content hash of the
+  // piece list and its geometry) changes, i.e. not while the camera rests.
+  struct FadedBatch {
+    struct Step {
+      enum class Kind { Run, Box, TunnelRoof };
+      Kind kind = Kind::Run;
+      int material = 0;  // ThermalMaterial.
+      glm::vec4 color{0.0f};
+      int stair = -1;           // Interior surfaces: 1 stair flight, 0 floor slab.
+      bool pronounced = false;  // Interior surfaces: drawn at the interior opacity.
+      GLsizei firstIndex = 0, indexCount = 0;  // Run.
+      int index = -1;  // Box: obstacle index. TunnelRoof: walk-surface index.
+    };
+    LitTriangleMesh mesh;
+    std::vector<Step> steps;
+    uint64_t key = 0;
+    bool valid = false;
+  };
+  // Per pane (team), like fadeCache_: interior surfaces, the shell, and the
+  // shell as the outline G-buffer pass draws it (wall long faces only).
+  FadedBatch fadedInterior_[2], fadedShell_[2], fadedShellMark_[2];
+  // Hand-inked outline segments of the see-through pass (window/doorway
+  // frames over interiors, floor slabs under other slabs), per pane; rebuilt
+  // when the camera or the faded set changes.
+  struct OpeningEdgeCache {
+    bool valid = false;
+    uint64_t key = 0;
+    std::vector<glm::vec3> nearSegments, farSegments, coveredSegments;
+  };
+  OpeningEdgeCache openingEdgeCache_[2];
   TriangleMesh highlightRing_;
   ColorTriangleMesh frontierFill_;
   LineMesh frontierBorder_;
@@ -352,6 +386,7 @@ class SceneRenderer {
   struct FovMask {
     int slot = -1;
     float halfFovDegrees = 0.0f;
+    int layer = 0;  // 0: the call's `color`; 1: `color2`, composited over layer 0.
   };
   std::vector<FovMapSlot> fovMaps_;
   unsigned long long fovMapGeneration_ = 1;  // Bumped when the casters change.
@@ -432,7 +467,8 @@ class SceneRenderer {
   // as it found them.
   void DrawFovMasks(const std::vector<FovMask>& masks, const glm::vec4& color,
                     const glm::mat4& viewProj, bool drawTerrain, float mapHalfExtent,
-                    float mapRadius, bool drawTrees, const std::function<bool(int)>& skipFacade);
+                    float mapRadius, bool drawTrees, const std::function<bool(int)>& skipFacade,
+                    const glm::vec4& color2 = glm::vec4(0.0f));
   void DestroyFovMaps(FovMapSlot* slot);
 };
 

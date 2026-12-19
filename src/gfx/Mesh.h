@@ -152,6 +152,9 @@ class LitTriangleMesh {
   };
   void SetSurfaceFrames(const std::vector<SurfaceFrame>& frames);
   void Draw() const;
+  // Draws one contiguous slice of the index buffer (a batch of merged pieces
+  // sharing their shader state).
+  void DrawIndexRange(GLsizei firstIndex, GLsizei indexCount) const;
   // Draws only the chunks whose bounds `visible` accepts (everything when
   // the mesh is not chunked), minus any triangle group `skipGroup` rejects,
   // merging adjacent ranges into one draw call.

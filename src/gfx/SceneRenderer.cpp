@@ -60,6 +60,13 @@ PaneOverlays BuildPaneOverlays(const tactics::GameLogic& game, tactics::Team pan
       overlays.invalidHoverHighlight = hoveredGroundPoint;
     }
   }
+  if (game.Mode() == tactics::InputMode::AwaitingThrowTarget) {
+    // No "+" selector for throws: the arc, bounce marks and blast ring show the aim.
+    const auto& preview = game.GetAimPreview();
+    const std::optional<glm::vec3> point =
+        preview ? std::optional<glm::vec3>(preview->point) : hoveredGroundPoint;
+    if (point) overlays.throwPreview = game.PreviewThrow(*point);
+  }
   overlays.showShotCone = game.Mode() == tactics::InputMode::AwaitingShootTarget;
   if (overlays.showShotCone) {
     // Free-aim (issue #129): the aiming figure gets its 360-degree LOS
@@ -111,7 +118,11 @@ const glm::vec3 kDeckColor(0.44f, 0.45f, 0.48f);
 // independent of visible-light paint colors. Figures are the exception: they
 // keep their team color so sides stay readable (PR #178 review). Keep the
 // shader IDs in sync.
-enum class ThermalMaterial { Ground = 0, Concrete, Asphalt, Building, Metal, Figure };
+// Glass (window panes and frames) is only told apart in white-hot, where
+// glazing is the darkest tone; black-hot draws it as Building.
+enum class ThermalMaterial { Ground = 0, Concrete, Asphalt, Building, Metal, Figure, Glass };
+// White-hot void behind the city, before the debug gray-level offset.
+constexpr float kWhiteHotVoid = 0.30f;
 
 // Issue #398: half the width of the dark line drawn along a round map's
 // playable circle (Scene::mapRadius).
@@ -262,6 +273,7 @@ uniform int uDisableShadows;
 uniform int uMonochrome;
 uniform int uThermal;
 uniform int uThermalBlackHot;  // 1 = hot reads dark (the review reference), 0 = white-hot.
+uniform vec2 uWhiteHotTone;  // x = gray level offset, y = contrast (debug sliders).
 uniform int uThermalMaterial;  // ThermalMaterial; only figures use uColor.
 uniform int uNpr;
 // G-buffer pass for outlining see-through geometry: 1 shell, 2 interior,
@@ -306,7 +318,9 @@ vec4 WithBoundary(vec4 color) {
   // Never thinner than a pixel or so, so it still reads zoomed far out.
   float halfWidth = max(uBoundary.y, 0.67 * aa);
   float line = 1.0 - smoothstep(halfWidth - aa, halfWidth + aa, d);
-  vec3 rgb = mix(color.rgb, vec3(0.2, 0.2, 0.21), line * 0.95);
+  // Pure black in the white-hot (Dark mode) view; dark gray otherwise.
+  vec3 lineColor = (uThermal != 0 && uThermalBlackHot == 0) ? vec3(0.0) : vec3(0.2, 0.2, 0.21);
+  vec3 rgb = mix(color.rgb, lineColor, line * 0.95);
   // The surrounding city fades out into the haze past the line: thick
   // exponential fog, normalised to be opaque uBoundary.z beyond it.
   float haze = uBoundary.z > 0.0 && past > 0.0
@@ -401,6 +415,39 @@ void main() {
     float textureHeat = (ThermalNoise(p * 0.45) - 0.5) * 0.45 +
                         (ThermalNoise(p * 2.5) - 0.5) * 0.35 +
                         (ThermalNoise(p * 9.0) - 0.5) * 0.20 * fineWeight;
+    if (uThermalBlackHot == 0) {
+      // White-hot is not an inverted black-hot (issue #420, PR #421 review):
+      // tones follow the aerial reference frame -- sky-facing surfaces
+      // lightest, walls darker, glazing darkest -- with a mild per-facade
+      // offset (sun-warmed sides) so blocks keep their form. Contact
+      // shading then darkens crevices exactly as in black-hot.
+      const float roofT = 0.62, wallT = 0.38, paveT = 0.50, roadT = 0.44, glassT = 0.15;
+      float tone;
+      if (uThermalMaterial == 6) {
+        tone = glassT + textureHeat * 0.02;
+      } else if (uThermalMaterial == 3) {
+        tone = mix(wallT, roofT, skyFacing) + textureHeat * mix(0.06, 0.05, skyFacing);
+        tone -= max(-normal.y, 0.0) * 0.15;
+      } else if (uThermalMaterial == 2) {
+        tone = roadT + textureHeat * 0.05;
+      } else if (uThermalMaterial == 1) {
+        tone = mix(wallT + 0.04, paveT, skyFacing) + textureHeat * 0.05;
+      } else if (uThermalMaterial == 4) {
+        tone = 0.80 + textureHeat * 0.03;
+      } else {
+        tone = paveT - 0.04 + textureHeat * 0.07;
+      }
+      if (uThermalMaterial != 6) {
+        float side = dot(normalize(vec3(normal.x, 0.0, normal.z) + vec3(1e-5)),
+                         normalize(vec3(-0.6, 0.0, 0.8)));
+        tone += side * (1.0 - abs(normal.y)) * 0.07;
+      }
+      // Debug sliders: contrast pivots on the road tone, gray level shifts
+      // the whole image (the void follows it on the CPU side).
+      tone = (tone - roadT) * uWhiteHotTone.y + roadT + uWhiteHotTone.x;
+      FragColor = WithBoundary(vec4(vec3(clamp(tone, 0.0, 1.0)), uColor.a));
+      return;
+    }
     if (uThermalMaterial == 3) {
       heat = mix(0.15, 0.018, skyFacing) +
              textureHeat * mix(0.035, 0.015, skyFacing);
@@ -416,7 +463,7 @@ void main() {
       heat = 0.09 + textureHeat * 0.05;
     }
     heat += (1.0 - max(dot(normal, viewDir), 0.0)) * 0.018;
-    float gray = uThermalBlackHot != 0 ? 1.0 - heat : heat;
+    float gray = 1.0 - heat;
     FragColor = WithBoundary(vec4(vec3(clamp(gray, 0.0, 1.0)), uColor.a));
     return;
   }
@@ -2241,6 +2288,7 @@ bool BuildPeekGhost(const GameLogic& game, const Unit& unit, Unit* out,
     ghost.idleElapsed = 0.0f;
     ghost.walkPhase = 0.0f;
     ghost.walkBlend = 0.0f;
+    ghost.climbBlend = 0.0f;
     ghost.coverKind = 0;
     ghost.coverBlend = 0.0f;
     ghost.shootElapsed = -1.0f;
@@ -2270,6 +2318,7 @@ Unit BuildMoveGhost(const GameLogic& game, const Unit& unit) {
   ghost.idleElapsed = 0.0f;
   ghost.walkPhase = 0.0f;
   ghost.walkBlend = 0.0f;
+  ghost.climbBlend = 0.0f;
   ghost.facingPitch = 0.0f;
   // The cover pose belongs to the destination, not the current tile:
   // classify it so a ghost ending behind cover crouches (or leans) as
@@ -2400,6 +2449,7 @@ void DrawSighting(const Shader& shader, LineMesh& lines, const CubeMesh& cube,
   ghost.turnLag = 0.0f;
   ghost.walkPhase = s.walkPhase;
   ghost.walkBlend = s.walkBlend;
+  ghost.climbBlend = s.climbBlend;
   ghost.idleElapsed = s.idleElapsed;
   ghost.alive = s.alive;
   ghost.knockdownElapsed = s.knockdownElapsed;
@@ -2408,6 +2458,7 @@ void DrawSighting(const Shader& shader, LineMesh& lines, const CubeMesh& cube,
   ghost.shootElapsed = -1.0f;
   ghost.rideTravel = -1.0f;
   ghost.grabElapsed = -1.0f;
+  ghost.throwElapsed = -1.0f;
   if (glm::length(s.moveDirection) > 0.0f) {
     const glm::vec3 d = s.moveDirection;
     const glm::vec3 side(-d.z, 0.0f, d.x);
@@ -3592,8 +3643,13 @@ void DrawAimMarker(const Shader& colorShader, ColorTriangleMesh& mesh,
 // indicators (preview/planned paths, destination ghosts) and remembered-
 // sighting ghosts/arrows -- as world-space probe points. Any obstacle or
 // deck slab crossing a camera->probe segment is drawn see-through.
+// `selectedRoof`: the roof-access building whose roof the selected figure
+// stands on (tactics::BuildingRoofUnder), or -1. Its movement frontier down
+// the hatch into that building's storeys is not probed: x-raying the whole
+// building under the figure's feet only to show the reach below hides the
+// roof the figure is actually standing on.
 std::vector<glm::vec3> CollectSeeThroughProbes(const GameLogic& game, Team team, bool fogActive,
-                                               const PaneOverlays& overlays) {
+                                               const PaneOverlays& overlays, int selectedRoof) {
   // The omniscient spectator keeps both teams' figures and plans visible.
   const bool allTeams = overlays.spectatorFov;
   // Probes hover slightly above their surface so grazing contact with the
@@ -3619,15 +3675,22 @@ std::vector<glm::vec3> CollectSeeThroughProbes(const GameLogic& game, Team team,
     }
   };
   if (overlays.movePreviewPath) addPolyline(*overlays.movePreviewPath);
+  const auto underRoof = [&](const glm::vec3& p) {
+    if (selectedRoof < 0 || selectedRoof >= static_cast<int>(scene.buildings.size())) return false;
+    const tactics::Building& b = scene.buildings[selectedRoof];
+    return p.y < tactics::RoofSlabTop(scene, b) - 0.1f &&
+           tactics::PointInConvexPolygon(glm::vec2(p.x, p.z), b.footprint);
+  };
   if (overlays.moveFrontier && overlays.moveFrontier->nx > 0) {
     const tactics::ReachField& f = *overlays.moveFrontier;
     const int stride =
         std::max(1, static_cast<int>(std::round(kOcclusionProbeSpacing / f.step)));
     for (int iz = 0; iz < f.nz; iz += stride) {
       for (int ix = 0; ix < f.nx; ix += stride) {
-        if (f.Reached(ix, iz)) {
-          probes.push_back(f.Node(ix, iz) + glm::vec3(0.0f, kSurfaceLift, 0.0f));
-        }
+        if (!f.Reached(ix, iz)) continue;
+        const glm::vec3 node = f.Node(ix, iz);
+        if (underRoof(node)) continue;
+        probes.push_back(node + glm::vec3(0.0f, kSurfaceLift, 0.0f));
       }
     }
   }
@@ -4628,10 +4691,11 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   glScissor(x, y, width, height);
   // Off-map void; the city past a round map's circle fades into it too.
   glm::vec3 voidColor(0.10f, 0.11f, 0.13f);
+  const float whiteHotVoid = std::clamp(kWhiteHotVoid + debug.thermalWhiteHotGray, 0.0f, 1.0f);
   if (debug.thermal) {
     // Matches the scene's overall tone: washed-out bright for black-hot
-    // (the review's reference footage), near-black for white-hot.
-    voidColor = glm::vec3(debug.thermalBlackHot ? 0.86f : 0.14f);
+    // (the review's reference footage), dark gray for white-hot.
+    voidColor = glm::vec3(debug.thermalBlackHot ? 0.86f : whiteHotVoid);
   }
   glClearColor(voidColor.r, voidColor.g, voidColor.b, 1.0f);
   glClearStencil(0);
@@ -4654,7 +4718,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   // layers screen-space outlines over that view instead.
   const bool npr = debug.npr && !debug.thermal;
   const bool thermalAo = debug.thermal
-      ? thermalOcclusion_.Begin(width, height, debug.thermalBlackHot ? 0.86f : 0.14f)
+      ? thermalOcclusion_.Begin(width, height, debug.thermalBlackHot ? 0.86f : whiteHotVoid)
       : (npr && thermalOcclusion_.Begin(width, height, 0.10f));
   if ((debug.thermal || npr) && !thermalAo) {
     glBindFramebuffer(GL_FRAMEBUFFER, targetFramebuffer);
@@ -4689,7 +4753,23 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   bool anyFaded = false;
   uint64_t fadeGeometryKey = 0;
   if (!debug.disableOcclusionFade) {
-    std::vector<glm::vec3> probes = CollectSeeThroughProbes(game, team, fogActive, overlays);
+    const tactics::Scene& scene = game.GetScene();
+    // Roofs the player's figures stand on (issue #160 review): a figure on a
+    // walkable roof sees its own rooftop -- parapet, bulkhead -- right next
+    // to it, and any of those hiding a corner of its body used to fade the
+    // whole building down to the street. Those rooftop parts now fade on
+    // their own (below) and the building stays solid under the figure.
+    std::vector<char> roofHeld(scene.buildings.size(), 0);
+    for (const Unit& unit : scene.units) {
+      if (!overlays.spectatorFov && unit.team != team) continue;
+      const int b = tactics::BuildingRoofUnder(scene, unit.position);
+      if (b >= 0) roofHeld[b] = 1;
+    }
+    const int selectedRoof = overlays.selectionHighlight
+                                 ? tactics::BuildingRoofUnder(scene, *overlays.selectionHighlight)
+                                 : -1;
+    std::vector<glm::vec3> probes =
+        CollectSeeThroughProbes(game, team, fogActive, overlays, selectedRoof);
     std::vector<char> engagedBuilding = BuildingsContainingPoints(game.GetScene(), probes);
     {
       std::vector<glm::vec3> opponents;
@@ -4708,6 +4788,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     FadeCache& fadeCache = fadeCache_[team == tactics::Team::Blue ? 0 : 1];
     if (fadeCache.valid && fadeCache.cameraPos == cameraPos &&
         fadeCache.geometryKey == geometryKey && fadeCache.probes == probes &&
+        fadeCache.roofHeld == roofHeld &&
         fadeCache.debrisGeneration == debrisGeneration_) {
       fadeObstacle = fadeCache.fadeObstacle;
       fadeSurface = fadeCache.fadeSurface;
@@ -4910,14 +4991,26 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       const auto markBuilding = [&](int b) {
         if (b >= 0 && b < static_cast<int>(fadeBuilding.size())) fadeBuilding[b] = 1;
       };
+      // A part standing on a held roof (see roofHeld) fades alone.
+      const auto rooftopPart = [&](int b, float minY) {
+        return b >= 0 && b < static_cast<int>(roofHeld.size()) && roofHeld[b] &&
+               minY >= tactics::RoofSlabTop(scene, scene.buildings[b]) - 0.1f;
+      };
       for (size_t i = 0; i < obstacles.size(); ++i) {
-        if (fadeObstacle[i]) markBuilding(obstacles[i].building);
+        if (fadeObstacle[i] && !rooftopPart(obstacles[i].building, obstacles[i].bounds.min.y)) {
+          markBuilding(obstacles[i].building);
+        }
       }
       for (size_t i = 0; i < walkSurfaces.size(); ++i) {
-        if (fadeSurface[i]) markBuilding(surfaceBuilding[i]);
+        if (!fadeSurface[i]) continue;
+        float minY = std::numeric_limits<float>::infinity();
+        for (const glm::vec3& v : walkSurfaces[i].vertices) minY = std::min(minY, v.y);
+        if (!rooftopPart(surfaceBuilding[i], minY)) markBuilding(surfaceBuilding[i]);
       }
       for (size_t i = 0; i < massing.size(); ++i) {
-        if (fadeMassing[i]) markBuilding(massing[i].building);
+        if (fadeMassing[i] && !rooftopPart(massing[i].building, massing[i].y0)) {
+          markBuilding(massing[i].building);
+        }
       }
       // Only what still stands joins the group: a part a blast removed is
       // gone from the picture, so it must not fade (or draw) as a silhouette.
@@ -4980,6 +5073,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       fadeCache.cameraPos = cameraPos;
       fadeCache.geometryKey = geometryKey;
       fadeCache.probes = std::move(probes);
+      fadeCache.roofHeld = roofHeld;
       fadeCache.fadeObstacle = fadeObstacle;
       fadeCache.fadeSurface = fadeSurface;
       fadeCache.fadeMassing = fadeMassing;
@@ -5009,6 +5103,8 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   litShader_.SetInt("uMonochrome", debug.monochrome ? 1 : 0);
   litShader_.SetInt("uThermal", thermalFlag);
   litShader_.SetInt("uThermalBlackHot", debug.thermalBlackHot ? 1 : 0);
+  litShader_.SetVec2("uWhiteHotTone", glm::vec2(debug.thermalWhiteHotGray,
+                                                std::max(debug.thermalWhiteHotContrast, 0.0f)));
   const bool nprActive = npr && thermalAo;
   litShader_.SetInt("uNpr", nprActive ? 1 : 0);
   litShader_.SetInt("uCelBands", std::clamp(debug.nprSettings.celBands, 2, 16));
@@ -5240,6 +5336,20 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   }
   thermalMaterial(ThermalMaterial::Metal);
   DrawPlantedFlag(litShader_, cubeMesh_, sphereMesh_, viewProj, lightSpaceMatrix_, game);
+  // In-flight grenades (issue #349): a solid team-coloured sphere. Fogged like a
+  // figure: an enemy's grenade only shows while inside this pane's FOV.
+  for (const auto& grenade : game.Grenades()) {
+    if (fogActive && grenade.team != team &&
+        !game.GrenadePointVisibleTo(team, grenade.position)) {
+      continue;
+    }
+    const glm::vec4 teamColor = grenade.team == Team::Blue ? glm::vec4(0.2f, 0.45f, 0.95f, 1.0f)
+                                                           : glm::vec4(0.9f, 0.25f, 0.22f, 1.0f);
+    const glm::mat4 model =
+        glm::translate(glm::mat4(1.0f), grenade.position) *
+        glm::scale(glm::mat4(1.0f), glm::vec3(tactics::constants::kGrenadeRadius));
+    DrawLitModel(litShader_, sphereMesh_, viewProj, lightSpaceMatrix_, model, teamColor);
+  }
   litShader_.SetVec3("uBoundary", boundaryLine);
 
   if (thermalAo) {
@@ -6912,6 +7022,32 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
         pathLine_.Draw();
       }
     }
+    // Grenade blasts (issue #349): a translucent sphere expanding to the blast radius that
+    // fades out within kExplosionVisualSeconds, plus a brief white-hot spike
+    // at the centre. Blasts are not fogged -- everyone sees/hears one.
+    for (const tactics::Explosion& explosion : game.Explosions()) {
+      const float life = 1.0f - explosion.age / tactics::constants::kExplosionVisualSeconds;
+      if (life <= 0.0f) continue;
+      const float grow = glm::clamp(explosion.age / 0.25f, 0.15f, 1.0f);
+      const float radius = explosion.radius * grow;
+      const glm::vec3 blastColor = explosion.team == Team::Blue ? glm::vec3(0.2f, 0.45f, 0.95f)
+                                                                : glm::vec3(0.9f, 0.25f, 0.22f);
+      // See-through team-coloured sphere (both faces blend, no depth write).
+      unlitShader_.SetMat4(
+          "uMVP", viewProj * glm::translate(glm::mat4(1.0f), explosion.position) *
+                      glm::scale(glm::mat4(1.0f), glm::vec3(radius)));
+      unlitShader_.SetVec4("uColor", glm::vec4(blastColor, 0.45f * life));
+      sphereMesh_.Draw();
+      unlitShader_.SetMat4("uMVP", viewProj);
+      const float flash = glm::clamp(1.0f - explosion.age / 0.3f, 0.0f, 1.0f);
+      if (flash > 0.0f) {
+        pathLine_.SetPoints(
+            {explosion.position,
+             explosion.position + glm::vec3(0.0f, 0.5f + 2.5f * flash, 0.0f)});
+        unlitShader_.SetVec4("uColor", glm::vec4(1.0f, 0.95f, 0.75f, flash));
+        pathLine_.Draw();
+      }
+    }
     glDepthMask(GL_TRUE);
     glDisable(GL_BLEND);
   }
@@ -7023,6 +7159,27 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     DrawHighlightOnSurface(*overlays.invalidHoverHighlight,
                   glm::vec4(0.9f, 0.15f, 0.15f, 1.0f));
   }
+  // Throw arc + blast radius ring; a ring is a flat polyline at the landing
+  // height, drawn with the same line routine as move paths.
+  const auto drawThrow = [&](const tactics::ThrowPreview& throwPreview, float alpha) {
+    static const std::vector<tactics::PathRide> kNoThrowRides;
+    const glm::vec4 color(pathGreen, alpha);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    drawMovePath(throwPreview.arc, kNoThrowRides, color);
+    std::vector<glm::vec3> ring;
+    constexpr int kRingSegments = 32;
+    for (int i = 0; i <= kRingSegments; ++i) {
+      const float a = 6.2831853f * static_cast<float>(i) / static_cast<float>(kRingSegments);
+      ring.push_back(throwPreview.landing + glm::vec3(std::cos(a), 0.05f, std::sin(a)) *
+                                                glm::vec3(throwPreview.blastRadius, 1.0f,
+                                                          throwPreview.blastRadius));
+    }
+    drawMovePath(ring, kNoThrowRides, color);
+    for (const glm::vec3& b : throwPreview.bounces) DrawHighlightOnSurface(b, color);
+    glDisable(GL_BLEND);
+  };
+  if (overlays.throwPreview) drawThrow(*overlays.throwPreview, 1.0f);
   // Visual feedback for the whole squad's plan so far: a planned move reuses
   // the same path-line rendering as the live preview above; a planned shot
   // gets a simple shooter->target line. Own team only -- the enemy's plans
@@ -7083,6 +7240,9 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
                                 SurfaceNormal(leg.back()));
         }
         glDisable(GL_BLEND);
+      }
+      if (unit.plan.type == tactics::PlannedActionType::Throw && unit.plan.hasAimPoint) {
+        drawThrow(game.CachedThrowFor(unit, unit.plan.aimPoint), 1.0f);
       }
       // Planned peek (issue #291, reworked in PR #371): a short line from
       // the tile to the lean point past the corner plus a translucent

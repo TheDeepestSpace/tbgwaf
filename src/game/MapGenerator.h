@@ -105,6 +105,15 @@ struct MapGeneratorConfig {
   float enterableChance = 1.0f;  // Share of parcels built hollow (#157); 1 = all enterable (#321).
   float rearDoorOpenChance = 0.5f;     // Enterable: chance the rear wall has an open doorway.
   float bayHalfClosedChance = 0.5f;    // Enterable warehouses: chance the bay is half shuttered.
+  // Roof access (issue #160, roadmap 5.6/5.7): every multi-storey enterable
+  // building gets a climbable stair from its top floor through a hatch in the
+  // roof slab onto a walkable roof -- either one more flight in the main
+  // stairwell or a free flight on another interior wall, the hatch open or
+  // under a bulkhead (both drawn from a dedicated seed stream, so toggling
+  // this never moves a wall). false keeps every roof slab solid.
+  bool roofAccess = true;
+  float roofStairFreeChance = 0.5f;  // Free flight (vs stairwell continuation) when one fits.
+  float roofBulkheadChance = 0.5f;   // Hatch under a bulkhead (vs open to the sky).
   int towerCount = 2;           // Tall landmark buildings scattered across the city.
   // Arterial city: residential/mixed/office buildings follow a smooth height
   // field, so similar heights cluster, up to this cap (maxBuildingHeight
@@ -141,7 +150,7 @@ struct MapGeneratorConfig {
   PierForm pierForm = PierForm::Auto;
   float pierColumnWidth = 1.6f;     // Twin shaft width; the T-bent shaft is twice this across the road.
   float pierBaseExtra = 0.45f;      // Footing (plinth) margin outside the shaft, each side.
-  float pierBaseHeight = 0.8f;      // Footing height above its ground.
+  float pierBaseHeight = 0.95f;     // Footing height: over kCoverMinHeight (0.805), under kCoverStandHeight (1.4) = crouch cover.
   float pierCapDepth = 0.9f;        // Hammerhead/crossbeam cap depth under the deck slab.
   float twinDeckExtraWidth = 2.4f;  // Total extra deck width at full elevation on twin seeds.
   float deckRailHeight = 0.9f;      // Guard parapet above the deck top along its sides; 0 disables.

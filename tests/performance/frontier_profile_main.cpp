@@ -8,10 +8,12 @@
 #include <SDL.h>
 #include <GLES3/gl3.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <string>
 
 #include "game/GameLogic.h"
 #include "game/MapGenerator.h"
@@ -21,9 +23,14 @@
 
 namespace {
 
-constexpr int kWindowWidth = 1280;
-constexpr int kWindowHeight = 720;
+int kWindowWidth = 1280;
+int kWindowHeight = 720;
 constexpr int kPaneCount = 2;
+// App-like render options (thermal + NPR outlines + distant city, as
+// src/main.cpp sets them) instead of the plain lit view.
+bool g_appView = false;
+// Draw calls of the last rendered frame (both panes).
+int g_lastDrawCalls = 0;
 
 double RenderFrames(gfx::SceneRenderer* renderer, const tactics::GameLogic& game,
                     gfx::OrbitCamera* cameras, int frames, bool disableFade,
@@ -38,9 +45,16 @@ double RenderFrames(gfx::SceneRenderer* renderer, const tactics::GameLogic& game
     if (orbit) {
       for (int pane = 0; pane < kPaneCount; ++pane) cameras[pane].Rotate(0.01f, 0.0f);
     }
+    gfx::RenderFrameStats stats;
     gfx::RenderDebugOptions debug;
     debug.disableOcclusionFade = disableFade;
     debug.coverView = true;
+    debug.stats = &stats;
+    if (g_appView) {
+      debug.thermal = true;
+      debug.npr = true;
+      debug.distantCity = true;
+    }
     for (int pane = 0; pane < kPaneCount; ++pane) {
       const gfx::PaneOverlays overlays = gfx::BuildPaneOverlays(game, teams[pane]);
       renderer->RenderPane(game, teams[pane], /*fogActive=*/true, visibility[pane],
@@ -49,6 +63,7 @@ double RenderFrames(gfx::SceneRenderer* renderer, const tactics::GameLogic& game
     }
     SDL_GL_SwapWindow(SDL_GL_GetCurrentWindow());
     glFinish();
+    g_lastDrawCalls = stats.drawCalls;
   }
   const Uint64 end = SDL_GetPerformanceCounter();
   return 1000.0 * static_cast<double>(end - start) /
@@ -62,6 +77,17 @@ int main(int argc, char** argv) {
   int frames = 60;
   if (argc > 1) seed = static_cast<uint32_t>(std::strtoul(argv[1], nullptr, 10));
   if (argc > 2) frames = std::atoi(argv[2]);
+  // Optional: half-extent of the ground area the cameras frame around the
+  // moving unit (0 = whole map), "app" for the app's render options, and a
+  // window width (a tiny window takes the fill cost out of software GL, so
+  // the CPU and per-draw cost shows).
+  float focusExtent = 0.0f;
+  if (argc > 3) focusExtent = static_cast<float>(std::atof(argv[3]));
+  if (argc > 4) g_appView = std::string(argv[4]) == "app";
+  if (argc > 5) {
+    kWindowWidth = std::max(64, std::atoi(argv[5]));
+    kWindowHeight = kWindowWidth * 9 / 16;
+  }
 
   if (SDL_Init(SDL_INIT_VIDEO) != 0) {
     std::fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
@@ -97,17 +123,28 @@ int main(int argc, char** argv) {
               game.GetScene().massing.size(), game.GetScene().units.size(),
               game.GetScene().ziplines.size());
 
+  int unitId = -1;
+  for (const tactics::Unit& u : game.GetScene().units) {
+    if (u.alive && u.team == tactics::Team::Blue) {
+      unitId = u.id;
+      if (focusExtent > 0.0f) {
+        for (gfx::OrbitCamera& camera : cameras) {
+          camera.target = u.position;
+          camera.FitToExtent(focusExtent);
+        }
+      }
+      break;
+    }
+  }
+
   // Warm up (shader compiles, mesh uploads).
   RenderFrames(&renderer, game, cameras, 10, false);
 
   const double closedFade = RenderFrames(&renderer, game, cameras, frames, false);
   const double closedNoFade = RenderFrames(&renderer, game, cameras, frames, true);
 
+  const int closedDraws = g_lastDrawCalls;
   // Open the frontier for the first living Blue unit.
-  int unitId = -1;
-  for (const tactics::Unit& u : game.GetScene().units) {
-    if (u.alive && u.team == tactics::Team::Blue) { unitId = u.id; break; }
-  }
   game.ClickUnit(unitId, tactics::Team::Blue);
   const Uint64 t0 = SDL_GetPerformanceCounter();
   game.ChooseMove();
@@ -126,7 +163,9 @@ int main(int argc, char** argv) {
 
   RenderFrames(&renderer, game, cameras, 10, false);  // Warm frontier meshes.
   const double openFade = RenderFrames(&renderer, game, cameras, frames, false);
+  const int openDraws = g_lastDrawCalls;
   const double openNoFade = RenderFrames(&renderer, game, cameras, frames, true);
+  const int openNoFadeDraws = g_lastDrawCalls;
   const double orbitFade = RenderFrames(&renderer, game, cameras, frames, false, true);
   const double orbitNoFade = RenderFrames(&renderer, game, cameras, frames, true, true);
 
@@ -137,6 +176,8 @@ int main(int argc, char** argv) {
   std::printf("  frontier open,   fade off: %8.2f\n", openNoFade);
   std::printf("  open + orbiting, fade on : %8.2f\n", orbitFade);
   std::printf("  open + orbiting, fade off: %8.2f\n", orbitNoFade);
+  std::printf("  draw calls/frame: closed %d (fade off), open %d, open fade off %d\n",
+              closedDraws, openDraws, openNoFadeDraws);
   std::printf("  fade cost closed: %.2f ms, open: %.2f ms, open+orbit: %.2f ms\n",
               closedFade - closedNoFade, openFade - openNoFade, orbitFade - orbitNoFade);
 

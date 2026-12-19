@@ -329,7 +329,10 @@ bool CandidateApplied(const GameLogic& before, Team team, const JevCandidate& ca
            planned->plan.shootTargetId == candidate.targetId &&
            planned->plan.shots == candidate.shots;
   }
-  return planned->plan.type == PlannedActionType::Move && !planned->plan.movePath.empty();
+  // A walk cut short by another figure's plan (issue #431) is not the
+  // candidate Jev scored; treat it like a rejected click.
+  return planned->plan.type == PlannedActionType::Move && !planned->plan.movePath.empty() &&
+         !out->LastLegCutShort();
 }
 
 // Unvalidated candidate specs; ValidateCandidate() checks each one through a

@@ -9,6 +9,7 @@
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
+#include <emscripten/heap.h>
 #include <functional>
 #endif
 
@@ -790,7 +791,14 @@ int main() {
     if (const char* characterEnv = std::getenv("TBGWAF_BLOCK_CHARACTER")) {
       tactics::ParseBlockCharacter(characterEnv, &config.character);
     }
-    return tactics::GenerateUrbanMap(mapSeed, config);
+    tactics::Scene scene = tactics::GenerateUrbanMap(mapSeed, config);
+    // Issues #397/#398: simplified continuation of this seed's city past the
+    // playable square (its real street lines, blocks, parcels and overpass
+    // carry on, in the same style as the playable map) for the renderer's
+    // backdrop, out to ~2.2 map widths past the edge.
+    scene.distantCity =
+        tactics::BuildDistantCity(mapSeed, config, 5.4f * scene.mapHalfExtent);
+    return scene;
   };
   // Chosen on the Game Mode screen; CTF turns on the neutral flag objective.
   bool ctfMode = false;
@@ -1057,11 +1065,19 @@ int main() {
   debugOptions.animateOcclusionFade = true;
   // AO view is on by default, including in the smoke test (software GL needs
   // the longer smoke_test timeout).
-  // Default look: AO view (black hot) with NPR outlines layered on top.
+  // Default look: AO view in the "Dark mode" profile (white-hot arrangement,
+  // PR #421) with NPR outlines layered on top.
   debugOptions.thermal = true;
   debugOptions.npr = true;
+  debugOptions.distantCity = true;  // Issue #397: skyline beyond the playable map.
   debugOptions.nprSettings = gfx::DefaultAppNprSettings();
+  bool darkMode = true;
+  gfx::ApplyThermalProfile(darkMode, &debugOptions);
   bool showFps = true;
+  // Server memory graph (debug-panel flag, on by default): 1 Hz server RSS
+  // samples in a draggable top-right panel, remote matches only.
+  bool showServerMemory = true;
+  std::vector<float> serverMemoryMib;
   float smoothedFps = 0.0f;
   float frameMs = 0.0f;
   float fovMs = 0.0f;
@@ -1069,6 +1085,10 @@ int main() {
   // Server-held bomb (remote matches): what this client last asked for, for
   // the panel and the marker (the mirror's game never holds the bomb).
   bool remoteBombPlaced = false;
+  bool debugGrenadeAiming = false;     // Debug grenade: waiting for a map click.
+  bool debugGrenadeHasTarget = false;  // Cursor is over a surface this frame.
+  glm::vec3 debugGrenadeTarget{0.0f};
+  int debugGrenadeAimPane = 0;
   bool remoteBombArmed = false;
   bool remoteBombDirty = false;       // A move not sent yet (drags are throttled).
   bool remoteBombWasPlayingBack = false;
@@ -1883,7 +1903,10 @@ int main() {
     // a follower (which skips Update() while Executing) still builds it.
     if (remoteMode) remote->Update(dt);
     game.UpdateSightingMemory(dt);
-    for (auto& camera : cameras) camera.Update(dt);
+    for (auto& camera : cameras) {
+      camera.Update(dt);
+      camera.ClampTarget(game.GetScene().mapHalfExtent, game.GetScene().mapRadius);
+    }
 
 #ifdef __EMSCRIPTEN__
     // Apply completed typed choices only if their request still matches this
@@ -2143,11 +2166,18 @@ int main() {
           if (hud.move) game.ChooseMove();
           if (hud.shoot) game.ChooseShoot();
           if (hud.pass) game.ChoosePass();
+          if (hud.throwGrenade) game.ChooseThrow();
           if (hud.peek) game.ChoosePeek(*hud.peek);
           if (hud.cancel) game.CancelAction();
           if (hud.playbook) game.SetPlaybook(paneTeam(pane), *hud.playbook);
           if (hud.done) game.FinishMovePlan();
-          if (hud.fire) game.ConfirmAim(paneTeam(pane));
+          if (hud.fire) {
+            if (game.Mode() == InputMode::AwaitingThrowTarget) {
+              game.ConfirmThrow(paneTeam(pane));
+            } else {
+              game.ConfirmAim(paneTeam(pane));
+            }
+          }
           if (hud.shots) game.SetPlannedShotCount(*hud.shots, paneTeam(pane));
         }
       }
@@ -2202,13 +2232,25 @@ int main() {
     // --- Dispatch deferred input, now that WantCaptureMouse reflects the UI
     // actually built this frame. ---
     const int keyPane = PaneForX(mouseX, paneCount, windowWidth);
-    if (escapePending && humanPlanning && !replayActive[keyPane]) game.CancelAction();
+    if (escapePending && debugGrenadeAiming) debugGrenadeAiming = false;
+    else if (escapePending && humanPlanning && !replayActive[keyPane]) game.CancelAction();
+    debugGrenadeHasTarget = false;
     if (enterPending && humanPlanning && !replayActive[keyPane]) game.FinishMovePlan();
 
     const bool uiWantsMouse = ImGui::GetIO().WantCaptureMouse;
     if (!uiWantsMouse && humanPlanning && !replayActive[keyPane]) {
       const int hoverPane = keyPane;
-      if (game.Mode() == InputMode::AwaitingShootTarget) {
+      if (game.Mode() == InputMode::AwaitingThrowTarget) {
+        // Same picker as the click (walls included), so the arc doesn't jump on click.
+        const PaneRect& rect = paneRects[hoverPane];
+        const gfx::Ray hoverRay = cameras[hoverPane].ScreenPointToRay(
+            static_cast<float>(mouseX - rect.x), static_cast<float>(mouseY),
+            static_cast<float>(rect.width), static_cast<float>(windowHeight));
+        if (const auto hoverPoint = game.ResolveThrowRay(hoverRay.origin, hoverRay.direction)) {
+          hoveredGroundPoint = *hoverPoint;
+          hasHoveredGroundPoint = true;
+        }
+      } else if (game.Mode() == InputMode::AwaitingShootTarget) {
         // The preview cone follows the cursor until an aim point is placed.
         const PaneRect& rect = paneRects[hoverPane];
         const gfx::Ray hoverRay = cameras[hoverPane].ScreenPointToRay(
@@ -2280,6 +2322,40 @@ int main() {
           }
         }
       }
+      if (debugGrenadeAiming) {
+        // Debug grenade targeting: like a figure's throw, but the range is the
+        // whole map. Hover previews the arc; a click queues the throw from
+        // the camera of the pane that was clicked.
+        const int aimPane = leftClickPending ? PaneForX(leftClickX, paneCount, windowWidth) : keyPane;
+        const PaneRect& rect = paneRects[aimPane];
+        const int px = leftClickPending ? leftClickX : mouseX;
+        const int py = leftClickPending ? leftClickY : mouseY;
+        const gfx::Ray aimRay = cameras[aimPane].ScreenPointToRay(
+            static_cast<float>(px - rect.x), static_cast<float>(py),
+            static_cast<float>(rect.width), static_cast<float>(windowHeight));
+        glm::vec3 target;
+        debugGrenadeHasTarget = IntersectGroundOrClimbTop(aimRay, game.GetScene(), &target);
+        if (debugGrenadeHasTarget) {
+          debugGrenadeTarget = target;
+          debugGrenadeAimPane = aimPane;
+        }
+        if (leftClickPending && debugGrenadeHasTarget) {
+          const glm::vec3 eye = cameras[aimPane].Position();
+          glm::vec3 dir;
+          if (tactics::DebugGrenadeAimDirection(eye, target, &dir)) {
+            if (remoteMode) {
+              if (!remote->spectating() &&
+                  remote->status() == tactics::net::RemoteClient::Status::Playing) {
+                remote->SendDebugGrenade(eye, dir);
+              }
+            } else {
+              game.DebugQueueGrenade(eye, dir);
+            }
+          }
+          debugGrenadeAiming = false;
+        }
+        leftClickPending = false;  // Don't also select/plan under the aim click.
+      }
       if (leftClickPending && !replayActive[PaneForX(leftClickX, paneCount, windowWidth)]) {
         const int clickPane = PaneForX(leftClickX, paneCount, windowWidth);
         const PaneRect& rect = paneRects[clickPane];
@@ -2307,7 +2383,11 @@ int main() {
         lastClickUnitId = doubleClick ? -1 : hitUnit;
         lastClickPane = clickPane;
         lastClickTicks = clickTicks;
-        if (game.Mode() == InputMode::AwaitingShootTarget) {
+        if (game.Mode() == InputMode::AwaitingThrowTarget) {
+          // Throwing: the click ray places the landing mark on the nearest
+          // surface within throw range.
+          game.ClickThrowRay(clickRay.origin, clickRay.direction, clickTeam);
+        } else if (game.Mode() == InputMode::AwaitingShootTarget) {
           // Aiming: every click goes through the aim ray, which picks a
           // figure first (staging the lock-on; the shot-level bar stays up
           // and Fire commits) and otherwise places/moves the free-aim "+"
@@ -2343,6 +2423,12 @@ int main() {
                              pane, debugOptions.thermal && debugOptions.thermalBlackHot);
     }
     // Anchored under the Round panel so it follows collapse/expand.
+    // emscripten_get_heap_size() just reads the current memory size, so it is
+    // cheap enough to call every frame.
+    std::optional<size_t> wasmHeapBytes;
+#ifdef __EMSCRIPTEN__
+    wasmHeapBytes = emscripten_get_heap_size();
+#endif
     const bool hudWasThermal = debugOptions.thermal;
     if (remoteMode) {
       // An armed bomb is spent once its blast arrives, or the round it was
@@ -2363,16 +2449,32 @@ int main() {
       bombPanel.armed = bombPanel.placed && game.GetDebugBomb()->detonateAt >= 0.0f;
       if (bombPanel.placed) bombPanel.position = game.GetDebugBomb()->position;
     }
+    const bool wasDarkMode = darkMode;
     ui::DrawDebugPanel(debugOptions.disableFov, debugOptions.coverView,
                        debugOptions.disableShadows, debugOptions.thermal,
-                       debugOptions.thermalBlackHot, debugOptions.thermalFovAlpha,
+                       debugOptions.thermalBlackHot, darkMode, debugOptions.thermalFovAlpha,
+                       debugOptions.thermalWhiteHotGray, debugOptions.thermalWhiteHotContrast,
                        debugOptions.thermalAo.radius,
                        debugOptions.thermalAo.strength, debugOptions.thermalAo.quality,
                        debugOptions.thermalAo.softness,
                        debugOptions.disableOcclusionFade, debugOptions.npr,
                        debugOptions.nprSettings, showFps, showRotationDome,
-                       smoothedFps, frameMs, fovMs, frameStats, &bombPanel,
-                       roundPanelBottom + 6.0f);
+                       showServerMemory, smoothedFps, frameMs, fovMs, frameStats, &bombPanel,
+                       roundPanelBottom + 6.0f, wasmHeapBytes);
+    if (darkMode != wasDarkMode) gfx::ApplyThermalProfile(darkMode, &debugOptions);
+    if (remoteMode) {
+      remote->SetMemoryWatch(showServerMemory);
+      if (showServerMemory) {
+        serverMemoryMib.clear();
+        for (const auto& sample : remote->serverMemory()) serverMemoryMib.push_back(sample.rssMib);
+        const bool connected =
+            remote->status() != tactics::net::RemoteClient::Status::Disconnected &&
+            remote->status() != tactics::net::RemoteClient::Status::Rejected;
+        ui::DrawServerMemoryPanel(serverMemoryMib, static_cast<float>(windowWidth),
+                                  connected ? "Waiting for server samples..."
+                                            : "Not connected to the server");
+      }
+    }
     // Debug bomb (issue #350): the panel edits the bomb's world coordinates
     // and its requests act on the local game. In a server-backed match the
     // mirror must not fork the world: the requests go to the server, which
@@ -2417,6 +2519,21 @@ int main() {
       // Planning the blast took real time; it is not game time.
       if (game.WorldLog().size() > worldBefore) lastFrameTicks = SDL_GetTicks();
     }
+    if (bombPanel.grenadeEdited) {
+      // Applies to flights predicted from now on (preview ring included); in
+      // a server-backed match the server's simulation needs it too.
+      game.SetGrenadeBlast(bombPanel.grenadeRadius, bombPanel.grenadeImpulse);
+      if (remoteMode && !remote->spectating() &&
+          remote->status() == tactics::net::RemoteClient::Status::Playing) {
+        remote->SendGrenadeBlast(bombPanel.grenadeRadius, bombPanel.grenadeImpulse);
+      }
+      bombPanel.grenadeEdited = false;
+    }
+    if (bombPanel.requestCameraGrenade) debugGrenadeAiming = !debugGrenadeAiming;
+    if (debugGrenadeAiming && !humanPlanning) debugGrenadeAiming = false;
+    bombPanel.aimingCameraGrenade = debugGrenadeAiming;
+    bombPanel.queuedCameraGrenades = remoteMode ? 0 : static_cast<int>(game.DebugQueuedGrenades());
+    bombPanel.requestCameraGrenade = false;
     bombPanel.requestPlace = bombPanel.requestGround = false;
     bombPanel.requestDetonate = bombPanel.requestArm = false;
     const bool bombShown = remoteMode ? remoteBombPlaced : game.GetDebugBomb().has_value();
@@ -2434,6 +2551,34 @@ int main() {
         fg->AddCircle(ImVec2(at.x, at.y), 9.0f, color, 0, 2.0f);
         fg->AddCircleFilled(ImVec2(at.x, at.y), 3.0f, color);
         fg->AddText(ImVec2(at.x + 12.0f, at.y - 7.0f), color, bombArmed ? "BOMB (armed)" : "BOMB");
+      }
+    }
+    if (debugGrenadeAiming && debugGrenadeHasTarget) {
+      // Preview: the arc from the camera to the cursor's landing point.
+      const gfx::OrbitCamera& aimCam = cameraForPane(debugGrenadeAimPane);
+      const glm::vec3 eye = aimCam.Position();
+      glm::vec3 dir;
+      if (tactics::DebugGrenadeAimDirection(eye, debugGrenadeTarget, &dir)) {
+        const tactics::ThrowPreview flight = tactics::SimulateDebugGrenade(
+            eye, dir, game.GetScene().obstacles, game.GetScene().walkSurfaces,
+            game.GetScene().ground);
+        ImDrawList* fg = ImGui::GetForegroundDrawList();
+        const ImU32 color = IM_COL32(255, 200, 40, 230);
+        const PaneRect& rect = paneRects[debugGrenadeAimPane];
+        ImVec2 prev(0.0f, 0.0f);
+        bool havePrev = false;
+        for (size_t i = 0; i < flight.arc.size(); i += 3) {
+          const glm::vec2 at = ui::WorldToWindow(flight.arc[i], aimCam, rect, windowHeight);
+          if (havePrev) fg->AddLine(prev, ImVec2(at.x, at.y), color, 2.0f);
+          prev = ImVec2(at.x, at.y);
+          havePrev = true;
+        }
+        if (!flight.arc.empty()) {
+          const glm::vec2 end = ui::WorldToWindow(flight.landing, aimCam, rect, windowHeight);
+          if (havePrev) fg->AddLine(prev, ImVec2(end.x, end.y), color, 2.0f);
+          fg->AddCircle(ImVec2(end.x, end.y), 10.0f, color, 0, 2.0f);
+          fg->AddText(ImVec2(end.x + 13.0f, end.y - 7.0f), color, "GRENADE");
+        }
       }
     }
     // Pop against the pre-panel state: the checkbox may have just toggled

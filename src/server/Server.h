@@ -79,6 +79,7 @@ class Server {
     const char* closeReason = "";
     size_t bytesIn = 0, bytesOut = 0;
     uint64_t messages = 0;
+    bool memWatch = false;  // Opted in to the 1 Hz "mem" push (debug memory graph).
   };
 
   void Accept(int listenFd, bool control);
@@ -88,6 +89,11 @@ class Server {
   void ProcessHandshake(int id, Conn& c);
   void ProcessFrames(int id, Conn& c, int64_t now);
   void Flush(Conn& c);
+  // Once a second, sends {"t":"mem"} (this process's RSS) to every
+  // connection that sent {"t":"mem_watch","on":true}.
+  void PushMemory(int64_t now);
+  // Transport-level messages the lobby never sees; true if `text` was one.
+  bool HandleTransportMessage(Conn& c, const std::string& text);
   void Drop(int id);
   // Marks `c` for closing (once; the first reason wins) and optionally discards unsent output.
   void BeginClose(Conn& c, const char* reason, bool discardOutput = false);
@@ -109,6 +115,7 @@ class Server {
   std::atomic<bool> watchdogStop_{false};
   std::thread watchdog_;
   int64_t startMs_ = 0, lastHeartbeatMs_ = 0, maxPassMs_ = 0;
+  int64_t lastMemPushMs_ = 0;
   uint64_t accepted_ = 0, dropped_ = 0, passes_ = 0;
   JevBotRunner bots_;  // Declared before lobby_, which holds a pointer to it.
   SceneStore scenes_;  // Declared before lobby_, which holds a pointer to it.

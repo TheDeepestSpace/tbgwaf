@@ -60,6 +60,13 @@ PaneOverlays BuildPaneOverlays(const tactics::GameLogic& game, tactics::Team pan
       overlays.invalidHoverHighlight = hoveredGroundPoint;
     }
   }
+  if (game.Mode() == tactics::InputMode::AwaitingThrowTarget) {
+    // No "+" selector for throws: the arc, bounce marks and blast ring show the aim.
+    const auto& preview = game.GetAimPreview();
+    const std::optional<glm::vec3> point =
+        preview ? std::optional<glm::vec3>(preview->point) : hoveredGroundPoint;
+    if (point) overlays.throwPreview = game.PreviewThrow(*point);
+  }
   overlays.showShotCone = game.Mode() == tactics::InputMode::AwaitingShootTarget;
   if (overlays.showShotCone) {
     // Free-aim (issue #129): the aiming figure gets its 360-degree LOS
@@ -111,7 +118,18 @@ const glm::vec3 kDeckColor(0.44f, 0.45f, 0.48f);
 // independent of visible-light paint colors. Figures are the exception: they
 // keep their team color so sides stay readable (PR #178 review). Keep the
 // shader IDs in sync.
-enum class ThermalMaterial { Ground = 0, Concrete, Asphalt, Building, Metal, Figure };
+// Glass (window panes and frames) is only told apart in white-hot, where
+// glazing is the darkest tone; black-hot draws it as Building.
+enum class ThermalMaterial { Ground = 0, Concrete, Asphalt, Building, Metal, Figure, Glass };
+// White-hot void behind the city, before the debug gray-level offset.
+constexpr float kWhiteHotVoid = 0.30f;
+
+// Issue #398: half the width of the dark line drawn along a round map's
+// playable circle (Scene::mapRadius).
+constexpr float kBoundaryLineHalfWidth = 0.5f;
+// Issue #398: past the playable circle the city fades into haze (the clear
+// colour), fully hidden this far beyond the line -- about two blocks.
+constexpr float kBoundaryHazeDepth = 70.0f;
 // Issue #136 camera-occlusion see-through: map geometry (buildings, deck/
 // ramp slabs) standing between the camera and something the player needs to
 // see is drawn at this opacity instead of fully opaque. First guess per the
@@ -221,6 +239,7 @@ void main() {
 const char* kUnlitFragmentShaderSrc = R"(#version 300 es
 precision mediump float;
 uniform vec4 uColor;
+uniform vec4 uColor2;
 out vec4 FragColor;
 void main() {
   FragColor = uColor;
@@ -264,6 +283,7 @@ uniform int uDisableShadows;
 uniform int uMonochrome;
 uniform int uThermal;
 uniform int uThermalBlackHot;  // 1 = hot reads dark (the review reference), 0 = white-hot.
+uniform vec2 uWhiteHotTone;  // x = gray level offset, y = contrast (debug sliders).
 uniform int uThermalMaterial;  // ThermalMaterial; only figures use uColor.
 uniform int uNpr;
 // G-buffer pass for outlining see-through geometry: 1 shell, 2 interior,
@@ -271,6 +291,13 @@ uniform int uNpr;
 uniform int uFadedMark;
 uniform int uCelBands;
 uniform float uCelSoftness;
+// Round maps (issue #398): the playable circle drawn as a thick dark line
+// over every surface it crosses -- along the ground, up a wall and across
+// the roof of a building on the boundary. x = radius (0 = none), y = half
+// the line's width, z = depth of the haze past it (uHazeColor, the clear
+// colour, reached at z beyond the circle).
+uniform vec3 uBoundary;
+uniform vec3 uHazeColor;
 layout(location = 0) out vec4 FragColor;
 // Thermal G-buffer normal. Alpha 1 = grayscale heat surface; alpha 0 = a
 // surface drawn in its own color (figures), which the AO composite leaves
@@ -291,6 +318,25 @@ float ThermalNoise(vec2 p) {
   vec2 u = f * f * (3.0 - 2.0 * f);
   return mix(mix(ThermalHash(i), ThermalHash(i + vec2(1.0, 0.0)), u.x),
              mix(ThermalHash(i + vec2(0.0, 1.0)), ThermalHash(i + vec2(1.0, 1.0)), u.x), u.y);
+}
+
+vec4 WithBoundary(vec4 color) {
+  if (uBoundary.x <= 0.0) return color;
+  float past = length(vWorldPos.xz) - uBoundary.x;
+  float d = abs(past);
+  float aa = max(fwidth(d), 1e-3);
+  // Never thinner than a pixel or so, so it still reads zoomed far out.
+  float halfWidth = max(uBoundary.y, 0.67 * aa);
+  float line = 1.0 - smoothstep(halfWidth - aa, halfWidth + aa, d);
+  // Pure black in the white-hot (Dark mode) view; dark gray otherwise.
+  vec3 lineColor = (uThermal != 0 && uThermalBlackHot == 0) ? vec3(0.0) : vec3(0.2, 0.2, 0.21);
+  vec3 rgb = mix(color.rgb, lineColor, line * 0.95);
+  // The surrounding city fades out into the haze past the line: thick
+  // exponential fog, normalised to be opaque uBoundary.z beyond it.
+  float haze = uBoundary.z > 0.0 && past > 0.0
+                   ? clamp((1.0 - exp(-3.0 * past / uBoundary.z)) / 0.950213, 0.0, 1.0)
+                   : 0.0;
+  return vec4(mix(rgb, uHazeColor, haze), color.a);
 }
 
 float ComputeShadow(vec3 normal) {
@@ -356,7 +402,7 @@ void main() {
     float gray = dot(uColor.rgb, vec3(0.299, 0.587, 0.114));
     // Lift toward mid-gray so the comic palette stays soft, not harsh.
     gray = mix(0.55, gray, 0.6);
-    FragColor = vec4(vec3(gray * (kAmbient + cel * 0.65)), uColor.a);
+    FragColor = WithBoundary(vec4(vec3(gray * (kAmbient + cel * 0.65)), uColor.a));
     return;
   }
   if (uThermal != 0) {
@@ -384,6 +430,39 @@ void main() {
     float textureHeat = (ThermalNoise(p * 0.45) - 0.5) * 0.45 +
                         (ThermalNoise(p * 2.5) - 0.5) * 0.35 +
                         (ThermalNoise(p * 9.0) - 0.5) * 0.20 * fineWeight;
+    if (uThermalBlackHot == 0) {
+      // White-hot is not an inverted black-hot (issue #420, PR #421 review):
+      // tones follow the aerial reference frame -- sky-facing surfaces
+      // lightest, walls darker, glazing darkest -- with a mild per-facade
+      // offset (sun-warmed sides) so blocks keep their form. Contact
+      // shading then darkens crevices exactly as in black-hot.
+      const float roofT = 0.62, wallT = 0.38, paveT = 0.50, roadT = 0.44, glassT = 0.15;
+      float tone;
+      if (uThermalMaterial == 6) {
+        tone = glassT + textureHeat * 0.02;
+      } else if (uThermalMaterial == 3) {
+        tone = mix(wallT, roofT, skyFacing) + textureHeat * mix(0.06, 0.05, skyFacing);
+        tone -= max(-normal.y, 0.0) * 0.15;
+      } else if (uThermalMaterial == 2) {
+        tone = roadT + textureHeat * 0.05;
+      } else if (uThermalMaterial == 1) {
+        tone = mix(wallT + 0.04, paveT, skyFacing) + textureHeat * 0.05;
+      } else if (uThermalMaterial == 4) {
+        tone = 0.80 + textureHeat * 0.03;
+      } else {
+        tone = paveT - 0.04 + textureHeat * 0.07;
+      }
+      if (uThermalMaterial != 6) {
+        float side = dot(normalize(vec3(normal.x, 0.0, normal.z) + vec3(1e-5)),
+                         normalize(vec3(-0.6, 0.0, 0.8)));
+        tone += side * (1.0 - abs(normal.y)) * 0.07;
+      }
+      // Debug sliders: contrast pivots on the road tone, gray level shifts
+      // the whole image (the void follows it on the CPU side).
+      tone = (tone - roadT) * uWhiteHotTone.y + roadT + uWhiteHotTone.x;
+      FragColor = WithBoundary(vec4(vec3(clamp(tone, 0.0, 1.0)), uColor.a));
+      return;
+    }
     if (uThermalMaterial == 3) {
       heat = mix(0.15, 0.018, skyFacing) +
              textureHeat * mix(0.035, 0.015, skyFacing);
@@ -399,13 +478,13 @@ void main() {
       heat = 0.09 + textureHeat * 0.05;
     }
     heat += (1.0 - max(dot(normal, viewDir), 0.0)) * 0.018;
-    float gray = uThermalBlackHot != 0 ? 1.0 - heat : heat;
-    FragColor = vec4(vec3(clamp(gray, 0.0, 1.0)), uColor.a);
+    float gray = 1.0 - heat;
+    FragColor = WithBoundary(vec4(vec3(clamp(gray, 0.0, 1.0)), uColor.a));
     return;
   }
   vec3 base = uColor.rgb;
   if (uMonochrome != 0) base = vec3(dot(base, vec3(0.299, 0.587, 0.114)));
-  FragColor = vec4(base * lit, uColor.a);
+  FragColor = WithBoundary(vec4(base * lit, uColor.a));
 }
 )";
 
@@ -478,10 +557,10 @@ constexpr float kFovMapHalfAzimuthDegrees = kFovMapHalfSplitDegrees + 1.5f;
 // degrees above the eye fall outside both maps and stay untinted.
 constexpr float kFovMapHalfElevationDegrees = 60.0f;
 constexpr float kFovMapNear = 0.2f;
-// Figures one mask pass tests (two depth maps each, on texture units 1..8).
+// Figures one mask pass tests (two depth maps each, on texture units 1..12).
 // Unrolled in the shader below: GLSL ES 3.00 only indexes sampler arrays
 // with constant expressions.
-constexpr int kFovMasksPerPass = 4;
+constexpr int kFovMasksPerPass = 6;
 // A figure's cached depth maps are freed after this many RenderPane calls
 // without being used (it died, stopped aiming, or the scene changed).
 constexpr unsigned long long kFovMapIdlePanes = 120;
@@ -505,12 +584,13 @@ const char* kFovMaskFragmentShaderSrc = R"(#version 300 es
 precision highp float;
 in vec3 vWorldPos;
 in vec3 vWorldNormal;
-uniform int uCount;            // Figures in this pass, at most 4.
-uniform vec3 uEye[4];
-uniform vec3 uFacing[4];       // Unit forward, horizontal, normalized.
-uniform float uCosHalfFov[4];
-uniform mat4 uFovMatrix0[4];
-uniform mat4 uFovMatrix1[4];
+uniform int uCount;            // Figures in this pass, at most 6.
+uniform vec3 uEye[6];
+uniform vec3 uFacing[6];       // Unit forward, horizontal, normalized.
+uniform float uCosHalfFov[6];
+uniform int uLayer[6];         // 0: tinted uColor, 1: tinted uColor2 (over layer 0).
+uniform mat4 uFovMatrix0[6];
+uniform mat4 uFovMatrix1[6];
 // highp is essential: GLSL ES defaults fragment samplers to lowp, and at
 // least Mesa llvmpipe then returns depth reads at half-float precision
 // (~11 bits), which after linearization is a 0.5-unit sawtooth at 15 units
@@ -524,12 +604,18 @@ uniform highp sampler2D uFovMap4;
 uniform highp sampler2D uFovMap5;
 uniform highp sampler2D uFovMap6;
 uniform highp sampler2D uFovMap7;
+uniform highp sampler2D uFovMap8;
+uniform highp sampler2D uFovMap9;
+uniform highp sampler2D uFovMap10;
+uniform highp sampler2D uFovMap11;
 uniform float uRange;
 uniform float uNear;
 uniform float uFar;
 uniform float uTexelPerDepth;  // World size of one map texel per unit of map depth.
 uniform float uProbeHeight;
+uniform float uMapRadius;      // Round map's radius; 0 = no clip.
 uniform vec4 uColor;
+uniform vec4 uColor2;
 out vec4 FragColor;
 
 // Perspective depth-buffer value -> distance along the map's view axis.
@@ -599,14 +685,36 @@ bool Tinted(int i, highp sampler2D map0, highp sampler2D map1, vec3 n) {
   return lit >= 0.5;
 }
 
+// Figure i's test, skipped once its layer is already tinted.
+#define TEST(i, map0, map1)                                         \
+  if (uCount > i && !(uLayer[i] == 0 ? tint0 : tint1)) {            \
+    bool seen = Tinted(i, map0, map1, n);                           \
+    tint0 = tint0 || (seen && uLayer[i] == 0);                      \
+    tint1 = tint1 || (seen && uLayer[i] != 0);                      \
+  }
+
 void main() {
+  // Issue #398: nothing past the round map's edge is ever tinted.
+  if (uMapRadius > 0.0 && length(vWorldPos.xz) > uMapRadius) discard;
   vec3 n = normalize(vWorldNormal);
-  bool tinted = Tinted(0, uFovMap0, uFovMap1, n) ||
-                (uCount > 1 && Tinted(1, uFovMap2, uFovMap3, n)) ||
-                (uCount > 2 && Tinted(2, uFovMap4, uFovMap5, n)) ||
-                (uCount > 3 && Tinted(3, uFovMap6, uFovMap7, n));
-  if (!tinted) discard;
-  FragColor = uColor;
+  bool tint0 = false;
+  bool tint1 = false;
+  TEST(0, uFovMap0, uFovMap1)
+  TEST(1, uFovMap2, uFovMap3)
+  TEST(2, uFovMap4, uFovMap5)
+  TEST(3, uFovMap6, uFovMap7)
+  TEST(4, uFovMap8, uFovMap9)
+  TEST(5, uFovMap10, uFovMap11)
+  if (!tint0 && !tint1) discard;
+  // Both layers: layer 1 composited over layer 0, as two separate blended
+  // passes would, written out as one straight-alpha color.
+  if (tint0 && tint1) {
+    float a = uColor2.a + uColor.a * (1.0 - uColor2.a);
+    vec3 rgb = (uColor2.rgb * uColor2.a + uColor.rgb * uColor.a * (1.0 - uColor2.a)) / a;
+    FragColor = vec4(rgb, a);
+  } else {
+    FragColor = tint1 ? uColor2 : uColor;
+  }
 }
 )";
 
@@ -976,9 +1084,10 @@ void BuildPolygonPrism(const tactics::Obstacle& obstacle, LitTriangleMesh* mesh,
 // a single depth step per window: the hole in whichever wall face the
 // camera sees. Ends at building corners sit inside the adjacent wall and
 // the roof slab covers the tops, so nothing else is lost.
-void BuildWallLongFaces(const tactics::Obstacle& obstacle, LitTriangleMesh* mesh) {
-  LitVertices vertices;
-  std::vector<GLuint> indices;
+void AppendWallLongFaces(const tactics::Obstacle& obstacle, LitVertices* verticesOut,
+                         std::vector<GLuint>* indicesOut) {
+  LitVertices& vertices = *verticesOut;
+  std::vector<GLuint>& indices = *indicesOut;
   const std::vector<glm::vec2>& fp = obstacle.footprint;
   const float lo = obstacle.bounds.min.y, hi = obstacle.bounds.max.y;
   for (size_t i = 0; fp.size() == 4 && i < 4; i += 2) {
@@ -990,7 +1099,6 @@ void BuildWallLongFaces(const tactics::Obstacle& obstacle, LitTriangleMesh* mesh
     AppendTriangle(a0, b0, b1, normal, &vertices, &indices);
     AppendTriangle(a0, b1, a1, normal, &vertices, &indices);
   }
-  mesh->SetMesh(vertices, indices);
 }
 
 // --- Facade openings as pane extrusions (issue #152 follow-up) ---------------
@@ -1320,13 +1428,6 @@ void AppendMassingDetail(const tactics::MassingDetail& detail, LitVertices* vert
   AppendPolygonPrism(prism, vertices, indices);
 }
 
-void BuildMassingDetail(const tactics::MassingDetail& detail, LitTriangleMesh* mesh) {
-  LitVertices vertices;
-  std::vector<GLuint> indices;
-  AppendMassingDetail(detail, &vertices, &indices);
-  mesh->SetMesh(vertices, indices);
-}
-
 // A terrain stair as one concrete wedge: the sloped flight and the flat
 // landing on top, each extruded down to the stair's base, sides outward.
 void AppendTerrainStair(const tactics::TerrainStair& stair, LitVertices* vertices,
@@ -1607,6 +1708,79 @@ void BuildTreeMesh(const std::vector<tactics::TreeDecoration>& trees,
   mesh->SetChunkedMesh(vertices, indices, kCullGridCells);
 }
 
+// The distant-city prisms (issues #397/#398) baked into static lit meshes,
+// one per prism kind, so each kind draws through the regular lit pipeline
+// with the same color and thermal material as its on-map counterpart
+// (ground tiers, asphalt roads, sidewalk aprons, building walls, the deck).
+// Per prism: one quad per footprint edge plus a top fan (decks also get a
+// bottom face -- they are seen from below).
+constexpr int kDistantKindCount = 5;
+
+void BuildDistantCityMeshes(const std::vector<tactics::DistantPrism>& prisms,
+                            LitTriangleMesh* meshes) {
+  std::vector<LitTriangleMesh::Vertex> vertices[kDistantKindCount];
+  std::vector<GLuint> indices[kDistantKindCount];
+  for (const tactics::DistantPrism& prism : prisms) {
+    const size_t count = prism.footprint.size();
+    if (count < 3 || prism.top.size() != count) continue;
+    const int kind = std::min(static_cast<int>(prism.kind), kDistantKindCount - 1);
+    std::vector<LitTriangleMesh::Vertex>& verts = vertices[kind];
+    std::vector<GLuint>& idx = indices[kind];
+    const auto quad = [&](GLuint base) {
+      idx.insert(idx.end(), {base, base + 1, base + 2, base + 2, base + 3, base});
+    };
+    // Side faces. The footprint is CCW in XZ, so (e.z, -e.x) points outward.
+    for (size_t i = 0; i < count; ++i) {
+      const size_t j = (i + 1) % count;
+      const glm::vec2 a = prism.footprint[i], b = prism.footprint[j];
+      const float len = glm::length(b - a);
+      if (len < 1e-4f) continue;
+      const glm::vec2 e = (b - a) / len;
+      const glm::vec3 normal(e.y, 0.0f, -e.x);
+      const GLuint base = static_cast<GLuint>(verts.size());
+      verts.push_back({{a.x, prism.base, a.y}, normal});
+      verts.push_back({{b.x, prism.base, b.y}, normal});
+      verts.push_back({{b.x, prism.top[j], b.y}, normal});
+      verts.push_back({{a.x, prism.top[i], a.y}, normal});
+      quad(base);
+    }
+    // Top face, a fan. Newell normal (tops may slope), kept pointing up.
+    glm::vec3 topNormal(0.0f);
+    for (size_t i = 0; i < count; ++i) {
+      const size_t j = (i + 1) % count;
+      const glm::vec3 p(prism.footprint[i].x, prism.top[i], prism.footprint[i].y);
+      const glm::vec3 q(prism.footprint[j].x, prism.top[j], prism.footprint[j].y);
+      topNormal += glm::cross(p, q);
+    }
+    if (glm::dot(topNormal, topNormal) < 1e-8f) topNormal = glm::vec3(0.0f, 1.0f, 0.0f);
+    topNormal = glm::normalize(topNormal);
+    if (topNormal.y < 0.0f) topNormal = -topNormal;
+    const GLuint topBase = static_cast<GLuint>(verts.size());
+    for (size_t i = 0; i < count; ++i) {
+      const glm::vec2 p = prism.footprint[i];
+      verts.push_back({{p.x, prism.top[i], p.y}, topNormal});
+    }
+    for (size_t i = 1; i + 1 < count; ++i) {
+      idx.insert(idx.end(),
+                 {topBase, topBase + static_cast<GLuint>(i), topBase + static_cast<GLuint>(i + 1)});
+    }
+    if (prism.kind == tactics::DistantPrism::Kind::Deck) {
+      const GLuint bottomBase = static_cast<GLuint>(verts.size());
+      for (size_t i = 0; i < count; ++i) {
+        const glm::vec2 p = prism.footprint[i];
+        verts.push_back({{p.x, prism.base, p.y}, {0.0f, -1.0f, 0.0f}});
+      }
+      for (size_t i = 1; i + 1 < count; ++i) {
+        idx.insert(idx.end(), {bottomBase, bottomBase + static_cast<GLuint>(i + 1),
+                               bottomBase + static_cast<GLuint>(i)});
+      }
+    }
+  }
+  for (int k = 0; k < kDistantKindCount; ++k) {
+    meshes[k].SetChunkedMesh(vertices[k], indices[k], kCullGridCells);
+  }
+}
+
 // Content hash of the static geometry BuildFovSceneMesh consumes, so the
 // mesh is rebuilt only when the scene actually changes (successive scenes
 // can reuse the same GameLogic address, so an address key won't do).
@@ -1811,15 +1985,12 @@ void BuildDeckMesh(const tactics::Scene& scene, LitTriangleMesh* mesh) {
 // One walk surface exactly as the deck mesh draws it (slab with shared chain
 // edges hidden, steps over a stair flight), for the per-surface see-through
 // re-draw.
-void BuildWalkSurface(const std::vector<tactics::WalkSurface>& surfaces, int index,
-                      LitTriangleMesh* mesh) {
+void AppendWalkSurface(const std::vector<tactics::WalkSurface>& surfaces, int index,
+                       LitVertices* vertices, std::vector<GLuint>* indices) {
   const tactics::WalkSurface& surface = surfaces[index];
   const std::vector<char> hidden = SharedEdges(surfaces, surface);
-  LitVertices vertices;
-  std::vector<GLuint> indices;
-  AppendSurfacePatch(surface.vertices, kDeckThickness, &vertices, &indices, &hidden);
-  if (surface.stair) AppendStairSteps(surface.vertices, &vertices, &indices);
-  mesh->SetMesh(vertices, indices);
+  AppendSurfacePatch(surface.vertices, kDeckThickness, vertices, indices, &hidden);
+  if (surface.stair) AppendStairSteps(surface.vertices, vertices, indices);
 }
 
 // One prism per massing detail, merged into a single mesh, grouped by
@@ -2078,10 +2249,53 @@ void DrawPlantedFlagDepth(const Shader& shader, const CubeMesh& cube, const Sphe
 // The planned peek's stand-in: the figure on its own tile, held at the fully
 // leaned-out aimed stance (so EyePosition() is the corner-peeking eye, and its
 // facing is the wall it peeks around). False if the plan's corner isn't open.
+// Per-frame callers (ghost FOV and ghost drawing, every pane) ask the same
+// obstacle queries about the same tile; the answer only changes when the
+// sight obstacles are rebuilt or the tile moves, so remember the last few.
+struct GhostQueryKey {
+  unsigned long long revision = 0;
+  glm::vec3 feet{0.0f};
+  bool operator==(const GhostQueryKey& o) const { return revision == o.revision && feet == o.feet; }
+};
+constexpr size_t kGhostQueryCacheSize = 16;
+
+const std::vector<tactics::PeekOption>& CachedPeekOptions(const GameLogic& game,
+                                                          const glm::vec3& feet) {
+  static std::vector<std::pair<GhostQueryKey, std::vector<tactics::PeekOption>>> cache;
+  const GhostQueryKey key{game.SightRevision(), feet};
+  for (const auto& entry : cache) {
+    if (entry.first == key) return entry.second;
+  }
+  if (cache.size() >= kGhostQueryCacheSize) cache.erase(cache.begin());
+  cache.emplace_back(key, tactics::PeekOptions(game.SightObstacles(), feet));
+  return cache.back().second;
+}
+
+struct ArrivalCover {
+  tactics::CoverTile tile;
+  float coverYaw = 0.0f;
+  bool attack = false;
+  float attackNormalYaw = 0.0f;
+};
+
+const ArrivalCover& CachedArrivalCover(const GameLogic& game, const glm::vec3& feet) {
+  static std::vector<std::pair<GhostQueryKey, ArrivalCover>> cache;
+  const GhostQueryKey key{game.SightRevision(), feet};
+  for (const auto& entry : cache) {
+    if (entry.first == key) return entry.second;
+  }
+  if (cache.size() >= kGhostQueryCacheSize) cache.erase(cache.begin());
+  ArrivalCover result;
+  result.tile = tactics::ClassifyCover(game.SightObstacles(), feet, &result.coverYaw);
+  result.attack =
+      tactics::ClassifyAttackPosition(game.SightObstacles(), feet, &result.attackNormalYaw);
+  cache.emplace_back(key, result);
+  return cache.back().second;
+}
+
 bool BuildPeekGhost(const GameLogic& game, const Unit& unit, Unit* out,
                     tactics::PeekOption* optionOut = nullptr) {
-  for (const tactics::PeekOption& option :
-       tactics::PeekOptions(game.SightObstacles(), unit.position)) {
+  for (const tactics::PeekOption& option : CachedPeekOptions(game, unit.position)) {
     if (option.side != unit.plan.peekSide) continue;
     Unit ghost = unit;
     ghost.facingYaw = option.wallYaw;
@@ -2089,6 +2303,7 @@ bool BuildPeekGhost(const GameLogic& game, const Unit& unit, Unit* out,
     ghost.idleElapsed = 0.0f;
     ghost.walkPhase = 0.0f;
     ghost.walkBlend = 0.0f;
+    ghost.climbBlend = 0.0f;
     ghost.coverKind = 0;
     ghost.coverBlend = 0.0f;
     ghost.shootElapsed = -1.0f;
@@ -2118,25 +2333,23 @@ Unit BuildMoveGhost(const GameLogic& game, const Unit& unit) {
   ghost.idleElapsed = 0.0f;
   ghost.walkPhase = 0.0f;
   ghost.walkBlend = 0.0f;
+  ghost.climbBlend = 0.0f;
   ghost.facingPitch = 0.0f;
   // The cover pose belongs to the destination, not the current tile:
   // classify it so a ghost ending behind cover crouches (or leans) as
   // the figure will on arrival.
   {
-    float coverYaw = 0.0f;
-    const tactics::CoverTile tile =
-        tactics::ClassifyCover(game.SightObstacles(), ghost.position, &coverYaw);
+    const ArrivalCover& arrival = CachedArrivalCover(game, ghost.position);
+    const tactics::CoverTile& tile = arrival.tile;
     ghost.coverKind = tile.kind == tactics::CoverKind::None ? 0 : (tile.crouch ? 2 : 1);
-    ghost.coverYaw = coverYaw;
+    ghost.coverYaw = arrival.coverYaw;
     // Attack position (issue #369): the ghost leans on the sill/railing
     // at the chosen facing, which stays inside the position's arc. The
     // planned up/down look (issue #370) deepens the lean or crouches it,
     // so the preview (and its FOV eye) matches the arrival pose.
-    float normalYaw = 0.0f;
-    if (tactics::ClassifyAttackPosition(game.SightObstacles(), ghost.position,
-                                        &normalYaw)) {
+    if (arrival.attack) {
       ghost.coverKind = 3;
-      ghost.coverYaw = tactics::ClampAttackFacing(ghost.facingYaw, normalYaw);
+      ghost.coverYaw = tactics::ClampAttackFacing(ghost.facingYaw, arrival.attackNormalYaw);
       ghost.facingPitch = tactics::ClampAttackPitch(unit.plan.endFacingPitch);
     }
     ghost.coverBlend = ghost.coverKind != 0 ? 1.0f : 0.0f;
@@ -2251,6 +2464,7 @@ void DrawSighting(const Shader& shader, LineMesh& lines, const CubeMesh& cube,
   ghost.turnLag = 0.0f;
   ghost.walkPhase = s.walkPhase;
   ghost.walkBlend = s.walkBlend;
+  ghost.climbBlend = s.climbBlend;
   ghost.idleElapsed = s.idleElapsed;
   ghost.alive = s.alive;
   ghost.knockdownElapsed = s.knockdownElapsed;
@@ -2259,6 +2473,7 @@ void DrawSighting(const Shader& shader, LineMesh& lines, const CubeMesh& cube,
   ghost.shootElapsed = -1.0f;
   ghost.rideTravel = -1.0f;
   ghost.grabElapsed = -1.0f;
+  ghost.throwElapsed = -1.0f;
   if (glm::length(s.moveDirection) > 0.0f) {
     const glm::vec3 d = s.moveDirection;
     const glm::vec3 side(-d.z, 0.0f, d.x);
@@ -2760,17 +2975,30 @@ bool FootprintSpan(const glm::vec3& eye, const glm::vec2& dir,
   return true;
 }
 
-// `range` clipped to where the ray leaves the playable map footprint, so the
-// FOV cone stops at the boundary. Zero if the eye stands outside the map and
-// the ray never enters it.
-float ClipToMap(const glm::vec3& eye, const glm::vec2& dir, float range, float half) {
+// `range` clipped to where the ray leaves the playable map footprint (the
+// square, and the round map's circle when `radius` > 0), so the FOV cone
+// stops at the boundary. Zero if the eye stands outside the map and the ray
+// never enters it.
+float ClipToMap(const glm::vec3& eye, const glm::vec2& dir, float range, float half,
+                float radius) {
   AABB map;
   map.min = glm::vec3(-half, 0.0f, -half);
   map.max = glm::vec3(half, 0.0f, half);
   float enter = 0.0f;
   float exit = 0.0f;
   if (!FootprintSpan(eye, dir, map, &enter, &exit)) return 0.0f;
-  return std::min(range, exit);
+  float clipped = std::min(range, exit);
+  if (radius > 0.0f) {
+    // Exit of the ray eye.xz + t*dir from the circle |p| = radius.
+    const glm::vec2 o(eye.x, eye.z);
+    const float b = glm::dot(o, dir);
+    const float disc = b * b - (glm::dot(o, o) - radius * radius);
+    if (disc <= 0.0f) return 0.0f;
+    const float circleExit = -b + std::sqrt(disc);
+    if (circleExit <= 0.0f) return 0.0f;
+    clipped = std::min(clipped, circleExit);
+  }
+  return clipped;
 }
 
 // The stretch of ground along one sight ray that the eye cannot see, i.e.
@@ -2989,7 +3217,7 @@ void AppendTerrainOverlay(const tactics::HeightField& terrain,
 std::vector<glm::vec3> BuildFovCone(const Unit& unit,
                                     const std::vector<tactics::Obstacle>& obstacles,
                                     const std::vector<AABB>& sidewalks, float mapHalfExtent,
-                                    const tactics::HeightField& terrain,
+                                    float mapRadius, const tactics::HeightField& terrain,
                                     const std::vector<tactics::RoadSurface>& polygonSidewalks,
                                     const std::vector<tactics::WalkSurface>& walkSurfaces) {
   constexpr int kArcSegments = 24;
@@ -3062,7 +3290,7 @@ std::vector<glm::vec3> BuildFovCone(const Unit& unit,
     const float angle = unit.VisualYaw() + offset;
     const glm::vec2 dir(std::cos(angle), std::sin(angle));
     dirs.push_back(dir);
-    const float clippedRange = ClipToMap(eye, dir, range, mapHalfExtent);
+    const float clippedRange = ClipToMap(eye, dir, range, mapHalfExtent, mapRadius);
     deckTopsPerRay.emplace_back();
     spansPerRay.push_back(VisibleGroundSpans(eye, dir, obstacles, decks, clippedRange,
                                              &deckTopsPerRay.back()));
@@ -3360,11 +3588,25 @@ void DrawShotCone(const Shader& colorShader, const Shader& surfaceShader,
                   glm::scale(glm::mat4(1.0f), size),
               cube, false);
   };
+  // The footprint shader only lights what lies inside the cone, so a box
+  // farther from the apex than the cone's longest edge cannot contribute
+  // (a map has thousands of obstacles; drawing them all is one draw call each).
+  const float reach = (range + 0.05f) * std::sqrt(1.0f + tanHalf * tanHalf);
+  const float reachSq = reach * reach;
+  const auto inReach = [&](const AABB& box) {
+    const glm::vec3 nearest = glm::clamp(apex, box.min, box.max);
+    const glm::vec3 d = nearest - apex;
+    return glm::dot(d, d) <= reachSq;
+  };
   drawBox(glm::vec3(-mapHalfExtent, -0.05f, -mapHalfExtent),
           glm::vec3(mapHalfExtent * 2.0f, 0.05f, mapHalfExtent * 2.0f));
-  for (const AABB& slab : sidewalks) drawBox(slab.min, slab.max - slab.min);
+  for (const AABB& slab : sidewalks) {
+    if (inReach(slab)) drawBox(slab.min, slab.max - slab.min);
+  }
   for (const auto& obstacle : obstacles) {
-    drawBox(obstacle.bounds.min, obstacle.bounds.max - obstacle.bounds.min);
+    if (inReach(obstacle.bounds)) {
+      drawBox(obstacle.bounds.min, obstacle.bounds.max - obstacle.bounds.min);
+    }
   }
   for (const Unit* lit : litUnits) {
     for (const FigurePart& part : BuildFigure(*lit)) {
@@ -3416,8 +3658,13 @@ void DrawAimMarker(const Shader& colorShader, ColorTriangleMesh& mesh,
 // indicators (preview/planned paths, destination ghosts) and remembered-
 // sighting ghosts/arrows -- as world-space probe points. Any obstacle or
 // deck slab crossing a camera->probe segment is drawn see-through.
+// `selectedRoof`: the roof-access building whose roof the selected figure
+// stands on (tactics::BuildingRoofUnder), or -1. Its movement frontier down
+// the hatch into that building's storeys is not probed: x-raying the whole
+// building under the figure's feet only to show the reach below hides the
+// roof the figure is actually standing on.
 std::vector<glm::vec3> CollectSeeThroughProbes(const GameLogic& game, Team team, bool fogActive,
-                                               const PaneOverlays& overlays) {
+                                               const PaneOverlays& overlays, int selectedRoof) {
   // The omniscient spectator keeps both teams' figures and plans visible.
   const bool allTeams = overlays.spectatorFov;
   // Probes hover slightly above their surface so grazing contact with the
@@ -3443,15 +3690,22 @@ std::vector<glm::vec3> CollectSeeThroughProbes(const GameLogic& game, Team team,
     }
   };
   if (overlays.movePreviewPath) addPolyline(*overlays.movePreviewPath);
+  const auto underRoof = [&](const glm::vec3& p) {
+    if (selectedRoof < 0 || selectedRoof >= static_cast<int>(scene.buildings.size())) return false;
+    const tactics::Building& b = scene.buildings[selectedRoof];
+    return p.y < tactics::RoofSlabTop(scene, b) - 0.1f &&
+           tactics::PointInConvexPolygon(glm::vec2(p.x, p.z), b.footprint);
+  };
   if (overlays.moveFrontier && overlays.moveFrontier->nx > 0) {
     const tactics::ReachField& f = *overlays.moveFrontier;
     const int stride =
         std::max(1, static_cast<int>(std::round(kOcclusionProbeSpacing / f.step)));
     for (int iz = 0; iz < f.nz; iz += stride) {
       for (int ix = 0; ix < f.nx; ix += stride) {
-        if (f.Reached(ix, iz)) {
-          probes.push_back(f.Node(ix, iz) + glm::vec3(0.0f, kSurfaceLift, 0.0f));
-        }
+        if (!f.Reached(ix, iz)) continue;
+        const glm::vec3 node = f.Node(ix, iz);
+        if (underRoof(node)) continue;
+        probes.push_back(node + glm::vec3(0.0f, kSurfaceLift, 0.0f));
       }
     }
   }
@@ -3595,6 +3849,9 @@ bool SceneRenderer::Init() {
   terrainSidewalkMesh_.Init();
   terrainStairMesh_.Init();
   geometryMesh_.Init();
+  for (FadedBatch* batches : {fadedInterior_, fadedShell_, fadedShellMark_}) {
+    for (int i = 0; i < 2; ++i) batches[i].mesh.Init();
+  }
   debrisMesh_.Init();
   debrisFovMesh_.Init();
   streetFurnitureMesh_.Init();
@@ -3603,6 +3860,7 @@ bool SceneRenderer::Init() {
   fovSceneMesh_.Init();
   fovPavementMesh_.Init();
   treeMesh_.Init();
+  for (LitTriangleMesh& mesh : distantCityMeshes_) mesh.Init();
   massingMesh_.Init();
   facadeMesh_.Init();
   deckMesh_.Init();
@@ -3672,6 +3930,14 @@ void SceneRenderer::Destroy() {
   terrainStairMesh_.Destroy();
   pavementKey_ = 0;
   geometryMesh_.Destroy();
+  for (FadedBatch* batches : {fadedInterior_, fadedShell_, fadedShellMark_}) {
+    for (int i = 0; i < 2; ++i) {
+      batches[i].mesh.Destroy();
+      batches[i].steps.clear();
+      batches[i].valid = false;
+    }
+  }
+  for (OpeningEdgeCache& cache : openingEdgeCache_) cache = OpeningEdgeCache();
   debrisMesh_.Destroy();
   debrisFovMesh_.Destroy();
   debrisHasGeometry_ = false;
@@ -3685,6 +3951,7 @@ void SceneRenderer::Destroy() {
   fovSceneMesh_.Destroy();
   fovPavementMesh_.Destroy();
   treeMesh_.Destroy();
+  for (LitTriangleMesh& mesh : distantCityMeshes_) mesh.Destroy();
   treeKey_.clear();
   fovSceneKey_ = 0;
   massingMesh_.Destroy();
@@ -3877,7 +4144,8 @@ int SceneRenderer::AcquireFovMaps(const Unit& unit, int sector, float facingYaw,
 
 void SceneRenderer::DrawFovMasks(const std::vector<FovMask>& masks, const glm::vec4& color,
                                  const glm::mat4& viewProj, bool drawTerrain,
-                                 float mapHalfExtent, bool drawTrees) {
+                                 float mapHalfExtent, float mapRadius, bool drawTrees,
+                                 const glm::vec4& color2) {
   std::vector<FovMask> live;
   for (const FovMask& mask : masks) {
     if (mask.slot >= 0) live.push_back(mask);
@@ -3907,7 +4175,9 @@ void SceneRenderer::DrawFovMasks(const std::vector<FovMask>& masks, const glm::v
       std::max(2.0f * std::tan(glm::radians(kFovMapHalfElevationDegrees)) / kFovMapHeight,
                2.0f * std::tan(glm::radians(kFovMapHalfAzimuthDegrees)) / kFovMapWidth));
   fovMaskShader_.SetFloat("uProbeHeight", fovProbeHeight_);
+  fovMaskShader_.SetFloat("uMapRadius", mapRadius);
   fovMaskShader_.SetVec4("uColor", color);
+  fovMaskShader_.SetVec4("uColor2", color2);
   const Frustum cameraFrustum(viewProj);
   // Up to kFovMasksPerPass figures per pass; a larger team takes several
   // passes, kept from stacking by the stencil cap.
@@ -3936,6 +4206,7 @@ void SceneRenderer::DrawFovMasks(const std::vector<FovMask>& masks, const glm::v
         shader.SetVec3(("uEye" + index).c_str(), slot.eye);
         shader.SetVec3(("uFacing" + index).c_str(),
                        glm::vec3(std::cos(slot.yaw), 0.0f, std::sin(slot.yaw)));
+        shader.SetInt(("uLayer" + index).c_str(), mask.layer);
         shader.SetFloat(("uCosHalfFov" + index).c_str(),
                         std::cos(glm::radians(mask.halfFovDegrees)));
         shader.SetMat4(("uFovMatrix0" + index).c_str(), slot.matrix[0]);
@@ -4433,14 +4704,15 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   glEnable(GL_SCISSOR_TEST);
   glViewport(x, y, width, height);
   glScissor(x, y, width, height);
+  // Off-map void; the city past a round map's circle fades into it too.
+  glm::vec3 voidColor(0.10f, 0.11f, 0.13f);
+  const float whiteHotVoid = std::clamp(kWhiteHotVoid + debug.thermalWhiteHotGray, 0.0f, 1.0f);
   if (debug.thermal) {
-    // Off-map void matches the scene's overall tone: washed-out bright for
-    // black-hot (the review's reference footage), near-black for white-hot.
-    const float voidGray = debug.thermalBlackHot ? 0.86f : 0.14f;
-    glClearColor(voidGray, voidGray, voidGray, 1.0f);
-  } else {
-    glClearColor(0.10f, 0.11f, 0.13f, 1.0f);
+    // Matches the scene's overall tone: washed-out bright for black-hot
+    // (the review's reference footage), dark gray for white-hot.
+    voidColor = glm::vec3(debug.thermalBlackHot ? 0.86f : whiteHotVoid);
   }
+  glClearColor(voidColor.r, voidColor.g, voidColor.b, 1.0f);
   glClearStencil(0);
   glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
 
@@ -4461,7 +4733,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   // layers screen-space outlines over that view instead.
   const bool npr = debug.npr && !debug.thermal;
   const bool thermalAo = debug.thermal
-      ? thermalOcclusion_.Begin(width, height, debug.thermalBlackHot ? 0.86f : 0.14f)
+      ? thermalOcclusion_.Begin(width, height, debug.thermalBlackHot ? 0.86f : whiteHotVoid)
       : (npr && thermalOcclusion_.Begin(width, height, 0.10f));
   if ((debug.thermal || npr) && !thermalAo) {
     glBindFramebuffer(GL_FRAMEBUFFER, targetFramebuffer);
@@ -4496,8 +4768,25 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   bool anyFaded = false;
   FadeLevels& fadeLevels = fadeLevels_[team == tactics::Team::Blue ? 0 : 1];
   float maxFadeLevel = 0.0f;  // Most-faded occluder, for the shared outline ink.
+  uint64_t fadeGeometryKey = 0;
   if (!debug.disableOcclusionFade) {
-    std::vector<glm::vec3> probes = CollectSeeThroughProbes(game, team, fogActive, overlays);
+    const tactics::Scene& scene = game.GetScene();
+    // Roofs the player's figures stand on (issue #160 review): a figure on a
+    // walkable roof sees its own rooftop -- parapet, bulkhead -- right next
+    // to it, and any of those hiding a corner of its body used to fade the
+    // whole building down to the street. Those rooftop parts now fade on
+    // their own (below) and the building stays solid under the figure.
+    std::vector<char> roofHeld(scene.buildings.size(), 0);
+    for (const Unit& unit : scene.units) {
+      if (!overlays.spectatorFov && unit.team != team) continue;
+      const int b = tactics::BuildingRoofUnder(scene, unit.position);
+      if (b >= 0) roofHeld[b] = 1;
+    }
+    const int selectedRoof = overlays.selectionHighlight
+                                 ? tactics::BuildingRoofUnder(scene, *overlays.selectionHighlight)
+                                 : -1;
+    std::vector<glm::vec3> probes =
+        CollectSeeThroughProbes(game, team, fogActive, overlays, selectedRoof);
     std::vector<char> engagedBuilding = BuildingsContainingPoints(game.GetScene(), probes);
     {
       std::vector<glm::vec3> opponents;
@@ -4512,9 +4801,11 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     }
     const glm::vec3 cameraPos = camera.Position();
     const uint64_t geometryKey = FadeGeometryKey(game.GetScene());
+    fadeGeometryKey = geometryKey;
     FadeCache& fadeCache = fadeCache_[team == tactics::Team::Blue ? 0 : 1];
     if (fadeCache.valid && fadeCache.cameraPos == cameraPos &&
         fadeCache.geometryKey == geometryKey && fadeCache.probes == probes &&
+        fadeCache.roofHeld == roofHeld &&
         fadeCache.debrisGeneration == debrisGeneration_) {
       fadeObstacle = fadeCache.fadeObstacle;
       fadeSurface = fadeCache.fadeSurface;
@@ -4717,14 +5008,26 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       const auto markBuilding = [&](int b) {
         if (b >= 0 && b < static_cast<int>(fadeBuilding.size())) fadeBuilding[b] = 1;
       };
+      // A part standing on a held roof (see roofHeld) fades alone.
+      const auto rooftopPart = [&](int b, float minY) {
+        return b >= 0 && b < static_cast<int>(roofHeld.size()) && roofHeld[b] &&
+               minY >= tactics::RoofSlabTop(scene, scene.buildings[b]) - 0.1f;
+      };
       for (size_t i = 0; i < obstacles.size(); ++i) {
-        if (fadeObstacle[i]) markBuilding(obstacles[i].building);
+        if (fadeObstacle[i] && !rooftopPart(obstacles[i].building, obstacles[i].bounds.min.y)) {
+          markBuilding(obstacles[i].building);
+        }
       }
       for (size_t i = 0; i < walkSurfaces.size(); ++i) {
-        if (fadeSurface[i]) markBuilding(surfaceBuilding[i]);
+        if (!fadeSurface[i]) continue;
+        float minY = std::numeric_limits<float>::infinity();
+        for (const glm::vec3& v : walkSurfaces[i].vertices) minY = std::min(minY, v.y);
+        if (!rooftopPart(surfaceBuilding[i], minY)) markBuilding(surfaceBuilding[i]);
       }
       for (size_t i = 0; i < massing.size(); ++i) {
-        if (fadeMassing[i]) markBuilding(massing[i].building);
+        if (fadeMassing[i] && !rooftopPart(massing[i].building, massing[i].y0)) {
+          markBuilding(massing[i].building);
+        }
       }
       // Only what still stands joins the group: a part a blast removed is
       // gone from the picture, so it must not fade (or draw) as a silhouette.
@@ -4787,6 +5090,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       fadeCache.cameraPos = cameraPos;
       fadeCache.geometryKey = geometryKey;
       fadeCache.probes = std::move(probes);
+      fadeCache.roofHeld = roofHeld;
       fadeCache.fadeObstacle = fadeObstacle;
       fadeCache.fadeSurface = fadeSurface;
       fadeCache.fadeMassing = fadeMassing;
@@ -4860,10 +5164,19 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   litShader_.SetInt("uMonochrome", debug.monochrome ? 1 : 0);
   litShader_.SetInt("uThermal", thermalFlag);
   litShader_.SetInt("uThermalBlackHot", debug.thermalBlackHot ? 1 : 0);
+  litShader_.SetVec2("uWhiteHotTone", glm::vec2(debug.thermalWhiteHotGray,
+                                                std::max(debug.thermalWhiteHotContrast, 0.0f)));
   const bool nprActive = npr && thermalAo;
   litShader_.SetInt("uNpr", nprActive ? 1 : 0);
   litShader_.SetInt("uCelBands", std::clamp(debug.nprSettings.celBands, 2, 16));
   litShader_.SetFloat("uCelSoftness", std::clamp(debug.nprSettings.celSoftness, 0.0f, 1.0f));
+  // Issue #398: the round map's boundary line and the haze past it
+  // (figures excepted, below).
+  const glm::vec3 boundaryLine(game.GetScene().mapRadius, kBoundaryLineHalfWidth,
+                               kBoundaryHazeDepth);
+  litShader_.SetVec3("uBoundary", boundaryLine);
+  litShader_.SetVec3("uHazeColor", voidColor);
+  thermalOcclusion_.SetHaze(game.GetScene().mapRadius, kBoundaryHazeDepth);
   const auto thermalMaterial = [&](ThermalMaterial material) {
     if (debug.thermal || nprActive) {
       litShader_.SetInt("uThermalMaterial", static_cast<int>(material));
@@ -4938,6 +5251,38 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     DrawLitModel(litShader_, geometryMesh_, viewProj, lightSpaceMatrix_, glm::mat4(1.0f),
                  glm::vec4(0.13f, 0.14f, 0.16f, 1.0f));
   }
+
+  // Issues #397/#398: the simplified continuation of the generated city past
+  // the playable square, drawn through this same lit pipeline with the same
+  // colors and thermal materials as the playable map. No FoV and no shadow
+  // casting; the shadow frustum covers the playable square, so outside it
+  // the lit shader reads unshadowed.
+  if (debug.distantCity && !game.GetScene().distantCity.empty()) {
+    if (game.GetScene().distantCity != distantCityKey_) {
+      BuildDistantCityMeshes(game.GetScene().distantCity, distantCityMeshes_);
+      distantCityKey_ = game.GetScene().distantCity;
+    }
+    const auto drawKind = [&](tactics::DistantPrism::Kind kind, ThermalMaterial material,
+                              const glm::vec4& color) {
+      LitTriangleMesh& mesh = distantCityMeshes_[static_cast<int>(kind)];
+      if (!mesh.HasGeometry()) return;
+      thermalMaterial(material);
+      DrawLitVisible(litShader_, mesh, viewProj, lightSpaceMatrix_, color, onScreen);
+    };
+    // Ground tiers match the on-map terrain (concrete city / dark flat
+    // ground), road slabs the asphalt, block aprons the sidewalks, buildings
+    // the obstacle walls, and the continuing highway band the deck concrete.
+    drawKind(tactics::DistantPrism::Kind::Ground, ThermalMaterial::Concrete,
+             drawTerrain ? glm::vec4(kDeckColor, 1.0f) : glm::vec4(0.16f, 0.18f, 0.20f, 1.0f));
+    drawKind(tactics::DistantPrism::Kind::Road, ThermalMaterial::Asphalt,
+             glm::vec4(0.13f, 0.14f, 0.16f, 1.0f));
+    drawKind(tactics::DistantPrism::Kind::Sidewalk, ThermalMaterial::Concrete,
+             glm::vec4(0.36f, 0.37f, 0.39f, 1.0f));
+    drawKind(tactics::DistantPrism::Kind::Deck, ThermalMaterial::Concrete,
+             glm::vec4(kDeckColor, 1.0f));
+    drawKind(tactics::DistantPrism::Kind::Building, ThermalMaterial::Building,
+             glm::vec4(kObstacleColor, 1.0f));
+  }
   thermalMaterial(ThermalMaterial::Concrete);
   // Every static batch below is grouped (per surface, obstacle or building)
   // so camera-faded occluders are skipped here and re-drawn translucent
@@ -5011,12 +5356,6 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   const auto detailFaded = [&](size_t i) {
     return i < fadeMassing.size() && fadeMassing[i];
   };
-  const auto drawDetail = [&](const tactics::MassingDetail& d, const glm::vec4& color) {
-    if (d.footprint.size() < 3 || d.y1 <= d.y0) return;
-    thermalMaterial(ThermalMaterial::Building);
-    BuildMassingDetail(d, &geometryMesh_);
-    DrawLitModel(litShader_, geometryMesh_, viewProj, lightSpaceMatrix_, glm::mat4(1.0f), color);
-  };
   if (massingMesh_.HasGeometry()) {
     DrawLitVisible(litShader_, massingMesh_, viewProj, lightSpaceMatrix_,
                    glm::vec4(kObstacleColor, 1.0f), onScreen, unlessFaded(skipFadedMassing));
@@ -5057,12 +5396,28 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     }
   }
   thermalMaterial(ThermalMaterial::Figure);
+  litShader_.SetVec3("uBoundary", glm::vec3(0.0f));  // The line paints the world, not figures.
   for (const Unit& unit : game.GetScene().units) {
     if (!IsUnitVisibleForRender(unit, team, fogActive, visibility, game.GetScene())) continue;
     DrawUnit(litShader_, cubeMesh_, sphereMesh_, viewProj, lightSpaceMatrix_, unit);
   }
   thermalMaterial(ThermalMaterial::Metal);
   DrawPlantedFlag(litShader_, cubeMesh_, sphereMesh_, viewProj, lightSpaceMatrix_, game);
+  // In-flight grenades (issue #349): a solid team-coloured sphere. Fogged like a
+  // figure: an enemy's grenade only shows while inside this pane's FOV.
+  for (const auto& grenade : game.Grenades()) {
+    if (fogActive && grenade.team != team &&
+        !game.GrenadePointVisibleTo(team, grenade.position)) {
+      continue;
+    }
+    const glm::vec4 teamColor = grenade.team == Team::Blue ? glm::vec4(0.2f, 0.45f, 0.95f, 1.0f)
+                                                           : glm::vec4(0.9f, 0.25f, 0.22f, 1.0f);
+    const glm::mat4 model =
+        glm::translate(glm::mat4(1.0f), grenade.position) *
+        glm::scale(glm::mat4(1.0f), glm::vec3(tactics::constants::kGrenadeRadius));
+    DrawLitModel(litShader_, sphereMesh_, viewProj, lightSpaceMatrix_, model, teamColor);
+  }
+  litShader_.SetVec3("uBoundary", boundaryLine);
 
   if (thermalAo) {
     if (nprActive) {
@@ -5179,36 +5534,167 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     // Outlines apply to the see-through blocks in both the NPR view and the
     // NPR-over-AO view.
     const bool fadedOutlines = thermalAo && debug.npr;
-    // `markTag`: the uFadedMark class tag for the G-buffer pass feeding
-    // CompositeFadedOutlines (0 in the colour pass). A building's floor or
-    // stair stays an interior there even at the shell's opacity (3), so its
-    // edge against the shell is still outlined.
-    const auto drawSurface = [&](int surface, bool pronounced, int markTag) {
-      thermalMaterial(ThermalMaterial::Concrete);
-      if (markTag) litShader_.SetInt("uFadedMark", markTag);
-      BuildWalkSurface(walkSurfaces, surface, &geometryMesh_);
-      const float opacity = easedOpacity(fadeLevels.surface, surface,
-                                         pronounced ? kInteriorFadeOpacity : kOccluderFadeOpacity);
-      DrawLitModel(litShader_, geometryMesh_, viewProj, lightSpaceMatrix_, glm::mat4(1.0f),
-                   glm::vec4(kDeckColor, opacity));
+    // The faded pieces are not drawn one by one (a mesh upload and a draw
+    // call each, thousands per frame once the movement frontier fades the
+    // enterable buildings around it, issue #400): each list is merged into
+    // one cached mesh, see FadedBatch. Pieces keep their order, so the
+    // stencil cap still hands every pixel to the nearest one.
+    enum class PieceType { Chunks, Massing, Plain, Obstacle, WallFaces, Box, TunnelRoof, Surface };
+    struct Piece {
+      PieceType type;
+      int index;
+      ThermalMaterial material;
+      glm::vec4 color;
+      int stair = -1;
+      bool pronounced = false;
     };
-    // `stairs`: -1 draws every interior surface (the colour pass), 1 only
-    // the stair flights, 0 only the floor slabs. `coveredTag` re-tags the
-    // draw as a stair seen through a slab (uFadedMark 4).
-    const auto drawInteriorGeometry = [&](bool mark, int stairs, bool coveredTag) {
+    const auto refreshBatch = [&](FadedBatch& batch, const std::vector<Piece>& pieces) {
+      // Content hash (FNV-1a) of everything the merged mesh is built from.
+      uint64_t key = 1469598103934665603ull;
+      const auto mix = [&key](const void* data, size_t size) {
+        const unsigned char* bytes = static_cast<const unsigned char*>(data);
+        for (size_t i = 0; i < size; ++i) {
+          key ^= bytes[i];
+          key *= 1099511628211ull;
+        }
+      };
+      const auto mixObstacle = [&](const tactics::Obstacle& o) {
+        mix(&o.bounds, sizeof(o.bounds));
+        mix(o.footprint.data(), o.footprint.size() * sizeof(glm::vec2));
+        mix(o.profile.data(), o.profile.size() * sizeof(o.profile[0]));
+      };
+      mix(&fadeGeometryKey, sizeof(fadeGeometryKey));
+      for (const Piece& p : pieces) {
+        const int head[4] = {static_cast<int>(p.type), p.index, p.stair, p.pronounced ? 1 : 0};
+        mix(head, sizeof(head));
+        mix(&p.color, sizeof(p.color));
+        const int material = static_cast<int>(p.material);
+        mix(&material, sizeof(material));
+        switch (p.type) {
+          case PieceType::Chunks:
+            mix(&debrisGeneration_, sizeof(debrisGeneration_));
+            mix(fadeChunk.data(), fadeChunk.size());
+            break;
+          case PieceType::Massing: {
+            const tactics::MassingDetail& d = massing[p.index];
+            mix(d.footprint.data(), d.footprint.size() * sizeof(glm::vec2));
+            mix(d.top.data(), d.top.size() * sizeof(glm::vec3));
+            const float scalars[3] = {d.y0, d.y1, d.depth};
+            mix(scalars, sizeof(scalars));
+            break;
+          }
+          case PieceType::Plain:
+            mixObstacle(plainPrisms[p.index]);
+            break;
+          case PieceType::Obstacle:
+          case PieceType::WallFaces:
+          case PieceType::Box:
+            mixObstacle(obstacles[p.index]);
+            break;
+          case PieceType::TunnelRoof:
+            break;
+          case PieceType::Surface: {
+            const tactics::WalkSurface& surface = walkSurfaces[p.index];
+            mix(surface.vertices.data(), surface.vertices.size() * sizeof(glm::vec3));
+            mix(surface.neighbors.data(), surface.neighbors.size() * sizeof(int));
+            const char stair = surface.stair ? 1 : 0;
+            mix(&stair, sizeof(stair));
+            break;
+          }
+        }
+      }
+      if (batch.valid && batch.key == key) return;
+      batch.valid = true;
+      batch.key = key;
+      batch.steps.clear();
+      LitVertices vertices;
+      std::vector<GLuint> indices;
+      for (const Piece& p : pieces) {
+        FadedBatch::Step step;
+        step.material = static_cast<int>(p.material);
+        step.color = p.color;
+        step.stair = p.stair;
+        step.pronounced = p.pronounced;
+        if (p.type == PieceType::Box || p.type == PieceType::TunnelRoof) {
+          step.kind = p.type == PieceType::Box ? FadedBatch::Step::Kind::Box
+                                               : FadedBatch::Step::Kind::TunnelRoof;
+          step.index = p.index;
+          batch.steps.push_back(step);
+          continue;
+        }
+        const size_t firstIndex = indices.size();
+        switch (p.type) {
+          case PieceType::Chunks:
+            for (size_t c = 0; c < debrisChunks_.size(); ++c) {
+              if (c >= fadeChunk.size() || fadeChunk[c] == 0) continue;
+              const GLuint base = static_cast<GLuint>(vertices.size());
+              vertices.insert(vertices.end(), debrisChunks_[c].vertices.begin(),
+                              debrisChunks_[c].vertices.end());
+              for (const GLuint i : debrisChunks_[c].indices) indices.push_back(base + i);
+            }
+            break;
+          case PieceType::Massing:
+            AppendMassingDetail(massing[p.index], &vertices, &indices);
+            break;
+          case PieceType::Plain:
+            AppendPolygonPrism(plainPrisms[p.index], &vertices, &indices);
+            break;
+          case PieceType::Obstacle:
+            AppendPolygonPrism(obstacles[p.index], &vertices, &indices);
+            break;
+          case PieceType::WallFaces:
+            AppendWallLongFaces(obstacles[p.index], &vertices, &indices);
+            break;
+          case PieceType::Surface:
+            AppendWalkSurface(walkSurfaces, p.index, &vertices, &indices);
+            break;
+          case PieceType::Box:
+          case PieceType::TunnelRoof:
+            break;
+        }
+        const size_t count = indices.size() - firstIndex;
+        if (count == 0) continue;
+        if (!batch.steps.empty()) {
+          FadedBatch::Step& last = batch.steps.back();
+          if (last.kind == FadedBatch::Step::Kind::Run && last.material == step.material &&
+              last.color == step.color && last.stair == step.stair &&
+              last.pronounced == step.pronounced) {
+            last.indexCount += static_cast<GLsizei>(count);
+            continue;
+          }
+        }
+        step.firstIndex = static_cast<GLsizei>(firstIndex);
+        step.indexCount = static_cast<GLsizei>(count);
+        batch.steps.push_back(step);
+      }
+      batch.mesh.SetMesh(vertices, indices);
+    };
+    const int fadedPane = team == tactics::Team::Blue ? 0 : 1;
+    FadedBatch& interiorBatch = fadedInterior_[fadedPane];
+    {
       // A floor slab that itself hides a probe (a figure on the storey under
       // it) keeps the shell opacity, so what is below it still shows through.
+      std::vector<Piece> pieces;
+      pieces.reserve(interior.size());
       for (const FadedOccluder& f : interior) {
-        if (stairs >= 0 && (walkSurfaces[f.surface].stair ? 1 : 0) != stairs) continue;
         const bool pronounced = !directSurface[f.surface];
-        drawSurface(f.surface, pronounced,
-                    mark ? (coveredTag ? 4 : (pronounced ? 2 : 3)) : 0);
+        pieces.push_back({PieceType::Surface, f.surface, ThermalMaterial::Concrete,
+                          glm::vec4(kDeckColor, easedOpacity(fadeLevels.surface, f.surface,
+                                                             pronounced ? kInteriorFadeOpacity
+                                                                        : kOccluderFadeOpacity)),
+                          walkSurfaces[f.surface].stair ? 1 : 0, pronounced});
       }
-    };
-    const auto drawShellGeometry = [&](bool mark) {
-      if (mark) litShader_.SetInt("uFadedMark", 1);
+      refreshBatch(interiorBatch, pieces);
+    }
+    // `mark`: the outline pass's variant, where a wall piece contributes
+    // just its outer and inner faces, so each window is outlined once (see
+    // AppendWallLongFaces). The colour pass keeps the full prism. Fractured
+    // pieces with a wall-plane profile keep their torn silhouette (no window
+    // decals land on them anyway).
+    const auto refreshShell = [&](FadedBatch& batch, bool mark) {
+      std::vector<Piece> pieces;
       // Debris chunks that block a sightline: each faded on its own.
-      if (const auto chunks = buildChunkMesh(true); !chunks.second.empty()) {
+      if (std::find(fadeChunk.begin(), fadeChunk.end(), char(1)) != fadeChunk.end()) {
         // One draw for all faded chunks: the most opaque of them sets it.
         float chunkOpacity = kOccluderFadeOpacity;
         for (size_t c = 0; c < fadeChunk.size(); ++c) {
@@ -5216,56 +5702,99 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
           chunkOpacity = std::max(
               chunkOpacity, easedOpacity(fadeLevels.chunk, static_cast<int>(c), kOccluderFadeOpacity));
         }
-        thermalMaterial(ThermalMaterial::Building);
-        geometryMesh_.SetMesh(chunks.first, chunks.second);
-        DrawLitModel(litShader_, geometryMesh_, viewProj, lightSpaceMatrix_, glm::mat4(1.0f),
-                     glm::vec4(kObstacleColor * 0.82f, chunkOpacity));
+        pieces.push_back({PieceType::Chunks, 0, ThermalMaterial::Building,
+                          glm::vec4(kObstacleColor * 0.82f, chunkOpacity)});
       }
       // Massing first: it stands proud of the grouped prisms/slabs, so it claims
       // its pixels in the stencil cap instead of being hidden behind them.
       for (size_t i = 0; i < massing.size(); ++i) {
-        if (detailFaded(i)) {
-          drawDetail(massing[i], glm::vec4(kObstacleColor, easedOpacity(fadeLevels.massing, i,
-                                                                    kOccluderFadeOpacity)));
+        if (!detailFaded(i) || massing[i].footprint.size() < 3 || massing[i].y1 <= massing[i].y0) {
+          continue;
         }
+        pieces.push_back({PieceType::Massing, static_cast<int>(i), ThermalMaterial::Building,
+                          glm::vec4(kObstacleColor, easedOpacity(fadeLevels.massing, i,
+                                                                 kOccluderFadeOpacity))});
       }
       for (const FadedOccluder& f : shell) {
         if (f.plain >= 0) {
-          thermalMaterial(ThermalMaterial::Building);
-          BuildPolygonPrism(plainPrisms[f.plain], &geometryMesh_);
-          DrawLitModel(litShader_, geometryMesh_, viewProj, lightSpaceMatrix_, glm::mat4(1.0f),
-                       glm::vec4(kObstacleColor, easedOpacity(fadeLevels.building, f.plain,
-                                                              kOccluderFadeOpacity)));
+          pieces.push_back({PieceType::Plain, f.plain, ThermalMaterial::Building,
+                            glm::vec4(kObstacleColor, easedOpacity(fadeLevels.building, f.plain,
+                                                                   kOccluderFadeOpacity))});
         } else if (f.obstacle >= 0) {
-          thermalMaterial(ThermalMaterial::Building);
           const tactics::Obstacle& obstacle = obstacles[f.obstacle];
-          const glm::vec4 color(kObstacleColor,
-                                easedOpacity(fadeLevels.obstacle, f.obstacle, kOccluderFadeOpacity));
-          if (obstacle.footprint.empty()) {
-            DrawBoxLit(litShader_, cubeMesh_, viewProj, lightSpaceMatrix_, obstacle.bounds.min,
-                       obstacle.bounds.max - obstacle.bounds.min, color);
-          } else {
-            // Outline pass: a wall piece contributes just its outer and
-            // inner faces, so each window is outlined once (see
-            // BuildWallLongFaces). The colour pass keeps the full prism.
-            // Fractured pieces with a wall-plane profile keep their torn
-            // silhouette (no window decals land on them anyway).
-            if (mark && obstacle.kind == tactics::ObstacleKind::Wall &&
-                obstacle.footprint.size() == 4 && obstacle.profile.empty()) {
-              BuildWallLongFaces(obstacle, &geometryMesh_);
-            } else {
-              BuildPolygonPrism(obstacle, &geometryMesh_);
-            }
-            DrawLitModel(litShader_, geometryMesh_, viewProj, lightSpaceMatrix_, glm::mat4(1.0f),
-                         color);
-          }
+          const PieceType type =
+              obstacle.footprint.empty()
+                  ? PieceType::Box
+                  : (mark && obstacle.kind == tactics::ObstacleKind::Wall &&
+                             obstacle.footprint.size() == 4 && obstacle.profile.empty()
+                         ? PieceType::WallFaces
+                         : PieceType::Obstacle);
+          pieces.push_back({type, f.obstacle, ThermalMaterial::Building,
+                            glm::vec4(kObstacleColor, easedOpacity(fadeLevels.obstacle, f.obstacle,
+                                                                   kOccluderFadeOpacity))});
         } else if (walkSurfaces[f.surface].terrain) {
+          pieces.push_back({PieceType::TunnelRoof, f.surface, ThermalMaterial::Concrete,
+                            glm::vec4(kDeckColor, easedOpacity(fadeLevels.surface, f.surface,
+                                                             kOccluderFadeOpacity))});
+        } else {
+          pieces.push_back({PieceType::Surface, f.surface, ThermalMaterial::Concrete,
+                            glm::vec4(kDeckColor, easedOpacity(fadeLevels.surface, f.surface,
+                                                             kOccluderFadeOpacity))});
+        }
+      }
+      refreshBatch(batch, pieces);
+    };
+    const auto drawRun = [&](const FadedBatch& batch, const FadedBatch::Step& step) {
+      litShader_.SetMat4("uModel", glm::mat4(1.0f));
+      litShader_.SetMat4("uMVP", viewProj);
+      litShader_.SetMat4("uLightSpaceMatrix", lightSpaceMatrix_);
+      litShader_.SetVec4("uColor", step.color);
+      batch.mesh.DrawIndexRange(step.firstIndex, step.indexCount);
+    };
+    // `stairs`: -1 draws every interior surface (the colour pass), 1 only
+    // the stair flights, 0 only the floor slabs. With `mark` the draws carry
+    // the uFadedMark class tag for the G-buffer pass feeding
+    // CompositeFadedOutlines: a building's floor or stair stays an interior
+    // there even at the shell's opacity (3), so its edge against the shell
+    // is still outlined; `coveredTag` re-tags the draw as a stair seen
+    // through a slab (4).
+    const auto drawInteriorGeometry = [&](bool mark, int stairs, bool coveredTag) {
+      const std::vector<FadedBatch::Step>& steps = interiorBatch.steps;
+      for (size_t i = 0; i < steps.size(); ++i) {
+        if (stairs >= 0 && steps[i].stair != stairs) continue;
+        FadedBatch::Step step = steps[i];
+        // Consecutive runs differing only in what this pass ignores (stair
+        // or slab in the colour pass, the opacity class under `coveredTag`)
+        // go out as one draw.
+        while (i + 1 < steps.size() && (stairs < 0 || steps[i + 1].stair == stairs) &&
+               steps[i + 1].color == step.color &&
+               (!mark || coveredTag || steps[i + 1].pronounced == step.pronounced) &&
+               steps[i + 1].firstIndex == step.firstIndex + step.indexCount) {
+          step.indexCount += steps[++i].indexCount;
+        }
+        thermalMaterial(static_cast<ThermalMaterial>(step.material));
+        if (mark) litShader_.SetInt("uFadedMark", coveredTag ? 4 : (step.pronounced ? 2 : 3));
+        drawRun(interiorBatch, step);
+      }
+    };
+    const auto drawShellGeometry = [&](bool mark) {
+      FadedBatch& batch = (mark ? fadedShellMark_ : fadedShell_)[fadedPane];
+      refreshShell(batch, mark);
+      if (mark) litShader_.SetInt("uFadedMark", 1);
+      for (const FadedBatch::Step& step : batch.steps) {
+        thermalMaterial(static_cast<ThermalMaterial>(step.material));
+        if (step.kind == FadedBatch::Step::Kind::Run) {
+          drawRun(batch, step);
+        } else if (step.kind == FadedBatch::Step::Kind::Box) {
+          const tactics::Obstacle& obstacle = obstacles[step.index];
+          DrawBoxLit(litShader_, cubeMesh_, viewProj, lightSpaceMatrix_, obstacle.bounds.min,
+                     obstacle.bounds.max - obstacle.bounds.min, step.color);
+        } else {
           // A tunnel roof: its drawn slab is the bore (the walk footprint
           // overhangs onto the solid tier), and the paving on it stands
           // proud of the slab, so it goes first to claim its pixels.
-          const std::function<bool(int)> otherRoofs = [&](int i) { return i != f.surface; };
-          const float surfaceOpacity =
-              easedOpacity(fadeLevels.surface, f.surface, kOccluderFadeOpacity);
+          const std::function<bool(int)> otherRoofs = [&](int i) { return i != step.index; };
+          const float surfaceOpacity = step.color.a;
           thermalMaterial(ThermalMaterial::Concrete);
           DrawLitVisible(litShader_, terrainSidewalkMesh_, viewProj, lightSpaceMatrix_,
                          glm::vec4(0.36f, 0.37f, 0.39f, surfaceOpacity), onScreen,
@@ -5277,8 +5806,6 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
           thermalMaterial(ThermalMaterial::Concrete);
           DrawLitVisible(litShader_, tunnelRoofMesh_, viewProj, lightSpaceMatrix_,
                          glm::vec4(kDeckColor, surfaceOpacity), onScreen, otherRoofs);
-        } else {
-          drawSurface(f.surface, false, mark ? 1 : 0);
         }
       }
     };
@@ -5303,7 +5830,14 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     // sits on the outer face (see below).
     // The same hand-ink draw also carries the outlines of floor slabs
     // covered by other slabs (see coveredSegments below).
-    const auto drawOpeningEdgesOverInterior = [&]() {
+    // The segments themselves are costly to work out (the covered-slab
+    // sampling below ran ~10 ms per pane per frame with one building's
+    // interior in view, issue #400) and only change with the camera or the
+    // faded set, so drawOpeningEdgesOverInterior keeps them in
+    // openingEdgeCache_ and calls this on a change only.
+    const auto buildOpeningEdges = [&](std::vector<glm::vec3>& nearSegments,
+                                       std::vector<glm::vec3>& farSegments,
+                                       std::vector<glm::vec3>& coveredSegments) {
       const tactics::Scene& scene = game.GetScene();
       // Wall thickness per faded enterable building, read off its wall
       // pieces (ObstacleKind::Wall: sides 0 and 2 are the outer and inner
@@ -5321,7 +5855,6 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
         const glm::vec2 in(-d.y / len, d.x / len);
         wallThickness[w.building] = std::max(0.0f, glm::dot(w.footprint[3] - w.footprint[0], in));
       }
-      std::vector<glm::vec3> nearSegments, farSegments;
       for (const tactics::FacadeOpening& o : scene.facadeOpenings) {
         if (o.dead) continue;
         // Enterable buildings only: their windows and doorways are real
@@ -5369,8 +5902,32 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       // draw as dim depth-tested lines -- only what would be visible were
       // the covering slabs absent (the opaque scene, figures included,
       // still wins the depth test).
-      std::vector<glm::vec3> coveredSegments;
       {
+        // XZ bounds of every interior surface, so the per-sample tests below
+        // only look at the few surfaces near the sample (a pure prefilter:
+        // kNearPad exceeds every reach those tests have).
+        constexpr float kNearPad = 0.5f;
+        struct SurfaceBox {
+          glm::vec2 lo, hi;
+          glm::vec3 normal;
+        };
+        std::vector<SurfaceBox> boxes(walkSurfaces.size());
+        for (const FadedOccluder& f : interior) {
+          const std::vector<glm::vec3>& v = walkSurfaces[f.surface].vertices;
+          if (v.size() < 3) continue;
+          SurfaceBox& box = boxes[f.surface];
+          box.lo = box.hi = glm::vec2(v[0].x, v[0].z);
+          for (const glm::vec3& c : v) {
+            box.lo = glm::min(box.lo, glm::vec2(c.x, c.z));
+            box.hi = glm::max(box.hi, glm::vec2(c.x, c.z));
+          }
+          box.normal = PolygonNormal(v);
+        }
+        const auto nearBox = [&](int surface, float x, float z) {
+          const SurfaceBox& box = boxes[surface];
+          return x >= box.lo.x - kNearPad && x <= box.hi.x + kNearPad &&
+                 z >= box.lo.y - kNearPad && z <= box.hi.y + kNearPad;
+        };
         // Non-stair interior surfaces: stairs already show through slabs
         // via the G-buffer re-tag, and nothing meaningfully hides under
         // a stair flight.
@@ -5391,12 +5948,13 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
           for (int j : slabs) {
             if (j == self) continue;
             const std::vector<glm::vec3>& v = walkSurfaces[j].vertices;
-            const glm::vec3 n = PolygonNormal(v);
+            const glm::vec3 n = boxes[j].normal;
             const float denom = glm::dot(ray, n);
             if (std::fabs(denom) < 1e-6f) continue;
             const float t = glm::dot(v[0] - cameraPos, n) / denom;
             if (t < 0.01f || t > tMax) continue;
             const glm::vec3 hit = cameraPos + ray * t;
+            if (!nearBox(j, hit.x, hit.z)) continue;
             if (tactics::SurfaceContainsXZ(walkSurfaces[j], hit.x, hit.z)) return true;
           }
           return false;
@@ -5410,7 +5968,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
           for (const FadedOccluder& f : interior) {
             if (f.surface == self) continue;
             const tactics::WalkSurface& s = walkSurfaces[f.surface];
-            if (s.vertices.size() < 3) continue;
+            if (s.vertices.size() < 3 || !nearBox(f.surface, p.x, p.z)) continue;
             if (tactics::SurfaceContainsXZ(s, q.x, q.y)) {
               if (std::fabs(tactics::SurfaceHeightAt(s, q.x, q.y) - p.y) < 0.2f) return true;
               continue;
@@ -5473,6 +6031,42 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
           }
         }
       }
+    };
+    const auto drawOpeningEdgesOverInterior = [&]() {
+      OpeningEdgeCache& cache = openingEdgeCache_[fadedPane];
+      uint64_t key = 1469598103934665603ull;
+      const auto mix = [&key](const void* data, size_t size) {
+        const unsigned char* bytes = static_cast<const unsigned char*>(data);
+        for (size_t i = 0; i < size; ++i) {
+          key ^= bytes[i];
+          key *= 1099511628211ull;
+        }
+      };
+      mix(&cameraPos, sizeof(cameraPos));
+      // The batch keys cover the faded pieces and their geometry (the colour
+      // pass refreshed both just above).
+      mix(&interiorBatch.key, sizeof(interiorBatch.key));
+      mix(&fadedShell_[fadedPane].key, sizeof(fadedShell_[fadedPane].key));
+      mix(fadeBuilding.data(), fadeBuilding.size());
+      mix(plainBuilding.data(), plainBuilding.size());
+      for (const tactics::FacadeOpening& o : game.GetScene().facadeOpenings) {
+        const int ints[5] = {static_cast<int>(o.kind), o.building, o.obstacle, o.wallEdge,
+                             (o.dead ? 1 : 0) | (o.detached ? 2 : 0)};
+        const float floats[8] = {o.u0, o.u1, o.y0, o.y1, o.edgeA.x, o.edgeA.y, o.edgeB.x, o.edgeB.y};
+        mix(ints, sizeof(ints));
+        mix(floats, sizeof(floats));
+      }
+      if (!cache.valid || cache.key != key) {
+        cache.valid = true;
+        cache.key = key;
+        cache.nearSegments.clear();
+        cache.farSegments.clear();
+        cache.coveredSegments.clear();
+        buildOpeningEdges(cache.nearSegments, cache.farSegments, cache.coveredSegments);
+      }
+      const std::vector<glm::vec3>& nearSegments = cache.nearSegments;
+      const std::vector<glm::vec3>& farSegments = cache.farSegments;
+      const std::vector<glm::vec3>& coveredSegments = cache.coveredSegments;
       if (nearSegments.empty() && farSegments.empty() && coveredSegments.empty()) return;
       // Same ink as CompositeFadedOutlines gives a full-strength shell edge.
       const float ink = std::clamp(debug.nprSettings.outlineStrength, 0.0f, 1.0f) *
@@ -5712,18 +6306,35 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   // Thermal view: the tint strength is a debug-panel slider (the pale
   // black-hot world needs a different level than the normal view).
   const float fovAlpha = debug.thermal ? debug.thermalFovAlpha : 0.15f;
+  const glm::vec3 ghostFovColor =
+      !debug.thermal ? glm::vec3(0.3f, 0.9f, 0.4f)
+                     : (debug.thermalBlackHot ? kThermalGreenDark : kThermalGreen);
+  const glm::vec4 ghostFovTint(ghostFovColor, 0.11f);
+  // Planned-move ghosts' preview FOV rides in the own team's mask pass as a
+  // second tint layer (composited over the team's), saving a full re-draw of
+  // the receiver scene per ghost pass.
+  bool ghostsInTeamPass = false;
   const auto drawTeamFov = [&](Team fovTeam) {
     if (fovOverlayMode_ == FovOverlayMode::ShadowMap) {
       // Issue #110 prototype: projective per-unit mask instead of the
       // analytic ground overlay, one pass for the whole team.
       const glm::vec4 teamColor = fovTeam == Team::Blue ? glm::vec4(0.2f, 0.45f, 0.95f, fovAlpha)
                                                         : glm::vec4(0.9f, 0.25f, 0.22f, fovAlpha);
-      DrawFovMasks(fovTeam == team ? teamFovMasks : otherFovMasks, teamColor, viewProj,
-                   drawTerrain, mapHalfExtent, !debug.disableTrees);
+      std::vector<FovMask> masks = fovTeam == team ? teamFovMasks : otherFovMasks;
+      if (fovTeam == team) {
+        for (FovMask ghost : ghostFovMasks) {
+          ghost.layer = 1;
+          masks.push_back(ghost);
+        }
+        ghostsInTeamPass = true;
+      }
+      DrawFovMasks(masks, teamColor, viewProj, drawTerrain, mapHalfExtent, game.GetScene().mapRadius,
+                   !debug.disableTrees, ghostFovTint);
       colorShader_.Use();
     } else {
       const auto build = [&](const Unit& unit) {
-        return BuildFovCone(unit, game.SightObstacles(), sidewalks, mapHalfExtent, terrain,
+        return BuildFovCone(unit, game.SightObstacles(), sidewalks, mapHalfExtent,
+                            game.GetScene().mapRadius, terrain,
                             game.GetScene().sidewalkSurfaces, game.GetScene().walkSurfaces);
       };
       for (const Unit& unit : game.GetScene().units) {
@@ -5766,20 +6377,17 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     glStencilMask(0xFF);
     glClear(GL_STENCIL_BUFFER_BIT);
     DrawFovMasks(aimFovMasks, glm::vec4(aimColor, 0.22f), viewProj, drawTerrain, mapHalfExtent,
-                 !debug.disableTrees);
+                 game.GetScene().mapRadius, !debug.disableTrees);
     colorShader_.Use();
   }
-  // Planned-move ghosts' preview FOV, in the highlight green of the ghost
+  // Planned-move ghosts' preview FOV (when not already folded into the team pass), in the highlight green of the ghost
   // wireframe. Own stencil pass so it layers over the team's FOV tint.
-  if (!ghostFovMasks.empty()) {
-    const glm::vec3 ghostFovColor =
-        !debug.thermal ? glm::vec3(0.3f, 0.9f, 0.4f)
-                       : (debug.thermalBlackHot ? kThermalGreenDark : kThermalGreen);
+  if (!ghostFovMasks.empty() && !ghostsInTeamPass) {
     glEnable(GL_STENCIL_TEST);
     glStencilMask(0xFF);
     glClear(GL_STENCIL_BUFFER_BIT);
-    DrawFovMasks(ghostFovMasks, glm::vec4(ghostFovColor, 0.11f), viewProj, drawTerrain,
-                 mapHalfExtent, !debug.disableTrees);
+    DrawFovMasks(ghostFovMasks, ghostFovTint, viewProj, drawTerrain, mapHalfExtent,
+                 game.GetScene().mapRadius, !debug.disableTrees);
     colorShader_.Use();
   }
   glDisable(GL_STENCIL_TEST);
@@ -6499,6 +7107,32 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
         pathLine_.Draw();
       }
     }
+    // Grenade blasts (issue #349): a translucent sphere expanding to the blast radius that
+    // fades out within kExplosionVisualSeconds, plus a brief white-hot spike
+    // at the centre. Blasts are not fogged -- everyone sees/hears one.
+    for (const tactics::Explosion& explosion : game.Explosions()) {
+      const float life = 1.0f - explosion.age / tactics::constants::kExplosionVisualSeconds;
+      if (life <= 0.0f) continue;
+      const float grow = glm::clamp(explosion.age / 0.25f, 0.15f, 1.0f);
+      const float radius = explosion.radius * grow;
+      const glm::vec3 blastColor = explosion.team == Team::Blue ? glm::vec3(0.2f, 0.45f, 0.95f)
+                                                                : glm::vec3(0.9f, 0.25f, 0.22f);
+      // See-through team-coloured sphere (both faces blend, no depth write).
+      unlitShader_.SetMat4(
+          "uMVP", viewProj * glm::translate(glm::mat4(1.0f), explosion.position) *
+                      glm::scale(glm::mat4(1.0f), glm::vec3(radius)));
+      unlitShader_.SetVec4("uColor", glm::vec4(blastColor, 0.45f * life));
+      sphereMesh_.Draw();
+      unlitShader_.SetMat4("uMVP", viewProj);
+      const float flash = glm::clamp(1.0f - explosion.age / 0.3f, 0.0f, 1.0f);
+      if (flash > 0.0f) {
+        pathLine_.SetPoints(
+            {explosion.position,
+             explosion.position + glm::vec3(0.0f, 0.5f + 2.5f * flash, 0.0f)});
+        unlitShader_.SetVec4("uColor", glm::vec4(1.0f, 0.95f, 0.75f, flash));
+        pathLine_.Draw();
+      }
+    }
     glDepthMask(GL_TRUE);
     glDisable(GL_BLEND);
   }
@@ -6610,6 +7244,27 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     DrawHighlightOnSurface(*overlays.invalidHoverHighlight,
                   glm::vec4(0.9f, 0.15f, 0.15f, 1.0f));
   }
+  // Throw arc + blast radius ring; a ring is a flat polyline at the landing
+  // height, drawn with the same line routine as move paths.
+  const auto drawThrow = [&](const tactics::ThrowPreview& throwPreview, float alpha) {
+    static const std::vector<tactics::PathRide> kNoThrowRides;
+    const glm::vec4 color(pathGreen, alpha);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    drawMovePath(throwPreview.arc, kNoThrowRides, color);
+    std::vector<glm::vec3> ring;
+    constexpr int kRingSegments = 32;
+    for (int i = 0; i <= kRingSegments; ++i) {
+      const float a = 6.2831853f * static_cast<float>(i) / static_cast<float>(kRingSegments);
+      ring.push_back(throwPreview.landing + glm::vec3(std::cos(a), 0.05f, std::sin(a)) *
+                                                glm::vec3(throwPreview.blastRadius, 1.0f,
+                                                          throwPreview.blastRadius));
+    }
+    drawMovePath(ring, kNoThrowRides, color);
+    for (const glm::vec3& b : throwPreview.bounces) DrawHighlightOnSurface(b, color);
+    glDisable(GL_BLEND);
+  };
+  if (overlays.throwPreview) drawThrow(*overlays.throwPreview, 1.0f);
   // Visual feedback for the whole squad's plan so far: a planned move reuses
   // the same path-line rendering as the live preview above; a planned shot
   // gets a simple shooter->target line. Own team only -- the enemy's plans
@@ -6670,6 +7325,9 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
                                 SurfaceNormal(leg.back()));
         }
         glDisable(GL_BLEND);
+      }
+      if (unit.plan.type == tactics::PlannedActionType::Throw && unit.plan.hasAimPoint) {
+        drawThrow(game.CachedThrowFor(unit, unit.plan.aimPoint), 1.0f);
       }
       // Planned peek (issue #291, reworked in PR #371): a short line from
       // the tile to the lean point past the corner plus a translucent

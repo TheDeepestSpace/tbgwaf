@@ -83,6 +83,7 @@ set(GAME_LOGIC_SOURCES
   src/game/Raycast.cpp
   src/game/Visibility.cpp
   src/game/GameLogic.cpp
+  src/game/Throw.cpp
   src/game/TurnTimeline.cpp
   src/game/Json.cpp
   src/game/ReproLog.cpp
@@ -503,6 +504,18 @@ else()
       PkgConfig::EGL
     )
 
+    # Planning-phase frame profiler (issue #400 follow-up). Manual-run only:
+    # it prices the planning state as plans accumulate (move ghosts and their
+    # FOV mask passes, planned shot cones) against the empty-plan baseline.
+    add_executable(tactics_planning_profile tests/performance/planning_profile_main.cpp)
+    target_include_directories(tactics_planning_profile PRIVATE src)
+    target_link_libraries(tactics_planning_profile PRIVATE
+      tactics_logic
+      tactics_gfx
+      PkgConfig::SDL2
+      PkgConfig::EGL
+    )
+
     # Move-planning frame/click profiler (issue #256). Also manual-run only:
     # it times the frontier-open planning state (frontier raycast fade, move
     # click latency) on a seed of choice, with and without occlusion fade.
@@ -568,8 +581,10 @@ else()
       # (PR #304's two see-through scenarios tipped it over).
       # Runs alongside other heavy ctest jobs; wall time varies 230-510+ s, so
       # 600 s flaked (cover scenarios now also settle their pose blend).
+      # Whole ctest step already takes ~28 min on CI; 1800 s timed out once
+      # the roof-shooter scenario was added.
       set_tests_properties(visual_tests PROPERTIES
-        TIMEOUT 1800
+        TIMEOUT 3600
         ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;SDL_VIDEODRIVER=x11"
       )
       if(TBGWAF_BUILD_SERVER)

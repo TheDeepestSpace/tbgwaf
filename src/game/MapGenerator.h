@@ -105,6 +105,15 @@ struct MapGeneratorConfig {
   float enterableChance = 1.0f;  // Share of parcels built hollow (#157); 1 = all enterable (#321).
   float rearDoorOpenChance = 0.5f;     // Enterable: chance the rear wall has an open doorway.
   float bayHalfClosedChance = 0.5f;    // Enterable warehouses: chance the bay is half shuttered.
+  // Roof access (issue #160, roadmap 5.6/5.7): every multi-storey enterable
+  // building gets a climbable stair from its top floor through a hatch in the
+  // roof slab onto a walkable roof -- either one more flight in the main
+  // stairwell or a free flight on another interior wall, the hatch open or
+  // under a bulkhead (both drawn from a dedicated seed stream, so toggling
+  // this never moves a wall). false keeps every roof slab solid.
+  bool roofAccess = true;
+  float roofStairFreeChance = 0.5f;  // Free flight (vs stairwell continuation) when one fits.
+  float roofBulkheadChance = 0.5f;   // Hatch under a bulkhead (vs open to the sky).
   int towerCount = 2;           // Tall landmark buildings scattered across the city.
   // Arterial city: residential/mixed/office buildings follow a smooth height
   // field, so similar heights cluster, up to this cap (maxBuildingHeight
@@ -141,7 +150,7 @@ struct MapGeneratorConfig {
   PierForm pierForm = PierForm::Auto;
   float pierColumnWidth = 1.6f;     // Twin shaft width; the T-bent shaft is twice this across the road.
   float pierBaseExtra = 0.45f;      // Footing (plinth) margin outside the shaft, each side.
-  float pierBaseHeight = 0.8f;      // Footing height above its ground.
+  float pierBaseHeight = 0.95f;     // Footing height: over kCoverMinHeight (0.805), under kCoverStandHeight (1.4) = crouch cover.
   float pierCapDepth = 0.9f;        // Hammerhead/crossbeam cap depth under the deck slab.
   float twinDeckExtraWidth = 2.4f;  // Total extra deck width at full elevation on twin seeds.
   float deckRailHeight = 0.9f;      // Guard parapet above the deck top along its sides; 0 disables.
@@ -282,9 +291,17 @@ struct UrbanParcel {
   float depth = 0.0f;
   bool corner = false;
   int block = -1;
+  // Issue #398: not wholly inside the playable circle. `footprint` is then
+  // the full-detail part inside it (what the scene builds), or -- with
+  // `detailed` false -- the whole parcel, built as a no-detail prism (see
+  // Building::simplified).
+  bool offMap = false;
+  bool detailed = true;
 };
 
-// Every parcel of GenerateUrbanMap(seed, config), in Scene::buildings order.
+// Every parcel of GenerateUrbanMap(seed, config), in Scene::buildings order
+// (the no-detail parts the playable circle cuts off follow as extra
+// simplified buildings after the last parcel's).
 // Empty for arteryCount=0 (the legacy grid has no parcel pass).
 std::vector<UrbanParcel> UrbanParcels(uint32_t seed, const MapGeneratorConfig& config = {});
 
@@ -306,14 +323,41 @@ constexpr float kGeneratedBuildingMargin = 4.0f;
 // Runs the city generator's building passes (hollow enterable shell with
 // floors and stairs when it fits, else a solid prism; sidewalk ring, facade
 // windows/doors/stoops, parapets and roof furniture) on one parcel and
-// appends the result to `*scene` (flat ground assumed). Returns false and
+// appends the result to `*scene` (flat ground assumed). On a round scene
+// (mapRadius > 0) the parcel is cut at the circle like a city's: the part
+// inside keeps full detail, the rest is a plain simplified Building (issue
+// #398). Returns false and
 // leaves `*scene` untouched when the parcel is too small. Deterministic in
 // the spec. Call after the scene's units are placed: stoops keep clear of
 // them. Buildings appended by separate calls do not interact.
 bool AppendGeneratedBuilding(Scene* scene, const GeneratedBuildingSpec& spec);
 
-// Half-extent of the generated map for `config` (independent of seed).
+// Round scenes (issue #398): appends the ring of nav-only walls just past
+// the playable circle (Scene::mapRadius) that keeps figures on the disc.
+// No-op when mapRadius is 0.
+void EmitBoundaryRing(Scene* scene);
+
+// Half-extent of the generated map for `config` (independent of seed). For
+// arterial cities this is also the playable circle's radius, sized so the
+// disc's area matches the square the block grid alone would span.
 float UrbanMapHalfExtent(const MapGeneratorConfig& config);
+
+// Simplified continuation of GenerateUrbanMap(seed, config)'s city past the
+// playable square, out to the square of half-extent `outerHalf` (issues
+// #397/#398): the same seed's artery/branch, avenue and cross-street lines,
+// terrain levels and overpass profile continue outward (the street spacing
+// statistics carry on from dedicated RNG streams), the off-map blocks are
+// cut by the same rules as the scene's spilling edge blocks (never under
+// them), and each one runs the real parcel pass -- frontage rings, alleys,
+// corner pieces, archetype heights on the shared skyline field -- emitting
+// one windowless solid prism per building. Returns ground tiers, sidewalk
+// aprons, road slabs, buildings, and -- when the artery or branch runs
+// off-map -- its deck and piers, all as DistantPrisms the renderer draws in
+// the playable map's own style. Deterministic in (seed, config, outerHalf);
+// empty for the legacy grid (arteryCount == 0) or when `outerHalf` does not
+// exceed the map.
+std::vector<DistantPrism> BuildDistantCity(uint32_t seed, const MapGeneratorConfig& config,
+                                           float outerHalf);
 
 // Tuning for GenerateHillyMap. Defaults give an 80x80 field of rolling
 // hills (~10 units of relief over ~16-unit wavelengths -- steep, but
@@ -341,5 +385,9 @@ Scene GenerateHillyMap(uint32_t seed, const HillyMapConfig& config = {});
 // else (including "" and "urban-x4") the default 8x8 city. Server and clients
 // both build matches through this so they agree on the map.
 Scene GenerateMapByKind(uint32_t seed, const std::string& kind);
+// Render-only backdrop for a GenerateMapByKind scene (the server skips it;
+// online clients attach it after Reset so it survives the match start).
+std::vector<DistantPrism> BuildDistantCityByKind(uint32_t seed, const std::string& kind,
+                                                 float mapHalfExtent);
 
 }  // namespace tactics

@@ -610,6 +610,7 @@ void GameLogic::RebuildSightObstacles() {
                                        }),
                         sightObstacles_.end());
   rubbleAtRestCount_ = CountRubbleAtRest();
+  ++geometryRevision_;
 }
 
 void GameLogic::RefreshRubbleState() {
@@ -2760,7 +2761,7 @@ void GameLogic::ChooseThrow() {
 std::optional<ThrowPreview> GameLogic::PreviewThrow(const glm::vec3& point) const {
   const Unit* thrower = FindUnit(selectedUnitId_.value_or(-1));
   if (!thrower || !CanThrowAt(*thrower, point)) return std::nullopt;
-  return PredictThrowFor(*thrower, point);
+  return CachedThrowFor(*thrower, point);
 }
 
 ThrowPreview GameLogic::PredictThrowFor(const Unit& thrower, const glm::vec3& point) const {
@@ -2768,6 +2769,27 @@ ThrowPreview GameLogic::PredictThrowFor(const Unit& thrower, const glm::vec3& po
       SimulateThrow(thrower, point, sightObstacles_, scene_.walkSurfaces, scene_.ground);
   flight.blastRadius = grenadeBlastRadius_;
   return flight;
+}
+
+const ThrowPreview& GameLogic::CachedThrowFor(const Unit& thrower, const glm::vec3& point) const {
+  for (const ThrowCacheEntry& e : throwCache_) {
+    if (e.throwerId == thrower.id && e.from == thrower.position && e.point == point &&
+        e.blastRadius == grenadeBlastRadius_ && e.revision == geometryRevision_) {
+      return e.flight;
+    }
+  }
+  // Small and bounded: one entry per planned throw plus the hover preview.
+  constexpr size_t kMaxEntries = 16;
+  if (throwCache_.size() >= kMaxEntries) throwCache_.erase(throwCache_.begin());
+  ThrowCacheEntry entry;
+  entry.throwerId = thrower.id;
+  entry.from = thrower.position;
+  entry.point = point;
+  entry.blastRadius = grenadeBlastRadius_;
+  entry.revision = geometryRevision_;
+  entry.flight = PredictThrowFor(thrower, point);
+  throwCache_.push_back(std::move(entry));
+  return throwCache_.back().flight;
 }
 
 bool GameLogic::GrenadePointVisibleTo(Team team, const glm::vec3& position) const {

@@ -6912,7 +6912,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
         glDisable(GL_BLEND);
       }
       if (unit.plan.type == tactics::PlannedActionType::Throw && unit.plan.hasAimPoint) {
-        drawThrow(game.PredictThrowFor(unit, unit.plan.aimPoint), 1.0f);
+        drawThrow(game.CachedThrowFor(unit, unit.plan.aimPoint), 1.0f);
       }
       // Planned peek (issue #291, reworked in PR #371): a short line from
       // the tile to the lean point past the corner plus a translucent

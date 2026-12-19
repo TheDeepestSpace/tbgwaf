@@ -53,11 +53,34 @@ glm::vec3 NearestFaceNormal(const Obstacle& obstacle, const glm::vec3& p) {
   return glm::vec3(normal.x, 0.0f, normal.y);
 }
 
+// Broad phase for one step: the step segment's AABB, padded. A hit lies on
+// the segment, so a solid whose box misses this one cannot be hit -- the
+// narrow-phase tests (which allocate their footprints) are skipped for it.
+// Without this, a preview cost ~60 steps x every obstacle and slab on the
+// map, which the renderer pays each frame for every planned throw.
+struct SegmentBox {
+  glm::vec3 min;
+  glm::vec3 max;
+};
+
+SegmentBox BoxOf(const glm::vec3& from, const glm::vec3& delta) {
+  constexpr float kPad = 0.05f;
+  const glm::vec3 to = from + delta;
+  return {glm::min(from, to) - glm::vec3(kPad), glm::max(from, to) + glm::vec3(kPad)};
+}
+
+bool Overlaps(const SegmentBox& box, const glm::vec3& min, const glm::vec3& max) {
+  return box.min.x <= max.x && box.max.x >= min.x && box.min.y <= max.y && box.max.y >= min.y &&
+         box.min.z <= max.z && box.max.z >= min.z;
+}
+
 void ConsiderObstacles(const glm::vec3& from, const glm::vec3& delta, float length,
                        const std::vector<Obstacle>& obstacles, SegmentHit* out) {
   const glm::vec3 dir = delta / length;
+  const SegmentBox box = BoxOf(from, delta);
   for (const Obstacle& obstacle : obstacles) {
     if (obstacle.dead) continue;
+    if (!Overlaps(box, obstacle.bounds.min, obstacle.bounds.max)) continue;
     float t = 0.0f;
     if (!RayIntersectsObstacle(from, dir, obstacle, &t)) continue;
     const float frac = t / length;
@@ -82,11 +105,20 @@ void ConsiderObstacles(const glm::vec3& from, const glm::vec3& delta, float leng
 
 void ConsiderWalkSurfaces(const glm::vec3& from, const glm::vec3& delta, float length,
                           const std::vector<WalkSurface>& walkSurfaces, SegmentHit* out) {
+  constexpr float kSlabThickness = 0.2f;
   const glm::vec3 dir = delta / length;
+  const SegmentBox box = BoxOf(from, delta);
   for (const WalkSurface& surface : walkSurfaces) {
     if (surface.dead || surface.vertices.size() < 3) continue;
+    glm::vec3 lo = surface.vertices[0], hi = surface.vertices[0];
+    for (const glm::vec3& v : surface.vertices) {
+      lo = glm::min(lo, v);
+      hi = glm::max(hi, v);
+    }
+    lo.y -= kSlabThickness;  // The slab hangs below its top face.
+    if (!Overlaps(box, lo, hi)) continue;
     float t = 0.0f;
-    if (!RayIntersectsWalkSurface(from, dir, surface, 0.2f, &t)) continue;
+    if (!RayIntersectsWalkSurface(from, dir, surface, kSlabThickness, &t)) continue;
     const float frac = t / length;
     if (frac > 1.0f || frac >= out->t) continue;
     const glm::vec3 p0 = surface.vertices[0];

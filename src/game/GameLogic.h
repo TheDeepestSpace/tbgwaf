@@ -582,6 +582,11 @@ class GameLogic {
   // against the live geometry -- the exact flight a committed throw runs, so
   // planned-throw overlays draw what will happen.
   ThrowPreview PredictThrowFor(const Unit& thrower, const glm::vec3& point) const;
+  // PredictThrowFor memoized on (thrower id + position, point, blast radius,
+  // geometry revision): the renderer redraws planned/hovered arcs every
+  // frame, and re-simulating each one against the whole map per frame
+  // tanked the frame rate while a throw was planned.
+  const ThrowPreview& CachedThrowFor(const Unit& thrower, const glm::vec3& point) const;
 
   // --- Grenade execution (issue #349). Committing a round turns each Throw
   // plan into a simulated flight (spending one grenade): the grenade follows
@@ -1079,6 +1084,18 @@ class GameLogic {
   // into it, or walked into after it landed this round -- knocks it down.
   void CrushFiguresUnderDebris();
   size_t rubbleAtRestCount_ = 0;  // Count RebuildSightObstacles() last saw.
+  // Bumped by every RebuildSightObstacles(), i.e. whenever the geometry a
+  // grenade flight is simulated against may have changed.
+  uint64_t geometryRevision_ = 0;
+  struct ThrowCacheEntry {
+    int throwerId = -1;
+    glm::vec3 from{0.0f};
+    glm::vec3 point{0.0f};
+    float blastRadius = 0.0f;
+    uint64_t revision = 0;
+    ThrowPreview flight;
+  };
+  mutable std::vector<ThrowCacheEntry> throwCache_;
   std::vector<Obstacle> sightObstacles_;  // See SightObstacles(); rebuilt in Reset.
   std::vector<AABB> obstacleBounds_;  // Retained for compatibility/debug broad-phase inspection.
   // Debug bomb (issue #350): placement/arming state, blast counter for the

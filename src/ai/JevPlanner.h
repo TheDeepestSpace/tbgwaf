@@ -29,6 +29,9 @@ struct JevCandidate {
   // of a straight line that ends at a terrain cliff (issue #246).
   // `destination` is the straight-line fallback if no route is found.
   std::optional<glm::vec3> routeGoal;
+  // The fallback should reposition if a target is visible to the squad
+  // but the shooter cannot open fire from here.
+  bool canFireNow = false;
 };
 
 struct JevRequest {
@@ -77,8 +80,8 @@ bool ApplyJevChoice(GameLogic* game, const JevRequest& request,
                     const std::vector<std::string>& choices);
 
 // Explicit non-Jev fallback used only after the user opts in. It prefers a
-// visible shot, then progress toward the opposing deployment edge, then wait,
-// independently for each figure.
+// clear shot, then a flag play, then progress toward the
+// opposing deployment edge, then wait, independently for each figure.
 std::vector<std::string> DeterministicFallbackChoice(const JevRequest& request);
 
 }  // namespace tactics::ai

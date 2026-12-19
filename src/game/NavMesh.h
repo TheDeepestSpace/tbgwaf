@@ -340,8 +340,16 @@ class NavMesh {
   void BuildSurfaceCaches(float agentRadius);
   bool SurfaceContains(int surface, float x, float z) const;
   bool SurfaceBlocked(int surface, float x, float z) const;
+  // A reach field queries thousands of destinations from the same entry
+  // point. Solve the visibility graph to all obstacle corners just once.
+  struct CornerTree {
+    float budget = 0;
+    std::vector<glm::vec2> nodes;
+    std::vector<float> distance;
+    std::vector<int> parent;
+  };
   bool FindBlockedSurfacePath(int surface, glm::vec3 start, glm::vec3 goal,
-                              std::vector<glm::vec3>* outPath) const;
+                              std::vector<glm::vec3>* outPath, CornerTree* cache = nullptr) const;
   const std::vector<int>& SurfaceCandidates(float x, float z) const;
 
   std::vector<NavCell> cells_;
@@ -350,7 +358,14 @@ class NavMesh {
   NavRegion region_;
   HeightField ground_;                            // Empty = flat ground at y 0.
   std::vector<WalkSurface> walkSurfaces_;
-  std::vector<std::vector<std::vector<glm::vec2>>> surfaceBlockers_;  // Agent-padded.
+  struct SurfaceBlocker {
+    std::vector<glm::vec2> polygon;  // Agent-padded.
+    glm::vec2 lo, hi;
+    bool Overlaps(glm::vec2 a, glm::vec2 b) const {
+      return hi.x >= a.x && lo.x <= b.x && hi.y >= a.y && lo.y <= b.y;
+    }
+  };
+  std::vector<std::vector<SurfaceBlocker>> surfaceBlockers_;
   std::vector<std::vector<glm::vec2>> paddedPolygons_;
   // Per padded polygon: how far inside the outline the visible face sits
   // (the pad it was expanded by; 0 for low-deck headroom blockers).

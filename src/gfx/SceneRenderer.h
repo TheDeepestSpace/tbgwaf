@@ -368,6 +368,9 @@ class SceneRenderer {
   // batched into one static mesh for the shadow and lit passes; the
   // per-surface path remains only for the camera-fade re-draw.
   LitTriangleMesh deckMesh_;
+  std::array<LitTriangleMesh, static_cast<size_t>(tactics::Beam::Paint::Count)> beamMeshes_;
+  std::vector<tactics::Beam> beamKey_;
+  unsigned long long beamOwnersKey_ = 0;
   unsigned long long deckKey_ = 0;
   LitTriangleMesh obstacleMesh_;        // Drawn prisms, recessed openings cut out.
   LitTriangleMesh obstacleCasterMesh_;  // The same, solid, for the shadow map.

@@ -123,7 +123,20 @@ struct DistantPrism {
   }
 };
 
+// Painted structural trim, pipework and markings. Rendered in batches like
+// street props. A piece attached to an obstacle or slab disappears with it.
+struct Beam {
+  enum class Paint { Steel, White, Yellow, Orange, Teal, Count };
+  glm::vec3 a, b;
+  float width, depth;
+  Paint paint;
+  int obstacle = -1;
+  int surface = -1;
+};
+
 struct Scene {
+  std::vector<Beam> beams;
+  bool water = false;  // Sea at y=0. Movement is confined to walk surfaces.
   std::vector<Obstacle> obstacles;
   // Typology of the generated buildings (issue #151): one record per
   // building, indexed from Obstacle::building. Empty for hand-authored

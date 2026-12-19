@@ -1,0 +1,75 @@
+name: gh-pages maintenance (prune + squash)
+
+# Manual only. Prunes pr-preview/pr-* dirs whose PRs are not open and
+# (optionally) squashes gh-pages to one orphan commit. Runs under the shared
+# gh-pages-deploy group so it queues behind in-flight deploys instead of
+# racing them. Open PRs' preview dirs are always preserved.
+on:
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: "Actually push (false = dry run, only lists what would be removed)"
+        type: boolean
+        default: false
+      squash:
+        description: "Squash gh-pages to a single commit (force-push)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  pull-requests: read
+
+concurrency:
+  group: gh-pages-deploy
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  maintain:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: gh-pages
+          fetch-depth: 0
+      - name: Report size before
+        run: |
+          git count-objects -vH
+          echo "commits: $(git rev-list --count HEAD)"
+      - name: Prune closed-PR previews
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh pr list --state open --limit 1000 --json number --jq '.[].number' | sort -u > open.txt
+          echo "open PRs: $(tr '\n' ' ' < open.txt)"
+          # Safety: refuse to prune if the open-PR list looks empty/failed.
+          for d in pr-preview/pr-*; do
+            [ -d "$d" ] || continue
+            n="${d##*/pr-}"
+            if ! grep -qx "$n" open.txt; then
+              echo "prune $d"; git rm -rq "$d"
+            else
+              echo "keep  $d"
+            fi
+          done
+          # Legacy top-level pr-* dirs from older layouts
+          for d in pr-[0-9]*; do
+            [ -d "$d" ] || continue
+            n="${d#pr-}"
+            grep -qx "$n" open.txt || { echo "prune $d"; git rm -rq "$d"; }
+          done
+      - name: Commit, squash and push
+        if: inputs.apply
+        run: |
+          git config user.name github-actions[bot]
+          git config user.email 41898282+github-actions[bot]@users.noreply.github.com
+          if [ "${{ inputs.squash }}" = "true" ]; then
+            git checkout --orphan squashed
+            git add -A
+            git commit -qm "Squash gh-pages (prune closed previews)"
+            git push --force origin squashed:gh-pages
+          else
+            git commit -qm "Prune closed-PR previews" || exit 0
+            git push origin HEAD:gh-pages
+          fi

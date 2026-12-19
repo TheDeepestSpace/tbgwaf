@@ -648,9 +648,9 @@ flowchart TD
   rendered from the figure's own model, the squad number top-left, a weapon
   glyph bottom-right and a row of order icons (Move / Shoot / Peek / Pass)
   along the bottom. Its title tags the phase (`PLANNING` / `LIVE` /
-  `STANDBY`). The order row only shows while planning; while a round
-  executes or a replay is showing its slot stays empty, so cards never
-  change size. Clicking a card focuses the camera on the figure (the
+  `STANDBY`). The order row is live only while planning; while a round
+  executes or a replay is showing (and on dead figures' cards) it stays
+  visible but greyed out, so cards never change size. Clicking a card focuses the camera on the figure (the
   double-click treatment) and selects it for planning; hovering a card puts
   a tracker box on the figure. Dead figures' cards grey out, but clicking
   one still focuses the corpse. The title bar collapses the panel (handy on

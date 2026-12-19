@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <initializer_list>
 #include <string>
 #include <vector>
 
@@ -215,88 +216,92 @@ OrderIcon PeekIcon(int side) {
 
 void DrawOrderIcon(ImDrawList* dl, OrderIcon icon, const ImVec2& mn, const ImVec2& mx,
                    ImU32 color) {
+  // Pixel-aligned: the grid's center (8, 8) lands on a pixel corner and
+  // every stroke is an even pixel width, so a stroke centred on a grid line
+  // covers whole pixels on both sides. Strokes go through AddPolyline, not
+  // AddLine -- AddLine nudges its ends by half a pixel, which left the
+  // straight strokes off-centre against the circles and arrowheads.
   const float s = std::min(mx.x - mn.x, mx.y - mn.y) / 16.0f;
-  const ImVec2 o((mn.x + mx.x) * 0.5f - 8.0f * s, (mn.y + mx.y) * 0.5f - 8.0f * s);
-  auto P = [&](float x, float y) { return ImVec2(o.x + x * s, o.y + y * s); };
-  const float t = std::max(1.0f, 1.4f * s);  // Stroke weight.
+  const ImVec2 c(std::round((mn.x + mx.x) * 0.5f), std::round((mn.y + mx.y) * 0.5f));
+  auto P = [&](float x, float y) { return ImVec2(c.x + (x - 8.0f) * s, c.y + (y - 8.0f) * s); };
+  const float t = 2.0f * std::max(1.0f, std::round(s));  // Stroke weight.
+  auto Stroke = [&](std::initializer_list<ImVec2> pts, float weight) {
+    dl->AddPolyline(pts.begin(), static_cast<int>(pts.size()), color, 0, weight);
+  };
   auto Line = [&](float x0, float y0, float x1, float y1) {
-    dl->AddLine(P(x0, y0), P(x1, y1), color, t);
+    Stroke({P(x0, y0), P(x1, y1)}, t);
   };
   auto Tri = [&](float x0, float y0, float x1, float y1, float x2, float y2) {
     dl->AddTriangleFilled(P(x0, y0), P(x1, y1), P(x2, y2), color);
   };
   auto Ring = [&](float cx, float cy, float r) {
-    dl->AddCircle(P(cx, cy), r * s, color, 24, t);
+    dl->AddCircle(P(cx, cy), r * s, color, 32, t);
+  };
+  auto Dot = [&](float cx, float cy, float r) {
+    dl->AddCircleFilled(P(cx, cy), r * s, color, 16);
   };
   // Almond eye with a pupil, `w` half-width, `h` half-height.
   auto Eye = [&](float cx, float cy, float w, float h) {
-    ImVec2 pts[17];
-    for (int i = 0; i <= 8; ++i) {
-      const float u = -1.0f + i / 4.0f;
+    constexpr int kHalf = 10;
+    ImVec2 pts[2 * kHalf];
+    for (int i = 0; i < kHalf; ++i) {
+      const float u = -1.0f + 2.0f * i / kHalf;  // Upper lid, left to right.
       pts[i] = P(cx + u * w, cy - h * (1.0f - u * u));
+      pts[kHalf + i] = P(cx - u * w, cy + h * (1.0f - u * u));  // Lower lid back.
     }
-    for (int i = 1; i < 8; ++i) {
-      const float u = 1.0f - i / 4.0f;
-      pts[8 + i] = P(cx + u * w, cy + h * (1.0f - u * u));
-    }
-    dl->AddPolyline(pts, 16, color, ImDrawFlags_Closed, std::max(1.0f, s));
-    dl->AddCircleFilled(P(cx, cy), 1.4f * s, color, 10);
+    dl->AddPolyline(pts, 2 * kHalf, color, ImDrawFlags_Closed, t);
+    Dot(cx, cy, 1.6f);
   };
   switch (icon) {
     case OrderIcon::Move:  // Four-way arrows.
-      Line(3.5f, 8.0f, 12.5f, 8.0f);
-      Line(8.0f, 3.5f, 8.0f, 12.5f);
-      Tri(8.0f, 1.0f, 5.5f, 4.0f, 10.5f, 4.0f);
-      Tri(8.0f, 15.0f, 10.5f, 12.0f, 5.5f, 12.0f);
-      Tri(1.0f, 8.0f, 4.0f, 10.5f, 4.0f, 5.5f);
-      Tri(15.0f, 8.0f, 12.0f, 5.5f, 12.0f, 10.5f);
+      Line(4.0f, 8.0f, 12.0f, 8.0f);
+      Line(8.0f, 4.0f, 8.0f, 12.0f);
+      Tri(8.0f, 0.5f, 11.5f, 4.5f, 4.5f, 4.5f);
+      Tri(8.0f, 15.5f, 4.5f, 11.5f, 11.5f, 11.5f);
+      Tri(0.5f, 8.0f, 4.5f, 4.5f, 4.5f, 11.5f);
+      Tri(15.5f, 8.0f, 11.5f, 11.5f, 11.5f, 4.5f);
       break;
-    case OrderIcon::Shoot:  // Reticle: ring, broken cross hairs, center pip.
-      Ring(8.0f, 8.0f, 4.8f);
-      Line(8.0f, 1.0f, 8.0f, 5.5f);
-      Line(8.0f, 10.5f, 8.0f, 15.0f);
-      Line(1.0f, 8.0f, 5.5f, 8.0f);
-      Line(10.5f, 8.0f, 15.0f, 8.0f);
-      dl->AddCircleFilled(P(8.0f, 8.0f), 0.9f * s, color, 8);
+    case OrderIcon::Shoot:  // Reticle: ring, cross hairs through it, center pip.
+      Ring(8.0f, 8.0f, 5.0f);
+      Line(8.0f, 0.5f, 8.0f, 5.0f);
+      Line(8.0f, 11.0f, 8.0f, 15.5f);
+      Line(0.5f, 8.0f, 5.0f, 8.0f);
+      Line(11.0f, 8.0f, 15.5f, 8.0f);
+      Dot(8.0f, 8.0f, 1.0f);
       break;
     case OrderIcon::Fire:  // Reticle closed on the target: filled core, corner brackets.
       Ring(8.0f, 8.0f, 4.0f);
-      dl->AddCircleFilled(P(8.0f, 8.0f), 2.0f * s, color, 12);
-      Line(1.0f, 1.0f, 4.5f, 1.0f);
-      Line(1.0f, 1.0f, 1.0f, 4.5f);
-      Line(15.0f, 1.0f, 11.5f, 1.0f);
-      Line(15.0f, 1.0f, 15.0f, 4.5f);
-      Line(1.0f, 15.0f, 4.5f, 15.0f);
-      Line(1.0f, 15.0f, 1.0f, 11.5f);
-      Line(15.0f, 15.0f, 11.5f, 15.0f);
-      Line(15.0f, 15.0f, 15.0f, 11.5f);
+      Dot(8.0f, 8.0f, 2.0f);
+      Stroke({P(1.0f, 5.0f), P(1.0f, 1.0f), P(5.0f, 1.0f)}, t);
+      Stroke({P(11.0f, 1.0f), P(15.0f, 1.0f), P(15.0f, 5.0f)}, t);
+      Stroke({P(15.0f, 11.0f), P(15.0f, 15.0f), P(11.0f, 15.0f)}, t);
+      Stroke({P(5.0f, 15.0f), P(1.0f, 15.0f), P(1.0f, 11.0f)}, t);
       break;
     case OrderIcon::Peek:  // Eye alone: "some peek" (side picked from a popup).
-      Eye(8.0f, 8.0f, 6.5f, 4.0f);
+      Eye(8.0f, 8.0f, 7.0f, 4.5f);
       break;
     case OrderIcon::PeekLeft:  // Eye leaning out past the wall's left edge.
-      dl->AddRectFilled(P(9.5f, 2.0f), P(12.5f, 15.0f), color);
-      Eye(5.5f, 6.0f, 4.5f, 3.0f);
+      dl->AddRectFilled(P(11.0f, 1.0f), P(14.0f, 15.0f), color);
+      Eye(5.0f, 8.0f, 4.5f, 3.5f);
       break;
     case OrderIcon::PeekRight:
-      dl->AddRectFilled(P(3.5f, 2.0f), P(6.5f, 15.0f), color);
-      Eye(10.5f, 6.0f, 4.5f, 3.0f);
+      dl->AddRectFilled(P(2.0f, 1.0f), P(5.0f, 15.0f), color);
+      Eye(11.0f, 8.0f, 4.5f, 3.5f);
       break;
     case OrderIcon::PeekOver:  // Eye raised over a low wall.
-      dl->AddRectFilled(P(1.5f, 10.5f), P(14.5f, 14.5f), color);
-      Eye(8.0f, 5.5f, 5.5f, 3.2f);
+      dl->AddRectFilled(P(1.0f, 11.0f), P(15.0f, 15.0f), color);
+      Eye(8.0f, 5.5f, 6.0f, 3.5f);
       break;
     case OrderIcon::Pass:  // Prohibition sign: hold, no order.
-      Ring(8.0f, 8.0f, 6.0f);
-      Line(3.9f, 12.1f, 12.1f, 3.9f);
+      Ring(8.0f, 8.0f, 6.5f);
+      Line(3.4f, 12.6f, 12.6f, 3.4f);
       break;
     case OrderIcon::Done:  // Check mark.
-      dl->AddPolyline(std::array<ImVec2, 3>{P(2.5f, 8.5f), P(6.5f, 12.5f), P(13.5f, 3.5f)}.data(),
-                      3, color, 0, t * 1.3f);
+      Stroke({P(2.0f, 8.5f), P(6.0f, 12.5f), P(14.0f, 3.5f)}, t + 0.5f);
       break;
     case OrderIcon::Cancel:  // Cross.
-      dl->AddLine(P(3.5f, 3.5f), P(12.5f, 12.5f), color, t * 1.3f);
-      dl->AddLine(P(12.5f, 3.5f), P(3.5f, 12.5f), color, t * 1.3f);
+      Line(3.0f, 3.0f, 13.0f, 13.0f);
+      Line(13.0f, 3.0f, 3.0f, 13.0f);
       break;
   }
 }
@@ -887,12 +892,22 @@ SquadPanelActions DrawSquadPanel(const GameLogic& game, Team team, bool planning
                      ImVec2(mx.x + kBoxPad, mx.y + kBoxPad), track, trackFaint, trackLabel);
     }
 
-    // Order row: planning only, and only for a living figure. Built from
-    // the figures' settled positions -- never shown (or recomputed) while
-    // the round plays out; the row's space stays reserved, so the card
-    // keeps its size. Unavailable orders stay as greyed slots.
+    // Order row: live only in planning, and only for a living figure. Built
+    // from the figures' settled positions -- never recomputed while the
+    // round plays out. Otherwise (the round playing out, or a dead figure)
+    // the default row stays on the card, greyed out. Unavailable orders are
+    // greyed slots too.
     const ImVec2 rowMin(top.x + kPad, top.y + kRowTop);
-    if (planning && unit.alive) {
+    if (!(planning && unit.alive)) {
+      ImGui::BeginDisabled();
+      int slot = 0;
+      for (OrderIcon icon : {OrderIcon::Move, OrderIcon::Shoot, OrderIcon::Peek, OrderIcon::Pass}) {
+        ImGui::SetCursorScreenPos(ImVec2(rowMin.x + slot * (kSlot + kSlotGap), rowMin.y));
+        ++slot;
+        OrderIconButton(icon, kSlot);
+      }
+      ImGui::EndDisabled();
+    } else {
       auto Report = [&](SquadCardAction::Kind kind, int peekSide = 0) {
         actions.card = SquadCardAction{unit.id, kind, peekSide};
       };

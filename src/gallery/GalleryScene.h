@@ -21,6 +21,8 @@ enum class ItemKind {
   WeaponModel,    // The weapon alone on an auto-rotating turntable.
   Animation,      // A full figure looping one animation of its weapon class.
   StreetFixture,  // One street fixture model (vehicle, bench, ...) on a turntable.
+  Building,       // One building of each BuildingKind, drawn by the game's renderer
+                  // (gallery::MapView::RenderBuilding), the camera circling it.
 };
 
 // ZipDown / ZipUp: a whole zipline ride (mount, hang, dismount) going
@@ -58,10 +60,13 @@ struct GalleryItem {
   // StreetFixture items: the model, shown at its in-game gameplay box
   // (tactics::StreetFixtureExtent) with its feet on the stage floor.
   tactics::StreetFixtureModel fixture = tactics::StreetFixtureModel::None;
+  // Building items: the kind shown (see BuildingShowcase.h).
+  tactics::BuildingKind building = tactics::BuildingKind::Residential;
 };
 
 // 3 weapon turntables, every AnimKind per weapon (idle through flag grab),
-// then every street fixture model (vehicles first).
+// then every street fixture model (vehicles first), then one item per
+// BuildingKind.
 const std::vector<GalleryItem>& Catalog();
 
 // The obstacle a StreetFixture item renders: its gameplay box centered on

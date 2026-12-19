@@ -2,24 +2,34 @@
 
 #include <GLES3/gl3.h>
 
+#include <algorithm>
+#include <cmath>
+
 #include "game/MapGenerator.h"
 
 namespace gallery {
+
+namespace {
+constexpr double kTwoPi = 6.28318530717958647692;
+// Three-quarter view: 35 degrees off the frontage, looking down a little.
+constexpr float kBuildingYawOffset = 0.6f;
+constexpr float kBuildingPitch = 0.41f;
+}  // namespace
 
 bool MapView::Init() { return renderer_.Init(); }
 
 void MapView::Destroy() {
   game_.reset();
+  buildings_.clear();
+  building_ = nullptr;
   renderer_.Destroy();
 }
 
 void MapView::Open(uint32_t seed, bool x4) {
-  tactics::MapGeneratorConfig config;
-  if (!x4) {
-    config.blocksX = 4;
-    config.blocksZ = 4;
-  }
-  tactics::Scene scene = tactics::GenerateUrbanMap(seed, config);
+  // Same scene and backdrop as a match on that Map Select entry.
+  const std::string kind = x4 ? "urban-x4" : "urban";
+  tactics::Scene scene = tactics::GenerateMapByKind(seed, kind);
+  scene.distantCity = tactics::BuildDistantCityByKind(seed, kind, scene.mapHalfExtent);
   scene.units.clear();  // Map only: no figures.
   game_ = std::make_unique<tactics::GameLogic>(std::move(scene));
   camera_ = gfx::OrbitCamera();
@@ -38,8 +48,58 @@ void MapView::Render(float dt, int width, int height) {
   camera_.Update(dt);
   gfx::RenderDebugOptions debug;
   debug.monochrome = true;
+  debug.distantCity = true;
   renderer_.RenderPane(*game_, tactics::Team::Blue, /*fogActive=*/false, tactics::TeamVisibility{},
                        camera_, 0, 0, width, height, {}, 0, debug);
+}
+
+void MapView::ShowBuilding(tactics::BuildingKind kind) {
+  auto it = buildings_.find(kind);
+  if (it == buildings_.end()) {
+    BuildingShowcase show = MakeBuildingShowcase(kind);
+    Building entry;
+    if (show.building >= 0) {
+      entry.focus = show.focus;
+      entry.frontYaw = show.frontYaw;
+      entry.distance = show.viewDistance;
+      entry.game = std::make_unique<tactics::GameLogic>(std::move(show.scene));
+    }
+    it = buildings_.emplace(kind, std::move(entry)).first;
+  }
+  building_ = it->second.game ? &it->second : nullptr;
+  buildingYaw_ = 0.0f;
+  buildingCamera_ = gfx::OrbitCamera();
+  if (!building_) return;
+  buildingCamera_.target = building_->focus;
+  buildingCamera_.Rotate(building_->frontYaw + kBuildingYawOffset - buildingCamera_.Yaw(),
+                         kBuildingPitch - buildingCamera_.Pitch());
+  buildingCamera_.Zoom(building_->distance - buildingCamera_.TargetDistance());
+  buildingCamera_.Update(1.0e3f);
+}
+
+void MapView::RotateBuilding(float dx, float dy) {
+  buildingYaw_ += dx * 0.01f;
+  buildingCamera_.Rotate(0.0f, dy * 0.01f);
+}
+
+void MapView::ZoomBuilding(float wheelTicks) {
+  buildingCamera_.Zoom(-wheelTicks * 0.15f * buildingCamera_.TargetDistance());
+}
+
+void MapView::RenderBuilding(double t, double duration, float dt, int width, int height) {
+  if (!building_) {
+    glViewport(0, 0, width, height);
+    glClearColor(0.10f, 0.11f, 0.13f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    return;
+  }
+  const float spin = duration > 0.0 ? static_cast<float>(kTwoPi * t / duration) : 0.0f;
+  const float yaw = building_->frontYaw + kBuildingYawOffset + buildingYaw_ + spin;
+  buildingCamera_.Rotate(yaw - buildingCamera_.Yaw(), 0.0f);
+  buildingCamera_.Update(dt);
+  renderer_.RenderPane(*building_->game, tactics::Team::Blue, /*fogActive=*/false,
+                       tactics::TeamVisibility{}, buildingCamera_, 0, 0, width, height, {}, 0,
+                       gfx::RenderDebugOptions{});
 }
 
 }  // namespace gallery

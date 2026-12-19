@@ -199,6 +199,7 @@ if(EMSCRIPTEN)
     src/gallery/gallery_main.cpp
     src/gallery/GalleryScene.cpp
     src/gallery/MapView.cpp
+    src/gallery/BuildingShowcase.cpp
     src/gfx/Shader.cpp
     src/gfx/Mesh.cpp
     src/gfx/Camera.cpp
@@ -434,7 +435,8 @@ else()
 
     # Asset & animation gallery (issue #126): shared catalog/renderer, a
     # native interactive viewer.
-    add_library(tactics_gallery STATIC src/gallery/GalleryScene.cpp src/gallery/MapView.cpp)
+    add_library(tactics_gallery STATIC src/gallery/GalleryScene.cpp src/gallery/MapView.cpp
+      src/gallery/BuildingShowcase.cpp)
     target_include_directories(tactics_gallery PUBLIC src)
     target_link_libraries(tactics_gallery PUBLIC tactics_gfx tactics_logic glm::glm)
 
@@ -493,6 +495,7 @@ else()
     add_executable(tactics_map_visual_tests tests/visual/map_visual_main.cpp)
     target_include_directories(tactics_map_visual_tests PRIVATE src tests ${stb_SOURCE_DIR})
     target_link_libraries(tactics_map_visual_tests PRIVATE
+      tactics_gallery
       tactics_logic
       tactics_gfx
       PkgConfig::SDL2

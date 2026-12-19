@@ -340,6 +340,35 @@ vec3 FacadeColor(vec3 n) {
   return mix(uColor.rgb, paint + stain * 0.045, fade);
 }
 
+// Brick relief (Finish::Brick walls): the bond from FacadeColor as a height
+// field -- 1 on a brick face, 0 deep in a mortar joint -- so the courses
+// read from shading alone. The thermal views draw no paint, so without it
+// a brick wall is as flat as render. Shading only: the G-buffer keeps the
+// geometric normal, so contact shading and outlines ignore the relief.
+float BrickHeight(vec2 uv) {
+  vec2 brick = uv * vec2(2.4, 5.8);
+  brick.x += 0.5 * mod(floor(brick.y), 2.0);
+  vec2 joint = abs(fract(brick) - 0.5);
+  return 1.0 - smoothstep(0.40, 0.48, max(joint.x, joint.y));
+}
+
+// Bumped normal for `n` (already facing the viewer); `cavity` is 1 in a
+// joint. Fades out with the painted courses before they go subpixel.
+vec3 BrickRelief(vec3 n, out float cavity) {
+  cavity = 0.0;
+  if (vFinish != 1 || abs(n.y) > 0.01 || gl_FragCoord.w < 1.0 / 72.0) return n;
+  vec3 t = normalize(vec3(-n.z, 0.0, n.x));
+  vec2 uv = vec2(dot(vWorldPos.xz, t.xz), vWorldPos.y);
+  float fade = 1.0 - smoothstep(0.04, 0.12, length(fwidth(uv)));
+  if (fade == 0.0) return n;
+  const float e = 0.003;    // Metres; well under the 15 mm bevel.
+  const float depth = 0.012;  // Joint depth in metres.
+  vec2 grad = vec2(BrickHeight(uv + vec2(e, 0.0)) - BrickHeight(uv - vec2(e, 0.0)),
+                   BrickHeight(uv + vec2(0.0, e)) - BrickHeight(uv - vec2(0.0, e))) / (2.0 * e);
+  cavity = (1.0 - BrickHeight(uv)) * fade;
+  return normalize(n - fade * depth * (grad.x * t + vec3(0.0, grad.y, 0.0)));
+}
+
 vec4 WithBoundary(vec4 color) {
   if (uBoundary.x <= 0.0) return color;
   float past = length(vWorldPos.xz) - uBoundary.x;
@@ -391,8 +420,12 @@ void main() {
                  : (uFadedMark == 2 ? 0.5
                  : (uFadedMark == 3 ? 0.625 : (uFadedMark == 4 ? 0.375 : 1.0)));
   WorldNormal = vec4(normal * 0.5 + 0.5, fadedTag);
+  // Lit and thermal shading see the brick courses; shadows, texture
+  // projection and the G-buffer keep the flat wall.
+  float cavity;
+  vec3 bumped = BrickRelief(normal, cavity);
 
-  float diffuse = max(dot(normal, -uLightDir), 0.0);
+  float diffuse = max(dot(uNpr != 0 ? normal : bumped, -uLightDir), 0.0);
   float shadow = ComputeShadow(normal);
   const float kAmbient = 0.35;
   float lit = kAmbient + (1.0 - shadow) * diffuse * 0.65;
@@ -434,7 +467,7 @@ void main() {
       return;
     }
     float heat;
-    float skyFacing = clamp(normal.y, 0.0, 1.0);
+    float skyFacing = clamp(bumped.y, 0.0, 1.0);
     // Project onto the dominant face: walls get 2D texture too, instead
     // of stretching ground noise into vertical stripes. Fine detail fades
     // out when smaller than a pixel so distant roofs do not shimmer.
@@ -457,7 +490,7 @@ void main() {
         tone = glassT + textureHeat * 0.02;
       } else if (uThermalMaterial == 3) {
         tone = mix(wallT, roofT, skyFacing) + textureHeat * mix(0.06, 0.05, skyFacing);
-        tone -= max(-normal.y, 0.0) * 0.15;
+        tone -= max(-bumped.y, 0.0) * 0.15;
       } else if (uThermalMaterial == 2) {
         tone = roadT + textureHeat * 0.05;
       } else if (uThermalMaterial == 1) {
@@ -468,10 +501,12 @@ void main() {
         tone = paveT - 0.04 + textureHeat * 0.07;
       }
       if (uThermalMaterial != 6 && vFinish != 6) {
-        float side = dot(normalize(vec3(normal.x, 0.0, normal.z) + vec3(1e-5)),
+        float side = dot(normalize(vec3(bumped.x, 0.0, bumped.z) + vec3(1e-5)),
                          normalize(vec3(-0.6, 0.0, 0.8)));
-        tone += side * (1.0 - abs(normal.y)) * 0.07;
+        tone += side * (1.0 - abs(bumped.y)) * 0.07;
       }
+      // Mortar joints sit back from the face: a shallow crevice.
+      tone -= cavity * 0.06;
       // Debug sliders: contrast pivots on the road tone, gray level shifts
       // the whole image (the void follows it on the CPU side).
       tone = (tone - roadT) * uWhiteHotTone.y + roadT + uWhiteHotTone.x;
@@ -482,7 +517,7 @@ void main() {
       heat = mix(0.15, 0.018, skyFacing) +
              textureHeat * mix(0.035, 0.015, skyFacing);
       // Undersides retain a darker tone; never use visible-light shadows.
-      heat += max(-normal.y, 0.0) * 0.15;
+      heat += max(-bumped.y, 0.0) * 0.15;
     } else if (uThermalMaterial == 2) {
       heat = 0.20 + textureHeat * 0.045;
     } else if (uThermalMaterial == 1) {
@@ -492,7 +527,8 @@ void main() {
     } else {
       heat = 0.09 + textureHeat * 0.05;
     }
-    heat += (1.0 - max(dot(normal, viewDir), 0.0)) * 0.018;
+    heat += (1.0 - max(dot(bumped, viewDir), 0.0)) * 0.018;
+    heat += cavity * 0.06;  // Recessed mortar joints read dark.
     float gray = 1.0 - heat;
     FragColor = WithBoundary(vec4(vec3(clamp(gray, 0.0, 1.0)), uColor.a));
     return;

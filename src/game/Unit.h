@@ -225,6 +225,9 @@ struct Unit {
   // back; derived from GameLogic's flag state), and seconds since it picked
   // the flag up (<0 = none) for the visual reach beat.
   bool carryingFlag = false;
+  // Artifacts in this figure's backpack (derived from GameLogic's artifact
+  // state; at most constants::kBackpackCapacity).
+  int backpack = 0;
   float grabElapsed = -1.0f;
   // Seconds since this figure began throwing a grenade (<0 = none); visual only.
   float throwElapsed = -1.0f;

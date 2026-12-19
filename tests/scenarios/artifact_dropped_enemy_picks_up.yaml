@@ -1,0 +1,54 @@
+name: artifact_dropped_enemy_picks_up
+description: >
+  Artifacts: after the carrier dies and the artifact drops, an enemy figure that walks over
+  it picks it up, so the score moves to the other team.
+
+artifacts:
+  positions: [[0, 0]]
+
+shot_rolls: [0.0]
+
+units:
+  - {id: 0, team: blue, position: [-4, 0, 0], facing_degrees: 0}
+  - {id: 1, team: blue, position: [-8, 0, -8], facing_degrees: 0}
+  - {id: 2, team: red, position: [6, 0, 0], facing_degrees: 180}
+  - {id: 3, team: red, position: [0, 0, 7], facing_degrees: 270}
+
+script:
+  - action: move
+    actor: 0
+    destination: [0, 0, 0]
+  - action: pass
+    actor: 1
+  - action: pass
+    actor: 2
+  - action: pass
+    actor: 3
+  - action: commit
+  - assert: {artifact_score: {team: blue, count: 1}}
+
+  - action: pass
+    actor: 0
+  - action: pass
+    actor: 1
+  - action: shoot
+    actor: 2
+    target: 0
+  - action: pass
+    actor: 3
+  - action: commit
+  - assert: {artifacts_loose: 1}
+
+  - action: pass
+    actor: 1
+  - action: move
+    actor: 2
+    destination: [-6, 0, 0]
+    comment: Red 2 and red 3 cross the drop spot at right angles, so one catches the ball wherever it rolled (<= ~0.8 away).
+  - action: move
+    actor: 3
+    destination: [0, 0, -7]
+  - action: commit
+  - assert: {artifact_score: {team: red, count: 1}}
+  - assert: {artifact_score: {team: blue, count: 0}}
+  - assert: {artifacts_loose: 0}

@@ -1,0 +1,33 @@
+name: artifact_win_condition_unchanged
+description: >
+  Artifacts do not decide the match: Blue holds an artifact but Red wins by eliminating the
+  last Blue figure. Carrying one is only a score, so at game over the dead carrier's score is 0.
+
+artifacts:
+  positions: [[0, 0]]
+
+shot_rolls: [0.0]
+
+units:
+  - {id: 0, team: blue, position: [-4, 0, 0], facing_degrees: 0}
+  - {id: 2, team: red, position: [6, 0, 0], facing_degrees: 180}
+
+script:
+  - action: move
+    actor: 0
+    destination: [0, 0, 0]
+  - action: pass
+    actor: 2
+  - action: commit
+  - assert: {artifact_score: {team: blue, count: 1}}
+  - assert: {winner: none}
+
+  - action: pass
+    actor: 0
+  - action: shoot
+    actor: 2
+    target: 0
+  - action: commit
+  - assert: {unit: 0, alive: false}
+  - assert: {winner: red}
+  - assert: {artifact_score: {team: blue, count: 0}}

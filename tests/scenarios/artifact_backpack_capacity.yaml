@@ -1,0 +1,23 @@
+name: artifact_backpack_capacity
+description: >
+  Artifacts: a backpack holds at most 3. With four artifacts in a row, the carrier ends up
+  with 3 and the fourth stays loose on the ground.
+
+artifacts:
+  positions: [[-2, 0], [0, 0], [2, 0], [4, 0]]
+
+units:
+  - {id: 0, team: blue, position: [-4, 0, 0], facing_degrees: 0}
+  - {id: 1, team: red, position: [8, 0, 8], facing_degrees: 180}
+
+script:
+  - assert: {artifacts_loose: 4}
+  - action: move
+    actor: 0
+    destination: [6, 0, 0]
+  - action: pass
+    actor: 1
+  - action: commit
+  - assert: {artifacts_carried: {unit: 0, count: 3}}
+  - assert: {artifacts_loose: 1}
+  - assert: {artifact_score: {team: blue, count: 3}}

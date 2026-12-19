@@ -111,6 +111,48 @@ HudActions DrawHud(const tactics::GameLogic& game, tactics::Team team, bool plan
                    HudLayout* layout = nullptr, float* roundPanelBottom = nullptr,
                    const NetHudInfo* net = nullptr);
 
+// Squad profile cards panel (issue #425): one press on a card this frame,
+// reported back for the caller to apply (like HudActions). `Focus` is a
+// click/tap on the card body: focus+orbit the camera on the figure (the
+// double-click-on-figure treatment) and select it for planning; it is the
+// only kind still live for a dead figure (focus its corpse) or while a
+// round executes / a replay is showing. The other kinds mirror the floating
+// action menu's buttons for the card's figure.
+struct SquadCardAction {
+  enum class Kind { Focus, Move, Shoot, Throw, Peek, Pass, Cancel, Done, Fire };
+  int unitId = -1;
+  Kind kind = Kind::Focus;
+  int peekSide = 0;  // Peek only: 0 left / 1 right / kPeekOver.
+};
+
+struct SquadPanelActions {
+  std::optional<SquadCardAction> card;
+};
+
+// Draws `team`'s squad panel (issue #425) bottom-left in `rect`, above the
+// turn-timeline strip: a titled, collapsible window (like the Round panel)
+// tagged with the phase -- PLANNING / LIVE / STANDBY / ENDED -- holding one
+// fixed-size profile card per own-squad figure (dead included, greyed and
+// struck through): HP bar on top, a full-body wireframe portrait (standing,
+// arms at sides; gfx::BuildFigureRestPose), squad number top-left,
+// weapon glyph bottom-right, and a bottom row of order icons (Move / Shoot /
+// Throw / Peek L, over, R / Pass, on two rows; Done or Fire + Cancel for the selected figure's mode) --
+// the same glyphs as the floating action menu. Hovering a card puts a
+// drone-style tracker box (square corner brackets + track label) on its
+// figure (own figures are never fogged). The order row is drawn only while
+// `planning`; otherwise (round executing / replay / commit locked) its slot
+// stays empty -- the real-time HUD is cards only, at the same size; card
+// clicks (focus) and hover stay live. Const w.r.t. the game: presses are
+// reported back via SquadPanelActions.
+// `forceCollapsed` / `forceHoverUnit` pin the collapse state and a card's
+// hover for the headless visual runner, which has no real mouse; interactive
+// callers leave them unset.
+SquadPanelActions DrawSquadPanel(const tactics::GameLogic& game, tactics::Team team,
+                                 bool planning, const PaneRect& rect, int windowHeight,
+                                 const gfx::OrbitCamera& camera,
+                                 std::optional<bool> forceCollapsed = std::nullopt,
+                                 std::optional<int> forceHoverUnit = std::nullopt);
+
 // Button presses on the turn-timeline strip (issue #143); like HudActions,
 // reported back for the caller to apply to its TimelinePlayback.
 struct TimelineActions {

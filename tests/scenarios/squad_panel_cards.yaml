@@ -1,0 +1,43 @@
+name: squad_panel_cards
+description: >
+  Squad profile cards panel (issue #425): each pane carries a bottom-left panel
+  of its own squad's fixed-size cards (HP bar on top, wireframe bust from the
+  figure model, squad number, weapon glyph) with the planning-only row of
+  order icons along each card's bottom. Figure 1's
+  card is pinned hovered, so the tracker box frames that figure in every
+  blue-pane capture. The focus step selects figure 0 (its card highlights), the
+  passes plan the rest of blue, then red kills figure 2 -- whose card greys out
+  with an empty HP bar and a struck-through headshot from turn 6 on while clicks on it still focus the corpse.
+
+map:
+  obstacles:
+    - {center: [0, -5], half_extent: [1.2, 1.2], height: 2.0}
+
+units:
+  - {id: 0, team: blue, position: [-5, 0, 2], facing_degrees: 0}
+  - {id: 1, team: blue, position: [-5, 0, 0], facing_degrees: 0}
+  - {id: 2, team: blue, position: [-5, 0, -2], facing_degrees: 0}
+  - {id: 3, team: red, position: [6, 0, -2], facing_degrees: 180}
+
+render:
+  squad_panel: true
+  squad_hover_unit: 1
+
+shot_rolls: [0.0]  # Red's shot always connects.
+
+script:
+  - action: focus
+    actor: 0
+  - action: pass
+    actor: 0
+  - action: pass
+    actor: 1
+  - action: pass
+    actor: 2
+  - action: shoot
+    actor: 3
+    target: 2
+  - action: commit
+  - assert: {unit: 2, alive: false}
+  - assert: {unit: 0, alive: true}
+  - assert: {unit: 1, alive: true}

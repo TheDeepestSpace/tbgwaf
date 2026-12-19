@@ -639,17 +639,22 @@ flowchart TD
 - **Right-click drag** to orbit the camera; **scroll** to zoom. Either side
   can freely look around its own viewport at any time.
 - **Esc** cancels the current action/selection.
+- The action menu over the selected figure and the squad cards use icons
+  (name on hover): four-way arrows = Move, reticle = Shoot, eye beside a
+  wall = Peek L / Peek R / Peek over, no-entry sign = Pass, check = Done,
+  closed reticle = Fire, cross = Cancel.
 - The **squad panel** (bottom-left, issue #425) shows a fixed-size profile
-  card per figure of your own squad: HP bar on top, a wireframe headshot,
-  squad index and weapon icon. Its title tags the phase (`PLANNING` /
-  `LIVE` / `STANDBY`). While planning, an order tray under each card carries
-  the floating menu's buttons; while a round executes or a replay is showing
-  the tray is hidden and only the cards remain. Clicking a card focuses the
-  camera on the figure (the double-click treatment) and selects it for
-  planning; hovering a card puts a tracker box on the figure. Dead figures'
-  cards grey out, but clicking one still focuses the corpse. The title bar
-  collapses the panel (handy on small/touch screens). Jev-driven squads and
-  spectators get no panel.
+  card per figure of your own squad: HP bar on top, a wireframe bust
+  rendered from the figure's own model, the squad number top-left, a weapon
+  glyph bottom-right and a row of order icons (Move / Shoot / Peek / Pass)
+  along the bottom. Its title tags the phase (`PLANNING` / `LIVE` /
+  `STANDBY`). The order row only shows while planning; while a round
+  executes or a replay is showing its slot stays empty, so cards never
+  change size. Clicking a card focuses the camera on the figure (the
+  double-click treatment) and selects it for planning; hovering a card puts
+  a tracker box on the figure. Dead figures' cards grey out, but clicking
+  one still focuses the corpse. The title bar collapses the panel (handy on
+  small/touch screens). Jev-driven squads and spectators get no panel.
 
 Rounds are simultaneous (WEGO): both teams plan every living figure
 concurrently -- each viewport only accepts clicks for its own squad -- and a

@@ -1,8 +1,9 @@
 name: squad_panel_cards
 description: >
   Squad profile cards panel (issue #425): each pane carries a bottom-left panel
-  of its own squad's fixed-size cards (HP bar on top, wireframe headshot, squad
-  index, weapon icon) with the planning-only order tray underneath. Figure 1's
+  of its own squad's fixed-size cards (HP bar on top, wireframe bust from the
+  figure model, squad number, weapon glyph) with the planning-only row of
+  order icons along each card's bottom. Figure 1's
   card is pinned hovered, so the tracker box frames that figure in every
   blue-pane capture. The focus step selects figure 0 (its card highlights), the
   passes plan the rest of blue, then red kills figure 2 -- whose card greys out

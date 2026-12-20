@@ -5410,10 +5410,18 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     }
     const auto isPlainSolid = [&](int b) { return isPlain(b) && !damaged[b]; };
     std::vector<tactics::Obstacle> plainPrisms(plainBuilding.size());
+    // A plain building's prism stops at its roof slab (PR #436 review): what
+    // stands on the roof -- the roof-access bulkhead's walls -- fades as
+    // itself on top of the prism (like the bulkhead cap and the rest of the
+    // massing), instead of stretching the whole prism up to its height.
+    const auto onPlainRoof = [&](const tactics::Obstacle& o) {
+      return o.bounds.min.y >=
+             tactics::RoofSlabTop(game.GetScene(), game.GetScene().buildings[o.building]) - 0.1f;
+    };
     for (size_t i = 0; i < obstacles.size(); ++i) {
       if (!fadeObstacle[i] || obstacles[i].dead) continue;
       const int b = obstacles[i].building;
-      if (isPlainSolid(b)) {
+      if (isPlainSolid(b) && !onPlainRoof(obstacles[i])) {
         tactics::Obstacle& prism = plainPrisms[b];
         if (prism.footprint.empty()) {
           prism.bounds.min = obstacles[i].bounds.min;
@@ -5455,9 +5463,15 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
                        static_cast<int>(b)});
     }
     for (size_t i = 0; i < walkSurfaces.size(); ++i) {
+      const int b = walkSurfaces[i].building;
+      // A plain building's roof-access flight stays visible through its
+      // prism (PR #436 review): the way up to the roof is kept, while the
+      // floors and the rest of the interior stay hidden.
+      const bool roofAccess = isPlainSolid(b) &&
+                              game.GetScene().buildings[b].roofStair == static_cast<int>(i);
       if (fadeSurface[i] && !walkSurfaces[i].dead && !walkSurfaces[i].climbProxy &&
-          !isPlainSolid(walkSurfaces[i].building)) {
-        const bool inInterior = walkSurfaces[i].building >= 0 && !isPlain(walkSurfaces[i].building);
+          (!isPlainSolid(b) || roofAccess)) {
+        const bool inInterior = b >= 0 && (!isPlain(b) || roofAccess);
         (inInterior ? interior : shell)
             .push_back({glm::distance(cameraPos, tactics::SurfaceCenter(walkSurfaces[i])), -1,
                         static_cast<int>(i)});

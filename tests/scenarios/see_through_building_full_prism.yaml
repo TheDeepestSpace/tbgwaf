@@ -10,7 +10,8 @@ description: >
   roof-access garage from climb_stairs_to_roof (seed 1); the lowered
   camera looks at the garage from the south-east with the figure hidden
   behind it, so the whole garage must read as one see-through prism in the
-  blue pane.
+  blue pane. The prism stops at the roof slab (PR #436 review): the roof
+  stair shows through it and the bulkhead fades as itself on top.
 
 map:
   generate: {seed: 1, type: urban, elevated: false, features: {terrain: off}}

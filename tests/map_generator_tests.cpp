@@ -3947,7 +3947,10 @@ void TestLandmarkTowersHaveCompactFootprints() {
   for (const Scene& scene : scenes) {
     for (const Building& b : scene.buildings) {
       if (b.kind != BuildingKind::Civic || b.floorCount <= 3 || b.obstacle < 0) continue;
-      const std::vector<glm::vec2> fp = ObstacleFootprint(scene.obstacles[b.obstacle]);
+      // A roof-access tower's `obstacle` is one piece of its split slab; the
+      // full outline is the building's own footprint.
+      const std::vector<glm::vec2> fp =
+          b.footprint.empty() ? ObstacleFootprint(scene.obstacles[b.obstacle]) : b.footprint;
       float minWidth = 1e9f, minEdge = 1e9f;
       for (size_t i = 0; i < fp.size(); ++i) {
         const glm::vec2 a = fp[i], c = fp[(i + 1) % fp.size()];

@@ -182,6 +182,9 @@ struct ScenarioAssertion {
   std::optional<glm::vec3> solidAt;
   std::optional<bool> solid;
   bool debrisInsideCircle = false;
+  // `no_orphan_openings: true` (issue #437): every live window/door frame and
+  // awning has standing wall material against it -- nothing hangs in air.
+  bool noOrphanOpenings = false;
 };
 
 struct ScenarioStep {

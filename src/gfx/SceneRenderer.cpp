@@ -7128,22 +7128,24 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
                                 const glm::vec4& walkColor) {
     const glm::vec4& rideColor = walkColor;
     unlitShader_.SetMat4("uMVP", viewProj);
-    const auto drawRange = [&](size_t first, size_t last, const glm::vec4& color) {
-      if (last <= first) return;
-      pathLine_.SetPoints(liftedPath(std::vector<glm::vec3>(path.begin() + first,
-                                                            path.begin() + last + 1)));
+    const auto drawPoints = [&](const std::vector<glm::vec3>& points, const glm::vec4& color) {
+      const std::vector<glm::vec3> lifted = liftedPath(points);
+      pathLine_.SetPoints(lifted);
       unlitShader_.SetVec4("uColor", color);
       pathLine_.Draw();
       // GL line width is fixed at 1px, so thicken the path with parallel
       // copies shifted sideways (screen-right) by a few centimetres.
       const glm::vec3 right(view[0][0], view[1][0], view[2][0]);
       for (const float offset : {-0.06f, -0.03f, 0.03f, 0.06f}) {
-        std::vector<glm::vec3> shifted = liftedPath(std::vector<glm::vec3>(
-            path.begin() + first, path.begin() + last + 1));
+        std::vector<glm::vec3> shifted = lifted;
         for (glm::vec3& p : shifted) p += right * offset;
         pathLine_.SetPoints(shifted);
         pathLine_.Draw();
       }
+    };
+    const auto drawRange = [&](size_t first, size_t last, const glm::vec4& color) {
+      if (last <= first) return;
+      drawPoints(std::vector<glm::vec3>(path.begin() + first, path.begin() + last + 1), color);
     };
     std::vector<tactics::PathRide> sorted = rides;
     std::sort(sorted.begin(), sorted.end(),
@@ -7156,18 +7158,17 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       if (seg + 1 >= path.size() || seg < begin) continue;
       drawRange(begin, seg, walkColor);
       if (ride.traversal.Active()) {
-        // A dashed arc follows the same curve as the simulated feet.
-        unlitShader_.SetVec4("uColor", glm::vec4(1.0f, 0.73f, 0.12f, walkColor.a));
+        // Window, ledge and roof crossings are just part of the route: the
+        // same green line, following the curve the feet take.
         const auto& link = ride.traversal.link;
-        const glm::vec3 lift(0.0f, 0.10f, 0.0f);
-        std::vector<glm::vec3> dashes;
-        dashes.reserve(10);
-        for (int i = 0; i < 5; ++i) {
-          dashes.push_back(link.Position(i / 5.0f) + lift);
-          dashes.push_back(link.Position((i + 0.7f) / 5.0f) + lift);
+        constexpr int kArcSteps = 12;
+        std::vector<glm::vec3> arc;
+        arc.reserve(kArcSteps + 1);
+        for (int i = 0; i <= kArcSteps; ++i) {
+          arc.push_back(link.Position(glm::mix(ride.traversal.phase, 1.0f,
+                                               static_cast<float>(i) / kArcSteps)));
         }
-        pathLine_.SetPoints(dashes);
-        pathLine_.DrawSegments();
+        drawPoints(arc, walkColor);
       } else {
         drawRange(seg, seg + 1, rideColor);
       }

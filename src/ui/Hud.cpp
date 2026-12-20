@@ -307,27 +307,6 @@ HudActions DrawHud(const GameLogic& game, Team team, bool planning, const PaneRe
         ImGui::Begin(id("Actions").c_str(), nullptr,
                      ImGuiWindowFlags_NoResize | ImGuiWindowFlags_AlwaysAutoResize |
                          ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoTitleBar);
-        if (selected->traversal.Active()) {
-          ImGui::Text("Landing first  %.2f s", selected->traversal.Remaining());
-        }
-        if (game.Mode() == InputMode::AwaitingMoveDestination) {
-          const bool preview = !game.MovePreviewPath().empty();
-          const auto& rides = preview ? game.MovePreviewRides() : selected->plan.moveRides;
-          const auto& path = preview ? game.MovePreviewPath() : selected->plan.movePath;
-          for (const auto& ride : rides) {
-            if (!ride.traversal.Active()) continue;
-            const auto& link = ride.traversal.link;
-            const char* name = link.kind == tactics::TraversalKind::Window ? "Window" :
-                               link.kind == tactics::TraversalKind::Climb ? "Climb" :
-                               link.kind == tactics::TraversalKind::Drop ? "Drop" : "Jump";
-            ImGui::Text("%s  %.1f s", name, link.Seconds());
-          }
-          if (!rides.empty() && selected->runSpeed > 0.0f) {
-            const float cost = tactics::MovePathCost(path, rides, selected->runSpeed);
-            const float over = (cost - selected->MoveBudget()) / selected->runSpeed;
-            if (over > 0.0f) ImGui::Text("Next turn  +%.2f s", over);
-          }
-        }
         if (game.Mode() == InputMode::ActionMenu) {
           if (Button("Move")) actions.move = true;
           ImGui::SameLine();

@@ -79,6 +79,37 @@ void TestLimits() {
   CHECK(!Plan(wall, {3, 4, 0}));
 }
 
+void TestPiecedRoofs() {
+  // Walkable roofs come in convex pieces around a hatch. Here the strip
+  // facing the next roof is thinner than a standing inset, so the take-off
+  // spot lies in the neighbouring piece; the jump must still be found.
+  Scene scene = Arena({-3, 4, 0});
+  Slab(scene, -22, -0.3f, 4);
+  scene.obstacles.back().bounds.max.x = 0.0f;
+  WalkSurface strip;
+  strip.vertices = {{-0.3f, 4, -1.5f}, {0, 4, -1.5f}, {0, 4, 1.5f}, {-0.3f, 4, 1.5f}};
+  scene.walkSurfaces.push_back(strip);
+  scene.walkSurfaces[0].neighbors = {1};
+  scene.walkSurfaces[1].neighbors = {0};
+  Slab(scene, 1.1f, 6, 4);
+  GameLogic there(scene);
+  CHECK(Plan(there, {3, 4, 0}));
+  scene.units[0].position = {3, 4, 0};
+  GameLogic back(scene);
+  CHECK(Plan(back, {-3, 4, 0}));
+
+  // Only a corner of each roof faces the other: link them where they come
+  // closest rather than along an edge normal.
+  Scene corner = Arena({-3, 4, 0});
+  Slab(corner, -22, 0, 4);
+  WalkSurface far;
+  far.vertices = {{1.0f, 4, 2.0f}, {6, 4, 2.0f}, {6, 4, 6}, {1.0f, 4, 6}};
+  corner.walkSurfaces.push_back(far);
+  corner.obstacles.push_back(Obstacle{AABB{{1.0f, 0, 2.0f}, {6, 4, 6}}});
+  GameLogic diagonal(corner);
+  CHECK(Plan(diagonal, {3, 4, 4}));
+}
+
 void TestWindow() {
   auto scene = Arena({-2, 0, 0});
   // Full wall with a single sill and clear opening in the middle.
@@ -133,12 +164,39 @@ void TestMultipleLinks() {
   }
 }
 
+void TestWindowOnlyWhenFaster() {
+  // The planner, not the player, decides on the window: a nearby door wins
+  // when walking through it is quicker, a distant one does not.
+  for (float door : {1.8f, 6.0f}) {
+    auto scene = Arena({-2, 0, 0});
+    scene.obstacles.push_back(Obstacle{AABB{{-0.15f, 0, -0.6f}, {0.15f, 0.75f, 0.6f}}});
+    scene.obstacles.back().leanable = true;
+    scene.obstacles.push_back(Obstacle{AABB{{-0.15f, 1.95f, -0.6f}, {0.15f, 3, 0.6f}}});
+    scene.obstacles.push_back(Obstacle{AABB{{-0.15f, 0, -40}, {0.15f, 3, -0.6f}}});
+    scene.obstacles.push_back(Obstacle{AABB{{-0.15f, 0, 0.6f}, {0.15f, 3, door - 0.6f}}});
+    scene.obstacles.push_back(Obstacle{AABB{{-0.15f, 0, door + 0.6f}, {0.15f, 3, 40}}});
+    GameLogic game(scene);
+    CHECK(Plan(game, {2, 0, 0}));
+    CHECK(game.FindUnit(0)->plan.moveRides.empty() == (door < 3.0f));
+  }
+}
+
 void TestTurnBoundary() {
+  // The move range is the five-second boundary. A landing that would only
+  // be reached next turn is outside it and cannot be picked.
   GameLogic jump(Roofs(1.5f, 18));
   jump.SetMoveFrontierEnabled(true);
   jump.ClickUnit(0, Team::Blue);
   jump.ChooseMove();
   const auto* field = jump.MoveFrontier();
+  CHECK(field && field->CoversPoint({-1, 4, 0}, 0.1f));
+  CHECK(field && !field->CoversPoint({3, 4, 0}, 0.1f));
+  CHECK(!Plan(jump, {3, 4, 0}));
+  GameLogic near(Roofs(1.5f, 4));
+  near.SetMoveFrontierEnabled(true);
+  near.ClickUnit(0, Team::Blue);
+  near.ChooseMove();
+  field = near.MoveFrontier();
   CHECK(field && field->CoversPoint({3, 4, 0}, 0.1f));
 
   // Landing exactly on the cut must not cost any of the following turn.
@@ -152,16 +210,22 @@ void TestTurnBoundary() {
   auto scene = Arena({-18.52f, 0, 0});
   Slab(scene, 0, 3, 0.8f);
   GameLogic climb(scene);
-  CHECK(Plan(climb, {1, 0.8f, 0}));
-  Commit(climb);
-  climb.Update(5.2f);
-  const Unit& blue = *climb.FindUnit(0);
-  CHECK(blue.traversal.link.kind == TraversalKind::Climb);
-  CHECK(std::abs(blue.traversal.phase - 0.5f) < 0.001f);
-  Commit(climb);
-  climb.Update(1.0f);
-  CHECK(!blue.traversal.Active());
-  CHECK(glm::distance(blue.position, glm::vec3(1, 0.8f, 0)) < 0.001f);
+  CHECK(!Plan(climb, {1, 0.8f, 0}));
+}
+
+// A crossing still under way (e.g. restored from a saved state) finishes
+// before anything else the figure does.
+Scene MidJump(float speed = 4.0f) {
+  GameLogic probe(Roofs(1.5f));
+  CHECK(Plan(probe, {3, 4, 0}));
+  Scene scene = Roofs(1.5f);
+  scene.units[0].runSpeed = speed;
+  const auto& rides = probe.FindUnit(0)->plan.moveRides;
+  CHECK(rides.size() == 1);
+  if (rides.size() != 1) return scene;
+  scene.units[0].traversal = {rides[0].traversal.link, 0.5f};
+  scene.units[0].position = rides[0].traversal.link.Position(0.5f);
+  return scene;
 }
 
 void TestRemovedLanding() {
@@ -184,48 +248,46 @@ void TestRemovedLanding() {
   CHECK(!executing.FindUnit(0)->alive);
 }
 
-void TestCarryAndCombat() {
+void TestCombatMidCrossing() {
+  GameLogic game(Roofs(1.5f, 4));
+  CHECK(Plan(game, {3, 4, 0}));
+  Commit(game);
+  game.Update(1.5f);
+  Unit& blue = *game.FindUnit(0);
+  CHECK(blue.traversal.link.kind == TraversalKind::Jump);
+  Unit& enemy = *game.FindUnit(1);
+  enemy.position = {4, 4, 0};
+  enemy.facingYaw = 3.14159265f;
+  CHECK(game.ShotHitChance(blue, enemy) == 0.0f);
+  game.SetShotRollSource([] { return 0.0f; });
+  CHECK(game.ResolveShot(enemy, blue));
+  CHECK(!blue.alive);
+}
+
+void TestCarry() {
   for (float speed : {3.0f, 4.0f}) {
-    auto scene = Roofs(1.5f, 4.5f * speed);
-    scene.units[0].runSpeed = speed;
+    const Scene scene = MidJump(speed);
     GameLogic game(scene);
-    CHECK(Plan(game, {3, 4, 0}));
-    Commit(game);
-    game.Update(5.4f);
-    Unit& blue = *game.FindUnit(0);
+    const Unit& blue = *game.FindUnit(0);
     CHECK(blue.traversal.link.kind == TraversalKind::Jump);
-    CHECK(std::abs(blue.traversal.phase - 0.5f) < 0.001f);
     CHECK(std::abs(blue.MoveBudget() - speed * 4.5f) < 0.001f);
-    const glm::vec3 frozen = blue.position;
-    game.Update(3.0f);
-    CHECK(frozen == blue.position);
     GameSnapshot snap;
     CHECK(DeserializeSnapshot(SerializeSnapshot(game.ExportState()), &snap));
     GameLogic restored(scene);
     CHECK(restored.ImportState(snap));
     CHECK(restored.FindUnit(0)->traversal.link == blue.traversal.link);
+    CHECK(Plan(restored, {3, 4, 0}));
     Commit(restored);
     restored.Update(0.25f);
     CHECK(std::abs(restored.FindUnit(0)->traversal.phase - 0.75f) < 0.001f);
     restored.Update(0.8f);
     CHECK(glm::distance(restored.FindUnit(0)->position, glm::vec3(3, 4, 0)) < 0.001f);
-
-    Unit& enemy = *game.FindUnit(1);
-    enemy.position = {4, 4, 0};
-    enemy.facingYaw = 3.14159265f;
-    CHECK(game.ShotHitChance(blue, enemy) == 0.0f);
-    game.SetShotRollSource([] { return 0.0f; });
-    CHECK(game.ResolveShot(enemy, blue));
-    CHECK(!blue.alive);
   }
 }
 
 void TestActionAfterLanding() {
-  GameLogic game(Roofs(1.5f, 18));
-  CHECK(Plan(game, {3, 4, 0}));
-  Commit(game);
-  game.Update(5.0f);
-  // Replacing the walk after landing cannot erase the crossing or fire early.
+  GameLogic game(MidJump());
+  // A planned shot cannot erase the crossing or fire early.
   net::Action shot;
   shot.kind = net::ActionKind::Shoot;
   shot.unit = 0;
@@ -242,7 +304,7 @@ void TestActionAfterLanding() {
 }
 
 void TestServerAndJev() {
-  Scene scene = Roofs(1.5f, 18);
+  Scene scene = Roofs(1.5f, 4);
   server::GameSession session(scene);
   net::Action move;
   move.kind = net::ActionKind::Move;
@@ -259,11 +321,12 @@ void TestServerAndJev() {
   client.OnMessage(R"({"t":"start","seed":1,"team":"spectator","map":"hills"})");
   mirror.Reset(scene);
   client.OnMessage(reports[2].Dump());
-  client.Update(4.8f);
+  client.Update(1.5f);
   CHECK(mirror.FindUnit(0)->traversal.Active());
-  client.Update(1);
-  CHECK(mirror.FindUnit(0)->traversal.Active());
-  CHECK(std::abs(mirror.FindUnit(0)->traversal.phase - 0.5f) < 0.001f);
+  CHECK(std::abs(mirror.FindUnit(0)->traversal.phase - 0.5f) < 0.01f);
+  client.Update(4);
+  CHECK(!mirror.FindUnit(0)->traversal.Active());
+  CHECK(glm::distance(mirror.FindUnit(0)->position, glm::vec3(3, 4, 0)) < 0.001f);
   CHECK(glm::distance(mirror.FindUnit(0)->position, session.game().FindUnit(0)->position) < 0.001f);
 
   scene = Roofs(1.5f);
@@ -286,11 +349,14 @@ void TestServerAndJev() {
 
 int main() {
   TestLimits();
+  TestPiecedRoofs();
   TestWindow();
   TestMultipleLinks();
+  TestWindowOnlyWhenFaster();
   TestTurnBoundary();
   TestRemovedLanding();
-  TestCarryAndCombat();
+  TestCombatMidCrossing();
+  TestCarry();
   TestActionAfterLanding();
   TestServerAndJev();
   return g_failures ? 1 : 0;

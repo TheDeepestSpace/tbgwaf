@@ -456,8 +456,8 @@ void GameLogic::UpdateSightingMemory(float dtSeconds) {
 void GameLogic::EnsureNavMeshFor(const Unit& mover, const glm::vec3& origin) {
   if (navMeshUnitId_ == mover.id && navMeshOrigin_ == origin) return;
 
-  // Include a landing just outside ordinary walking range when the
-  // final traversal overruns.
+  // Include the far end of a link whose take-off sits at the edge of the
+  // walking range, so it is generated (and then priced out) consistently.
   const float reach = mover.runSpeed * constants::kRoundDuration +
                       kMaxJumpGap + 3.0f * constants::kAgentRadius;
   const float half = scene_.mapHalfExtent;

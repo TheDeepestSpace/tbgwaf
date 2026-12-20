@@ -1,7 +1,9 @@
 name: traversal_roof_jump
 description: >
-  Blue runs for 4.5 s, freezes at the apex of a 1.5-unit roof jump,
-  and finishes the jump and walk next turn. The street is too far below to drop to.
+  Blue walks to the roof edge, jumps the 1.5-unit gap to the next roof and
+  walks on, all within one turn: a destination inside the move range is
+  reached by the end of the turn. The street is too far below to drop to,
+  and a landing that would only be reached next turn is out of range.
 camera:
   target: [0.75, 0]
   zoom: -73
@@ -21,10 +23,17 @@ script:
   - action: move
     actor: 0
     destination: [3, 4.05, 0]
+    expect_unreachable: true
+  - action: move
+    actor: 0
+    destination: [-6.52, 4.05, 0]
   - action: pass
     actor: 1
   - action: commit
-  - assert: {unit: 0, position: [0.75, 4.70, 0], tolerance: 0.02}
+  - assert: {unit: 0, position: [-6.52, 4.05, 0], tolerance: 0.02}
+  - action: move
+    actor: 0
+    destination: [3, 4.05, 0]
   - action: pass
     actor: 1
   - action: commit

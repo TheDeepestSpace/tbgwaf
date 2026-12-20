@@ -355,13 +355,9 @@ class NavMesh {
   void GenerateLinks(const std::vector<Obstacle>& obstacles);
   bool LinkApproach(glm::vec3 from, glm::vec3 to, std::vector<glm::vec3>* path) const;
   struct LinkRoute {
-    // A final link can straddle the cut if we reach its entrance this
-    // turn. Keep the walk off the landing within the unused walk budget.
-    float WalkOutBudget(float budget, float speed) const {
-      if (cost <= budget) return budget - cost;
-      const float left = budget - (cost - rides.back().traversal.Remaining() * speed);
-      return left > 0.0f ? left : -1.0f;
-    }
+    // The move range is the five-second boundary: a route counts only if
+    // the figure lands (and walks on) before the turn ends.
+    float WalkOutBudget(float budget) const { return cost <= budget ? budget - cost : -1.0f; }
     float cost = 0.0f;
     int surface = -1;
     std::vector<glm::vec3> path;

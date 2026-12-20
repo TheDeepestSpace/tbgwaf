@@ -721,8 +721,7 @@ ReachField NavMesh::ComputeReachField(const glm::vec3& start, float budget, floa
   const int startSurface = FindWalkSurfaceContaining(start.x, start.z, start.y);
   if (startSurface < 0 && !IsWalkable(start.x, start.z)) return field;
 
-  // Pre-price each reachable landing once. The click may be on the far
-  // side of a link whose animation will finish next turn.
+  // Pre-price each landing reached within the budget once.
   struct Landing {
     const LinkRoute* route;
     float cost;
@@ -731,7 +730,7 @@ ReachField NavMesh::ComputeReachField(const glm::vec3& start, float budget, floa
   float reach = budget;
   if (start == routeOrigin_) {
     for (const LinkRoute& route : linkRoutes_) {
-      const float left = route.WalkOutBudget(budget, routeSpeed_);
+      const float left = route.WalkOutBudget(budget);
       if (left < 0.0f) continue;
       auto& landings = route.surface < 0 ? groundLandings : surfaceLandings;
       landings.push_back({&route, budget - left});

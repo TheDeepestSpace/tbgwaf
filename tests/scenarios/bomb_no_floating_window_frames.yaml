@@ -2,9 +2,9 @@ name: bomb_no_floating_window_frames
 description: >
   Issue #437: after a blast brings wall down, window frames, door leaves and
   awnings must not hang in the air in a column whose wall is gone. A generated
-  building takes a debug bomb on its upper facade; once the round has played out no
-  live frame or awning is left without standing wall against it. The goldens
-  show the damaged facade.
+  building takes a large debug bomb on its camera-facing upper facade; once the
+  round has played out no live frame or awning is left without standing wall
+  against it. The goldens show the damaged facade.
 
 camera:
   target: [0, 0]
@@ -25,10 +25,12 @@ script:
   - action: pass
     actor: 1
   - action: bomb
-    position: [0, 4.5, 3]
-    radius: 4.5
+    position: [0, 4.5, -4]
+    radius: 6.5
     at: 1.0
-    comment: Blast at the first-floor facade; frames above the destroyed wall must come down too.
+    comment: >
+      Large blast on the camera-facing (-z) facade; frames above the destroyed
+      wall must come down too.
   - action: commit
   - assert: {round: 2}
   - assert: {no_orphan_openings: true}

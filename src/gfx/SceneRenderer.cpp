@@ -5421,13 +5421,28 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
         }
         prism.bounds.min.y = std::min(prism.bounds.min.y, obstacles[i].bounds.min.y);
         prism.bounds.max.y = std::max(prism.bounds.max.y, obstacles[i].bounds.max.y);
-        const int roof = game.GetScene().buildings[b].obstacle;
-        if (roof >= 0 && roof < static_cast<int>(obstacles.size())) {
-          prism.footprint = obstacles[roof].footprint;
-          prism.bounds.min.x = obstacles[roof].bounds.min.x;
-          prism.bounds.min.z = obstacles[roof].bounds.min.z;
-          prism.bounds.max.x = obstacles[roof].bounds.max.x;
-          prism.bounds.max.z = obstacles[roof].bounds.max.z;
+        // A roof-access building's `obstacle` is one piece of its split slab
+        // (issue #160); the full outline lives in Building::footprint.
+        const tactics::Building& building = game.GetScene().buildings[b];
+        const int roof = building.obstacle;
+        const std::vector<glm::vec2>* outline = nullptr;
+        if (building.footprint.size() >= 3) {
+          outline = &building.footprint;
+        } else if (roof >= 0 && roof < static_cast<int>(obstacles.size()) &&
+                   obstacles[roof].footprint.size() >= 3) {
+          outline = &obstacles[roof].footprint;
+        }
+        if (outline) {
+          prism.footprint = *outline;
+          glm::vec2 lo((*outline)[0]), hi((*outline)[0]);
+          for (const glm::vec2& v : *outline) {
+            lo = glm::min(lo, v);
+            hi = glm::max(hi, v);
+          }
+          prism.bounds.min.x = lo.x;
+          prism.bounds.min.z = lo.y;
+          prism.bounds.max.x = hi.x;
+          prism.bounds.max.z = hi.y;
         }
         continue;
       }

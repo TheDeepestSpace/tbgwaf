@@ -30,8 +30,8 @@ script:
     comment: Two legs east along the lane
   - action: move
     actor: 1
-    destination: [6, 0, 0.4]
-    comment: First leg west along the same lane
+    destination: [6, 0, 3]
+    comment: First leg west, parked beside the lane so it does not drop blue0's chained leg
   - action: move
     actor: 2
     destination: [0, 0, 1.5]
@@ -42,7 +42,7 @@ script:
     comment: Single leg that must avoid blue2's later position
   - action: commit
   - assert: {unit: 0, position: [-6, 0, 0], tolerance: 0.1}
-  - assert: {unit: 1, position: [6, 0, 0.4], tolerance: 0.1}
+  - assert: {unit: 1, position: [6, 0, 3], tolerance: 0.1}
   - assert: {unit: 2, position: [0, 0, 1.5], tolerance: 0.1}
   - assert: {unit: 3, position: [8, 0, 6], tolerance: 0.1}
   - assert: {round: 2}

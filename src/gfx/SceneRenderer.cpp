@@ -5464,14 +5464,11 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     }
     for (size_t i = 0; i < walkSurfaces.size(); ++i) {
       const int b = walkSurfaces[i].building;
-      // A plain building's roof-access flight stays visible through its
-      // prism (PR #436 review): the way up to the roof is kept, while the
-      // floors and the rest of the interior stay hidden.
-      const bool roofAccess = isPlainSolid(b) &&
-                              game.GetScene().buildings[b].roofStair == static_cast<int>(i);
+      // A plain building hides its whole interior behind the prism, the
+      // roof-access flight included (PR #436 review).
       if (fadeSurface[i] && !walkSurfaces[i].dead && !walkSurfaces[i].climbProxy &&
-          (!isPlainSolid(b) || roofAccess)) {
-        const bool inInterior = b >= 0 && (!isPlain(b) || roofAccess);
+          !isPlainSolid(b)) {
+        const bool inInterior = b >= 0 && !isPlain(b);
         (inInterior ? interior : shell)
             .push_back({glm::distance(cameraPos, tactics::SurfaceCenter(walkSurfaces[i])), -1,
                         static_cast<int>(i)});

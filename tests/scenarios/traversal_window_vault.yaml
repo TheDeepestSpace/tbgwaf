@@ -1,0 +1,50 @@
+name: traversal_window_vault
+description: >
+  Window vault on a real generated building (seed 7, two storeys). Blue
+  stands outside the east facade, in front of a ground-floor window (sill
+  0.75 above the street). The doorway is on another side, so the fastest
+  way in is through the window: Blue vaults over the sill into the ground
+  floor. Next turn it vaults back out the same way. The replays at the
+  end stop on the sill of each vault.
+camera:
+  target: [3, 0]
+  zoom: -12
+map:
+  half_extent: 20
+  buildings:
+    - {seed: 7, center: [0, 0], half_extent: [4, 4]}
+units:
+  - {id: 0, team: blue, position: [6.5, 0, 0], facing_degrees: 180}
+  - {id: 1, team: red, position: [12, 0, 10], facing_degrees: 180}
+script:
+  - action: move
+    actor: 0
+    destination: [1.5, 0, 0]
+    comment: In through the window.
+  - action: pass
+    actor: 1
+  - action: commit
+  - assert: {unit: 0, position: [1.5, 0, 0], tolerance: 0.05}
+  - action: move
+    actor: 0
+    destination: [6.5, 0, 0]
+    comment: Back out the same window.
+  - action: pass
+    actor: 1
+  - action: commit
+  - assert: {unit: 0, position: [6.5, 0, 0], tolerance: 0.05}
+  - assert: {round: 3}
+  - action: timeline_seek
+    tick: 0
+    comment: Replay turn 1 to show the vault in.
+  - action: timeline_play
+    seconds: 1.0
+  - action: timeline_pause
+  - assert: {unit: 0, position: [3.85, 0.75, 0], tolerance: 0.15, comment: On the sill}
+  - action: timeline_seek
+    tick: 1
+    comment: Replay turn 2 to show the vault out.
+  - action: timeline_play
+    seconds: 0.92
+  - action: timeline_pause
+  - assert: {unit: 0, position: [3.85, 0.75, 0], tolerance: 0.15, comment: On the sill}

@@ -39,3 +39,10 @@ script:
   - action: commit
   - assert: {unit: 0, position: [3, 4.05, 0], tolerance: 0.02}
   - assert: {round: 3}
+  - action: timeline_seek
+    tick: 1
+    comment: Replay round 2 from its start to show the jump itself.
+  - action: timeline_play
+    seconds: 2.0
+  - action: timeline_pause
+  - assert: {unit: 0, position: [0.75, 4.7, 0], tolerance: 0.15, comment: Mid-air over the gap at the top of the arc}

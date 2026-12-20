@@ -1,0 +1,48 @@
+name: traversal_roof_step_climb_parapet
+description: >
+  A small step between real generated roofs with parapets: a three-storey
+  residential building (seed 17, roof at 8.15) next to a three-storey
+  garage (seed 6, roof at 7.85). The 0.3 step is low enough to climb, so
+  Blue drops over both parapets onto the garage roof, and next turn
+  climbs back up. The replays at the end stop on each crossing.
+camera:
+  target: [0, 0]
+  zoom: -5
+map:
+  half_extent: 20
+  buildings:
+    - {seed: 17, center: [-4, 0], half_extent: [4, 4]}
+    - {seed: 6, center: [4, 0], half_extent: [4, 4]}
+units:
+  - {id: 0, team: blue, position: [-3, 8.15, 0], facing_degrees: 0}
+  - {id: 1, team: red, position: [12, 0, 10], facing_degrees: 180}
+script:
+  - action: move
+    actor: 0
+    destination: [3, 7.85, 0]
+  - action: pass
+    actor: 1
+  - action: commit
+  - assert: {unit: 0, position: [3, 7.85, 0], tolerance: 0.05}
+  - action: move
+    actor: 0
+    destination: [-3, 8.15, 0]
+  - action: pass
+    actor: 1
+  - action: commit
+  - assert: {unit: 0, position: [-3, 8.15, 0], tolerance: 0.05}
+  - assert: {round: 3}
+  - action: timeline_seek
+    tick: 0
+    comment: Replay turn 1 to show the drop.
+  - action: timeline_play
+    seconds: 0.7
+  - action: timeline_pause
+  - assert: {unit: 0, position: [0.55, 8.12, 0.48], tolerance: 0.15, comment: Mid-drop over the parapets}
+  - action: timeline_seek
+    tick: 1
+    comment: Replay turn 2 to show the climb.
+  - action: timeline_play
+    seconds: 0.85
+  - action: timeline_pause
+  - assert: {unit: 0, position: [1.03, 8.02, 0.48], tolerance: 0.15, comment: Mid-climb back over the parapets}

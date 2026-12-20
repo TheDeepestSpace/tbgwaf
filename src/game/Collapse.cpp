@@ -855,20 +855,39 @@ void RemoveOrphanOpenings(Scene* scratch, float delay, const BombSpec& bomb, uin
     if (!FacadeOpeningEdge(*scratch, o, &a, &b)) continue;
     const glm::vec2 d = glm::normalize(b - a);
     const glm::vec2 n(-d.y, d.x);
+    // Held only if solid material stands right against the frame: probe a
+    // point just outside each of its four sides, in the wall plane. A
+    // fractured wall piece must actually cover the probe (its profile, not
+    // its bounding box), and thin horizontal slabs (floors, roofs) never hold
+    // a frame -- otherwise a frame left in a column of destroyed wall stays
+    // hanging against the neighbouring slab or pillar box.
+    constexpr float kProbe = 0.12f;
+    const float um = 0.5f * (o.u0 + o.u1), ym = 0.5f * (o.y0 + o.y1);
+    const glm::vec2 probes[4] = {{um, o.y0 - kProbe}, {um, o.y1 + kProbe},
+                                 {o.u0 - kProbe, ym}, {o.u1 + kProbe, ym}};
     bool held = false;
     for (const Obstacle& w : scratch->obstacles) {
       if (held) break;
       if (w.dead || w.navOnly || w.kind == ObstacleKind::Rubble) continue;
       if (w.bounds.max.y < o.y0 - kMargin || w.bounds.min.y > o.y1 + kMargin) continue;
-      float u0 = 1e30f, u1 = -1e30f, n0 = 1e30f, n1 = -1e30f;
-      for (const glm::vec2& v : ObstacleFootprint(w)) {
-        const float u = glm::dot(v - a, d), nn = glm::dot(v - a, n);
-        u0 = std::min(u0, u);
-        u1 = std::max(u1, u);
-        n0 = std::min(n0, nn);
-        n1 = std::max(n1, nn);
+      const Poly f = ObstacleFootprint(w);
+      if (f.size() < 3) continue;
+      const Poly fat = ExpandConvexPolygon(f, 0.05f);
+      if (fat.empty()) continue;
+      WallFrame frame;
+      const bool wall = WallFrameOf(w, &frame);
+      if (!wall && w.bounds.max.y - w.bounds.min.y < 0.6f) continue;  // A slab.
+      for (const glm::vec2& pr : probes) {
+        const glm::vec2 xz = a + d * pr.x;
+        if (pr.y < w.bounds.min.y || pr.y > w.bounds.max.y) continue;
+        if (!PointInConvexPolygon(xz, fat)) continue;
+        if (wall && w.profile.size() >= 3) {
+          const glm::vec2 local(glm::dot(xz - f[0], frame.d), pr.y);
+          if (!PointInConvexPolygon(local, ExpandConvexPolygon(w.profile, 0.05f))) continue;
+        }
+        held = true;
+        break;
       }
-      held = u1 >= o.u0 - kMargin && u0 <= o.u1 + kMargin && n1 >= -kMargin && n0 <= kMargin;
     }
     if (held) continue;
     WorldChange gone;

@@ -1,0 +1,61 @@
+name: multi_target_chained_legs_cross_traffic
+description: >
+  Multi-turn planning for several figures. Blue0 chains two legs east along z=0 while red1
+  walks west along the same lane and, after round one, plans its second leg head-on against
+  blue0's still-chained second leg, so the second-round routes must dodge each other. Blue2
+  parks beside the lane in round one and blue3 plans a single leg that has to detour around
+  it. Each chained leg executes one per round; every figure must reach each leg end on the
+  matching commit without overlapping anyone. The goldens show the chained leg markers and
+  the movement boundary carved for the other figures' later-round positions.
+
+camera:
+  target: [0, 0]
+  zoom: 22
+
+map:
+  obstacles: []
+
+units:
+  - {id: 0, team: blue, position: [-14, 0, 0], facing_degrees: 90}
+  - {id: 1, team: red, position: [14, 0, 0.4], facing_degrees: 270}
+  - {id: 2, team: blue, position: [0, 0, -12], facing_degrees: 0}
+  - {id: 3, team: blue, position: [-6, 0, 6], facing_degrees: 90}
+
+script:
+  - action: move
+    actor: 0
+    waypoints:
+      - [-6, 0, 0]
+    destination: [8, 0, 0]
+    comment: Two legs east along the lane
+  - action: move
+    actor: 1
+    destination: [6, 0, 0.4]
+    comment: First leg west along the same lane
+  - action: move
+    actor: 2
+    destination: [0, 0, 1.5]
+    comment: Walks into the lane and parks beside it in round one
+  - action: move
+    actor: 3
+    destination: [8, 0, 6]
+    comment: Single leg that must avoid blue2's later position
+  - action: commit
+  - assert: {unit: 0, position: [-6, 0, 0], tolerance: 0.1}
+  - assert: {unit: 1, position: [6, 0, 0.4], tolerance: 0.1}
+  - assert: {unit: 2, position: [0, 0, 1.5], tolerance: 0.1}
+  - assert: {unit: 3, position: [8, 0, 6], tolerance: 0.1}
+  - assert: {round: 2}
+  - action: pass
+    actor: 2
+  - action: pass
+    actor: 3
+  - action: move
+    actor: 1
+    destination: [-8, 0, 0.4]
+    comment: Second leg planned head-on against blue0's chained second leg
+  - action: commit
+  - assert: {unit: 0, position: [8, 0, 0], tolerance: 0.1}
+  - assert: {unit: 1, position: [-8, 0, 0.4], tolerance: 0.1}
+  - assert: {unit: 2, position: [0, 0, 1.5], tolerance: 0.05}
+  - assert: {round: 3}

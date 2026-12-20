@@ -110,6 +110,31 @@ void TestPiecedRoofs() {
   CHECK(Plan(diagonal, {3, 4, 4}));
 }
 
+void TestSteppedRoofs() {
+  // Neighbouring roofs at different heights, parapet insets apart. The
+  // upper building's facade stands between them up to its roof.
+  auto stepped = [](float low) {
+    Scene scene = Arena({-3, 4, 0});
+    Slab(scene, -22, -0.6f, 4);
+    scene.obstacles.push_back(Obstacle{AABB{{-0.3f, 0, -1.5f}, {0, 4, 1.5f}}});
+    Slab(scene, 0.6f, 6, low);
+    return scene;
+  };
+  for (float low : {3.2f, 1.3f}) {
+    Scene scene = stepped(low);
+    GameLogic down(scene);
+    CHECK(Plan(down, {3, low, 0}));
+    scene.units[0].position = {3, low, 0};
+    GameLogic up(scene);
+    CHECK(Plan(up, {-3, 4, 0}) == (low > 3.0f));
+  }
+  // A neighbour's top floor under its roof slab is not a landing.
+  Scene covered = stepped(1.3f);
+  covered.obstacles.push_back(Obstacle{AABB{{0.0f, 3.7f, -4}, {7, 4, 4}}});
+  GameLogic roofed(covered);
+  CHECK(!Plan(roofed, {3, 1.3f, 0}));
+}
+
 void TestWindow() {
   auto scene = Arena({-2, 0, 0});
   // Full wall with a single sill and clear opening in the middle.
@@ -350,6 +375,7 @@ void TestServerAndJev() {
 int main() {
   TestLimits();
   TestPiecedRoofs();
+  TestSteppedRoofs();
   TestWindow();
   TestMultipleLinks();
   TestWindowOnlyWhenFaster();

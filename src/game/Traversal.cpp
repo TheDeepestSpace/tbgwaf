@@ -166,7 +166,10 @@ void NavMesh::GenerateLinks(const std::vector<Obstacle>& obstacles) {
     }
     return -1;
   };
-  auto clear = [&](const TraversalLink& link, const Obstacle* sill) {
+  // `span`: a drop or climb across open air between two roofs. The figure
+  // clears anything no higher than the upper lip before it changes level,
+  // unless that thing roofs the lower spot (a neighbour's top floor).
+  auto clear = [&](const TraversalLink& link, const Obstacle* sill, bool span = false) {
     if (!standable(link.from) || !standable(link.to)) return false;
     const glm::vec3 lo = glm::min(link.from, link.to), hi = glm::max(link.from, link.to);
     constexpr float r = constants::kUnitHalfWidth;
@@ -182,13 +185,35 @@ void NavMesh::GenerateLinks(const std::vector<Obstacle>& obstacles) {
       if (b.min.y >= top - kEpsilon) continue;
       if (!sill && b.max.y <= hi.y + kEpsilon) {
         const auto footprint = ObstacleFootprint(*o);
-        const glm::vec3 upper = link.from.y < link.to.y ? link.to : link.from;
+        const bool rising = link.from.y < link.to.y;
+        const glm::vec3 upper = rising ? link.to : link.from;
+        const glm::vec3 lower = rising ? link.from : link.to;
         if (PointInConvexPolygon(XZ(upper), footprint)) continue;
+        if (span && !PointInConvexPolygon(XZ(lower), footprint)) continue;
       }
       const auto padded = ExpandConvexPolygon(ObstacleFootprint(*o), r);
       if (SegmentEntersConvexPolygon(XZ(link.from), XZ(link.to), padded)) return false;
     }
     return true;
+  };
+
+  // Link two roof spots across a gap: a jump between level roofs, a drop
+  // onto a lower one (and a climb back when it is low enough). Both ways.
+  auto bridge = [&](glm::vec3 a, glm::vec3 b) {
+    const glm::vec3 high = a.y >= b.y ? a : b, low = a.y >= b.y ? b : a;
+    const float rise = high.y - low.y;
+    std::vector<TraversalLink> candidates;
+    if (rise <= kLevel) {
+      candidates = {{TraversalKind::Jump, a, b}, {TraversalKind::Jump, b, a}};
+    } else if (rise <= kMaxDrop + kEpsilon) {
+      candidates = {{TraversalKind::Drop, high, low}};
+      if (rise <= kMaxClimb + kEpsilon) candidates.push_back({TraversalKind::Climb, low, high});
+    }
+    for (const TraversalLink& link : candidates) {
+      if (std::find(links_.begin(), links_.end(), link) == links_.end() &&
+          clear(link, nullptr, link.kind != TraversalKind::Jump))
+        links_.push_back(link);
+    }
   };
 
   for (const Obstacle* o : nearby) {
@@ -270,11 +295,13 @@ void NavMesh::GenerateLinks(const std::vector<Obstacle>& obstacles) {
         // Intersect the outward ray with the other polygon's boundary.
         // Measure the actual gap, excluding both standing insets. Keep
         // only the nearest landing: it is the facing edge across the gap.
+        // The far roof may be lower (a drop) or a little higher (a climb).
         float nearest = std::numeric_limits<float>::infinity();
         TraversalLink jump;
         for (size_t t = 0; t < walkSurfaces_.size(); ++t) {
+          const float dy = surfaceCenters_[t].y - y;
           if (s == t || walkSurfaces_[t].stair || walkSurfaces_[t].terrain ||
-              std::abs(surfaceCenters_[t].y - y) > kLevel) continue;
+              dy < -kMaxDrop - kEpsilon || dy > kMaxClimb + kEpsilon) continue;
           const auto& bounds = surfaceBounds_[t];
           if (edgePoint.x < bounds.x - kMaxJumpGap || edgePoint.y < bounds.y - kMaxJumpGap ||
               edgePoint.x > bounds.z + kMaxJumpGap || edgePoint.y > bounds.w + kMaxJumpGap) continue;
@@ -290,16 +317,26 @@ void NavMesh::GenerateLinks(const std::vector<Obstacle>& obstacles) {
             const float u = glm::dot(hit - g[k], across) / glm::dot(across, across);
             if (u < 0.0f || u > 1.0f) continue;
             const glm::vec2 land = hit + n * kInset;
-            const int landing = levelAt(land, y);
+            const int landing = levelAt(land, surfaceCenters_[t].y);
             if (landing < 0) continue;
             const float h = SurfaceHeightAt(walkSurfaces_[landing], land.x, land.y);
-            const TraversalLink candidate{TraversalKind::Jump, high, At(land, h)};
-            if (!clear(candidate, nullptr)) continue;
+            const glm::vec3 far = At(land, h);
+            TraversalLink candidate{TraversalKind::Jump, high, far};
+            if (std::abs(h - y) > kLevel) {
+              // Probe the way that is always allowed: down.
+              candidate = h < y ? TraversalLink{TraversalKind::Drop, high, far}
+                                : TraversalLink{TraversalKind::Drop, far, high};
+            }
+            if (!clear(candidate, nullptr, candidate.kind != TraversalKind::Jump)) continue;
             nearest = gap;
             jump = candidate;
           }
         }
-        if (jump.kind != TraversalKind::None) links_.push_back(jump);
+        if (jump.kind == TraversalKind::Jump) {
+          if (std::find(links_.begin(), links_.end(), jump) == links_.end()) links_.push_back(jump);
+        } else if (jump.kind == TraversalKind::Drop) {
+          bridge(jump.from, jump.to);
+        }
       }
     }
   }
@@ -335,7 +372,7 @@ void NavMesh::GenerateLinks(const std::vector<Obstacle>& obstacles) {
       const auto& g = surfaceFootprints_[t];
       const glm::vec4& bt = surfaceBounds_[t];
       if (std::abs(walkSurfaces_[s].vertices.front().y - walkSurfaces_[t].vertices.front().y) >
-              kLevel ||
+              kMaxDrop + kEpsilon ||
           bt.x > bs.z + kMaxJumpGap || bs.x > bt.z + kMaxJumpGap ||
           bt.y > bs.w + kMaxJumpGap || bs.y > bt.w + kMaxJumpGap) continue;
       // Convex and disjoint: the closest pair has a vertex at one end.
@@ -368,11 +405,7 @@ void NavMesh::GenerateLinks(const std::vector<Obstacle>& obstacles) {
       };
       const glm::vec3 a = inset(s, ps, -dir), b = inset(t, pt, dir);
       if (std::isnan(a.x) || std::isnan(b.x)) continue;
-      for (const TraversalLink& jump : {TraversalLink{TraversalKind::Jump, a, b},
-                                        TraversalLink{TraversalKind::Jump, b, a}}) {
-        if (std::find(links_.begin(), links_.end(), jump) == links_.end() && clear(jump, nullptr))
-          links_.push_back(jump);
-      }
+      bridge(a, b);
     }
   }
 }

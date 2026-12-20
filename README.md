@@ -170,8 +170,8 @@ else. Crates and parked cars can carry a top `WalkSurface` and a ramp
 
 **Traversal (#434).** Pick a move destination as usual; whether to cross a
 window sill, climb a ledge up to 0.9 units, jump a gap up to 1.875 units
-(2.5 steps) between nearly level roofs or drop up to 3.6 units is the
-planner's call, taken whenever it is the faster or the only way. The
+(2.5 steps) between nearly level roofs or drop up to 3.6 units (also
+across such a gap onto a lower neighbouring roof) is the planner's call, taken whenever it is the faster or the only way. The
 crossing is drawn as part of the green route. A drop takes 0.5 s and the
 other crossings take 1 s each, all inside the move range: any point in
 the range is reached by the end of the turn. A figure can be hit during a

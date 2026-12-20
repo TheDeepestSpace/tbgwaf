@@ -761,12 +761,13 @@ void MakePassive(GameLogic& game) {
 
 // Issue #267: planned walks must not make figures overlap. Where a route
 // around the other figures' planned movements exists, planning re-routes
-// onto it; otherwise the walk is cut short where the figure can still stop
-// safely (issue #431), and only a walk with no such stop is rejected.
+// onto it; a destination with no valid route is rejected outright -- the
+// move frontier carves such spots out, so nothing inside the shown
+// boundary is ever refused and no "blocked" stretch is ever drawn.
 void TestMovePlansRejectFigureOverlap() {
-  // A destination another figure stops on can't be reached: wherever the
-  // mover routes, both would stand there once the round ends. The walk is
-  // cut short instead, with the untraversable rest previewed as blocked.
+  // A destination another figure stops on stays rejected: wherever the
+  // mover routes, both would stand there once the round ends. The frontier
+  // does not cover it either (endpointBlocked).
   {
     GameLogic game(LegacyScene());
     MakePassive(game);
@@ -778,34 +779,23 @@ void TestMovePlansRejectFigureOverlap() {
 
     game.ClickUnit(4, Team::Red);
     game.ChooseMove();
+    const tactics::ReachField* frontier = game.MoveFrontier();
+    CHECK(frontier && !frontier->CoversPoint(glm::vec3(0.0f), 0.5f));
     game.HoverGround(glm::vec3(0.0f, 0.0f, 0.0f), Team::Red);
-    CHECK(game.MovePreviewValid());
+    CHECK(!game.MovePreviewValid());
     CHECK(game.MovePreviewBlockedByFigure());
-    const std::vector<glm::vec3> cut = game.MovePreviewPath();
-    const std::vector<glm::vec3>& tail = game.MovePreviewBlockedTail();
-    CHECK(tail.size() >= 2);
-    CHECK(!cut.empty() && !tail.empty() && glm::distance(cut.back(), tail.front()) < 1e-4f);
-    CHECK(!tail.empty() && glm::distance(tail.back(), glm::vec3(0.0f)) < 1e-3f);
-    CHECK(!cut.empty() && glm::distance(cut.back(), glm::vec3(0.0f)) >= 0.8f);
     game.ClickGround(glm::vec3(0.0f, 0.0f, 0.0f), Team::Red);
-    CHECK(game.FindUnit(4)->plan.type == PlannedActionType::Move);
-    CHECK(!cut.empty() && glm::distance(game.FindUnit(4)->plan.movePath.back(), cut.back()) < 1e-4f);
-    CHECK(!game.HasPlanOverlap());
-    game.FinishMovePlan();
-
-    // Re-planned onto free ground, the walk is clear again.
-    game.ClickUnit(4, Team::Red);
-    game.ChooseMove();
+    CHECK(game.FindUnit(4)->plan.type == PlannedActionType::None);
     game.HoverGround(glm::vec3(4.0f, 0.0f, 0.0f), Team::Red);
     CHECK(game.MovePreviewValid());
     CHECK(!game.MovePreviewBlockedByFigure());
-    CHECK(game.MovePreviewBlockedTail().empty());
     game.ClickGround(glm::vec3(4.0f, 0.0f, 0.0f), Team::Red);
     CHECK(game.FindUnit(4)->plan.type == PlannedActionType::Move);
     CHECK(!game.HasPlanOverlap());
   }
-  // A figure standing still: a destination beside it is cut short of it,
-  // while a destination past it plans a detour around it instead.
+  // A figure standing still: a spot too close beside it is rejected (and
+  // carved from the frontier), while a destination past it plans a detour
+  // around it instead.
   {
     GameLogic game(LegacyScene());
     MakePassive(game);
@@ -813,11 +803,13 @@ void TestMovePlansRejectFigureOverlap() {
     game.ChoosePass();
     game.ClickUnit(1, Team::Blue);  // At (-8, 0).
     game.ChooseMove();
+    const tactics::ReachField* frontier = game.MoveFrontier();
+    CHECK(frontier && !frontier->CoversPoint(glm::vec3(-8.0f, 0.0f, 3.5f), 0.5f));
     game.HoverGround(glm::vec3(-8.0f, 0.0f, 3.5f), Team::Blue);  // 0.5 from the stander.
-    CHECK(game.MovePreviewValid());
+    CHECK(!game.MovePreviewValid());
     CHECK(game.MovePreviewBlockedByFigure());
-    CHECK(!game.MovePreviewPath().empty() &&
-          game.MovePreviewPath().back().z < 4.0f - 2.0f * constants::kAgentRadius);
+    game.ClickGround(glm::vec3(-8.0f, 0.0f, 3.5f), Team::Blue);
+    CHECK(game.FindUnit(1)->plan.type == PlannedActionType::None);
     game.HoverGround(glm::vec3(-8.0f, 0.0f, 6.0f), Team::Blue);
     CHECK(game.MovePreviewValid());  // Preview already shows the detour.
     game.ClickGround(glm::vec3(-8.0f, 0.0f, 6.0f), Team::Blue);
@@ -1140,30 +1132,23 @@ void TestFutureLegOverlapRejected() {
 
   // Red4 chains a first leg clear of everything, then a second leg onto P:
   // fine on round 1 (Blue1 is not there yet when Red4 starts), but on round 2
-  // Red4 would end on top of the standing Blue1. Like a leg this round
-  // (issue #431), it can still be placed: the preview marks the stretch
-  // Blue1 blocks and the leg is cut short where Red4 can stop safely.
+  // Red4 would end on top of the standing Blue1, so that leg is rejected --
+  // and the chained leg's frontier, computed against round 2's plans,
+  // doesn't cover P in the first place.
   game.ClickUnit(4, Team::Red);
   game.ChooseMove();
   const glm::vec3 first(4.0f, 0.0f, 0.0f);
   game.ClickGround(first, Team::Red);
   CHECK(game.FindUnit(4)->plan.type == PlannedActionType::Move);
+  const tactics::ReachField* frontier = game.MoveFrontier();
+  CHECK(frontier && !frontier->CoversPoint(P, 0.5f));
   game.HoverGround(P, Team::Red);
-  CHECK(game.MovePreviewValid());
+  CHECK(!game.MovePreviewValid());
   CHECK(game.MovePreviewBlockedByFigure());
-  const std::vector<glm::vec3> cut = game.MovePreviewPath();
-  const std::vector<glm::vec3> tail = game.MovePreviewBlockedTail();
-  CHECK(cut.size() >= 2 && glm::distance(cut.front(), first) < 1e-3f);
-  CHECK(tail.size() >= 2 && glm::distance(tail.back(), P) < 1e-3f);
-  CHECK(!cut.empty() && !tail.empty() && glm::distance(cut.back(), tail.front()) < 1e-4f);
-  CHECK(!cut.empty() && glm::distance(cut.back(), P) >= 2.0f * constants::kAgentRadius);
   game.ClickGround(P, Team::Red);
-  const auto& queued = game.FindUnit(4)->plan.queuedLegs;
-  CHECK(queued.size() == 1);
-  CHECK(queued.size() == 1 && !cut.empty() && glm::distance(queued[0].back(), cut.back()) < 1e-4f);
-  CHECK(!game.FutureLegOverlapsFigure(*game.FindUnit(4), queued.at(0), {}, 1));
-  game.ClickGround(game.MoveChainEnd() + glm::vec3(3.0f, 0.0f, 0.0f), Team::Red);
-  CHECK(game.FindUnit(4)->plan.queuedLegs.size() == 2);
+  CHECK(game.FindUnit(4)->plan.queuedLegs.empty());
+  game.ClickGround(glm::vec3(4.0f, 0.0f, 3.0f), Team::Red);
+  CHECK(game.FindUnit(4)->plan.queuedLegs.size() == 1);
   game.FinishMovePlan();
   CHECK(!game.HasPlanOverlap());
 }
@@ -1193,7 +1178,6 @@ void TestFutureLegDodgesPlannedFigure() {
   game.HoverGround(goal, Team::Red);
   CHECK(game.MovePreviewValid());
   CHECK(!game.MovePreviewBlockedByFigure());
-  CHECK(game.MovePreviewBlockedTail().empty());
   game.ClickGround(goal, Team::Red);
   CHECK(red->plan.queuedLegs.size() == 1);
   if (red->plan.queuedLegs.size() == 1) {
@@ -1254,6 +1238,147 @@ void TestDodgeRouteIsSmooth() {
     }
   }
   CHECK(dodged >= 8);  // The sweep really exercised the dodge.
+}
+
+// A deck at y = 3 over x in [0, 6], reached over a ramp whose ground foot is
+// at (-6, 0); the approach to the ramp runs along z ~ 0 in the open.
+Scene DeckScene() {
+  Scene scene;
+  WalkSurface deck;
+  deck.vertices = {{0.0f, 3.0f, -3.0f}, {6.0f, 3.0f, -3.0f}, {6.0f, 3.0f, 3.0f},
+                   {0.0f, 3.0f, 3.0f}};
+  deck.neighbors = {1};
+  WalkSurface ramp;
+  ramp.vertices = {{-6.0f, 0.0f, -1.0f}, {-6.0f, 0.0f, 1.0f}, {0.0f, 3.0f, 1.0f},
+                   {0.0f, 3.0f, -1.0f}};
+  ramp.neighbors = {0};
+  ramp.connectsToGround = true;
+  scene.walkSurfaces = {deck, ramp};
+  Unit blue;
+  blue.id = 0;
+  blue.team = Team::Blue;
+  blue.position = glm::vec3(-12.0f, 0.0f, -0.4f);
+  scene.units.push_back(blue);
+  Unit red;
+  red.id = 1;
+  red.team = Team::Red;
+  red.position = glm::vec3(-6.8f, 0.0f, -0.4f);  // Clear of the ramp's shadow.
+  scene.units.push_back(red);
+  return scene;
+}
+
+// The review rule behind the issue #431 rework: a destination the move
+// frontier shows is never then refused for a figure being in the way -- in
+// particular a destination up a stair/ramp whose ground approach another
+// figure's walk crosses in time. The leg dodges on the ground and keeps the
+// climb; nothing is cut short and nothing is drawn "blocked".
+void TestElevatedLegDodgesBlockedApproach() {
+  GameLogic game(DeckScene());
+  MakePassive(game);
+  // Red walks head-on down Blue's approach lane to the ramp.
+  game.ClickUnit(1, Team::Red);
+  game.ChooseMove();
+  game.ClickGround(glm::vec3(-14.0f, 0.0f, -0.4f), Team::Red);
+  game.FinishMovePlan();
+  CHECK(game.FindUnit(1)->plan.type == PlannedActionType::Move);
+
+  game.ClickUnit(0, Team::Blue);
+  game.ChooseMove();
+  const Unit* blue = game.FindUnit(0);
+  // The straight approach really is contested...
+  const std::vector<glm::vec3> straight{blue->position, glm::vec3(-6.0f, 0.0f, -0.4f)};
+  CHECK(game.PathOverlapsFigure(*blue, straight, {}));
+  // ...yet the deck stays in the frontier, and a destination on it plans.
+  const glm::vec3 goal(3.0f, 3.0f, 0.0f);
+  const tactics::ReachField* frontier = game.MoveFrontier();
+  CHECK(frontier && frontier->CoversPoint(goal, 0.5f));
+  game.HoverGround(goal, Team::Blue);
+  CHECK(game.MovePreviewValid());
+  CHECK(!game.MovePreviewBlockedByFigure());
+  game.ClickGround(goal, Team::Blue);
+  CHECK(blue->plan.type == PlannedActionType::Move);
+  CHECK(!blue->plan.movePath.empty() &&
+        glm::distance(blue->plan.movePath.back(), goal) < 0.5f);
+  CHECK(!game.HasPlanOverlap());
+}
+
+// The flip side: when every route onto the ramp is blocked for the whole
+// round (a figure standing on its foot), the deck is not shown reachable in
+// the first place, and a click there is rejected -- display and planner
+// agree, so the player never sees an offered spot refused.
+void TestFrontierCarvesSealedRampFoot() {
+  Scene scene = DeckScene();
+  scene.units[1].position = glm::vec3(-6.5f, 0.0f, 0.0f);  // Standing on the foot.
+  GameLogic game(scene);
+  MakePassive(game);
+  game.ClickUnit(0, Team::Blue);
+  game.ChooseMove();
+  const glm::vec3 goal(3.0f, 3.0f, 0.0f);
+  const tactics::ReachField* frontier = game.MoveFrontier();
+  CHECK(frontier && !frontier->CoversPoint(goal, 0.5f));
+  game.HoverGround(goal, Team::Blue);
+  CHECK(!game.MovePreviewValid());
+  CHECK(game.MovePreviewBlockedByFigure());
+  game.ClickGround(goal, Team::Blue);
+  CHECK(game.FindUnit(0)->plan.type == PlannedActionType::None);
+}
+
+// Property behind both: every sample the move frontier covers -- ground,
+// ramp and deck cells, stacked layers included -- is accepted by the
+// planner (Clear or Dodged). The boundary the player sees is exactly the
+// set of destinations a click will take.
+void TestFrontierOnlyOffersPlannableDestinations() {
+  const auto sweep = [](GameLogic& game, Team team) {
+    const tactics::ReachField* f = game.MoveFrontier();
+    CHECK(f != nullptr);
+    if (!f) return;
+    int covered = 0, refused = 0;
+    const auto probe = [&](const glm::vec3& p) {
+      ++covered;
+      game.HoverGround(p, team);
+      if (!game.MovePreviewValid()) {
+        ++refused;
+        std::printf("frontier offers (%.2f, %.2f, %.2f) but the planner refuses it\n", p.x, p.y,
+                    p.z);
+      }
+    };
+    for (int iz = 0; iz < f->nz; iz += 2) {
+      for (int ix = 0; ix < f->nx; ix += 2) {
+        if (f->Reached(ix, iz)) probe(f->Node(ix, iz));
+      }
+    }
+    for (const tactics::ReachField::StackedSample& s : f->stacked) {
+      if (s.endpointBlocked || (s.node % f->nx) % 2 || (s.node / f->nx) % 2) continue;
+      probe(glm::vec3(f->minX + (s.node % f->nx) * f->step, s.surfaceY,
+                      f->minZ + (s.node / f->nx) * f->step));
+    }
+    CHECK(covered > 100);  // The sweep saw a real frontier.
+    CHECK(refused == 0);
+  };
+  {
+    // Open ground, a head-on walker and a stander by the lane.
+    GameLogic game(LegacyScene());
+    MakePassive(game);
+    game.ClickUnit(4, Team::Red);
+    game.ChooseMove();
+    game.ClickGround(glm::vec3(-6.0f, 0.0f, 0.4f), Team::Red);
+    game.FinishMovePlan();
+    game.ClickUnit(1, Team::Blue);
+    game.ChooseMove();
+    sweep(game, Team::Blue);
+  }
+  {
+    // The deck scene: a walker crossing the ramp approach.
+    GameLogic game(DeckScene());
+    MakePassive(game);
+    game.ClickUnit(1, Team::Red);
+    game.ChooseMove();
+    game.ClickGround(glm::vec3(-14.0f, 0.0f, -0.4f), Team::Red);
+    game.FinishMovePlan();
+    game.ClickUnit(0, Team::Blue);
+    game.ChooseMove();
+    sweep(game, Team::Blue);
+  }
 }
 
 void TestManualReplanClearsQueuedLegs() {
@@ -6636,6 +6761,9 @@ int main() {
   TestFutureLegOverlapRejected();
   TestFutureLegDodgesPlannedFigure();
   TestDodgeRouteIsSmooth();
+  TestElevatedLegDodgesBlockedApproach();
+  TestFrontierCarvesSealedRampFoot();
+  TestFrontierOnlyOffersPlannableDestinations();
   TestQueuedLegsSnapshotRoundTrip();
   TestPendingShotFiresWhenTargetWalksIntoView();
   TestDefaultSceneSquadsStartHidden();

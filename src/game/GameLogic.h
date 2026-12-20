@@ -303,10 +303,8 @@ class GameLogic {
   // displayed boundary is the genuinely allowed range -- cells another
   // figure's plan still occupies when the mover would stop there are carved
   // out -- and a click whose straight path would collide is re-routed along
-  // the time-aware field (PlanDodgeLeg) instead of ignored. When no such
-  // route exists the walk is cut short where the figure can still stop
-  // (issue #431, see FitLegAroundFigures); only with nowhere to stop is the
-  // click rejected (hover preview turns invalid).
+  // the time-aware field (PlanDodgeLeg) instead of ignored. Only when no
+  // such route exists is the click rejected (hover preview turns invalid).
   // CanCommitRound stays false while any planned move overlaps (e.g. from
   // plans imported from the other side).
   bool PathOverlapsFigure(const Unit& mover, const std::vector<glm::vec3>& path,
@@ -326,33 +324,22 @@ class GameLogic {
   bool PathBlockedByRubble(const std::vector<glm::vec3>& path,
                            const std::vector<PathRide>& rides) const;
   void DropRubbleBlockedPlans();
-  // Issue #431: one rule for every leg, this round's or a chained one
-  // `roundsAhead` rounds out (0 = this round), against the other figures'
-  // plans for that round (LegOverlapsFigure):
+  // One rule for every leg, this round's or a chained one `roundsAhead`
+  // rounds out (0 = this round), against the other figures' plans for that
+  // round (LegOverlapsFigure, issues #267/#431):
   //   1. a clear path is taken as is;
   //   2. else the time-aware dodge route (PlanDodgeLeg) around them;
-  //   3. else the leg is cut short where the figure can still stop safely
-  //      before another figure gets in its way (TruncateBlockedLeg). The cut
-  //      path is what gets planned; the part it can't traverse comes back
-  //      in `blockedTail` (shown red in the preview);
-  //   4. else (nowhere safe to stop, or a zipline leg) it is rejected.
-  enum class LegFit { Clear, Dodged, Truncated, Blocked };
+  //   3. else (no route in time, or a zipline leg) it is rejected. The move
+  //      frontier is carved by the same timing, so a destination inside the
+  //      shown boundary is expected to fit (1) or (2).
+  enum class LegFit { Clear, Dodged, Blocked };
   LegFit FitLegAroundFigures(const Unit& mover, const glm::vec3& goal, size_t roundsAhead,
-                             std::vector<glm::vec3>* path, std::vector<PathRide>* rides,
-                             std::vector<glm::vec3>* blockedTail);
-  // True when the last leg ClickGround placed was cut short (LegFit::Truncated).
-  bool LastLegCutShort() const { return lastLegCutShort_; }
+                             std::vector<glm::vec3>* path, std::vector<PathRide>* rides);
   // Rounds from now the selected figure's next leg would run (0 = this one).
   size_t NextLegRoundsAhead() const;
-  // True when the hover preview is affected by another figure's planned
-  // movement with no way around it: either cut short (MovePreviewValid(),
-  // with the untraversable rest in MovePreviewBlockedTail()) or, with
-  // nowhere safe to stop, invalid (for UI messaging).
+  // True when the hover preview is invalid only because every route to it
+  // would overlap another figure's planned movement (for UI messaging).
   bool MovePreviewBlockedByFigure() const { return movePreviewBlocked_; }
-  // The part of the hovered leg the figure can't traverse because another
-  // figure will be in the way at that time, from the cut point to the
-  // hovered destination. Empty unless the preview was cut short.
-  const std::vector<glm::vec3>& MovePreviewBlockedTail() const { return movePreviewBlockedTail_; }
   // True while any killed unit is still mid-fall *and* time is passing for it
   // (a round executing, or the match over). Between rounds falls are frozen
   // and this is false.
@@ -929,21 +916,19 @@ class GameLogic {
                                            size_t roundsAhead,
                                            std::vector<glm::vec3>* standing,
                                            const std::vector<PathRide>** rides) const;
-  // Step 3 of FitLegAroundFigures: cuts a walk (no rides) at the farthest
-  // point the mover can stop on and stand for the rest of the round without
-  // meeting another figure. False when nothing worth walking is left.
-  bool TruncateBlockedLeg(const Unit& mover, size_t roundsAhead, std::vector<glm::vec3>* path,
-                          std::vector<glm::vec3>* blockedTail) const;
-  // Fallback for a first-leg walk whose straight path would overlap another
-  // figure's planned movement: extracts the time-aware route to `goal` from
-  // the current move frontier's parent grid, pulls it taut as far as the
-  // timing allows, and validates it with PathOverlapsFigure. False when the
-  // frontier has no valid route (the click is then rejected).
+  // Fallback for a walk whose straight path (`plainLeg`, PlanLeg's result)
+  // would overlap another figure's planned movement: extracts the
+  // time-aware route from the current move frontier's parent grid, pulls it
+  // taut as far as the timing allows, and validates it with
+  // LegOverlapsFigure. For a goal off the ground it re-routes the stretch
+  // up to where `plainLeg` leaves the ground and keeps the climb. False
+  // when the frontier has no valid route (the click is then rejected).
   // `roundsAhead` as in FitLegAroundFigures. The extracted lattice route is
   // first pulled taut segment by segment against the blockers' timing
   // (smooth, few corners; issue #431), with the older fixed-lookahead pulls
   // as fallbacks.
-  bool PlanDodgeLeg(const Unit& mover, const glm::vec3& goal, std::vector<glm::vec3>* outPath,
+  bool PlanDodgeLeg(const Unit& mover, const glm::vec3& goal,
+                    const std::vector<glm::vec3>& plainLeg, std::vector<glm::vec3>* outPath,
                     size_t roundsAhead = 0);
   void ClearMoveOverlays();
 
@@ -1059,8 +1044,6 @@ class GameLogic {
   std::vector<glm::vec3> movePreviewPath_;
   bool movePreviewValid_ = false;
   bool movePreviewBlocked_ = false;
-  std::vector<glm::vec3> movePreviewBlockedTail_;
-  bool lastLegCutShort_ = false;
   // HoverGround memo key: the preview stands until one of its inputs moves
   // (unit -1 = no valid preview cached). See HoverGround.
   int hoverKeyUnit_ = -1;

@@ -264,9 +264,7 @@ HudActions DrawHud(const GameLogic& game, Team team, bool planning, const PaneRe
                          "Planned paths make figures overlap; re-plan a move.");
     } else if (game.MovePreviewBlockedByFigure()) {
       ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.3f, 1.0f),
-                         game.MovePreviewValid()
-                             ? "Cut short: another figure will be in the way (red)."
-                             : "Blocked: no route avoids the other figures' moves.");
+                         "Blocked: no route avoids the other figures' moves.");
     }
     const bool committed = net && net->committed;
     ImGui::BeginDisabled(!game.CanCommitRound() || committed);

@@ -115,10 +115,6 @@ struct PaneOverlays {
   std::optional<glm::vec3> selectionHighlight;     // Yellow ring under the selected figure.
   std::optional<glm::vec3> invalidHoverHighlight;  // Red ring on an unreachable hover point.
   const std::vector<glm::vec3>* movePreviewPath = nullptr;  // Yellow preview polyline.
-  // The stretch of the previewed leg another figure will be in the way of
-  // (issue #431): red polyline from where the leg is cut to the hovered
-  // destination, with a red ring there. Null unless the leg is cut short.
-  const std::vector<glm::vec3>* movePreviewBlockedTail = nullptr;
   const tactics::ReachField* moveFrontier = nullptr;  // Reachable-area gradient + border.
   // Styles the frontier glow by cover kind (#290/#292): full gradient at
   // tactical cover, slanted stripes along flat cover, none on open ground.

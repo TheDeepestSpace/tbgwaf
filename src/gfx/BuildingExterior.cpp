@@ -343,7 +343,6 @@ void Window(const Wall& w, const Building& b, const Opening& o, bool front, uint
   if (b.kind == Kind::Garage) {
     w.Box(a, z, y + 0.14f, 0.085f, 0, 0.13f, Finish::Iron);
     w.Strip(x - 0.045f, x + 0.045f, y, 0.24f, 0.13f);
-    w.Box(z + 0.18f, z + 0.36f, y - 0.78f, h + 1.7f, 0, 0.32f, Finish::Concrete);
   } else if (b.kind == Kind::Office || shop) {
     w.Box(x - 0.035f, x + 0.035f, y, h, 0, 0.09f, Finish::Iron);
     w.Strip(a, z, o.y1 - 0.52f, 0.075f, 0.095f);
@@ -420,13 +419,8 @@ void Courses(const Wall& w, const Building& b, float top, bool front, bool rear,
           garage ? 0.35f : 0.14f, garage ? Finish::Concrete : Finish::Stone);
     CornerCap(w, corner, floor.y0 - 0.12f, garage ? 0.32f : 0.16f, garage ? 0.35f : 0.14f,
               garage ? Finish::Concrete : Finish::Stone);
-    if (garage && end > 5) {
-      // The rising edge of a ramp visible behind the deck guard.
-      w.Quad(w.Point(0.34f, floor.y0 + 0.18f, 0.08f),
-             w.along * (end - 0.68f) + glm::vec3(0, 0.55f, 0), {0, 0.12f, 0}, Finish::Stone);
-    }
   }
-  if (b.kind == Kind::Office || b.kind == Kind::Civic) {
+  if (b.kind == Kind::Office || b.kind == Kind::Civic || garage) {
     // Put a pier midway between each pair of neighbouring windows, so every
     // window sits centred in its bay. Skip the piers on a building whose
     // windows are unevenly spaced or whose upper openings would be clipped.
@@ -435,7 +429,7 @@ void Courses(const Wall& w, const Building& b, float top, bool front, bool rear,
       if (o->kind == Opening::Kind::Window && o->floor == 1) row.push_back(o);
     std::sort(row.begin(), row.end(),
               [](const Opening* p, const Opening* q) { return p->u0 < q->u0; });
-    constexpr float kPier = 0.17f;
+    const float kPier = garage ? 0.18f : 0.17f;
     std::vector<float> mids;
     bool ok = row.size() >= 3;
     float gap0 = 0;
@@ -454,7 +448,8 @@ void Courses(const Wall& w, const Building& b, float top, bool front, bool rear,
     if (ok) {
       const float base = y + b.groundFloorHeight;
       for (float m : mids)
-        w.Box(m - kPier * 0.5f, m + kPier * 0.5f, base, top - base, 0, 0.24f, Finish::Stone);
+        w.Box(m - kPier * 0.5f, m + kPier * 0.5f, base, top - base, 0, garage ? 0.32f : 0.24f,
+              garage ? Finish::Concrete : Finish::Stone);
     }
   }
   if (apartment && rear) FireEscape(w, b);

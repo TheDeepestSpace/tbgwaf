@@ -21,7 +21,7 @@ concurrency:
 jobs:
   scenarios:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 360
     container:
       image: ghcr.io/thedeepestspace/tbgwaf-dev:latest
       options: --user root

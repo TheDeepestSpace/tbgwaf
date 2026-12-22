@@ -898,15 +898,17 @@ void DrawFigureTracker(const Unit& unit, FigureTrackerState state, bool animate,
       DrawTrackerBrackets(dl, mn, mx, pal.confirmed, 2.0f);
       break;
   }
-  // Planned-action tag: the order glyph in a small box above the frame.
+  // Planned-action tag: the order glyph in a small box hung off the
+  // top-right bracket, diagonally outward, so it scales with the box and
+  // stays clear of the figure.
   if (state != FigureTrackerState::Pending) {
     if (const std::optional<OrderIcon> icon = PlannedIcon(unit.plan)) {
       const ImU32 ink = state == FigureTrackerState::Selected ? pal.selected : pal.confirmed;
       constexpr float kTag = 16.0f, kStem = 3.0f;
-      const float cx = std::floor((mn.x + mx.x) * 0.5f) + 0.5f;
-      const ImVec2 tagMax(cx + kTag * 0.5f, mn.y - kStem);
-      const ImVec2 tagMin(cx - kTag * 0.5f, tagMax.y - kTag);
-      dl->AddLine(ImVec2(cx, mn.y), ImVec2(cx, tagMax.y), ink);
+      const ImVec2 corner(mx.x, mn.y);
+      const ImVec2 tagMin(corner.x + kStem, corner.y - kStem - kTag);
+      const ImVec2 tagMax(tagMin.x + kTag, tagMin.y + kTag);
+      dl->AddLine(corner, ImVec2(tagMin.x, tagMax.y), ink);
       dl->AddRectFilled(tagMin, tagMax, pal.tagBg);
       dl->AddRect(tagMin, tagMax, ink);
       DrawOrderIcon(dl, *icon, ImVec2(tagMin.x + 2.0f, tagMin.y + 2.0f),

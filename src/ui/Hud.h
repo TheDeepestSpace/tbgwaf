@@ -117,8 +117,8 @@ HudActions DrawHud(const tactics::GameLogic& game, tactics::Team team, bool plan
 // told apart by shape / brightness / motion:
 //   Pending   -- needs orders: dim corner brackets only, slow pulse.
 //   Selected  -- bright brackets + marching dashed outline.
-//   Confirmed -- plan set: solid steady full frame, plus a small tag above
-//                the box with the planned order's glyph.
+//   Confirmed -- plan set: solid steady full frame, plus a small tag off
+//                the box's top-right corner with the planned order's glyph.
 // The squad cards' frames mirror the same three states.
 enum class FigureTrackerState { Pending, Selected, Confirmed };
 

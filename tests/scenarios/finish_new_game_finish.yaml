@@ -1,4 +1,5 @@
 name: finish_new_game_finish
+tags: [game-modes, finish-new-game]
 description: >
   Regression for ghost wireframes (sighting-memory trails) surviving a new game. Game 1: blue
   sights red1, red1 walks out of view (remembered trail, plus planned-move ghosts while

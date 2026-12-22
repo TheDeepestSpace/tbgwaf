@@ -1,4 +1,5 @@
 name: fov_gating_blocks_out_of_view_shot
+tags: [visibility, fov]
 description: >
   Regression coverage for the fog-of-war shoot gating exercised by
   TestGameLogicShootGatingRequiresTeamVisibility in tests/logic_tests.cpp: a living enemy

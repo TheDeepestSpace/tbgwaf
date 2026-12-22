@@ -36,6 +36,7 @@ the script records everything and builds the page in one process.
 import argparse
 import html
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -43,6 +44,40 @@ import tempfile
 from pathlib import Path
 
 SCENARIO_DIR = "tests/scenarios"
+
+# Collapsible folders, in page order: (category tag, title). Every scenario
+# YAML must carry at least one of these tags (explicit `tags: [...]`, never
+# derived from the name); "other" is the catch-all folder.
+CATEGORIES = [
+    ("combat", "Combat"),
+    ("movement", "Movement"),
+    ("cover", "Cover"),
+    ("visibility", "Visibility"),
+    ("game-modes", "Game modes"),
+    ("physics", "Physics & destruction"),
+    ("other", "Other"),
+]
+CATEGORY_TAGS = [c for c, _ in CATEGORIES]
+_TAGS_RE = re.compile(r"^tags:\s*\[([^\]]*)\]\s*(?:#.*)?$", re.MULTILINE)
+
+
+def read_tags(text: str) -> list[str]:
+    """Explicit top-level `tags: [a, b]` flow list of a scenario YAML."""
+    m = _TAGS_RE.search(text)
+    if not m:
+        return []
+    return [t.strip().strip("'\"") for t in m.group(1).split(",") if t.strip()]
+
+
+def load_tags(paths: list[str], repo_root: Path) -> dict[str, list[str]]:
+    return {p: read_tags((repo_root / p).read_text()) for p in paths}
+
+
+def check_tags(tags: dict[str, list[str]]) -> list[str]:
+    """Returns error strings for scenarios lacking a category tag."""
+    return [f"{p}: needs a `tags:` list with at least one category tag "
+            f"({', '.join(CATEGORY_TAGS)})"
+            for p, t in sorted(tags.items()) if not set(t) & set(CATEGORY_TAGS)]
 
 PAGE_TEMPLATE = """<!DOCTYPE html>
 <html lang="en">
@@ -90,6 +125,25 @@ PAGE_TEMPLATE = """<!DOCTYPE html>
   .step .u {{ font-weight: bold; }}
   .step .u.blue {{ color: #6d9eeb; }}
   .step .u.red {{ color: #e06666; }}
+  details.folder {{ margin: 1.2rem 0; border: 1px solid #3a3f47; border-radius: 6px;
+                   padding: 0 1rem; background: #181b20; }}
+  details.folder > summary {{ cursor: pointer; font-size: 1.25rem; font-weight: bold;
+                             padding: 0.7rem 0; }}
+  details.folder > summary .count {{ color: #8a919c; font-weight: normal; font-size: 1rem; }}
+  .badge {{ background: #d0a24a; color: #14161a; border-radius: 10px; font-size: 0.75rem;
+           padding: 0.1rem 0.55rem; margin-left: 0.4rem; vertical-align: middle; }}
+  details.folder h2 {{ font-size: 1.05rem; margin: 1.2rem 0 0; border-bottom: 1px dashed #3a3f47; }}
+  .filters {{ margin: 1rem 0; display: flex; flex-wrap: wrap; gap: 0.4rem;
+             align-items: center; }}
+  .filters input[type="search"] {{ background: #1a1d22; color: #e8e8e8; padding: 0.3rem 0.6rem;
+                                  border: 1px solid #3a3f47; border-radius: 4px; margin-right: 0.6rem; }}
+  .chip {{ background: #262b33; color: #e8e8e8; border: 1px solid #3a3f47; border-radius: 12px;
+          padding: 0.15rem 0.7rem; cursor: pointer; font-size: 0.82rem; }}
+  .chip[aria-pressed="true"] {{ background: #2c3a55; border-color: #4a6da8; }}
+  .scenario .tags {{ margin-left: 0.5rem; }}
+  .scenario .tag {{ color: #8a919c; font-size: 0.75rem; border: 1px solid #3a3f47;
+                   border-radius: 8px; padding: 0 0.4rem; margin-right: 0.25rem; }}
+  [hidden] {{ display: none !important; }}
   .transport {{ display: flex; align-items: center; gap: 0.7rem; margin-top: 0.6rem; }}
   .transport button {{ background: #262b33; color: #e8e8e8; border: 1px solid #3a3f47;
                       border-radius: 4px; width: 2.6rem; height: 1.8rem;
@@ -109,6 +163,7 @@ rendered for that team's fog-of-war pane, the PR's version (no base-branch
 comparison). Both panes play in lockstep from the shared transport below
 them; click a script step to jump both videos to it. Deleted scenarios are
 listed by name only.</p>
+{filters}
 {sections}
 {page_js}
 </body>
@@ -332,6 +387,45 @@ function init(sc) {
   }));
 }
 document.querySelectorAll(".scenario.has-video").forEach(init);
+
+// Tag chips (multi-select, any-of) + name search. Hides non-matching scenarios,
+// empty groups and empty folders; folders with matches open while filtering.
+const chips = Array.from(document.querySelectorAll(".chip"));
+const search = document.getElementById("scenario-search");
+const folders = Array.from(document.querySelectorAll("details.folder"));
+const initialOpen = new Map(folders.map(f => [f, f.open]));
+function applyFilter() {
+  const want = chips.filter(c => c.getAttribute("aria-pressed") === "true")
+                    .map(c => c.dataset.tag);
+  const q = search.value.trim().toLowerCase();
+  const filtering = want.length > 0 || q !== "";
+  folders.forEach(f => {
+    let total = 0;
+    f.querySelectorAll(".group").forEach(g => {
+      let n = 0;
+      g.querySelectorAll(".scenario").forEach(sc => {
+        const tags = sc.dataset.tags.split(" ");
+        const ok = (!want.length || want.some(t => tags.includes(t))) &&
+                   (!q || sc.dataset.name.includes(q));
+        sc.hidden = !ok;
+        if (ok) n++;
+      });
+      g.hidden = n === 0;
+      const c = g.querySelector(".count");
+      if (c) c.textContent = "(" + n + ")";
+      total += n;
+    });
+    f.hidden = filtering && total === 0;
+    const fc = f.querySelector("summary .count");
+    if (fc) fc.textContent = "(" + total + ")";
+    f.open = filtering ? total > 0 : initialOpen.get(f);
+  });
+}
+chips.forEach(c => c.addEventListener("click", () => {
+  c.setAttribute("aria-pressed", c.getAttribute("aria-pressed") === "true" ? "false" : "true");
+  applyFilter();
+}));
+if (search) search.addEventListener("input", applyFilter);
 })();
 </script>"""
 
@@ -834,7 +928,8 @@ def plan_shards(count: int, target_per_shard: int, max_shards: int) -> int:
 
 
 def scenario_entry(path: str, info: dict | None,
-                   breakdown: tuple[str, str] | None = None) -> str:
+                   breakdown: tuple[str, str] | None = None,
+                   tags: list[str] | None = None) -> str:
     description, breakdown = breakdown or ("", "")
     name = html.escape(Path(path).stem)
     if info is None:  # Deleted: nothing to render.
@@ -842,8 +937,13 @@ def scenario_entry(path: str, info: dict | None,
                 f'<div class="path">{html.escape(path)}</div></div>')
     stem = html.escape(info["stem"])
     classes = "scenario has-video" if info["have_video"] else "scenario"
-    lines = [f'<div class="{classes}" data-stem="{stem}"><h3>{name}</h3>'
-             f'<div class="path">{html.escape(path)}</div>']
+    tag_list = tags or []
+    tag_html = "".join(f'<span class="tag">{html.escape(t)}</span>' for t in tag_list)
+    lines = [f'<div class="{classes}" data-stem="{stem}" '
+             f'data-name="{html.escape(name.lower(), quote=True)}" '
+             f'data-tags="{html.escape(" ".join(tag_list), quote=True)}"><h3>{name}</h3>'
+             f'<div class="path">{html.escape(path)}'
+             f'<span class="tags">{tag_html}</span></div>']
     if description:
         lines.append(f'<p class="description">{html.escape(description)}</p>')
     if not info["ok"]:
@@ -883,8 +983,13 @@ def scenario_entry(path: str, info: dict | None,
 
 
 def build_section(title: str, paths: list[str], results: dict | None,
-                  breakdowns: dict[str, tuple[str, str] | None] | None = None) -> str:
-    body = [f'<h2>{html.escape(title)} <span class="count">({len(paths)})</span></h2>']
+                  breakdowns: dict[str, tuple[str, str] | None] | None = None,
+                  tags: dict[str, list[str]] | None = None, heading: str = "h2",
+                  hide_empty: bool = False) -> str:
+    if hide_empty and not paths:
+        return ""
+    body = [f'<div class="group"><{heading}>{html.escape(title)} '
+            f'<span class="count">({len(paths)})</span></{heading}>']
     if not paths:
         body.append('<p class="empty">None.</p>')
     for path in sorted(paths):
@@ -892,8 +997,56 @@ def build_section(title: str, paths: list[str], results: dict | None,
             body.append(scenario_entry(path, None))
         else:
             body.append(scenario_entry(path, results.get(path),
-                                       (breakdowns or {}).get(path)))
+                                       (breakdowns or {}).get(path),
+                                       (tags or {}).get(path)))
+    body.append("</div>")
     return "\n".join(body)
+
+
+def category_of(tags: list[str]) -> str:
+    """First category (in page order) among a scenario's tags."""
+    return next(c for c in CATEGORY_TAGS if c in tags)
+
+
+def build_folders(changes: dict[str, list[str]], results: dict,
+                  breakdowns: dict, tags: dict[str, list[str]]) -> str:
+    """One collapsible folder per category (a scenario with several category
+    tags lives in the first, in page order); inside, changed/new/unchanged
+    groups. Folders holding new or modified scenarios start open."""
+    out = []
+    for cat, title in CATEGORIES:
+        def mine(kind):
+            return [p for p in changes[kind] if category_of(tags[p]) == cat]
+        a, m, u = mine("A"), mine("M"), mine("U")
+        total = len(a) + len(m) + len(u)
+        if not total:
+            continue
+        changed = len(a) + len(m)
+        badge = f'<span class="badge">{changed} changed</span>' if changed else ""
+        out.append(
+            f'<details class="folder" data-category="{cat}"{" open" if changed else ""}>'
+            f'<summary>{html.escape(title)} <span class="count">({total})</span>{badge}'
+            "</summary>")
+        for label, group in (("New", a), ("Modified", m), ("Unchanged", u)):
+            out.append(build_section(f"{label} scenarios", group, results, breakdowns,
+                                     tags, heading="h2", hide_empty=True))
+        out.append("</details>")
+    return "\n".join(out)
+
+
+def build_filters(tags: dict[str, list[str]]) -> str:
+    counts: dict[str, int] = {}
+    for t in tags.values():
+        for x in set(t):
+            counts[x] = counts.get(x, 0) + 1
+    order = CATEGORY_TAGS + sorted(t for t in counts if t not in CATEGORY_TAGS)
+    chips = "".join(
+        f'<button class="chip" type="button" aria-pressed="false" '
+        f'data-tag="{html.escape(t, quote=True)}">{html.escape(t)} ({counts[t]})</button>'
+        for t in order if t in counts)
+    return ('<div class="filters"><input type="search" id="scenario-search" '
+            'placeholder="Search scenario name" aria-label="Search scenario name">'
+            f'{chips}</div>')
 
 
 def main() -> int:
@@ -921,6 +1074,8 @@ def main() -> int:
                         help="Output directory for index.html + media/")
     parser.add_argument("--server", type=Path, default=None,
                         help="tbgwaf_server_testctl binary: film through a real server")
+    parser.add_argument("--check-tags", action="store_true",
+                        help="Only verify every scenario YAML has a category tag")
     parser.add_argument("--repo-root", type=Path, default=Path.cwd())
     parser.add_argument("--baseline-url", default="",
                         help="URL (relative to the page) of a directory holding "
@@ -929,15 +1084,26 @@ def main() -> int:
     parser.add_argument("--performance-url", default="../../../performance/",
                         help="URL of the published Performance suite report")
     args = parser.parse_args()
-    if not args.plan and args.out is None:
+    if not args.plan and not args.check_tags and args.out is None:
         parser.error("--out is required unless --plan")
-    if not args.plan and not args.collect and args.runner is None:
+    if (not args.plan and not args.check_tags and not args.collect
+            and args.runner is None):
         parser.error("--runner is required unless --collect")
 
     changes = classify_changes(args.base, args.head, args.repo_root)
     all_paths = list_scenario_paths(args.head, args.repo_root)
     changed_paths = set(changes["A"]) | set(changes["M"])
     changes["U"] = [p for p in all_paths if p not in changed_paths]
+
+    tags = load_tags(all_paths, args.repo_root)
+    errors = check_tags(tags)
+    if errors:
+        print("[scenario-review] missing category tags:\n  " + "\n  ".join(errors),
+              file=sys.stderr)
+        return 1
+    if args.check_tags:
+        print(f"[scenario-review] {len(tags)} scenarios tagged OK", file=sys.stderr)
+        return 0
 
     if args.plan:
         n = plan_shards(len(changes["A"] + changes["M"] + changes["U"]),
@@ -975,14 +1141,13 @@ def main() -> int:
         sections = '<p class="empty">This PR does not touch any gameplay scenarios.</p>'
     else:
         sections = "\n".join([
-            build_section("New scenarios", changes["A"], results, breakdowns),
-            build_section("Modified scenarios", changes["M"], results, breakdowns),
-            build_section("Unchanged scenarios", changes["U"], results, breakdowns),
+            build_folders(changes, results, breakdowns, tags),
             build_section("Deleted scenarios", changes["D"], None),
         ])
 
     (args.out / "index.html").write_text(
         PAGE_TEMPLATE.format(scenario_dir=SCENARIO_DIR, sections=sections,
+                             filters=build_filters(tags) if any(changes.values()) else "",
                              page_js=PAGE_JS,
                              baseline_url=html.escape(args.baseline_url, quote=True),
                              performance_url=html.escape(args.performance_url, quote=True)))

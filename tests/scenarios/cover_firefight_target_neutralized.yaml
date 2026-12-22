@@ -1,4 +1,5 @@
 name: cover_firefight_target_neutralized
+tags: [cover, cover]
 description: >
   Issue #292 cover vs an ongoing firefight, neutralized edge case: same
   useless-cover geometry as cover_firefight_exposed_stays_standing (low

@@ -1,4 +1,5 @@
 name: flag_fog_visible_to_both
+tags: [game-modes, flag]
 description: >
   The flag is a neutral objective, so fog of war never hides it: both teams see it even
   with a wall between them and the flag and their figures facing away. (Enemy figures stay

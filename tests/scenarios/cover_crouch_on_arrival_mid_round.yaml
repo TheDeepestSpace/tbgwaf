@@ -1,4 +1,5 @@
 name: cover_crouch_on_arrival_mid_round
+tags: [cover, cover]
 description: >
   The crouch is taken the moment the figure reaches its cover spot, not once
   the turn ends (issue #292): replaying the committed round mid-execution via

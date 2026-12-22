@@ -9,10 +9,8 @@
 # or Play vs AI. Without a game server the app skips it straight to Local.
 # `room` is an ImGui screen like the others (src/ui/Menu.cpp): New room / join by code; the
 # room carries the map/mode chosen before it.
-# `my_games` and `continue_game` live on the Splash (not part of a new game): My games (online
-# only) lists this device's stored two-player matches: open one to resume it (active) or
-# replay it (finished). `continue_game` -- on the Splash and on My Games -- resumes the last
-# match this device played.
+# `my_games` lives on the Splash (not part of a new game): My games (online only) lists this
+# device's stored two-player matches: open one to resume it (active) or replay it (finished).
 initial: splash
 states:
   - {id: splash, label: Splash}
@@ -26,7 +24,6 @@ states:
   - {id: gameplay, label: Gameplay}
 transitions:
   - {from: splash, event: new_game, to: game_mode}
-  - {from: splash, event: continue_game, to: gameplay}
   - {from: splash, event: select_my_games, to: my_games}
   - {from: game_mode, event: select_regular, to: map_select}
   - {from: game_mode, event: select_ctf, to: map_select}
@@ -48,6 +45,5 @@ transitions:
   - {from: room, event: create_room, to: gameplay}
   - {from: room, event: join_room, to: gameplay}
   - {from: room, event: back, to: opponent}
-  - {from: my_games, event: continue_game, to: gameplay}
   - {from: my_games, event: open_game, to: gameplay}
   - {from: my_games, event: back, to: splash}

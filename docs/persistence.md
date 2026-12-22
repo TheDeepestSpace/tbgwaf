@@ -8,9 +8,7 @@ are kept forever and can be replayed.
 No accounts. Each browser makes an anonymous random **device token**
 (`localStorage["tbgwaf.token"]`, 128 bits) and sends it on `join`. The token is
 the only credential: a stored match is seated to the two tokens that started
-it, and `my_games` returns only the games of the token it is asked with. The
-last match played is remembered as `localStorage["tbgwaf.lastGame"]` (Continue).
-A match is stored only if both players sent distinct tokens (token-less
+it, and `my_games` returns only the games of the token it is asked with. A match is stored only if both players sent distinct tokens (token-less
 clients stay in memory), or if the player sent a token in a Blue vs Jev match
 (`mode:"player-v-ai"`); Jev vs Jev rooms are never stored.
 
@@ -61,7 +59,7 @@ player's own commit flag.
 ## Client
 
 The Splash (online only) has **My games** (list: Resume for active, Replay for
-finished) and **Continue** (resume the last match). Flow:
+finished). Flow:
 `flow/app_flow.yaml` (`my_games` state); logic: `net::GamesClient`,
 `RemoteClient::SetToken/SetResume`.
 
@@ -71,7 +69,7 @@ finished) and **Continue** (resume the last match). Flow:
 * `tests/integration/*.yaml` run by `tactics_integration_tests` (ctest
   `integration_tests`): headless apps click the menu buttons against a real
   server with a temp DB: play, kill a client mid-turn, restart or SIGKILL the
-  server, rejoin via Continue, commit survives, replay equals live, My games
+  server, rejoin via My games -> Resume, commit survives, replay equals live, My games
   lists only own. See `tests/integration/README.md`. CI shards one scenario per
   job (`scripts/ci_matrix.py`).
 

@@ -39,13 +39,10 @@ struct GameRow {
   unsigned thumbnailTexture = 0;  // GL texture of the last committed map state; 0 = none yet.
 };
 
-// The My games screen's inputs and what the user did on it. `canContinue`
-// (also read by Game Mode) shows a Continue button: this device has a last
-// match to resume.
+// The My games screen's inputs and what the user did on it.
 struct GamesMenu {
   std::vector<GameRow> rows;
   bool loaded = false;       // The server's list arrived.
-  bool canContinue = false;
   std::string status;        // Load error / why a game could not be opened.
   int openIndex = -1;        // Output: row opened (fires OpenGame); reset every frame.
 };
@@ -80,8 +77,8 @@ struct MenuLayout {
 // Draws the Splash / Game Mode / Map Select / Opponent / Builder / Room /
 // My games screen for `state` (call between ImGui::NewFrame() and Render()).
 // Returns the flow event the user fired this frame, if any. The Splash has New
-// Game plus, when `onlineAvailable` (a game server is configured), Continue
-// (when `games->canContinue`) and My games. Game Mode offers Regular / CTF /
+// Game plus, when `onlineAvailable` (a game server is configured), My games.
+// Game Mode offers Regular / CTF /
 // Builder; Map Select then picks the map (seed box bound to `*mapSeed`, digits
 // only, plus Random; Urban, Urban x4, Hills); Opponent follows: Local, Online
 // (SelectOnline -> Room) or Play vs AI (CreateAiRoom: Blue against Jev). The

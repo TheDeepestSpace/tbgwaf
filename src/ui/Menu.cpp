@@ -57,10 +57,6 @@ std::optional<Event> DrawMenu(State state, int windowWidth, int windowHeight,
     ImGui::SetWindowFontScale(1.0f);
     ImGui::Spacing();
     if (Button(kButtonNewGame, button)) fired = Event::NewGame;
-    if (onlineAvailable && games && games->canContinue &&
-        Button(kButtonContinue, button)) {
-      fired = Event::ContinueGame;
-    }
     if (onlineAvailable && Button(kButtonMyGames, button)) fired = Event::SelectMyGames;
     ImGui::End();
   } else if (state == State::GameMode) {
@@ -121,9 +117,6 @@ std::optional<Event> DrawMenu(State state, int windowWidth, int windowHeight,
     ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f),
                                         ImVec2(windowWidth - 20.0f, windowHeight - 20.0f));
     ImGui::Begin("My games", nullptr, flags);
-    if (games && games->canContinue && Button(kButtonContinue, button)) {
-      fired = Event::ContinueGame;
-    }
     ImGui::Spacing();
     if (!games || !games->loaded) {
       ImGui::TextUnformatted(games && !games->status.empty() ? games->status.c_str()

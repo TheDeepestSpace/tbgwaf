@@ -33,5 +33,6 @@ steps:
   - click: {app: alice, button: Replay, row: 0}
   - assert: {app: alice, screen: gameplay, game_over: true, has_reveal: true, same_as: alice_live}
   - screenshot: {app: alice, name: replay_end_state}
-  - click: {app: bob, button: Continue}
+  - click: {app: bob, button: My games}
+  - click: {app: bob, button: Replay, row: 0}
   - assert: {app: bob, screen: gameplay, game_over: true, has_reveal: true, same_as: bob_live}

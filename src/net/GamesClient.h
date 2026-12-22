@@ -39,8 +39,6 @@ class GamesClient {
   bool loaded() const { return loaded_; }
   const std::vector<Entry>& entries() const { return entries_; }
   const std::string& lastError() const { return error_; }
-  // Most recently updated unfinished game, or nullptr.
-  const Entry* LatestActive() const;
   // "Room ABCD - seed 1234 - Blue - round 4 - active" (finished: "... - finished, Blue won").
   static std::string Title(const Entry& entry);
 

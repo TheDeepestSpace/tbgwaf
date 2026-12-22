@@ -10,7 +10,6 @@ flowchart TD
     my_games("  My Games  ")
     gameplay("  Gameplay  ")
     splash -->|new_game| game_mode
-    splash -->|continue_game| gameplay
     splash -->|select_my_games| my_games
     game_mode -->|select_regular| map_select
     game_mode -->|select_ctf| map_select
@@ -32,6 +31,5 @@ flowchart TD
     room -->|create_room| gameplay
     room -->|join_room| gameplay
     room -->|back| opponent
-    my_games -->|continue_game| gameplay
     my_games -->|open_game| gameplay
     my_games -->|back| splash

@@ -51,14 +51,6 @@ bool GamesClient::OnMessage(const std::string& text) {
   return true;
 }
 
-const GamesClient::Entry* GamesClient::LatestActive() const {
-  const Entry* best = nullptr;
-  for (const Entry& e : entries_) {
-    if (!e.finished && (!best || e.updatedMs > best->updatedMs)) best = &e;
-  }
-  return best;
-}
-
 std::string GamesClient::Title(const Entry& e) {
   auto cap = [](std::string s) {
     if (!s.empty()) s[0] = static_cast<char>(s[0] - 'a' + 'A');

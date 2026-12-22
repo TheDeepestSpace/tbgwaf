@@ -1,7 +1,7 @@
 name: restart_rejoin_same_state
 description: >
   Two players play turns, one client is killed mid-turn (after committing), the server restarts,
-  and both rejoin through Game Mode -> Continue. State, commit flags and the round are unchanged;
+  and both rejoin through My games -> Resume. State, commit flags and the round are unchanged;
   the unresolved round then completes.
 steps:
   - server: start
@@ -32,9 +32,11 @@ steps:
   - assert: {app: bob, peer_away: true}
   - server: restart
   - reload: bob
-  - click: {app: alice, button: Continue}
+  - click: {app: alice, button: My games}
+  - click: {app: alice, button: Resume, row: 0}
   - assert: {app: alice, screen: gameplay, status: playing, same_as: alice_before}
-  - click: {app: bob, button: Continue}
+  - click: {app: bob, button: My games}
+  - click: {app: bob, button: Resume, row: 0}
   - assert: {app: bob, screen: gameplay, status: playing, same_as: bob_before}
   - assert: {app: bob, peer_ready: true, self_ready: false}
   - assert: {app: alice, peer_away: false}

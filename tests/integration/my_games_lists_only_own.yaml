@@ -45,11 +45,11 @@ steps:
   - click: {app: alice, button: Resume, row: 0}
   - assert: {app: alice, screen: gameplay, status: playing, round: 2}
   - screenshot: {app: alice, name: resumed_round_2}
-  # Back from My games, and Continue from there.
+  # Back from My games, and Resume from there.
   - reload: carol
   - click: {app: carol, button: My games}
   - click: {app: carol, button: Back}
   - assert: {app: carol, screen: splash}
   - click: {app: carol, button: My games}
-  - click: {app: carol, button: Continue}
+  - click: {app: carol, button: Resume, row: 0}
   - assert: {app: carol, screen: gameplay, status: playing, round: 1}

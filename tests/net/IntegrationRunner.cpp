@@ -299,23 +299,14 @@ bool Runner::Click(App& a, const std::string& button, int row) {
       }
       break;
     }
-    case flow::Event::ContinueGame:
     case flow::Event::OpenGame: {
-      std::string id = a.lastGameId;
-      if (event == flow::Event::OpenGame) {
-        id = a.games.entries()[row].id;
-      } else if (a.screen == flow::State::MyGames && a.games.LatestActive()) {
-        id = a.games.LatestActive()->id;
-      }
-      if (id.empty()) return Fail(a.name + ": Continue is not offered (no game to resume)");
+      const std::string id = a.games.entries()[row].id;
       Disconnect(a);
       a.fromResume = true;
       auto client = std::make_unique<net::RemoteClient>(&a.game, "", "", false);
       client->SetResume(id);
       if (!StartMatchClient(a, std::move(client), /*waitForMatch=*/true)) return false;
       if (a.remote->status() == Status::Rejected) {
-        // As the app does: a stored game that is gone is forgotten.
-        a.lastGameId.clear();
         a.screen = flow::State::MyGames;
         a.remote.reset();
         Disconnect(a);
@@ -331,8 +322,8 @@ bool Runner::Click(App& a, const std::string& button, int row) {
 }
 
 // Closing the tab / killing the app: the socket goes away without a word and
-// the page starts over at the splash. The token and last game (localStorage)
-// stay.
+// the page starts over at the splash. The device token (localStorage)
+// stays.
 bool Runner::Reload(App& a) {
   Disconnect(a);
   a.remote.reset();

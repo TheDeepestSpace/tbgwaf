@@ -222,17 +222,60 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
   // Start from the same map-fitted view as the app. Scenario camera fields
   // are optional adjustments to that baseline. Nothing perturbs the cameras
   // at runtime, so captures are deterministic.
+  // A `camera` script step (PR #436 review) moves a pane to another view
+  // with the same baseline-relative fields, so each pane keeps them.
+  struct CameraView {
+    glm::vec2 target;
+    float yaw, pitch, zoom;
+  };
   std::array<gfx::OrbitCamera, ui::kPaneCount> cameras;
-  for (auto& camera : cameras) {
+  std::array<CameraView, ui::kPaneCount> cameraViews;
+  const auto placeCamera = [&](gfx::OrbitCamera& camera, const CameraView& view) {
+    camera = gfx::OrbitCamera();
     camera.FitToExtent(scenario.scene.mapHalfExtent);
-    if (scenario.cameraTarget) {
-      camera.target = glm::vec3(scenario.cameraTarget->x, 0.0f, scenario.cameraTarget->y);
-    }
-    camera.Rotate(glm::radians(scenario.cameraYawDegrees),
-                  glm::radians(scenario.cameraPitchDegrees));
-    camera.Zoom(scenario.cameraZoom);
+    camera.target = glm::vec3(view.target.x, 0.0f, view.target.y);
+    camera.Rotate(glm::radians(view.yaw), glm::radians(view.pitch));
+    camera.Zoom(view.zoom);
     camera.Update(1.0e3f);  // Snap any scenario zoom adjustment.
+  };
+  for (int pane = 0; pane < ui::kPaneCount; ++pane) {
+    gfx::OrbitCamera& camera = cameras[pane];
+    camera.FitToExtent(scenario.scene.mapHalfExtent);
+    const glm::vec2 fitted(camera.target.x, camera.target.z);
+    cameraViews[pane] = {scenario.cameraTarget.value_or(fitted), scenario.cameraYawDegrees,
+                         scenario.cameraPitchDegrees, scenario.cameraZoom};
+    placeCamera(camera, cameraViews[pane]);
   }
+  // Glides the pane camera(s) a `camera` step names to its view; `frame`
+  // (video mode only) is called after each in-between pose.
+  const auto moveCameras = [&](const tactics::scenario::ScenarioAction& action, const std::function<void()>& frame) {
+    std::array<CameraView, ui::kPaneCount> from = cameraViews;
+    for (int pane = 0; pane < ui::kPaneCount; ++pane) {
+      if (action.cameraTeam && PaneTeam(pane) != *action.cameraTeam) continue;
+      CameraView& view = cameraViews[pane];
+      if (action.cameraTarget) view.target = *action.cameraTarget;
+      if (action.cameraYawDegrees) view.yaw = *action.cameraYawDegrees;
+      if (action.cameraPitchDegrees) view.pitch = *action.cameraPitchDegrees;
+      if (action.cameraZoom) view.zoom = *action.cameraZoom;
+    }
+    const auto pose = [&](float t) {
+      for (int pane = 0; pane < ui::kPaneCount; ++pane) {
+        const CameraView& a = from[pane];
+        const CameraView& b = cameraViews[pane];
+        placeCamera(cameras[pane],
+                    {glm::mix(a.target, b.target, t), glm::mix(a.yaw, b.yaw, t),
+                     glm::mix(a.pitch, b.pitch, t), glm::mix(a.zoom, b.zoom, t)});
+      }
+    };
+    if (frame) {
+      for (int f = 1; f < kFocusGlideFrames; ++f) {
+        const float t = static_cast<float>(f) / kFocusGlideFrames;
+        pose(t * t * (3.0f - 2.0f * t));
+        frame();
+      }
+    }
+    pose(1.0f);
+  };
 
   const int paneWidth = kWindowWidth / 2;
 
@@ -493,6 +536,11 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
     }
     camera.Update(1.0e3f);
   };
+  hooks.onCamera = [&](const GameLogic& game, const tactics::scenario::ScenarioAction& action) {
+    moveCameras(action, options.video && videoOk
+                            ? std::function<void()>([&] { writeVideoFrame(game, nullptr); })
+                            : std::function<void()>());
+  };
   hooks.onTimeline = [&](const tactics::TurnTimeline& timeline,
                          const tactics::TimelinePlayback& playback) {
     timelineView = &timeline;
@@ -672,6 +720,9 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
           tickMirrors(step);
           if (options.video && videoOk) drawFrame();
         }
+      } else if (action.kind == ScenarioAction::Kind::Camera) {
+        moveCameras(action, options.video && videoOk ? std::function<void()>(drawFrame)
+                                                     : std::function<void()>());
       } else if (action.kind == ScenarioAction::Kind::Bomb) {
         // Debug bomb (issue #350): the server detonates; the filmed mirrors
         // pick the world delta up from the broadcast.

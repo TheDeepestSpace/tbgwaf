@@ -203,6 +203,9 @@ struct ScenarioStep {
 
 struct Scenario {
   std::string name;
+  // Optional `tags: [destruction, collapse]`: free-form labels the scenario
+  // review page groups by. Not interpreted by the runners.
+  std::vector<std::string> tags;
   std::string sourcePath;
   Scene scene;
   net::Json sceneSpec;  // Declarative form of `scene` (see net/SceneSpec.h).

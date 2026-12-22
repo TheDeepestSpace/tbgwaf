@@ -968,6 +968,10 @@ Scenario LoadScenarioFromFile(const std::string& path) {
   Scenario scenario;
   scenario.sourcePath = path;
   scenario.name = root["name"] ? root["name"].as<std::string>() : path;
+  if (const YAML::Node tags = root["tags"]) {
+    if (!tags.IsSequence()) throw std::runtime_error(path + ": 'tags' must be a list of strings");
+    for (const auto& tag : tags) scenario.tags.push_back(tag.as<std::string>());
+  }
   scenario.sceneSpec = ParseSceneSpec(root);
   std::string sceneError;
   if (!net::SceneFromSpec(scenario.sceneSpec, &scenario.scene, &sceneError)) {

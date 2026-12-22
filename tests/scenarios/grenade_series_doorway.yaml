@@ -6,6 +6,7 @@ description: >
 camera:
   target: [0, 0]
   zoom: -4
+  yaw_degrees: 180
 
 map:
   half_extent: 20
@@ -32,5 +33,5 @@ script:
     actor: 2
   - action: commit
   - action: camera
-    yaw_degrees: -120
+    yaw_degrees: 150
     comment: Overview orbit of the damaged building.

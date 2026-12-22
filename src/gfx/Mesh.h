@@ -136,6 +136,9 @@ class LitTriangleMesh {
   void SetChunkedMesh(const std::vector<Vertex>& vertices, const std::vector<GLuint>& indices,
                       int gridCells, const std::vector<int>* triangleGroups = nullptr);
   void Draw() const;
+  // Draws one contiguous slice of the index buffer (a batch of merged pieces
+  // sharing their shader state).
+  void DrawIndexRange(GLsizei firstIndex, GLsizei indexCount) const;
   // Draws only the chunks whose bounds `visible` accepts (everything when
   // the mesh is not chunked), minus any triangle group `skipGroup` rejects,
   // merging adjacent ranges into one draw call.

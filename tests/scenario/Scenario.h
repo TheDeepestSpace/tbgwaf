@@ -70,7 +70,7 @@ struct ScenarioAction {
   // committed round, exactly like the debug panel / server control taps.
   enum class Kind {
     Move, BeginMove, Shoot, Aim, Pass, Throw, Peek, Cancel, Commit, Focus, NewGame,
-    TimelineSeek, TimelinePlay, TimelinePause, Wait, Bomb,
+    TimelineSeek, TimelinePlay, TimelinePause, Wait, Bomb, Camera,
   };
 
   int actor = -1;  // Unused (and not required in YAML) for Commit/NewGame/Timeline*.
@@ -128,6 +128,18 @@ struct ScenarioAction {
   float bombRadius = 3.5f;         // Bomb only: blast radius.
   float bombImpulse = 1.0f;        // Bomb only: debris launch-velocity scale.
   std::optional<float> bombAt;     // Bomb only: arm for this round time.
+  // Camera only (PR #436 review): moves a pane's view mid-script, the way
+  // a player orbits/pans/zooms, so a capture can pin what the new view
+  // shows (e.g. a building fading see-through once it hides a figure).
+  // Fields mean what the top-level `camera:` section's do (baseline-relative:
+  // orbit target, yaw/pitch deltas from the default view, zoom delta);
+  // absent ones keep the pane's current value. `team` limits it to one
+  // pane (default both). No effect on game state.
+  std::optional<glm::vec2> cameraTarget;
+  std::optional<float> cameraZoom;
+  std::optional<float> cameraYawDegrees;
+  std::optional<float> cameraPitchDegrees;
+  std::optional<Team> cameraTeam;
 };
 
 // Every field is optional; only the ones present in the YAML step are
@@ -308,6 +320,11 @@ struct PlaybackHooks {
   // figure is selected. The visual runner eases the owning pane's camera
   // over the figure's movement frontier here, emitting its own frames.
   std::function<void(const GameLogic&, int unitId, Team team)> onFocus;
+
+  // Fired for a `camera` step (see ScenarioAction::cameraTarget). The visual
+  // runner glides the pane camera(s) to the new view, emitting its own
+  // frames in video mode.
+  std::function<void(const GameLogic&, const ScenarioAction&)> onCamera;
 
   // Fired once before the first step with the turn-timeline recorder and
   // replay controller that drive the scenario's `timeline_*` steps (both

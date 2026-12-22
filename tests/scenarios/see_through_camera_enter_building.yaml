@@ -1,0 +1,45 @@
+name: see_through_camera_enter_building
+description: >
+  PR #436 review: a camera-faded roof-access building as a figure walks in,
+  climbs to the roof and the camera then orbits round. The camera looks at
+  the two-storey bulkhead garage from climb_stairs_to_roof (seed 1) from
+  the east, Blue's figure hidden at its west door (turn 0): nobody inside,
+  so the garage fades as one plain prism that stops at the roof slab, its
+  bulkhead fading as itself on top and its roof stair showing through.
+  Blue walks in and up the ground flight (commit, turn 3): with a figure
+  inside, the garage fades to its cutaway -- walls, floors and stairs.
+  Blue then climbs out onto the roof (commit, turn 5): standing on its
+  own roof, the garage stays solid under it. Finally the camera orbits
+  round to the north (turn 6), the figure still on the roof.
+
+map:
+  generate: {seed: 1, type: urban, elevated: false, features: {terrain: off}}
+
+render: {npr: true}
+
+units:
+  - {id: 0, team: blue, position: [-3.94, 0, -51.32], facing_degrees: 0}
+  - {id: 1, team: red, position: [20, 0, -45], facing_degrees: 180}
+
+camera:
+  target: [1.0, -52.5]
+  zoom: -168
+  pitch_degrees: -25
+
+script:
+  - action: move
+    actor: 0
+    waypoints:
+      - [1.85, 2.6, -51.33]
+    destination: [1.6, 5.25, -50.7]
+  - action: pass
+    actor: 1
+  - action: commit
+  - assert: {unit: 0, position: [1.85, 2.6, -51.33], tolerance: 0.1}
+  - action: pass
+    actor: 1
+  - action: commit
+  - assert: {unit: 0, position: [1.6, 5.25, -50.7], tolerance: 0.1}
+  - action: camera
+    yaw_degrees: 90
+  - assert: {round: 3}

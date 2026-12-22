@@ -163,6 +163,25 @@ ScenarioAction ParseAction(const YAML::Node& node) {
     action.kind = ScenarioAction::Kind::TimelinePause;
     return action;
   }
+  if (kind == "camera") {  // PR #436 review: a mid-script camera move.
+    action.kind = ScenarioAction::Kind::Camera;
+    if (node["target"]) action.cameraTarget = ParseVec2(node["target"], "script[].target");
+    if (node["zoom"]) action.cameraZoom = node["zoom"].as<float>();
+    if (node["yaw_degrees"]) action.cameraYawDegrees = node["yaw_degrees"].as<float>();
+    if (node["pitch_degrees"]) action.cameraPitchDegrees = node["pitch_degrees"].as<float>();
+    if (node["team"]) {
+      const std::string team = node["team"].as<std::string>();
+      if (team == "blue") action.cameraTeam = Team::Blue;
+      else if (team == "red") action.cameraTeam = Team::Red;
+      else throw std::runtime_error("script 'camera' team must be blue or red");
+    }
+    if (!action.cameraTarget && !action.cameraZoom && !action.cameraYawDegrees &&
+        !action.cameraPitchDegrees) {
+      throw std::runtime_error(
+          "script 'camera' requires one of target/zoom/yaw_degrees/pitch_degrees");
+    }
+    return action;
+  }
   if (kind == "bomb") {  // Debug bomb (issue #350): place + detonate/arm.
     action.kind = ScenarioAction::Kind::Bomb;
     if (!node["position"]) throw std::runtime_error("bomb requires 'position'");
@@ -249,7 +268,7 @@ ScenarioAction ParseAction(const YAML::Node& node) {
     throw std::runtime_error(
         "unknown script action '" + kind +
         "' (expected move/begin_move/shoot/aim/pass/throw/peek/cancel/focus/commit/new_game/"
-        "timeline_seek/timeline_play/timeline_pause/wait/bomb)");
+        "timeline_seek/timeline_play/timeline_pause/wait/bomb/camera)");
   }
   return action;
 }
@@ -454,6 +473,12 @@ bool ExecuteActionImpl(GameLogic& game, const Scene& scene, const ScenarioAction
       timeline.Observe(game, step);
       if (hooks.onFrame) hooks.onFrame(game);
     }
+    return true;
+  }
+
+  if (action.kind == ScenarioAction::Kind::Camera) {
+    // A rendering concern only: observers move their view, the state stays.
+    if (hooks.onCamera) hooks.onCamera(game, action);
     return true;
   }
 
@@ -734,6 +759,7 @@ bool ExecuteActionImpl(GameLogic& game, const Scene& scene, const ScenarioAction
     case ScenarioAction::Kind::TimelinePlay:
     case ScenarioAction::Kind::TimelinePause:
     case ScenarioAction::Kind::Wait:
+    case ScenarioAction::Kind::Camera:
       break;  // Handled above.
   }
   return true;

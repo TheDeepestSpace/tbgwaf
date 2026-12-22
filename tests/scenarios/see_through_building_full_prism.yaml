@@ -1,0 +1,38 @@
+name: see_through_building_full_prism
+description: >
+  Issue #429: an enterable building with roof access has its roof slab
+  emitted in pieces around the hatch (issue #160), so Building::obstacle
+  points at just one piece. When the camera fades such a building (nothing
+  of interest inside, so it fades as one plain translucent prism), the
+  prism must be extruded from the building's full footprint, not from that
+  single slab piece -- the piece-sized prism left the rest of the building
+  completely invisible. Blue's figure stands at the door of the two-storey
+  roof-access garage from climb_stairs_to_roof (seed 1); the lowered
+  camera looks at the garage from the south-east with the figure hidden
+  behind it, so the whole garage must read as one see-through prism in the
+  blue pane. The prism stops at the roof slab (PR #436 review): the roof
+  stair shows through it and the bulkhead fades as itself on top.
+
+map:
+  generate: {seed: 1, type: urban, elevated: false, features: {terrain: off}}
+
+# Ink outlines make the faded prism's silhouette edges high-contrast, so a
+# regression back to the piece-sized prism trips the pixel diff budget.
+render: {npr: true}
+
+units:
+  - {id: 0, team: blue, position: [-3.94, 0, -51.32], facing_degrees: 90}
+  - {id: 1, team: red, position: [20, 0, -45], facing_degrees: 180}
+
+camera:
+  target: [1.0, -52.5]
+  zoom: -172
+  pitch_degrees: -35
+
+script:
+  - action: pass
+    actor: 0
+  - action: pass
+    actor: 1
+  - action: commit
+  - assert: {round: 2}

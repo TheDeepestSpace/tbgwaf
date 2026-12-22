@@ -1,0 +1,35 @@
+name: see_through_camera_orbit_roof_access
+description: >
+  PR #436 review: orbiting the camera turns a roof-access building
+  see-through. Blue's figure stands at the door of the two-storey garage
+  from climb_stairs_to_roof (seed 1), whose roof stair exits through a
+  bulkhead (three walls and a cap over the hatch). Turn 0 looks at the
+  figure from the open side: nothing hides it, the garage stays solid.
+  The camera then orbits round behind the garage (turn 1) so the garage
+  hides the figure: with nobody inside, it fades as one plain translucent
+  prism that stops at the roof slab, the bulkhead (walls and cap) fades
+  as itself on top of it and the roof stair stays visible through it,
+  while the floors and windows stay hidden. Orbiting back (turn 2)
+  restores the solid garage.
+
+map:
+  generate: {seed: 1, type: urban, elevated: false, features: {terrain: off}}
+
+render: {npr: true}
+
+units:
+  - {id: 0, team: blue, position: [-3.94, 0, -51.32], facing_degrees: 90}
+  - {id: 1, team: red, position: [20, 0, -45], facing_degrees: 180}
+
+camera:
+  target: [1.0, -52.5]
+  zoom: -168
+  yaw_degrees: 180
+  pitch_degrees: -25
+
+script:
+  - action: camera
+    yaw_degrees: 0
+  - action: camera
+    yaw_degrees: 180
+  - assert: {round: 1}

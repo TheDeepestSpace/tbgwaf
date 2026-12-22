@@ -714,46 +714,225 @@ void DrawFigurePortrait(ImDrawList* dl, const Unit& unit, const ImVec2& mn, cons
   }
 }
 
-// Movement-detector style target box (drone-footage symbology) around a
-// screen-space extent: square corner brackets, a faint full frame, inward
-// ticks on each side's midpoint and a small track label. No rounding.
-void DrawTrackerBox(ImDrawList* dl, ImVec2 mn, ImVec2 mx, ImU32 color, ImU32 faint,
-                    const char* label) {
-  // Floor the box so the brackets still read on a far-away figure.
+// Floors a tracker box at kMinSide (so the brackets still read on a
+// far-away figure) and snaps its edges to pixel centres.
+void SnapTrackerBox(ImVec2& mn, ImVec2& mx) {
   constexpr float kMinSide = 22.0f;
   const ImVec2 mid((mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f);
   const float hw = std::max((mx.x - mn.x) * 0.5f, kMinSide * 0.5f);
   const float hh = std::max((mx.y - mn.y) * 0.5f, kMinSide * 0.5f);
   mn = ImVec2(std::floor(mid.x - hw) + 0.5f, std::floor(mid.y - hh) + 0.5f);
   mx = ImVec2(std::floor(mid.x + hw) + 0.5f, std::floor(mid.y + hh) + 0.5f);
-  dl->AddRect(mn, mx, faint, 0.0f, 0, 1.0f);
+}
+
+// Square corner brackets, each leg 28% of its side (at least 5 px).
+void DrawTrackerBrackets(ImDrawList* dl, ImVec2 mn, ImVec2 mx, ImU32 color, float thickness) {
   const float lx = std::max(5.0f, (mx.x - mn.x) * 0.28f);
   const float ly = std::max(5.0f, (mx.y - mn.y) * 0.28f);
-  constexpr float kT = 2.0f;
   auto Corner = [&](ImVec2 p, float dx, float dy) {
-    dl->AddLine(p, ImVec2(p.x + dx * lx, p.y), color, kT);
-    dl->AddLine(p, ImVec2(p.x, p.y + dy * ly), color, kT);
+    dl->AddLine(p, ImVec2(p.x + dx * lx, p.y), color, thickness);
+    dl->AddLine(p, ImVec2(p.x, p.y + dy * ly), color, thickness);
   };
   Corner(mn, 1.0f, 1.0f);
   Corner(ImVec2(mx.x, mn.y), -1.0f, 1.0f);
   Corner(ImVec2(mn.x, mx.y), 1.0f, -1.0f);
   Corner(mx, -1.0f, -1.0f);
+}
+
+// Inward ticks on each side's midpoint.
+void DrawTrackerTicks(ImDrawList* dl, ImVec2 mn, ImVec2 mx, ImU32 color) {
   constexpr float kTick = 4.0f;
   const ImVec2 c((mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f);
   dl->AddLine(ImVec2(c.x, mn.y), ImVec2(c.x, mn.y + kTick), color);
   dl->AddLine(ImVec2(c.x, mx.y), ImVec2(c.x, mx.y - kTick), color);
   dl->AddLine(ImVec2(mn.x, c.y), ImVec2(mn.x + kTick, c.y), color);
   dl->AddLine(ImVec2(mx.x, c.y), ImVec2(mx.x - kTick, c.y), color);
+}
+
+// Dashed rectangle outline whose dashes march clockwise with `phase` (px
+// along the perimeter): the "selected" symbology on figures and cards.
+void DrawMarchingRect(ImDrawList* dl, ImVec2 mn, ImVec2 mx, ImU32 color, float thickness,
+                      float phase) {
+  constexpr float kDash = 6.0f, kGap = 5.0f, kPeriod = kDash + kGap;
+  const ImVec2 corners[5] = {mn, ImVec2(mx.x, mn.y), mx, ImVec2(mn.x, mx.y), mn};
+  float walked = std::fmod(phase, kPeriod);
+  if (walked < 0.0f) walked += kPeriod;
+  walked = kPeriod - walked;  // Pattern offset at the first corner.
+  for (int e = 0; e < 4; ++e) {
+    const ImVec2 a = corners[e], b = corners[e + 1];
+    const float len = std::fabs(b.x - a.x) + std::fabs(b.y - a.y);
+    if (len <= 0.0f) continue;
+    const ImVec2 dir((b.x - a.x) / len, (b.y - a.y) / len);
+    // Pattern position at this edge's start, in [0, kPeriod).
+    float u = std::fmod(walked, kPeriod);
+    float d = 0.0f;
+    while (d < len) {
+      const float on = u < kDash ? kDash - u : 0.0f;
+      const float step = on > 0.0f ? on : kPeriod - u;
+      const float end = std::min(len, d + step);
+      if (on > 0.0f) {
+        dl->AddLine(ImVec2(a.x + dir.x * d, a.y + dir.y * d),
+                    ImVec2(a.x + dir.x * end, a.y + dir.y * end), color, thickness);
+      }
+      u = std::fmod(u + (end - d), kPeriod);
+      d = end;
+    }
+    walked += len;
+  }
+}
+
+// Movement-detector style target box (drone-footage symbology) around a
+// screen-space extent: square corner brackets, a faint full frame, inward
+// ticks on each side's midpoint and a small track label. No rounding.
+void DrawTrackerBox(ImDrawList* dl, ImVec2 mn, ImVec2 mx, ImU32 color, ImU32 faint,
+                    const char* label) {
+  SnapTrackerBox(mn, mx);
+  dl->AddRect(mn, mx, faint, 0.0f, 0, 1.0f);
+  DrawTrackerBrackets(dl, mn, mx, color, 2.0f);
+  DrawTrackerTicks(dl, mn, mx, color);
   dl->AddText(ImVec2(mn.x, mn.y - ImGui::GetTextLineHeight() - 2.0f), color, label);
 }
 
+// Screen-space extent of `unit`'s bounding box through the pane camera.
+// False when any corner is behind the camera (no sane 2D box then).
+bool FigureScreenBox(const Unit& unit, const gfx::OrbitCamera& camera, const PaneRect& rect,
+                     int windowHeight, ImVec2* outMin, ImVec2* outMax) {
+  using tactics::constants::kAgentRadius;
+  const glm::mat4 viewProj =
+      camera.ProjectionMatrix(static_cast<float>(rect.width) / static_cast<float>(windowHeight)) *
+      camera.ViewMatrix();
+  glm::vec2 mn(1e9f), mx(-1e9f);
+  for (int corner = 0; corner < 8; ++corner) {
+    const glm::vec3 world =
+        unit.position + glm::vec3(corner & 1 ? kAgentRadius : -kAgentRadius,
+                                  corner & 2 ? tactics::constants::kUnitHeight : 0.0f,
+                                  corner & 4 ? kAgentRadius : -kAgentRadius);
+    if ((viewProj * glm::vec4(world, 1.0f)).w <= 1e-3f) return false;
+    const glm::vec2 p = WorldToWindow(world, camera, rect, windowHeight);
+    mn = glm::min(mn, p);
+    mx = glm::max(mx, p);
+  }
+  *outMin = ImVec2(mn.x, mn.y);
+  *outMax = ImVec2(mx.x, mx.y);
+  return true;
+}
+
+// Order glyph for a figure's planned action (Move / Shoot / Throw / Peek
+// L, over, R / Pass), the same glyphs as the order buttons.
+std::optional<OrderIcon> PlannedIcon(const tactics::PlannedAction& plan) {
+  using tactics::PlannedActionType;
+  switch (plan.type) {
+    case PlannedActionType::Move: return OrderIcon::Move;
+    case PlannedActionType::Shoot: return OrderIcon::Shoot;
+    case PlannedActionType::Throw: return OrderIcon::Throw;
+    case PlannedActionType::Peek: return PeekIcon(plan.peekSide);
+    case PlannedActionType::Pass: return OrderIcon::Pass;
+    case PlannedActionType::None: break;
+  }
+  return std::nullopt;
+}
+
+// Green shades of the figure/card state symbology (the whole HUD stays
+// green; states differ by shape, brightness and motion, not hue). The
+// thermal view uses the sensor-HUD greens.
+struct TrackerPalette {
+  ImU32 pending, selected, confirmed, tagBg;
+};
+TrackerPalette TrackerColors(float pendingAlpha) {
+  const bool thermal = g_thermalHudStyle;
+  const int a = static_cast<int>(std::round(255.0f * pendingAlpha));
+  TrackerPalette p;
+  p.pending = thermal ? IM_COL32(70, 170, 85, a) : IM_COL32(50, 160, 70, a);
+  p.selected = thermal ? IM_COL32(150, 255, 165, 255) : IM_COL32(130, 255, 150, 255);
+  p.confirmed = thermal ? IM_COL32(110, 255, 130, 255) : IM_COL32(60, 230, 90, 255);
+  p.tagBg = thermal ? IM_COL32(4, 24, 10, 220) : IM_COL32(8, 30, 14, 220);
+  return p;
+}
+
+// Slow breathing pulse of the "needs orders" state, in [0.35, 0.8]. At
+// time 0 (the headless runner's pinned clock) it sits at its midpoint.
+float PendingPulse(bool animate, double time) {
+  if (!animate) return 0.55f;
+  return 0.575f + 0.225f * static_cast<float>(std::sin(time * 2.0 * 3.14159265 / 2.4));
+}
+
+// Marching-dash offset (px) for the selected state.
+float MarchPhase(double time) { return static_cast<float>(std::fmod(time * 18.0, 1000.0)); }
+
+FigureTrackerState TrackerStateFor(const GameLogic& game, const Unit& unit, bool planning) {
+  const auto selectedId = game.SelectedUnitId();
+  if (planning && selectedId && *selectedId == unit.id) return FigureTrackerState::Selected;
+  if (unit.plan.type != tactics::PlannedActionType::None) return FigureTrackerState::Confirmed;
+  return FigureTrackerState::Pending;
+}
+
 }  // namespace
+
+void DrawFigureTracker(const Unit& unit, FigureTrackerState state, bool animate, double time,
+                       const PaneRect& rect, int windowHeight, const gfx::OrbitCamera& camera) {
+  ImVec2 mn, mx;
+  if (!FigureScreenBox(unit, camera, rect, windowHeight, &mn, &mx)) return;
+  constexpr float kBoxPad = 4.0f;  // Same framing as the card-hover tracker.
+  mn = ImVec2(mn.x - kBoxPad, mn.y - kBoxPad);
+  mx = ImVec2(mx.x + kBoxPad, mx.y + kBoxPad);
+  SnapTrackerBox(mn, mx);
+  // Off-pane figures get no box (and none bleeds into the other pane).
+  const ImVec2 clipMin(static_cast<float>(rect.x), 0.0f);
+  const ImVec2 clipMax(static_cast<float>(rect.x + rect.width), static_cast<float>(windowHeight));
+  if (mx.x < clipMin.x || mn.x > clipMax.x || mx.y < clipMin.y || mn.y > clipMax.y) return;
+  // Background list: over the 3D scene (so through walls), under HUD windows.
+  ImDrawList* dl = ImGui::GetBackgroundDrawList();
+  dl->PushClipRect(clipMin, clipMax, true);
+  const TrackerPalette pal = TrackerColors(PendingPulse(animate, time));
+  switch (state) {
+    case FigureTrackerState::Pending:
+      DrawTrackerBrackets(dl, mn, mx, pal.pending, 2.0f);
+      break;
+    case FigureTrackerState::Selected:
+      DrawMarchingRect(dl, mn, mx, pal.selected, 2.0f, animate ? MarchPhase(time) : 0.0f);
+      DrawTrackerBrackets(dl, mn, mx, pal.selected, 2.0f);
+      DrawTrackerTicks(dl, mn, mx, pal.selected);
+      break;
+    case FigureTrackerState::Confirmed:
+      dl->AddRect(mn, mx, pal.confirmed, 0.0f, 0, 1.0f);
+      DrawTrackerBrackets(dl, mn, mx, pal.confirmed, 2.0f);
+      break;
+  }
+  // Planned-action tag: the order glyph in a small box above the frame.
+  if (state != FigureTrackerState::Pending) {
+    if (const std::optional<OrderIcon> icon = PlannedIcon(unit.plan)) {
+      const ImU32 ink = state == FigureTrackerState::Selected ? pal.selected : pal.confirmed;
+      constexpr float kTag = 16.0f, kStem = 3.0f;
+      const float cx = std::floor((mn.x + mx.x) * 0.5f) + 0.5f;
+      const ImVec2 tagMax(cx + kTag * 0.5f, mn.y - kStem);
+      const ImVec2 tagMin(cx - kTag * 0.5f, tagMax.y - kTag);
+      dl->AddLine(ImVec2(cx, mn.y), ImVec2(cx, tagMax.y), ink);
+      dl->AddRectFilled(tagMin, tagMax, pal.tagBg);
+      dl->AddRect(tagMin, tagMax, ink);
+      DrawOrderIcon(dl, *icon, ImVec2(tagMin.x + 2.0f, tagMin.y + 2.0f),
+                    ImVec2(tagMax.x - 2.0f, tagMax.y - 2.0f), ink);
+    }
+  }
+  dl->PopClipRect();
+}
+
+void DrawFigureTrackers(const GameLogic& game, Team team, bool planning, const PaneRect& rect,
+                        int windowHeight, const gfx::OrbitCamera& camera, double time) {
+  // Own living figures only (never fogged from their own team; the enemy's
+  // state is never shown). Pulse/marching only while planning is open --
+  // during a round or a replay the boxes hold still, like the greyed cards.
+  for (const Unit& unit : game.GetScene().units) {
+    if (!unit.alive || unit.team != team) continue;
+    DrawFigureTracker(unit, TrackerStateFor(game, unit, planning), planning, time, rect,
+                      windowHeight, camera);
+  }
+}
 
 SquadPanelActions DrawSquadPanel(const GameLogic& game, Team team, bool planning,
                                  const PaneRect& rect, int windowHeight,
                                  const gfx::OrbitCamera& camera,
                                  std::optional<bool> forceCollapsed,
-                                 std::optional<int> forceHoverUnit) {
+                                 std::optional<int> forceHoverUnit, double time) {
   SquadPanelActions actions;
   // Cards in stable unit-id order, so a figure keeps its slot when others die.
   std::vector<const Unit*> squad;
@@ -816,7 +995,6 @@ SquadPanelActions DrawSquadPanel(const GameLogic& game, Team team, bool planning
   const ImU32 bright = thermal ? IM_COL32(110, 255, 130, 255) : IM_COL32(235, 235, 245, 255);
   const ImU32 dim = thermal ? IM_COL32(60, 110, 70, 255) : IM_COL32(110, 110, 125, 255);
   const ImU32 faint = thermal ? IM_COL32(45, 90, 55, 255) : IM_COL32(80, 80, 95, 255);
-  const ImU32 accent = thermal ? IM_COL32(140, 255, 155, 255) : IM_COL32(110, 190, 255, 255);
   const ImU32 track = IM_COL32(60, 230, 90, 255);
   const ImU32 trackFaint = IM_COL32(60, 230, 90, 90);
 
@@ -841,8 +1019,29 @@ SquadPanelActions DrawSquadPanel(const GameLogic& game, Team team, bool planning
     // Dead card: greyed everywhere (dim portrait/text/icon, empty HP bar).
     const ImU32 ink = unit.alive ? bright : dim;
     dl->AddRectFilled(top, bottom, cardBg);
-    const ImU32 frame = isSelected ? accent : (hovered ? bright : dim);
-    dl->AddRect(top, bottom, frame, 0.0f, 0, isSelected ? 2.0f : 1.0f);
+    // Card frame mirrors the figure's tracker state (DrawFigureTracker):
+    // pending = dim pulsing green, selected = bright marching dashes,
+    // confirmed = solid steady green. A dead card keeps a plain dim frame.
+    if (!unit.alive) {
+      dl->AddRect(top, bottom, dim, 0.0f, 0, 1.0f);
+    } else {
+      const FigureTrackerState state = TrackerStateFor(game, unit, planning);
+      const TrackerPalette pal =
+          TrackerColors(hovered ? 1.0f : PendingPulse(planning, time));
+      switch (state) {
+        case FigureTrackerState::Pending:
+          dl->AddRect(top, bottom, pal.pending, 0.0f, 0, 1.0f);
+          break;
+        case FigureTrackerState::Selected:
+          DrawMarchingRect(dl, ImVec2(top.x + 1.0f, top.y + 1.0f),
+                           ImVec2(bottom.x - 1.0f, bottom.y - 1.0f), pal.selected, 2.0f,
+                           MarchPhase(time));
+          break;
+        case FigureTrackerState::Confirmed:
+          dl->AddRect(top, bottom, pal.confirmed, 0.0f, 0, 2.0f);
+          break;
+      }
+    }
     // HP bar across the top. Figures currently have binary health (alive or
     // down), so the bar is full or empty; a future HP stat slots in as the
     // fill fraction.

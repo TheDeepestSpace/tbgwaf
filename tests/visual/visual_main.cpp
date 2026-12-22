@@ -334,6 +334,11 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
         const bool planning =
             g.Mode() != InputMode::Executing && g.Mode() != InputMode::GameOver;
         layouts[pane] = ui::HudLayout{};
+        // Figure state trackers on a pinned clock (time 0), so the pulse and
+        // marching dashes sit at a fixed phase in every golden.
+        ui::DrawFigureTrackers(g, PaneTeam(pane), planning,
+                               ui::ComputePaneRect(pane, kWindowWidth), kWindowHeight,
+                               cameras[pane], 0.0);
         ui::DrawHud(g, PaneTeam(pane), planning, ui::ComputePaneRect(pane, kWindowWidth),
                     kWindowHeight, cameras[pane], &layouts[pane]);
         if (timelineView && timelinePlayback) {

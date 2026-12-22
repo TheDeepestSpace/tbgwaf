@@ -111,6 +111,31 @@ HudActions DrawHud(const tactics::GameLogic& game, tactics::Team team, bool plan
                    HudLayout* layout = nullptr, float* roundPanelBottom = nullptr,
                    const NetHudInfo* net = nullptr);
 
+// Figure state symbology (replaces the old 3D ground rings): a 2D
+// drone-tracker box over each own figure, sized from its projected
+// screen-space extent (floored so far figures still read), all green and
+// told apart by shape / brightness / motion:
+//   Pending   -- needs orders: dim corner brackets only, slow pulse.
+//   Selected  -- bright brackets + marching dashed outline.
+//   Confirmed -- plan set: solid steady full frame, plus a small tag above
+//                the box with the planned order's glyph.
+// The squad cards' frames mirror the same three states.
+enum class FigureTrackerState { Pending, Selected, Confirmed };
+
+// One figure's tracker into the background draw list (over the 3D scene,
+// under HUD windows), clipped to the pane. `animate` drives the pulse and
+// the marching dashes from `time` (seconds); off, both hold still.
+void DrawFigureTracker(const tactics::Unit& unit, FigureTrackerState state, bool animate,
+                       double time, const PaneRect& rect, int windowHeight,
+                       const gfx::OrbitCamera& camera);
+
+// Trackers for `team`'s living figures in its own pane. Selected only while
+// `planning`; otherwise a figure with a plan stays Confirmed and the rest
+// Pending, both static (round executing / replay / commit locked).
+void DrawFigureTrackers(const tactics::GameLogic& game, tactics::Team team, bool planning,
+                        const PaneRect& rect, int windowHeight, const gfx::OrbitCamera& camera,
+                        double time);
+
 // Squad profile cards panel (issue #425): one press on a card this frame,
 // reported back for the caller to apply (like HudActions). `Focus` is a
 // click/tap on the card body: focus+orbit the camera on the figure (the
@@ -144,6 +169,8 @@ struct SquadPanelActions {
 // stays empty -- the real-time HUD is cards only, at the same size; card
 // clicks (focus) and hover stay live. Const w.r.t. the game: presses are
 // reported back via SquadPanelActions.
+// `time` (seconds) animates the card frames' pending pulse / selected
+// marching dashes (FigureTrackerState).
 // `forceCollapsed` / `forceHoverUnit` pin the collapse state and a card's
 // hover for the headless visual runner, which has no real mouse; interactive
 // callers leave them unset.
@@ -151,7 +178,8 @@ SquadPanelActions DrawSquadPanel(const tactics::GameLogic& game, tactics::Team t
                                  bool planning, const PaneRect& rect, int windowHeight,
                                  const gfx::OrbitCamera& camera,
                                  std::optional<bool> forceCollapsed = std::nullopt,
-                                 std::optional<int> forceHoverUnit = std::nullopt);
+                                 std::optional<int> forceHoverUnit = std::nullopt,
+                                 double time = 0.0);
 
 // Button presses on the turn-timeline strip (issue #143); like HudActions,
 // reported back for the caller to apply to its TimelinePlayback.

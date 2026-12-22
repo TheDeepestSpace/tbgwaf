@@ -1730,6 +1730,9 @@ int main() {
       overlays.spectatorFov = true;  // Both teams' FOV, as the hotseat game shows them.
       if (const Unit* selected = builderPreview.FindUnit(builderEditor.selectedFigure)) {
         overlays.selectionHighlight = selected->position;
+        // The selected figure gets the same tracker box as in a match.
+        ui::DrawFigureTracker(*selected, ui::FigureTrackerState::Selected, /*animate=*/true,
+                              ImGui::GetTime(), editorRect, windowHeight, builderCamera);
       }
       gfx::RenderDebugOptions editorOptions = debugOptions;
       editorOptions.stats = nullptr;
@@ -2119,6 +2122,11 @@ int main() {
         netInfo.peerReady = remote->peerReady();
         netInfoPtr = &netInfo;
       }
+      // Figure state trackers (2D boxes over the pane team's own figures;
+      // these replaced the 3D ground rings).
+      ui::DrawFigureTrackers(*paneGame[pane], paneTeam(pane),
+                             hudHumanPlanning && !replayActive[pane], paneRects[pane],
+                             windowHeight, cameras[pane], ImGui::GetTime());
       const ui::HudActions hud = ui::DrawHud(*paneGame[pane], paneTeam(pane), hudHumanPlanning && !replayActive[pane],
                                              paneRects[pane], windowHeight, cameras[pane],
                                              nullptr, pane == 0 ? &roundPanelBottom : nullptr,
@@ -2197,7 +2205,8 @@ int main() {
       if (squadPanelAllowed) {
         const ui::SquadPanelActions squadUi = ui::DrawSquadPanel(
             *paneGame[pane], paneTeam(pane), hudHumanPlanning && !replayActive[pane],
-            paneRects[pane], windowHeight, cameras[pane]);
+            paneRects[pane], windowHeight, cameras[pane], std::nullopt, std::nullopt,
+            ImGui::GetTime());
         if (squadUi.card) {
           const ui::SquadCardAction& card = *squadUi.card;
           using CardKind = ui::SquadCardAction::Kind;

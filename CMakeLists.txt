@@ -583,8 +583,10 @@ else()
       # 600 s flaked (cover scenarios now also settle their pose blend).
       # Whole ctest step already takes ~28 min on CI; 1800 s timed out once
       # the roof-shooter scenario was added.
+      # At 125 scenarios passing runs take 2100-3550 s depending on the runner,
+      # and 3600 s cut a slower one off while every finished scenario passed.
       set_tests_properties(visual_tests PROPERTIES
-        TIMEOUT 3600
+        TIMEOUT 5400
         ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;SDL_VIDEODRIVER=x11"
       )
       if(TBGWAF_BUILD_SERVER)

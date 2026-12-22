@@ -1113,7 +1113,13 @@ SquadPanelActions DrawSquadPanel(const GameLogic& game, Team team, bool planning
       return ImVec2(rowMin.x + col * kRowPitch, rowMin.y + row * kRowPitch);
     };
     using K = SquadCardAction::Kind;
-    if (!(planning && unit.alive)) {
+    // The figure awaiting a move destination / shoot target keeps the
+    // default row, greyed out: confirming and cancelling live in the
+    // in-world flow (floating action menu, placed-target confirm, keys),
+    // not on the card.
+    const bool awaitingTarget = isSelected && (game.Mode() == InputMode::AwaitingMoveDestination ||
+                                               game.Mode() == InputMode::AwaitingShootTarget);
+    if (!(planning && unit.alive) || awaitingTarget) {
       ImGui::BeginDisabled();
       const OrderIcon defaults[2][4] = {
           {OrderIcon::Move, OrderIcon::Shoot, OrderIcon::Throw, OrderIcon::Move},
@@ -1134,26 +1140,18 @@ SquadPanelActions DrawSquadPanel(const GameLogic& game, Team team, bool planning
         if (pressed) actions.card = SquadCardAction{unit.id, kind, peekSide};
         return pressed;
       };
-      if (isSelected && game.Mode() == InputMode::AwaitingMoveDestination) {
-        Slot(OrderIcon::Done, true, K::Done, 0, 0);
-        Slot(OrderIcon::Cancel, true, K::Cancel, 0, 1);
-      } else if (isSelected && game.Mode() == InputMode::AwaitingShootTarget) {
-        Slot(OrderIcon::Fire, game.GetAimPreview() || game.GetLockPreview(), K::Fire, 0, 0);
-        Slot(OrderIcon::Cancel, true, K::Cancel, 0, 1);
-      } else {
-        Slot(OrderIcon::Move, true, K::Move, 0, 0);
-        Slot(OrderIcon::Shoot, true, K::Shoot, 0, 1);
-        Slot(OrderIcon::Throw, unit.grenades > 0, K::Throw, 0, 2);
-        const std::vector<tactics::PeekOption> peeks =
-            tactics::PeekOptions(game.SightObstacles(), unit.position);
-        int col = 0;
-        for (int side : {0, tactics::kPeekOver, 1}) {
-          const bool open = std::any_of(peeks.begin(), peeks.end(),
-                                        [&](const tactics::PeekOption& o) { return o.side == side; });
-          Slot(PeekIcon(side), open, K::Peek, 1, col++, side);
-        }
-        Slot(OrderIcon::Pass, true, K::Pass, 1, 3);
+      Slot(OrderIcon::Move, true, K::Move, 0, 0);
+      Slot(OrderIcon::Shoot, true, K::Shoot, 0, 1);
+      Slot(OrderIcon::Throw, unit.grenades > 0, K::Throw, 0, 2);
+      const std::vector<tactics::PeekOption> peeks =
+          tactics::PeekOptions(game.SightObstacles(), unit.position);
+      int col = 0;
+      for (int side : {0, tactics::kPeekOver, 1}) {
+        const bool open = std::any_of(peeks.begin(), peeks.end(),
+                                      [&](const tactics::PeekOption& o) { return o.side == side; });
+        Slot(PeekIcon(side), open, K::Peek, 1, col++, side);
       }
+      Slot(OrderIcon::Pass, true, K::Pass, 1, 3);
     }
     // Reserve the whole card, whatever the row drew.
     ImGui::SetCursorScreenPos(ImVec2(top.x, top.y + kRowTop));

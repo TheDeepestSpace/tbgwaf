@@ -144,7 +144,7 @@ void DrawFigureTrackers(const tactics::GameLogic& game, tactics::Team team, bool
 // round executes / a replay is showing. The other kinds mirror the floating
 // action menu's buttons for the card's figure.
 struct SquadCardAction {
-  enum class Kind { Focus, Move, Shoot, Throw, Peek, Pass, Cancel, Done, Fire };
+  enum class Kind { Focus, Move, Shoot, Throw, Peek, Pass };
   int unitId = -1;
   Kind kind = Kind::Focus;
   int peekSide = 0;  // Peek only: 0 left / 1 right / kPeekOver.
@@ -161,13 +161,17 @@ struct SquadPanelActions {
 // struck through): HP bar on top, a full-body wireframe portrait (standing,
 // arms at sides; gfx::BuildFigureRestPose), squad number top-left,
 // weapon glyph bottom-right, and a bottom row of order icons (Move / Shoot /
-// Throw / Peek L, over, R / Pass, on two rows; Done or Fire + Cancel for the selected figure's mode) --
-// the same glyphs as the floating action menu. Hovering a card puts a
-// drone-style tracker box (square corner brackets + track label) on its
-// figure (own figures are never fogged). The order row is drawn only while
-// `planning`; otherwise (round executing / replay / commit locked) its slot
-// stays empty -- the real-time HUD is cards only, at the same size; card
-// clicks (focus) and hover stay live. Const w.r.t. the game: presses are
+// Throw / Peek L, over, R / Pass, on two rows) -- the same glyphs as the
+// floating action menu. Cards carry no Done / Fire / Cancel: while the
+// selected figure awaits a move destination or shoot target its card keeps
+// that row, greyed out, and confirming / cancelling stay in the in-world
+// flow (floating action menu, placed-target confirm button, keys).
+// Hovering a card puts a drone-style tracker box (square corner brackets +
+// track label) on its figure (own figures are never fogged). The order row
+// is live only while `planning`; otherwise (round executing / replay /
+// commit locked, or a dead figure) it is shown greyed out -- the real-time
+// HUD is the same cards at the same size; card clicks (focus) and hover
+// stay live. Const w.r.t. the game: presses are
 // reported back via SquadPanelActions.
 // `time` (seconds) animates the card frames' pending pulse / selected
 // marching dashes (FigureTrackerState).

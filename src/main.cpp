@@ -2249,16 +2249,6 @@ int main() {
               case CardKind::Pass:
                 if (selectCardUnit()) game.ChoosePass();
                 break;
-              // Done/Fire/Cancel only appear on the already-selected card.
-              case CardKind::Done:
-                game.FinishMovePlan();
-                break;
-              case CardKind::Fire:
-                game.ConfirmAim(paneTeam(pane));
-                break;
-              case CardKind::Cancel:
-                game.CancelAction();
-                break;
               case CardKind::Focus:
                 break;
             }

@@ -218,8 +218,7 @@ EM_JS(char*, tbgwaf_server_room_intent, (), {
 });
 
 // Anonymous per-device identity for stored matches (no accounts): a random
-// token kept in localStorage, plus the id of the last match this device
-// played (Continue). Both are empty-string/no-op when storage is unavailable.
+// token kept in localStorage (a per-page-load token when storage is unavailable).
 EM_JS(char*, tbgwaf_device_token, (), {
   let token = "";
   try {
@@ -240,17 +239,6 @@ EM_JS(char*, tbgwaf_device_token, (), {
   const ptr = _malloc(size);
   stringToUTF8(token, ptr, size);
   return ptr;
-});
-EM_JS(char*, tbgwaf_last_game_get, (), {
-  let id = "";
-  try { id = window.localStorage.getItem("tbgwaf.lastGame") || ""; } catch (e) {}
-  const size = lengthBytesUTF8(id) + 1;
-  const ptr = _malloc(size);
-  stringToUTF8(id, ptr, size);
-  return ptr;
-});
-EM_JS(void, tbgwaf_last_game_set, (const char* id), {
-  try { window.localStorage.setItem("tbgwaf.lastGame", UTF8ToString(id)); } catch (e) {}
 });
 
 // Back to the page's start screen (drops the connection, fresh game).
@@ -1037,10 +1025,9 @@ int main() {
   bool connectedFromMenu = false;
   bool connectedFromResume = false;  // The menu connection resumes a stored match.
   tactics::ui::RoomForm roomForm;
-  // My games / Continue: stored two-player matches, keyed by an anonymous
+  // My games: stored two-player matches, keyed by an anonymous
   // per-device token (empty natively: there is no server connection there).
   std::string deviceToken;
-  std::string lastGameId;
   bool gamesSocketOpen = false;  // Web build only.
   bool gamesAttempted = false;   // One fetch per visit to My games (no reconnect loop).
   Uint32 gamesOpenedAt = 0;
@@ -1052,9 +1039,6 @@ int main() {
     char* tokenRaw = tbgwaf_device_token();
     deviceToken = tokenRaw;
     std::free(tokenRaw);
-    char* lastRaw = tbgwaf_last_game_get();
-    lastGameId = lastRaw;
-    std::free(lastRaw);
   }
   {
     char* urlRaw = tbgwaf_server_url();
@@ -1572,10 +1556,6 @@ int main() {
         else if (event.size() > 1 && event[0] == 'M') remote->OnMessage(event.substr(1));
       }
       if (remote->team()) fixedTeam = remote->team();
-      if (!remote->game_id().empty() && remote->game_id() != lastGameId) {
-        lastGameId = remote->game_id();
-        tbgwaf_last_game_set(lastGameId.c_str());
-      }
       if (remote->ConsumeMatchStarted()) {
         pendingJevRequest.reset();
         jevBuilder.reset();
@@ -1596,9 +1576,7 @@ int main() {
         isSimulator = true;
         connectedFromMenu = false;
         if (connectedFromResume) {
-          // The stored game is gone (database reset, or never existed): forget it.
-          lastGameId.clear();
-          tbgwaf_last_game_set("");
+          // The stored game is gone (database reset, or never existed).
           screen = tbgwaf_flow::State::MyGames;
         } else {
           screen = tbgwaf_flow::State::Room;
@@ -2010,7 +1988,6 @@ int main() {
           gamesMenu.rows[i].thumbnailTexture = gameThumbnails[i];
         }
       }
-      gamesMenu.canContinue = !lastGameId.empty() || gamesClient.LatestActive() != nullptr;
       if (screen == tbgwaf_flow::State::Squad) {
         squadMenu.squad = squadClient.squad();
         squadMenu.loaded = squadClient.loaded();
@@ -2097,20 +2074,13 @@ int main() {
         tbgwaf_ws_open(onlineServerUrl.c_str());
 #endif
       }
-      if (flowEvent && (*flowEvent == tbgwaf_flow::Event::ContinueGame ||
-                        *flowEvent == tbgwaf_flow::Event::OpenGame)) {
+      if (flowEvent && *flowEvent == tbgwaf_flow::Event::OpenGame) {
         // Resume (active) or replay (finished) a stored match with this
-        // device's token. Continue picks the newest active match the server
-        // listed, else the last one played here.
-        std::string gameId = lastGameId;
-        if (*flowEvent == tbgwaf_flow::Event::OpenGame) {
-          gameId = gamesMenu.openIndex >= 0 &&
-                           gamesMenu.openIndex < static_cast<int>(gamesMenu.rows.size())
-                       ? gamesMenu.rows[gamesMenu.openIndex].id
-                       : "";
-        } else if (screen == tbgwaf_flow::State::MyGames && gamesClient.LatestActive()) {
-          gameId = gamesClient.LatestActive()->id;
-        }
+        // device's token.
+        const std::string gameId =
+            gamesMenu.openIndex >= 0 && gamesMenu.openIndex < static_cast<int>(gamesMenu.rows.size())
+                ? gamesMenu.rows[gamesMenu.openIndex].id
+                : "";
         if (gameId.empty() || onlineServerUrl.empty()) {
           flowEvent.reset();  // Nothing to resume: stay on this screen.
         } else {

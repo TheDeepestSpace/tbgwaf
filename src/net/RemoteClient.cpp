@@ -98,7 +98,7 @@ std::string RemoteClient::StatusText() const {
     case Status::OpponentLeft: return "Opponent left the match. Reload to play again.";
     case Status::Disconnected:
       return gameId_.empty() ? "Disconnected from server. Reload to reconnect."
-                             : "Disconnected from server. Reload and press Continue to resume.";
+                             : "Disconnected from server. Reload and open My games, then Resume.";
     case Status::Playing: break;
   }
   if (worldOutOfSync_) return "Map out of sync with the server: destruction is not shown.";

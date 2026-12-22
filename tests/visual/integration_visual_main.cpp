@@ -678,7 +678,6 @@ class Recorder : public RunnerHooks {
           }
           games.rows[i].thumbnailTexture = actor.thumbs[i];
         }
-        games.canContinue = !a.lastGameId.empty() || a.games.LatestActive() != nullptr;
         tactics::ui::RoomForm room;
         room.fill = actor.typing ? *actor.typing : a.typedCode;
         room.error = a.error;

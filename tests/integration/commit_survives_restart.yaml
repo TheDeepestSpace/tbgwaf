@@ -22,9 +22,11 @@ steps:
   - server: crash
   - reload: alice
   - reload: bob
-  - click: {app: bob, button: Continue}
+  - click: {app: bob, button: My games}
+  - click: {app: bob, button: Resume, row: 0}
   - assert: {app: bob, screen: gameplay, status: playing, round: 2, self_ready: true, peer_ready: false}
-  - click: {app: alice, button: Continue}
+  - click: {app: alice, button: My games}
+  - click: {app: alice, button: Resume, row: 0}
   - assert: {app: alice, round: 2, self_ready: false, peer_ready: true}
   - commit: alice
   - assert: {app: alice, round: 3}
@@ -35,7 +37,8 @@ steps:
   - assert: {app: bob, peer_away: true}
   - commit: bob
   - assert: {app: bob, round: 3, self_ready: true}
-  - click: {app: alice, button: Continue}
+  - click: {app: alice, button: My games}
+  - click: {app: alice, button: Resume, row: 0}
   - assert: {app: alice, round: 3, peer_ready: true}
   - commit: alice
   - assert: {app: alice, round: 4}

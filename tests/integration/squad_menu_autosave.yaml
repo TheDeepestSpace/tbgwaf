@@ -42,5 +42,6 @@ steps:
   - round: {apps: [alice, bob]}
   - server: restart
   - reload: alice
-  - click: {app: alice, button: Continue}
+  - click: {app: alice, button: My games}
+  - click: {app: alice, button: Resume, row: 0}
   - assert: {app: alice, screen: gameplay, status: playing, round: 2, blue_guns: [desert_eagle, desert_eagle, sniper_rifle], red_guns: [assault_rifle, assault_rifle, assault_rifle]}

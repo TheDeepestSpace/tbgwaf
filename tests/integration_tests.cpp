@@ -10,7 +10,7 @@
 // token and last-game memory (localStorage), net::GamesClient for "My games"
 // and net::RemoteClient over a native WebSocket for the match. `click` presses
 // a menu button by the label DrawMenu draws (ui/MenuButtons.h), so scenarios
-// walk Splash -> (Game Mode -> Map Select -> Opponent -> Online) / My games / Continue the way a player
+// walk Splash -> (Game Mode -> Map Select -> Opponent -> Online) / My games the way a player
 // does. The server can be restarted or killed mid-scenario; its SQLite file
 // survives. See tests/integration/README.md for the step vocabulary.
 //

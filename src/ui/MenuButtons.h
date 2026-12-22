@@ -25,7 +25,6 @@ inline constexpr const char* kButtonBuilder = "Builder";
 inline constexpr const char* kButtonOnline = "Online (2 players)";
 inline constexpr const char* kButtonMyGames = "My games";
 inline constexpr const char* kButtonSquad = "Squad";
-inline constexpr const char* kButtonContinue = "Continue";
 inline constexpr const char* kButtonBack = "Back";
 inline constexpr const char* kButtonNewRoom = "New room";
 inline constexpr const char* kButtonPlayAi = "Play vs AI";
@@ -37,7 +36,6 @@ inline constexpr const char* kButtonJoin = "Join";
 
 inline constexpr MenuButton kMenuButtons[] = {
     {tbgwaf_flow::State::Splash, kButtonNewGame, tbgwaf_flow::Event::NewGame},
-    {tbgwaf_flow::State::Splash, kButtonContinue, tbgwaf_flow::Event::ContinueGame},
     {tbgwaf_flow::State::Splash, kButtonMyGames, tbgwaf_flow::Event::SelectMyGames},
     {tbgwaf_flow::State::Splash, kButtonSquad, tbgwaf_flow::Event::SelectSquad},
     {tbgwaf_flow::State::GameMode, kButtonRegular, tbgwaf_flow::Event::SelectRegular},
@@ -55,7 +53,6 @@ inline constexpr MenuButton kMenuButtons[] = {
     {tbgwaf_flow::State::Room, kButtonNewRoom, tbgwaf_flow::Event::CreateRoom},
     {tbgwaf_flow::State::Room, kButtonJoin, tbgwaf_flow::Event::JoinRoom},
     {tbgwaf_flow::State::Room, kButtonBack, tbgwaf_flow::Event::Back},
-    {tbgwaf_flow::State::MyGames, kButtonContinue, tbgwaf_flow::Event::ContinueGame},
     {tbgwaf_flow::State::MyGames, kButtonBack, tbgwaf_flow::Event::Back},
     {tbgwaf_flow::State::Squad, kButtonBack, tbgwaf_flow::Event::Back},
 };

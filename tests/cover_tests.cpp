@@ -3,6 +3,7 @@
 #include <vector>
 
 #include "game/Cover.h"
+#include "game/MapGenerator.h"
 
 using namespace tactics;
 
@@ -301,6 +302,19 @@ int main() {
       CHECK(again[i].side == both[i].side);
       CHECK(again[i].spot == both[i].spot);
     }
+  }
+
+  // Bridge column (issue #418): a tall shaft is a wall (lean at its corner,
+  // standing cover); its low wide footing is crouch cover.
+  {
+    const std::vector<Obstacle> shaft = {Box(0, 0, 1.6f, 1.6f, 6.0f)};
+    const CoverTile at = ClassifyCover(shaft, {0.8f, 0, -0.4f});
+    CHECK(at.kind != CoverKind::None && !at.crouch);
+    CHECK(!PeekOptions(shaft, {0.3f, 0, -0.25f}).empty());
+    const float base = MapGeneratorConfig{}.pierBaseHeight;
+    const std::vector<Obstacle> footing = {Box(-0.45f, -0.45f, 2.05f, 2.05f, base)};
+    const CoverTile low = ClassifyCover(footing, {0.8f, 0, -0.85f});
+    CHECK(low.kind != CoverKind::None && low.crouch);
   }
 
   if (gFailures) return 1;

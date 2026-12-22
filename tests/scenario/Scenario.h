@@ -57,6 +57,10 @@ struct ScenarioAction {
   // shoot-target mode and places the "+" aim marker without confirming, so
   // the step ends mid-aim (for visual captures of the aiming UI). A
   // following `shoot` step by the same actor confirms it (the Fire button).
+  // Throw (grenades) plans a throw at `at`: select + Throw, place the
+  // landing mark, confirm. `expect_noop` (reusing expectNoop) asserts the
+  // throw is rejected -- no grenades, or `at` beyond kThrowRange -- and
+  // leaves no plan.
   // BeginMove opens move planning (select + Move) and deliberately stops
   // there, leaving the movement frontier up for the visual runner's
   // post-action capture; no destination is clicked and no plan is recorded.
@@ -65,8 +69,8 @@ struct ScenarioAction {
   // `bombAt` set -- arm it to go off that many seconds into the next
   // committed round, exactly like the debug panel / server control taps.
   enum class Kind {
-    Move, BeginMove, Shoot, Aim, Pass, Peek, Cancel, Commit, Focus, NewGame,
-    TimelineSeek, TimelinePlay, TimelinePause, Wait, Bomb,
+    Move, BeginMove, Shoot, Aim, Pass, Throw, Peek, Cancel, Commit, Focus, NewGame,
+    TimelineSeek, TimelinePlay, TimelinePause, Wait, Bomb, Camera,
   };
 
   int actor = -1;  // Unused (and not required in YAML) for Commit/NewGame/Timeline*.
@@ -95,7 +99,7 @@ struct ScenarioAction {
                                              // is planned. Waypoints are
                                              // clicked first as usual.
   int target = -1;              // Shoot only: locked-on figure target.
-  bool expectNoop = false;      // Shoot only: the click is expected not to
+  bool expectNoop = false;      // Shoot/Throw only: the click is expected not to
                                  // resolve (e.g. target outside the
                                  // shooter's team FOV) and not record a plan.
   int timelineTick = 0;         // TimelineSeek only.
@@ -124,6 +128,18 @@ struct ScenarioAction {
   float bombRadius = 3.5f;         // Bomb only: blast radius.
   float bombImpulse = 1.0f;        // Bomb only: debris launch-velocity scale.
   std::optional<float> bombAt;     // Bomb only: arm for this round time.
+  // Camera only (PR #436 review): moves a pane's view mid-script, the way
+  // a player orbits/pans/zooms, so a capture can pin what the new view
+  // shows (e.g. a building fading see-through once it hides a figure).
+  // Fields mean what the top-level `camera:` section's do (baseline-relative:
+  // orbit target, yaw/pitch deltas from the default view, zoom delta);
+  // absent ones keep the pane's current value. `team` limits it to one
+  // pane (default both). No effect on game state.
+  std::optional<glm::vec2> cameraTarget;
+  std::optional<float> cameraZoom;
+  std::optional<float> cameraYawDegrees;
+  std::optional<float> cameraPitchDegrees;
+  std::optional<Team> cameraTeam;
 };
 
 // Every field is optional; only the ones present in the YAML step are
@@ -132,6 +148,7 @@ struct ScenarioAction {
 struct ScenarioAssertion {
   std::optional<int> unit;
   std::optional<bool> alive;
+  std::optional<int> grenades;  // Paired with `unit`: remaining grenade supply.
   std::optional<glm::vec3> position;
   std::optional<std::string> coverPose;  // Paired with `unit`: none | stand (back to tall cover) | crouch.
   std::optional<float> facingDegrees;  // Paired with `unit`; degrees, atan2(dz, dx).
@@ -292,6 +309,11 @@ struct PlaybackHooks {
   // figure is selected. The visual runner eases the owning pane's camera
   // over the figure's movement frontier here, emitting its own frames.
   std::function<void(const GameLogic&, int unitId, Team team)> onFocus;
+
+  // Fired for a `camera` step (see ScenarioAction::cameraTarget). The visual
+  // runner glides the pane camera(s) to the new view, emitting its own
+  // frames in video mode.
+  std::function<void(const GameLogic&, const ScenarioAction&)> onCamera;
 
   // Fired once before the first step with the turn-timeline recorder and
   // replay controller that drive the scenario's `timeline_*` steps (both

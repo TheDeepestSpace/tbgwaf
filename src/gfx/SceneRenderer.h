@@ -146,6 +146,10 @@ struct PaneOverlays {
   // placed-but-unconfirmed "+" selector.
   const tactics::Unit* aimShooter = nullptr;
   std::optional<glm::vec3> aimMarker;
+  // Throw planning: predicted arc/landing/blast for the placed point, else
+  // the hovered one (when within range). Planned throws of the pane's own
+  // team are drawn from their plan.
+  std::optional<tactics::ThrowPreview> throwPreview;
   // Where the preview cone points: the placed marker, else the hovered
   // point, so it never sticks to the facing left by an earlier round's shot.
   std::optional<glm::vec3> aimConeTarget;
@@ -259,6 +263,7 @@ class SceneRenderer {
     glm::vec3 cameraPos{0.0f};
     uint64_t geometryKey = 0;
     std::vector<glm::vec3> probes;
+    std::vector<char> roofHeld;  // Buildings whose roof holds one of the team's figures.
     std::vector<char> fadeObstacle, fadeSurface, fadeMassing, fadeBuilding;
     std::vector<char> directSurface;  // Surfaces crossing a probe ray themselves.
     std::vector<char> fadeChunk;      // Per debris chunk (debrisChunks_).
@@ -266,6 +271,40 @@ class SceneRenderer {
     bool anyFaded = false;
   };
   FadeCache fadeCache_[2];
+  // The see-through pass's translucent geometry (issue #400): every faded
+  // wall piece, slab and massing detail merged into one mesh, drawn as a few
+  // index ranges ("steps", one per run of pieces sharing shader state, in
+  // the original nearest-first order) instead of one mesh upload and draw
+  // call per piece per frame. Rebuilt only when `key` (a content hash of the
+  // piece list and its geometry) changes, i.e. not while the camera rests.
+  struct FadedBatch {
+    struct Step {
+      enum class Kind { Run, Box, TunnelRoof };
+      Kind kind = Kind::Run;
+      int material = 0;  // ThermalMaterial.
+      glm::vec4 color{0.0f};
+      int stair = -1;           // Interior surfaces: 1 stair flight, 0 floor slab.
+      bool pronounced = false;  // Interior surfaces: drawn at the interior opacity.
+      GLsizei firstIndex = 0, indexCount = 0;  // Run.
+      int index = -1;  // Box: obstacle index. TunnelRoof: walk-surface index.
+    };
+    LitTriangleMesh mesh;
+    std::vector<Step> steps;
+    uint64_t key = 0;
+    bool valid = false;
+  };
+  // Per pane (team), like fadeCache_: interior surfaces, the shell, and the
+  // shell as the outline G-buffer pass draws it (wall long faces only).
+  FadedBatch fadedInterior_[2], fadedShell_[2], fadedShellMark_[2];
+  // Hand-inked outline segments of the see-through pass (window/doorway
+  // frames over interiors, floor slabs under other slabs), per pane; rebuilt
+  // when the camera or the faded set changes.
+  struct OpeningEdgeCache {
+    bool valid = false;
+    uint64_t key = 0;
+    std::vector<glm::vec3> nearSegments, farSegments, coveredSegments;
+  };
+  OpeningEdgeCache openingEdgeCache_[2];
   TriangleMesh highlightRing_;
   ColorTriangleMesh frontierFill_;
   LineMesh frontierBorder_;
@@ -362,6 +401,7 @@ class SceneRenderer {
   struct FovMask {
     int slot = -1;
     float halfFovDegrees = 0.0f;
+    int layer = 0;  // 0: the call's `color`; 1: `color2`, composited over layer 0.
   };
   std::vector<FovMapSlot> fovMaps_;
   unsigned long long fovMapGeneration_ = 1;  // Bumped when the casters change.
@@ -432,7 +472,7 @@ class SceneRenderer {
   // as it found them.
   void DrawFovMasks(const std::vector<FovMask>& masks, const glm::vec4& color,
                     const glm::mat4& viewProj, bool drawTerrain, float mapHalfExtent,
-                    float mapRadius, bool drawTrees);
+                    float mapRadius, bool drawTrees, const glm::vec4& color2 = glm::vec4(0.0f));
   void DestroyFovMaps(FovMapSlot* slot);
 };
 

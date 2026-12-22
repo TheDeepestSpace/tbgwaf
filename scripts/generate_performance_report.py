@@ -166,6 +166,17 @@ def renderer_note(renderer: str) -> str:
             "absolute numbers.")
 
 
+def baseline_note(baselines: list[dict]) -> str:
+    """Say which master runs the comparison columns come from."""
+    if not baselines:
+        return "No master baseline for this configuration yet."
+    latest = max(baselines, key=lambda item: item.get("metadata", {}).get("timestamp", ""))
+    meta = latest.get("metadata", {})
+    return (f"Master baseline: median of {len(baselines)} preserved master run(s); latest is commit "
+            f"<code>{html.escape(meta.get('commit', '')[:10])}</code> "
+            f"(run {html.escape(meta.get('run_id', ''))}, {html.escape(meta.get('timestamp', ''))}).")
+
+
 def build_page(current: dict, runs: list[dict], title: str = "Performance suite") -> str:
     metadata = current.get("metadata", {})
     config = current.get("configuration", {})
@@ -211,6 +222,7 @@ tbody th,td:nth-child(1) {{ text-align: left; }} code {{ font-size: .9em; }}
 <p>Observational software-rendering measurements for 10 pinned <code>urban-auto</code> maps. Values are medians;
 master ranges show the median from each preserved master run. Timing changes are reported, not gated.</p>
 <p class="note">{renderer_note(renderer)}</p>
+<p class="muted">{baseline_note(baselines)}</p>
 <div class="cards">{cards(current, baselines)}</div>
 <h2>Per-map measurements</h2>
 <div class="scroll"><table><thead><tr>{''.join(header_cells)}</tr><tr>{''.join(sub_cells)}</tr></thead>

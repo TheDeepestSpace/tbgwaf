@@ -68,6 +68,9 @@ PAGE_TEMPLATE = """<!DOCTYPE html>
                        background: #1a1d22; border: 1px solid #3a3f47; }}
   .frametimes canvas.mem {{ height: 110px; border-top: none; }}
   .frametimes canvas[hidden] {{ display: none; }}
+  .baseline-info {{ color: #b8c0cc; border-left: 3px solid #e05a5a; padding: 0.3rem 0.7rem;
+                   background: #1a1d22; }}
+  .baseline-note {{ margin: 0.3rem 0 0; font-size: 0.85rem; }}
   video {{ width: 100%; background: #000; border: 1px solid #3a3f47; }}
   .note {{ color: #d0a24a; }}
   .empty {{ color: #8a919c; font-style: italic; }}
@@ -104,6 +107,7 @@ PAGE_TEMPLATE = """<!DOCTYPE html>
 <a href="../gallery/">Asset gallery &rarr;</a> ·
 <a href="{performance_url}">Performance suite &rarr;</a></p>
 {intro}
+<p id="baseline-info" class="baseline-info" hidden></p>
 {sections}
 {page_js}
 </body>
@@ -156,17 +160,25 @@ function init(sc) {
     .then(r => (r.ok ? r.json() : null))
     .then(t => { timing = t; update(); })
     .catch(() => {});
-  // Optional master-baseline timing (same shape; only `fps` and `frames`
-  // are used), drawn as the red line. Absent/404 => PR line only.
+  // Optional master baseline: the same scenario's timing.json from the latest
+  // master run, published under <baseline-url>/media/<stem>/ (same shape; only
+  // `fps` and `frames` are used). Drawn as the red (dashed for memory) series on
+  // the same plots and axes. 404/absent => PR series only plus a
+  // "no master baseline" note. Which master commit/run it came from is shown
+  // once per page (#baseline-info, from <baseline-url>/baseline.json).
   let baseline = null;
+  const baseNote = sc.querySelector(".baseline-note");
   const baseUrl = sc.closest("[data-baseline-url]");
-  if (baseUrl && baseUrl.dataset.baselineUrl) {
-    fetch(baseUrl.dataset.baselineUrl + "/" + sc.dataset.stem + ".json")
+  const baseDir = baseUrl && baseUrl.dataset.baselineUrl;
+  if (baseDir) {
+    fetch(baseDir + "/media/" + sc.dataset.stem + "/timing.json")
       .then(r => (r.ok ? r.json() : null))
+      .catch(() => null)
       .then(b => {
-        if (b && b.fps && b.frames && b.frames.length) { baseline = b; update(); }
-      })
-      .catch(() => {});
+        if (b && b.fps && b.frames && b.frames.length) baseline = b;
+        else if (baseNote) { baseNote.textContent = "No master baseline for this scenario."; baseNote.hidden = false; }
+        update();
+      });
   }
   const playAll = () => { vids.forEach(v => v.play()); btn.textContent = "❚❚"; };
   const pauseAll = () => { vids.forEach(v => v.pause()); btn.textContent = "▶"; };
@@ -208,8 +220,10 @@ function init(sc) {
   // playhead on both. Plain canvas, no libraries.
   const memChart = sc.querySelector(".frametimes canvas.mem");
   const charts = [chart, memChart].filter(Boolean);
+  // Shared axis range: the PR and master series are scaled together.
   const seriesMax = key => {
-    const v = timing.frames.filter(f => f[key] != null).map(f => f[key]);
+    const v = timing.frames.concat(baseline ? baseline.frames : [])
+      .filter(f => f[key] != null).map(f => f[key]);
     return v.length ? Math.max(1, ...v) * 1.1 : 0;
   };
   function chartDims() {
@@ -293,6 +307,7 @@ function init(sc) {
     if (started) c.stroke();
   }
   const CLIENT = "#5aa0e0", SERVER = "#c678dd", GREY = "#8a919c";
+  const M_CLIENT = "#e05a5a", M_SERVER = "#e0a05a";  // master overlay (dashed)
   function drawChart(t) {
     const d = chartDims();
     if (!d) return;
@@ -311,12 +326,19 @@ function init(sc) {
     const mib = (max, col) => max ? (f => [(max * f).toFixed(0) + "M", col]) : null;
     drawPlot(memChart, d, t, mib(d.clientMax, CLIENT) || (() => null),
              mib(d.serverMax, SERVER), (c, X, ph) => {
-      if (d.clientMax)
-        polyline(c, X, v => ph - (v / d.clientMax) * ph, timing.frames, timing.fps, "client_mib", CLIENT);
-      if (d.serverMax)
-        polyline(c, X, v => ph - (v / d.serverMax) * ph, timing.frames, timing.fps, "server_mib", SERVER);
-    }, [...(d.serverMax ? [["server MiB (right)", SERVER]] : []),
-        ...(d.clientMax ? [["client MiB (left)", CLIENT]] : [])]);
+      const Yc = v => ph - (v / d.clientMax) * ph, Ys = v => ph - (v / d.serverMax) * ph;
+      if (baseline) {
+        c.setLineDash([5, 3]);
+        if (d.clientMax) polyline(c, X, Yc, baseline.frames, baseline.fps, "client_mib", M_CLIENT);
+        if (d.serverMax) polyline(c, X, Ys, baseline.frames, baseline.fps, "server_mib", M_SERVER);
+        c.setLineDash([]);
+      }
+      if (d.clientMax) polyline(c, X, Yc, timing.frames, timing.fps, "client_mib", CLIENT);
+      if (d.serverMax) polyline(c, X, Ys, timing.frames, timing.fps, "server_mib", SERVER);
+    }, [...(d.serverMax ? [["PR server MiB (right)", SERVER]] : []),
+        ...(d.clientMax ? [["PR client MiB (left)", CLIENT]] : []),
+        ...(baseline && d.serverMax ? [["master server", M_SERVER]] : []),
+        ...(baseline && d.clientMax ? [["master client", M_CLIENT]] : [])]);
   }
   charts.forEach(cv => cv.addEventListener("click", e => {
     const d = chartDims();
@@ -339,6 +361,24 @@ function init(sc) {
     if (n > 0 && !prev) return;
     seekAll(prev ? prev.time : 0);
   }));
+}
+const baseDir = document.body.dataset.baselineUrl;
+const info = document.getElementById("baseline-info");
+if (baseDir && info) {
+  fetch(baseDir + "/baseline.json")
+    .then(r => (r.ok ? r.json() : null))
+    .catch(() => null)
+    .then(b => {
+      info.hidden = false;
+      if (!b || !b.commit) { info.textContent = "No master baseline published yet."; return; }
+      info.textContent = "Master baseline (red): scenario recording at commit " +
+        b.commit.slice(0, 10) + (b.run_id ? ", run " + b.run_id : "") +
+        (b.timestamp ? ", " + b.timestamp : "") + ". ";
+      if (b.run_url) {
+        const a = document.createElement("a");
+        a.href = b.run_url; a.textContent = "workflow run"; info.appendChild(a);
+      }
+    });
 }
 document.querySelectorAll(".scenario.has-video").forEach(init);
 })();
@@ -820,6 +860,25 @@ def record_videos(paths: list[str], runner: Path, repo_root: Path, media_dir: Pa
     return results
 
 
+def write_baseline_meta(out: Path, head: str, repo_root: Path) -> None:
+    """Record which master commit/run these scenario timings came from; PR pages
+    fetch it (baseline.json) to say what they are compared against."""
+    import datetime
+    import os
+    commit = subprocess.run(["git", "rev-parse", head], cwd=repo_root,
+                            capture_output=True, text=True).stdout.strip()
+    run_id = os.environ.get("GITHUB_RUN_ID", "")
+    repo = os.environ.get("GITHUB_REPOSITORY", "")
+    server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
+    meta = {
+        "commit": commit,
+        "run_id": run_id,
+        "run_url": f"{server}/{repo}/actions/runs/{run_id}" if run_id and repo else "",
+        "timestamp": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+    (out / "baseline.json").write_text(json.dumps(meta, indent=2) + "\n")
+
+
 def parse_shard(text: str) -> tuple[int, int]:
     try:
         i, n = (int(x) for x in text.split("/"))
@@ -884,7 +943,8 @@ def scenario_entry(path: str, info: dict | None,
             'with action markers"></canvas>'
             '<canvas class="mem" hidden role="img" aria-label="Resident memory in MiB over '
             'video time: client process in blue on the left axis, server process in purple '
-            'on the right axis, with action markers"></canvas></div>')
+            'on the right axis, with action markers (master overlaid dashed in red/orange)"></canvas>'
+            '<p class="note baseline-note" hidden></p></div>')
     else:
         lines.append('<p class="note">⚠ No video could be recorded.</p>')
     lines.append("</div>")
@@ -935,9 +995,10 @@ def main() -> int:
                         help="tbgwaf_server_testctl binary: film through a real server")
     parser.add_argument("--repo-root", type=Path, default=Path.cwd())
     parser.add_argument("--baseline-url", default="",
-                        help="URL (relative to the page) of a directory holding "
-                             "<scenario>.json master timing baselines; enables the "
-                             "red baseline line in the frame-time graph")
+                        help="URL (relative to the page) of the published master "
+                             "scenario page (holds media/<scenario>/timing.json and "
+                             "baseline.json); overlays master's frame time and memory "
+                             "on the PR's charts")
     parser.add_argument("--performance-url", default="../../../performance/",
                         help="URL of the published Performance suite report")
     args = parser.parse_args()
@@ -1004,6 +1065,8 @@ def main() -> int:
             build_section("Deleted scenarios", changes["D"], None),
         ])
 
+    if args.master:
+        write_baseline_meta(args.out, args.head, args.repo_root)
     (args.out / "index.html").write_text(
         PAGE_TEMPLATE.format(intro=(MASTER_INTRO if args.master else PR_INTRO)
                              .format(scenario_dir=SCENARIO_DIR),

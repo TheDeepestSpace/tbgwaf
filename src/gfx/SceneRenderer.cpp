@@ -5492,6 +5492,14 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     }
     const auto isPlainSolid = [&](int b) { return isPlain(b) && !damaged[b]; };
     std::vector<tactics::Obstacle> plainPrisms(plainBuilding.size());
+    // A plain building's prism stops at its roof slab (PR #436 review): what
+    // stands on the roof -- the roof-access bulkhead's walls -- fades as
+    // itself on top of the prism (like the bulkhead cap and the rest of the
+    // massing), instead of stretching the whole prism up to its height.
+    const auto onPlainRoof = [&](const tactics::Obstacle& o) {
+      return o.bounds.min.y >=
+             tactics::RoofSlabTop(game.GetScene(), game.GetScene().buildings[o.building]) - 0.1f;
+    };
     for (size_t i = 0; i < obstacles.size(); ++i) {
       if (!fadeObstacle[i] || obstacles[i].dead) continue;
       const int b = obstacles[i].building;
@@ -5505,7 +5513,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
                         static_cast<int>(i), -1});
         continue;
       }
-      if (isPlainSolid(b)) {
+      if (isPlainSolid(b) && !onPlainRoof(obstacles[i])) {
         tactics::Obstacle& prism = plainPrisms[b];
         if (prism.footprint.empty()) {
           prism.bounds.min = obstacles[i].bounds.min;
@@ -5513,13 +5521,28 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
         }
         prism.bounds.min.y = std::min(prism.bounds.min.y, obstacles[i].bounds.min.y);
         prism.bounds.max.y = std::max(prism.bounds.max.y, obstacles[i].bounds.max.y);
-        const int roof = game.GetScene().buildings[b].obstacle;
-        if (roof >= 0 && roof < static_cast<int>(obstacles.size())) {
-          prism.footprint = obstacles[roof].footprint;
-          prism.bounds.min.x = obstacles[roof].bounds.min.x;
-          prism.bounds.min.z = obstacles[roof].bounds.min.z;
-          prism.bounds.max.x = obstacles[roof].bounds.max.x;
-          prism.bounds.max.z = obstacles[roof].bounds.max.z;
+        // A roof-access building's `obstacle` is one piece of its split slab
+        // (issue #160); the full outline lives in Building::footprint.
+        const tactics::Building& building = game.GetScene().buildings[b];
+        const int roof = building.obstacle;
+        const std::vector<glm::vec2>* outline = nullptr;
+        if (building.footprint.size() >= 3) {
+          outline = &building.footprint;
+        } else if (roof >= 0 && roof < static_cast<int>(obstacles.size()) &&
+                   obstacles[roof].footprint.size() >= 3) {
+          outline = &obstacles[roof].footprint;
+        }
+        if (outline) {
+          prism.footprint = *outline;
+          glm::vec2 lo((*outline)[0]), hi((*outline)[0]);
+          for (const glm::vec2& v : *outline) {
+            lo = glm::min(lo, v);
+            hi = glm::max(hi, v);
+          }
+          prism.bounds.min.x = lo.x;
+          prism.bounds.min.z = lo.y;
+          prism.bounds.max.x = hi.x;
+          prism.bounds.max.z = hi.y;
         }
         continue;
       }
@@ -5532,9 +5555,12 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
                        static_cast<int>(b)});
     }
     for (size_t i = 0; i < walkSurfaces.size(); ++i) {
+      const int b = walkSurfaces[i].building;
+      // A plain building hides its whole interior behind the prism, the
+      // roof-access flight included (PR #436 review).
       if (fadeSurface[i] && !walkSurfaces[i].dead && !walkSurfaces[i].climbProxy &&
-          !isPlainSolid(walkSurfaces[i].building)) {
-        const bool inInterior = walkSurfaces[i].building >= 0 && !isPlain(walkSurfaces[i].building);
+          !isPlainSolid(b)) {
+        const bool inInterior = b >= 0 && !isPlain(b);
         (inInterior ? interior : shell)
             .push_back({glm::distance(cameraPos, tactics::SurfaceCenter(walkSurfaces[i])), -1,
                         static_cast<int>(i)});

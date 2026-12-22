@@ -1,0 +1,66 @@
+name: Publish master scenario review
+
+# Publishes the gameplay scenario review page for master at the Pages root
+# (scenarios/), so every dev-page link resolves outside PR previews too.
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  packages: read
+
+# Same group as pages.yml / performance.yml / pr-preview publishers: gh-pages
+# writes are serialized, none is dropped.
+concurrency:
+  group: gh-pages-deploy
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  scenarios:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    container:
+      image: ghcr.io/thedeepestspace/tbgwaf-dev:latest
+      options: --user root
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Trust workspace for git
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Configure (native)
+        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build visual scenario runner
+        run: cmake --build build --target tactics_visual_tests tbgwaf_server_testctl
+
+      - name: Record scenarios and build page
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          SDL_VIDEODRIVER: x11
+        run: |
+          xvfb-run --auto-servernum --server-args='-screen 0 1280x1024x24' \
+            python3 scripts/generate_scenario_review_page.py \
+              --master \
+              --head HEAD \
+              --runner build/tactics_visual_tests \
+              --server build/tbgwaf_server_testctl \
+              --out site/scenarios \
+              --performance-url ../performance/
+
+      # Replace scenarios/ wholesale so removed scenarios' media don't linger;
+      # everything else on gh-pages (game, gallery, pr-preview, performance) is untouched.
+      - name: Publish to gh-pages root
+        env:
+          REPLACE_DEST: "1"
+        run: scripts/publish_to_preview.sh scenarios site/scenarios

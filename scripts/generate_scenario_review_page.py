@@ -100,20 +100,29 @@ PAGE_TEMPLATE = """<!DOCTYPE html>
 </head>
 <body data-baseline-url="{baseline_url}">
 <h1>Gameplay scenario review</h1>
-<p class="nav"><a href="../gallery/">Asset gallery &rarr;</a> ·
+<p class="nav"><a href="{game_url}">&larr; Game</a> ·
+<a href="../gallery/">Asset gallery &rarr;</a> ·
 <a href="{performance_url}">Performance suite &rarr;</a></p>
-<p>Scenarios under <code>{scenario_dir}</code>, classified against this PR from
-git metadata on the YAML files. Every scenario present at the PR's head —
-new, modified, and unchanged — gets a video: the full scripted scenario as
-rendered for that team's fog-of-war pane, the PR's version (no base-branch
-comparison). Both panes play in lockstep from the shared transport below
-them; click a script step to jump both videos to it. Deleted scenarios are
-listed by name only.</p>
+{intro}
 {sections}
 {page_js}
 </body>
 </html>
 """
+
+PR_INTRO = """<p>Scenarios under <code>{scenario_dir}</code>, classified against this PR from
+git metadata on the YAML files. Every scenario present at the PR's head —
+new, modified, and unchanged — gets a video: the full scripted scenario as
+rendered for that team's fog-of-war pane, the PR's version (no base-branch
+comparison). Both panes play in lockstep from the shared transport below
+them; click a script step to jump both videos to it. Deleted scenarios are
+listed by name only.</p>"""
+
+MASTER_INTRO = """<p>Scenarios under <code>{scenario_dir}</code> as of master (the current
+baseline, so nothing is classified as changed). Every scenario gets a video: the
+full scripted scenario as rendered for that team's fog-of-war pane. Both panes
+play in lockstep from the shared transport below them; click a script step to
+jump both videos to it.</p>"""
 
 # Plain string (not .format-ed), so the braces need no escaping. The blue
 # video is the master clock: the red pane is re-pinned to it on every
@@ -898,8 +907,11 @@ def build_section(title: str, paths: list[str], results: dict | None,
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--base", required=True, help="Base ref/sha of the PR")
-    parser.add_argument("--head", required=True, help="Head ref/sha of the PR")
+    parser.add_argument("--base", help="Base ref/sha of the PR (not with --master)")
+    parser.add_argument("--head", help="Head ref/sha of the PR (default HEAD with --master)")
+    parser.add_argument("--master", action="store_true",
+                        help="Publish the master baseline page: no base/head diff, "
+                             "every scenario at --head (default HEAD) is 'unchanged'")
     parser.add_argument("--runner", type=Path,
                         help="Path to the built tactics_visual_tests binary "
                              "(required unless --collect)")
@@ -929,12 +941,21 @@ def main() -> int:
     parser.add_argument("--performance-url", default="../../../performance/",
                         help="URL of the published Performance suite report")
     args = parser.parse_args()
+    if args.master:
+        args.head = args.head or "HEAD"
+        if args.base:
+            parser.error("--base cannot be combined with --master")
+    elif not (args.base and args.head):
+        parser.error("--base and --head are required unless --master")
     if not args.plan and args.out is None:
         parser.error("--out is required unless --plan")
     if not args.plan and not args.collect and args.runner is None:
         parser.error("--runner is required unless --collect")
 
-    changes = classify_changes(args.base, args.head, args.repo_root)
+    if args.master:
+        changes = {"A": [], "M": [], "D": []}
+    else:
+        changes = classify_changes(args.base, args.head, args.repo_root)
     all_paths = list_scenario_paths(args.head, args.repo_root)
     changed_paths = set(changes["A"]) | set(changes["M"])
     changes["U"] = [p for p in all_paths if p not in changed_paths]
@@ -971,7 +992,9 @@ def main() -> int:
                                 media_dir, server)
     breakdowns = build_breakdowns(renderable, args.repo_root)
 
-    if not any(changes.values()):
+    if args.master:
+        sections = build_section("Scenarios", changes["U"], results, breakdowns)
+    elif not any(changes.values()):
         sections = '<p class="empty">This PR does not touch any gameplay scenarios.</p>'
     else:
         sections = "\n".join([
@@ -982,7 +1005,10 @@ def main() -> int:
         ])
 
     (args.out / "index.html").write_text(
-        PAGE_TEMPLATE.format(scenario_dir=SCENARIO_DIR, sections=sections,
+        PAGE_TEMPLATE.format(intro=(MASTER_INTRO if args.master else PR_INTRO)
+                             .format(scenario_dir=SCENARIO_DIR),
+                             game_url="../",
+                             sections=sections,
                              page_js=PAGE_JS,
                              baseline_url=html.escape(args.baseline_url, quote=True),
                              performance_url=html.escape(args.performance_url, quote=True)))

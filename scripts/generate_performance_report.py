@@ -207,7 +207,7 @@ tbody th,td:nth-child(1) {{ text-align: left; }} code {{ font-size: .9em; }}
 </head>
 <body>
 <h1>{html.escape(title)}</h1>
-<nav class="nav"><a href="../">Game</a><a href="../gallery/">Asset gallery</a><a href="{html.escape(current.get("_href") or "latest/results.json", quote=True)}">Raw JSON</a></nav>
+<nav class="nav"><a href="../">Game</a><a href="../gallery/">Asset gallery</a><a href="../scenarios/">Scenario review</a><a href="{html.escape(current.get("_href") or "latest/results.json", quote=True)}">Raw JSON</a></nav>
 <p>Observational software-rendering measurements for 10 pinned <code>urban-auto</code> maps. Values are medians;
 master ranges show the median from each preserved master run. Timing changes are reported, not gated.</p>
 <p class="note">{renderer_note(renderer)}</p>

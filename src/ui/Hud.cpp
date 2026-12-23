@@ -765,17 +765,20 @@ void DrawMarchingRect(ImDrawList* dl, ImVec2 mn, ImVec2 mx, ImU32 color, float t
     const ImVec2 dir((b.x - a.x) / len, (b.y - a.y) / len);
     // Pattern position at this edge's start, in [0, kPeriod).
     float u = std::fmod(walked, kPeriod);
-    float d = 0.0f;
-    while (d < len) {
-      const float on = u < kDash ? kDash - u : 0.0f;
-      const float step = on > 0.0f ? on : kPeriod - u;
-      const float end = std::min(len, d + step);
-      if (on > 0.0f) {
-        dl->AddLine(ImVec2(a.x + dir.x * d, a.y + dir.y * d),
-                    ImVec2(a.x + dir.x * end, a.y + dir.y * end), color, thickness);
-      }
-      u = std::fmod(u + (end - d), kPeriod);
-      d = end;
+    if (u < 0.0f) u += kPeriod;
+    // Each dash in absolute pattern coordinates, a fixed number of them per
+    // edge. (An incremental walk -- advance by the distance to the next
+    // dash/gap boundary -- hangs when that step is smaller than the walked
+    // position's float resolution, which froze the whole UI; issue on
+    // PR #426.)
+    const int dashes = static_cast<int>((len + u) / kPeriod) + 1;
+    for (int k = 0; k < dashes; ++k) {
+      const float dashStart = static_cast<float>(k) * kPeriod - u;
+      const float d0 = std::max(0.0f, dashStart);
+      const float d1 = std::min(len, dashStart + kDash);
+      if (d1 <= d0) continue;
+      dl->AddLine(ImVec2(a.x + dir.x * d0, a.y + dir.y * d0),
+                  ImVec2(a.x + dir.x * d1, a.y + dir.y * d1), color, thickness);
     }
     walked += len;
   }
@@ -880,6 +883,13 @@ void DrawFigureTracker(const Unit& unit, FigureTrackerState state, bool animate,
   const ImVec2 clipMin(static_cast<float>(rect.x), 0.0f);
   const ImVec2 clipMax(static_cast<float>(rect.x + rect.width), static_cast<float>(windowHeight));
   if (mx.x < clipMin.x || mn.x > clipMax.x || mx.y < clipMin.y || mn.y > clipMax.y) return;
+  // A figure projected at a grazing angle (tiny positive clip w) can span
+  // millions of pixels while still crossing the pane; drawing its dashes
+  // would emit millions of segments. Everything beyond the pane is clipped
+  // anyway, so clamp the box near the pane bounds.
+  constexpr float kClampSlack = 64.0f;
+  mn = ImVec2(std::max(mn.x, clipMin.x - kClampSlack), std::max(mn.y, clipMin.y - kClampSlack));
+  mx = ImVec2(std::min(mx.x, clipMax.x + kClampSlack), std::min(mx.y, clipMax.y + kClampSlack));
   // Background list: over the 3D scene (so through walls), under HUD windows.
   ImDrawList* dl = ImGui::GetBackgroundDrawList();
   dl->PushClipRect(clipMin, clipMax, true);

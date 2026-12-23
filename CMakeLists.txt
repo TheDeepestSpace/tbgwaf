@@ -606,9 +606,10 @@ else()
       # Runs alongside other heavy ctest jobs; wall time varies 230-510+ s, so
       # 600 s flaked (cover scenarios now also settle their pose blend).
       # Whole ctest step already takes ~28 min on CI; 1800 s timed out once
-      # the roof-shooter scenario was added.
+      # the roof-shooter scenario was added. master reached ~3460 s of a
+      # 3600 s limit, so the next scenario (issue #447) tipped it over.
       set_tests_properties(visual_tests PROPERTIES
-        TIMEOUT 3600
+        TIMEOUT 5400
         ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;SDL_VIDEODRIVER=x11"
       )
       if(TBGWAF_BUILD_SERVER)
@@ -646,9 +647,12 @@ else()
     else()
       add_test(NAME smoke_test COMMAND tactics_app)
     endif()
+    # The smoke tests pin the mobile AO preset: the native default (desktop)
+    # costs ~4x per frame under software GL (issue #447); mobile still runs
+    # the voxel path at about the SSAO-only cost.
     set_tests_properties(smoke_test PROPERTIES
       TIMEOUT 300
-      ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;SDL_VIDEODRIVER=x11;TBGWAF_SMOKE_TEST=1"
+      ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;SDL_VIDEODRIVER=x11;TBGWAF_SMOKE_TEST=1;TBGWAF_AO_PRESET=mobile"
     )
     # Builder smoke: the app walks Splash -> Game Mode -> Builder (rendering
     # the card thumbnails) -> the editor -> a hotseat game on its hardcoded
@@ -667,7 +671,7 @@ else()
       )
       set_tests_properties(builder_smoke_test PROPERTIES
         TIMEOUT 600
-        ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;SDL_VIDEODRIVER=x11;TBGWAF_SMOKE_TEST=1;TBGWAF_SMOKE_BUILDER=1;TBGWAF_REPRO_OUT=${CMAKE_BINARY_DIR}/builder_smoke_repro.jsonl"
+        ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;SDL_VIDEODRIVER=x11;TBGWAF_SMOKE_TEST=1;TBGWAF_SMOKE_BUILDER=1;TBGWAF_AO_PRESET=mobile;TBGWAF_REPRO_OUT=${CMAKE_BINARY_DIR}/builder_smoke_repro.jsonl"
       )
     endif()
   endif()

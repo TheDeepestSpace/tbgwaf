@@ -200,6 +200,9 @@ struct ScenarioAssertion {
   // against a collapse leaving pieces the support model says should fall
   // (issue #445: the top of a tower floating above its own rubble).
   bool noFloating = false;
+  // `no_orphan_openings: true` (issue #437): every live window/door frame and
+  // awning has standing wall material against it -- nothing hangs in air.
+  bool noOrphanOpenings = false;
 };
 
 struct ScenarioStep {

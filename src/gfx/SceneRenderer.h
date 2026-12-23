@@ -64,6 +64,13 @@ struct RenderDebugOptions {
   float thermalFovAlpha = 0.25f;
   // Contact-shading tunables for the thermal view's debug-panel sliders.
   AmbientOcclusionSettings thermalAo;
+  // Sun shadows under the AO (thermal) view (PR #448 review), which
+  // otherwise skips them. Visibility fades the cast-shadow layer in (0 =
+  // off, the shipped look, so goldens are unchanged); darkness is how far a
+  // fully shadowed surface is darkened at full visibility. "Disable
+  // shadows" still wins.
+  float thermalShadowVisibility = 0.0f;
+  float thermalShadowDarkness = 0.5f;
   // Voxel AO (issue #447): world-space rays through a baked occupancy grid,
   // layered under the screen-space term above. Off by default so the
   // headless visual runner (and its goldens) is unchanged; the live app

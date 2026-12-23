@@ -1,6 +1,7 @@
 #include "ui/Hud.h"
 
 #include <algorithm>
+#include <cfloat>
 #include <cmath>
 #include <cstdio>
 #include <string>
@@ -504,6 +505,7 @@ void DrawDebugPanel(bool& disableFov, bool& coverView, bool& disableShadows, boo
                     bool& darkMode, float& thermalFovAlpha, float& whiteHotGray, float& whiteHotContrast,
                     float& aoRadius, float& aoStrength, int& aoQuality, int& aoSoftness,
                     int& aoQualityPreset, gfx::VoxelAoSettings& voxelAo,
+                    float& shadowVisibility, float& shadowDarkness,
                     bool& disableOcclusionFade, bool& npr, gfx::NprSettings& nprSettings,
                     bool& showFps, bool& showRotationDome, bool& showServerMemory,
                     float fps, float frameMs,
@@ -513,10 +515,95 @@ void DrawDebugPanel(bool& disableFov, bool& coverView, bool& disableShadows, boo
   ImGui::SetNextWindowPos(ImVec2(10.0f, top), ImGuiCond_Always);
   // Once per run (not FirstUseEver) so a saved imgui.ini can't reopen it at startup.
   ImGui::SetNextWindowCollapsed(true, ImGuiCond_Once);
+  // Two columns keep it short; still cap it to the space below `top` (small
+  // windows / mobile) and scroll past that.
+  const float maxHeight = std::max(ImGui::GetIO().DisplaySize.y - top - 10.0f, 120.0f);
+  ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f), ImVec2(FLT_MAX, maxHeight));
   ImGui::Begin("Debug", nullptr,
                ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove);
+  // Functional (gameplay/tools/stats) on the left, visual (look) on the right.
+  if (!ImGui::BeginTable("##debug_columns", 2,
+                         ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_BordersInnerV)) {
+    ImGui::End();
+    return;
+  }
+  ImGui::TableNextColumn();
+  ImGui::TextDisabled("Functional");
   ImGui::Checkbox("Disable FOV cones", &disableFov);
   ImGui::Checkbox("Cover view", &coverView);
+  ImGui::Checkbox("Disable occlusion fade", &disableOcclusionFade);
+  // Debug bomb (issue #350): a movable explosive for exercising the
+  // destructible world. Its position is typed / dragged as world coordinates
+  // (a marker in the 3D view shows where that is once placed); Detonate
+  // blows it immediately, Arm schedules it for `armAt` seconds into the next
+  // committed round (recorded in the world log, so replays agree).
+  if (bomb && ImGui::CollapsingHeader("Debug bomb")) {
+    bool edited = false;
+    ImGui::SetNextItemWidth(190.0f);
+    edited |= ImGui::DragFloat3("X / Y / Z", &bomb->position.x, 0.05f, 0.0f, 0.0f, "%.2f");
+    if (ImGui::Button("Put on ground")) bomb->requestGround = true;
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Y = 1 m above the ground at X / Z");
+    ImGui::SetNextItemWidth(130.0f);
+    edited |= ImGui::SliderFloat("Blast radius", &bomb->radius, 0.5f, 10.0f, "%.1f");
+    ImGui::SetNextItemWidth(130.0f);
+    edited |= ImGui::SliderFloat("Blast impulse", &bomb->impulse, 0.0f, 6.0f, "%.2fx");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Scales debris launch velocity (1 = stock)");
+    if (!bomb->placed) {
+      if (ImGui::Button("Place")) bomb->requestPlace = true;
+    } else {
+      if (edited) bomb->requestPlace = true;  // Moves / resizes the placed bomb live.
+      if (ImGui::Button("Detonate now")) bomb->requestDetonate = true;
+      ImGui::SetNextItemWidth(130.0f);
+      ImGui::SliderFloat("Round time", &bomb->armAt, 0.0f, tactics::constants::kRoundDuration,
+                         "%.1f s");
+      ImGui::SameLine();
+      if (ImGui::Button("Arm")) bomb->requestArm = true;
+      if (bomb->armed) ImGui::TextUnformatted("Armed: goes off in the next round");
+    }
+  }
+  // Grenade blast: thrown grenades kill and fracture like the bomb; these
+  // tune how far the blast reaches and how hard the debris is thrown.
+  if (bomb && ImGui::CollapsingHeader("Grenade blast")) {
+    bool edited = false;
+    ImGui::SetNextItemWidth(130.0f);
+    edited |= ImGui::SliderFloat("Grenade radius", &bomb->grenadeRadius, 0.5f, 10.0f, "%.1f");
+    ImGui::SetNextItemWidth(130.0f);
+    edited |= ImGui::SliderFloat("Grenade impulse", &bomb->grenadeImpulse, 0.0f, 6.0f, "%.2fx");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Scales debris launch velocity (1 = stock)");
+    if (edited) bomb->grenadeEdited = true;
+  }
+  // Debug grenade: launched from the camera along its view when the round is
+  // committed (never earlier -- the world is frozen while planning), flies
+  // unlimited range, explodes on first contact with anything.
+  if (bomb && ImGui::CollapsingHeader("Debug grenade")) {
+    if (ImGui::Button(bomb->aimingCameraGrenade ? "Cancel aiming" : "Throw from camera...")) {
+      bomb->requestCameraGrenade = true;
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("Then click anywhere on the map to pick the landing point.\n"
+                        "Launches from the camera on Commit, explodes on first contact.");
+    }
+    if (bomb->aimingCameraGrenade) ImGui::TextUnformatted("Click the map to place it (Esc cancels)");
+    if (bomb->queuedCameraGrenades > 0) {
+      ImGui::Text("%d queued: launches on commit", bomb->queuedCameraGrenades);
+    }
+  }
+  ImGui::Checkbox("Rotation dome", &showRotationDome);
+  ImGui::Checkbox("Server memory graph", &showServerMemory);
+  ImGui::Checkbox("Show FPS", &showFps);
+  if (showFps) ImGui::Text("%.1f FPS (%.2f ms)", fps, frameMs);
+  ImGui::Text("Draw calls: %d", stats.drawCalls);
+  ImGui::Text("Triangles: %lld", stats.triangles);
+  ImGui::Text("Vertices: %lld", stats.vertices);
+  ImGui::Text("FOV cones: %.2f ms", fovMs);
+  if (wasmHeapBytes) {
+    ImGui::Text("WASM heap: %.1f MiB", static_cast<double>(*wasmHeapBytes) / (1024.0 * 1024.0));
+  } else {
+    ImGui::TextUnformatted("WASM heap: N/A (native)");
+  }
+
+  ImGui::TableNextColumn();
+  ImGui::TextDisabled("Visual");
   ImGui::Checkbox("Disable shadows", &disableShadows);
   ImGui::Checkbox("AO", &thermal);
   if (thermal) {
@@ -535,6 +622,13 @@ void DrawDebugPanel(bool& disableFov, bool& coverView, bool& disableShadows, boo
       ImGui::SliderFloat("Gray level", &whiteHotGray, -0.30f, 0.30f, "%.2f");
       ImGui::SetNextItemWidth(130.0f);
       ImGui::SliderFloat("Gray contrast", &whiteHotContrast, 0.0f, 2.0f, "%.2f");
+    }
+    // Sun shadows under the AO view (PR #448 review): visibility 0 = off.
+    if (!disableShadows) {
+      ImGui::SetNextItemWidth(130.0f);
+      ImGui::SliderFloat("Shadow visibility", &shadowVisibility, 0.0f, 1.0f, "%.2f");
+      ImGui::SetNextItemWidth(130.0f);
+      ImGui::SliderFloat("Shadow darkness", &shadowDarkness, 0.0f, 1.0f, "%.2f");
     }
     // Contact-shading tuning: radius is the world-space reach of the
     // shadow, strength its darkness, quality the samples per ray, softness
@@ -593,76 +687,7 @@ void DrawDebugPanel(bool& disableFov, bool& coverView, bool& disableShadows, boo
     ImGui::SetNextItemWidth(130.0f);
     ImGui::SliderFloat("NPR AO strength", &nprSettings.ao.strength, 0.0f, 3.0f, "%.2f");
   }
-  // Debug bomb (issue #350): a movable explosive for exercising the
-  // destructible world. Its position is typed / dragged as world coordinates
-  // (a marker in the 3D view shows where that is once placed); Detonate
-  // blows it immediately, Arm schedules it for `armAt` seconds into the next
-  // committed round (recorded in the world log, so replays agree).
-  if (bomb && ImGui::CollapsingHeader("Debug bomb")) {
-    bool edited = false;
-    ImGui::SetNextItemWidth(190.0f);
-    edited |= ImGui::DragFloat3("X / Y / Z", &bomb->position.x, 0.05f, 0.0f, 0.0f, "%.2f");
-    if (ImGui::Button("Put on ground")) bomb->requestGround = true;
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Y = 1 m above the ground at X / Z");
-    ImGui::SetNextItemWidth(130.0f);
-    edited |= ImGui::SliderFloat("Blast radius", &bomb->radius, 0.5f, 10.0f, "%.1f");
-    ImGui::SetNextItemWidth(130.0f);
-    edited |= ImGui::SliderFloat("Blast impulse", &bomb->impulse, 0.0f, 6.0f, "%.2fx");
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Scales debris launch velocity (1 = stock)");
-    if (!bomb->placed) {
-      if (ImGui::Button("Place")) bomb->requestPlace = true;
-    } else {
-      if (edited) bomb->requestPlace = true;  // Moves / resizes the placed bomb live.
-      if (ImGui::Button("Detonate now")) bomb->requestDetonate = true;
-      ImGui::SetNextItemWidth(130.0f);
-      ImGui::SliderFloat("Round time", &bomb->armAt, 0.0f, tactics::constants::kRoundDuration,
-                         "%.1f s");
-      ImGui::SameLine();
-      if (ImGui::Button("Arm")) bomb->requestArm = true;
-      if (bomb->armed) ImGui::TextUnformatted("Armed: goes off in the next round");
-    }
-  }
-  // Grenade blast: thrown grenades kill and fracture like the bomb; these
-  // tune how far the blast reaches and how hard the debris is thrown.
-  if (bomb && ImGui::CollapsingHeader("Grenade blast")) {
-    bool edited = false;
-    ImGui::SetNextItemWidth(130.0f);
-    edited |= ImGui::SliderFloat("Grenade radius", &bomb->grenadeRadius, 0.5f, 10.0f, "%.1f");
-    ImGui::SetNextItemWidth(130.0f);
-    edited |= ImGui::SliderFloat("Grenade impulse", &bomb->grenadeImpulse, 0.0f, 6.0f, "%.2fx");
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Scales debris launch velocity (1 = stock)");
-    if (edited) bomb->grenadeEdited = true;
-  }
-  // Debug grenade: launched from the camera along its view when the round is
-  // committed (never earlier -- the world is frozen while planning), flies
-  // unlimited range, explodes on first contact with anything.
-  if (bomb && ImGui::CollapsingHeader("Debug grenade")) {
-    if (ImGui::Button(bomb->aimingCameraGrenade ? "Cancel aiming" : "Throw from camera...")) {
-      bomb->requestCameraGrenade = true;
-    }
-    if (ImGui::IsItemHovered()) {
-      ImGui::SetTooltip("Then click anywhere on the map to pick the landing point.\n"
-                        "Launches from the camera on Commit, explodes on first contact.");
-    }
-    if (bomb->aimingCameraGrenade) ImGui::TextUnformatted("Click the map to place it (Esc cancels)");
-    if (bomb->queuedCameraGrenades > 0) {
-      ImGui::Text("%d queued: launches on commit", bomb->queuedCameraGrenades);
-    }
-  }
-  ImGui::Checkbox("Disable occlusion fade", &disableOcclusionFade);
-  ImGui::Checkbox("Rotation dome", &showRotationDome);
-  ImGui::Checkbox("Server memory graph", &showServerMemory);
-  ImGui::Checkbox("Show FPS", &showFps);
-  if (showFps) ImGui::Text("%.1f FPS (%.2f ms)", fps, frameMs);
-  ImGui::Text("Draw calls: %d", stats.drawCalls);
-  ImGui::Text("Triangles: %lld", stats.triangles);
-  ImGui::Text("Vertices: %lld", stats.vertices);
-  ImGui::Text("FOV cones: %.2f ms", fovMs);
-  if (wasmHeapBytes) {
-    ImGui::Text("WASM heap: %.1f MiB", static_cast<double>(*wasmHeapBytes) / (1024.0 * 1024.0));
-  } else {
-    ImGui::TextUnformatted("WASM heap: N/A (native)");
-  }
+  ImGui::EndTable();
   ImGui::End();
 }
 

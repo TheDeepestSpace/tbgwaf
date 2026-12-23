@@ -2551,6 +2551,8 @@ int main() {
                        debugOptions.thermalAo.strength, debugOptions.thermalAo.quality,
                        debugOptions.thermalAo.softness,
                        aoPresetIndex, debugOptions.voxelAo,
+                       debugOptions.thermalShadowVisibility,
+                       debugOptions.thermalShadowDarkness,
                        debugOptions.disableOcclusionFade, debugOptions.npr,
                        debugOptions.nprSettings, showFps, showRotationDome,
                        showServerMemory, smoothedFps, frameMs, fovMs, frameStats, &bombPanel,

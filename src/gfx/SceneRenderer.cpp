@@ -274,6 +274,8 @@ uniform int uMonochrome;
 uniform int uThermal;
 uniform int uThermalBlackHot;  // 1 = hot reads dark (the review reference), 0 = white-hot.
 uniform vec2 uWhiteHotTone;  // x = gray level offset, y = contrast (debug sliders).
+// Sun-shadow darkening under the thermal view: visibility * darkness (0 = none).
+uniform float uThermalShadow;
 uniform int uThermalMaterial;  // ThermalMaterial; only figures use uColor.
 uniform int uNpr;
 // G-buffer pass for outlining see-through geometry: 1 shell, 2 interior,
@@ -403,6 +405,8 @@ void main() {
       FragColor = vec4(uColor.rgb * shade, uColor.a);
       return;
     }
+    // Optional sun shadows (debug sliders; 0 skips the shadow-map lookup).
+    float sunShade = uThermalShadow > 0.0 ? 1.0 - ComputeShadow(normal) * uThermalShadow : 1.0;
     float heat;
     float skyFacing = clamp(normal.y, 0.0, 1.0);
     // Project onto the dominant face: walls get 2D texture too, instead
@@ -445,6 +449,7 @@ void main() {
       // Debug sliders: contrast pivots on the road tone, gray level shifts
       // the whole image (the void follows it on the CPU side).
       tone = (tone - roadT) * uWhiteHotTone.y + roadT + uWhiteHotTone.x;
+      tone *= sunShade;
       FragColor = WithBoundary(vec4(vec3(clamp(tone, 0.0, 1.0)), uColor.a));
       return;
     }
@@ -463,7 +468,7 @@ void main() {
       heat = 0.09 + textureHeat * 0.05;
     }
     heat += (1.0 - max(dot(normal, viewDir), 0.0)) * 0.018;
-    float gray = 1.0 - heat;
+    float gray = (1.0 - heat) * sunShade;
     FragColor = WithBoundary(vec4(vec3(clamp(gray, 0.0, 1.0)), uColor.a));
     return;
   }
@@ -4549,7 +4554,13 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
 
   // Shadow pass: only casters this team can currently see.
   glDisable(GL_SCISSOR_TEST);
-  if (!debug.disableShadows && !debug.thermal) {
+  // Thermal view skips sun shadows unless its shadow sliders bring them back.
+  const float thermalShadow =
+      debug.thermal ? std::clamp(debug.thermalShadowVisibility, 0.0f, 1.0f) *
+                          std::clamp(debug.thermalShadowDarkness, 0.0f, 1.0f)
+                    : 0.0f;
+  const bool sunShadows = !debug.disableShadows && (!debug.thermal || thermalShadow > 0.0f);
+  if (sunShadows) {
     const Frustum lightFrustum(lightSpaceMatrix_);
     const auto inShadowMap = [&](const glm::vec3& min, const glm::vec3& max) {
       return lightFrustum.Intersects(min, max);
@@ -5101,10 +5112,11 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   litShader_.SetVec3("uLightDir", lightDir_);
   litShader_.SetVec3("uViewPos", camera.Position());
   litShader_.SetInt("uShadowMap", 0);
-  litShader_.SetInt("uDisableShadows", (debug.disableShadows || debug.thermal) ? 1 : 0);
+  litShader_.SetInt("uDisableShadows", sunShadows ? 0 : 1);
   litShader_.SetInt("uMonochrome", debug.monochrome ? 1 : 0);
   litShader_.SetInt("uThermal", thermalFlag);
   litShader_.SetInt("uThermalBlackHot", debug.thermalBlackHot ? 1 : 0);
+  litShader_.SetFloat("uThermalShadow", sunShadows ? thermalShadow : 0.0f);
   litShader_.SetVec2("uWhiteHotTone", glm::vec2(debug.thermalWhiteHotGray,
                                                 std::max(debug.thermalWhiteHotContrast, 0.0f)));
   const bool nprActive = npr && thermalAo;
@@ -6176,7 +6188,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     glStencilMask(0xFF);
     glStencilOp(GL_KEEP, GL_KEEP, GL_INCR);
     if (fadedOutlines) drawOpeningEdgesOverInterior();
-    litShader_.SetInt("uDisableShadows", (debug.disableShadows || debug.thermal) ? 1 : 0);
+    litShader_.SetInt("uDisableShadows", sunShadows ? 0 : 1);
     glDisable(GL_CULL_FACE);
     glFrontFace(GL_CCW);
     glDisable(GL_STENCIL_TEST);

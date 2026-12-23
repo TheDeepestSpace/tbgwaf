@@ -2,7 +2,8 @@
 // toggle changes the image and is deterministic, disabling it restores the
 // screen-space-only output bit-exactly (golden safety), voxel-only darkens
 // building bases, the bounce tint warms the grayscale world, the reduced-
-// resolution path works, and a world change re-bakes the grid in place.
+// resolution path works, a world change re-bakes the grid in place, and the
+// AO-view sun-shadow sliders (PR #448 review) work and default to off.
 // Set VOXEL_AO_DUMP_DIR to also write PPM images.
 #include <SDL.h>
 #include <GLES3/gl3.h>
@@ -180,6 +181,29 @@ void CheckRenderer() {
   const auto offAfter = render();
   options.voxelAo = gfx::VoxelAoSettings{};
   Require(render() == offAfter, "Preset Off must equal the default-constructed settings");
+
+  // Sun shadows under the AO view (PR #448 review): off by default; the
+  // sliders darken the remaining wall's cast shadow, scale with darkness,
+  // and "Disable shadows" or zero visibility restore the plain output.
+  options.thermalShadowVisibility = 1.0f;
+  options.thermalShadowDarkness = 0.5f;
+  const auto shadowed = render();
+  Dump("ao_shadows", shadowed, width, height);
+  Require(shadowed != offAfter, "AO-view shadow sliders had no effect");
+  Require(TotalRed(shadowed) < TotalRed(offAfter), "AO-view shadows should darken the scene");
+  Require(render() == shadowed, "AO-view shadow render is not deterministic");
+  options.thermalShadowDarkness = 1.0f;
+  Require(TotalRed(render()) < TotalRed(shadowed), "Shadow darkness should deepen the shadow");
+  options.thermalShadowVisibility = 0.5f;
+  options.thermalShadowDarkness = 0.5f;
+  const auto faded = render();
+  Require(TotalRed(faded) > TotalRed(shadowed) && TotalRed(faded) < TotalRed(offAfter),
+          "Shadow visibility should fade the shadow");
+  options.disableShadows = true;
+  Require(render() == offAfter, "Disable shadows must override the AO-view shadow sliders");
+  options.disableShadows = false;
+  options.thermalShadowVisibility = 0.0f;
+  Require(render() == offAfter, "Zero shadow visibility must restore the plain AO output");
 
   renderer.Destroy();
   glBindFramebuffer(GL_FRAMEBUFFER, 0);

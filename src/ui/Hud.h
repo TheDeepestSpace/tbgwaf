@@ -179,11 +179,13 @@ struct BombPanelState {
 // `aoQualityPreset`/`voxelAo` (issue #447): the AO quality combo and the
 // voxel-AO tunables under it. The caller applies the preset's parameter set
 // when the combo changes; sliders moved afterwards tune from there (like the
-// "Dark mode" profile).
+// "Dark mode" profile). `shadowVisibility`/`shadowDarkness`: sun shadows under
+// the AO view (RenderDebugOptions::thermalShadow*).
 void DrawDebugPanel(bool& disableFov, bool& coverView, bool& disableShadows, bool& thermal, bool& thermalBlackHot,
                     bool& darkMode, float& thermalFovAlpha, float& whiteHotGray, float& whiteHotContrast,
                     float& aoRadius, float& aoStrength, int& aoQuality, int& aoSoftness,
                     int& aoQualityPreset, gfx::VoxelAoSettings& voxelAo,
+                    float& shadowVisibility, float& shadowDarkness,
                     bool& disableOcclusionFade, bool& npr, gfx::NprSettings& nprSettings,
                     bool& showFps, bool& showRotationDome, bool& showServerMemory,
                     float fps, float frameMs,

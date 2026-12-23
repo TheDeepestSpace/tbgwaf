@@ -593,9 +593,10 @@ else()
       # Runs alongside other heavy ctest jobs; wall time varies 230-510+ s, so
       # 600 s flaked (cover scenarios now also settle their pose blend).
       # Whole ctest step already takes ~28 min on CI; 1800 s timed out once
-      # the roof-shooter scenario was added.
+      # the roof-shooter scenario was added. The suite alone now takes 45-60
+      # min on CI and timed out at 3600 s (on master too).
       set_tests_properties(visual_tests PROPERTIES
-        TIMEOUT 3600
+        TIMEOUT 5400
         ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;SDL_VIDEODRIVER=x11"
       )
       if(TBGWAF_BUILD_SERVER)

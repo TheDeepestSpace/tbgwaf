@@ -6630,6 +6630,54 @@ void TestCollapseDropsOrphanedFramesAsBars() {
   CHECK(collapses > 0);  // The probe does bring something down.
 }
 
+// Regression (#437): after a destruction plan, no live window/door frame may
+// hang on nothing -- every surviving frame has standing wall material within
+// reach of its rectangle (a pillar's bounding box or a floor slab beside it
+// does not count).
+void TestNoFloatingFramesAfterDestruction() {
+  int frames = 0;
+  for (uint32_t seed = 0; seed < 16; ++seed) {
+    Scene scene;
+    scene.mapHalfExtent = 30.0f;
+    AddFlatGround(&scene);
+    GeneratedBuildingSpec spec;
+    spec.seed = seed;
+    spec.hx = spec.hz = 5.0f;
+    CHECK(AppendGeneratedBuilding(&scene, spec));
+    AddFarUnits(&scene);
+    BombSpec bomb;
+    bomb.position = glm::vec3(static_cast<float>(seed % 3) - 1.0f, 1.5f + 1.5f * static_cast<float>(seed % 4), 3.0f * static_cast<float>((seed / 4) % 3) - 3.0f);
+    bomb.radius = 3.5f + static_cast<float>(seed % 3);
+    bomb.seed = ExplosionSeed(9u + seed, 1, 0);
+    Scene s = scene;
+    for (const WorldChange& c : PlanDestruction(scene, bomb)) CHECK(ApplyWorldChange(&s, c));
+    for (const FacadeOpening& f : s.facadeOpenings) {
+      if (f.dead || f.kind == FacadeOpening::Kind::Breach) continue;
+      glm::vec2 a, b;
+      if (!FacadeOpeningEdge(s, f, &a, &b)) continue;
+      ++frames;
+      const glm::vec2 d = glm::normalize(b - a);
+      const float um = 0.5f * (f.u0 + f.u1), ym = 0.5f * (f.y0 + f.y1);
+      const glm::vec2 probes[4] = {{um, f.y0 - 0.12f}, {um, f.y1 + 0.12f},
+                                   {f.u0 - 0.12f, ym}, {f.u1 + 0.12f, ym}};
+      bool held = false;
+      for (const Obstacle& w : s.obstacles) {
+        if (w.dead || w.navOnly || w.kind == ObstacleKind::Rubble) continue;
+        if (w.bounds.max.y - w.bounds.min.y < 0.6f) continue;
+        const std::vector<glm::vec2> fp = ObstacleFootprint(w);
+        for (const glm::vec2& pr : probes) {
+          const glm::vec2 xz = a + d * pr.x;
+          held |= pr.y >= w.bounds.min.y - 0.01f && pr.y <= w.bounds.max.y + 0.01f &&
+                  xz.x >= w.bounds.min.x - 0.1f && xz.x <= w.bounds.max.x + 0.1f &&
+                  xz.y >= w.bounds.min.z - 0.1f && xz.y <= w.bounds.max.z + 0.1f;
+        }
+      }
+      CHECK(held);
+    }
+  }
+  CHECK(frames > 0);
+}
+
 // Debris left lying on a storey that later comes down falls with it: a
 // litter chunk and a solid rubble chunk resting on the roof, out of the
 // blast's own reach, are picked up by the collapse (LitterRemoved /
@@ -6945,6 +6993,7 @@ int main() {
   TestDestructionNeverPicksUpDebrisInFlight();
   TestCollapseFollowOnsWaitForRoundClock();
   TestCollapseDropsOrphanedFramesAsBars();
+  TestNoFloatingFramesAfterDestruction();
   TestCollapsePicksUpRestingDebris();
   TestZiplineRemovedChangeAndCodec();
   TestLitterRemovedChangeAndCodec();

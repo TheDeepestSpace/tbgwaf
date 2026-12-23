@@ -944,8 +944,10 @@ SquadPanelActions DrawSquadPanel(const GameLogic& game, Team team, bool planning
                                  const PaneRect& rect, int windowHeight,
                                  const gfx::OrbitCamera& camera,
                                  std::optional<bool> forceCollapsed,
-                                 std::optional<int> forceHoverUnit, double time) {
+                                 std::optional<int> forceHoverUnit, double time,
+                                 SquadPanelLayout* layout) {
   SquadPanelActions actions;
+  if (layout) *layout = SquadPanelLayout{};
   // Cards in stable unit-id order, so a figure keeps its slot when others die.
   std::vector<const Unit*> squad;
   for (const Unit& unit : game.GetScene().units) {
@@ -980,6 +982,7 @@ SquadPanelActions DrawSquadPanel(const GameLogic& game, Team team, bool planning
   if (!ImGui::Begin(title, nullptr,
                     ImGuiWindowFlags_NoResize | ImGuiWindowFlags_AlwaysAutoResize |
                         ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar)) {
+    if (layout) layout->collapsed = true;
     ImGui::End();
     return actions;
   }
@@ -1025,6 +1028,12 @@ SquadPanelActions DrawSquadPanel(const GameLogic& game, Team team, bool planning
     // the figure.
     if (ImGui::InvisibleButton("card", ImVec2(kCardWidth, kRowTop))) {
       actions.card = SquadCardAction{unit.id, SquadCardAction::Kind::Focus, 0};
+    }
+    SquadPanelLayout::Card* layoutCard = nullptr;
+    if (layout) {
+      layout->cards.push_back(
+          {unit.id, glm::vec2(top.x, top.y), glm::vec2(top.x + kCardWidth, top.y + kRowTop), {}});
+      layoutCard = &layout->cards.back();
     }
     const bool hovered =
         ImGui::IsItemHovered() || (forceHoverUnit && *forceHoverUnit == unit.id);
@@ -1143,11 +1152,16 @@ SquadPanelActions DrawSquadPanel(const GameLogic& game, Team team, bool planning
       ImGui::EndDisabled();
     } else {
       auto Slot = [&](OrderIcon icon, bool enabled, K kind, int row, int col, int peekSide = 0) {
-        ImGui::SetCursorScreenPos(SlotPos(row, col));
+        const ImVec2 at = SlotPos(row, col);
+        ImGui::SetCursorScreenPos(at);
         ImGui::BeginDisabled(!enabled);
         const bool pressed = OrderIconButton(icon, kSlot);
         ImGui::EndDisabled();
         if (pressed) actions.card = SquadCardAction{unit.id, kind, peekSide};
+        if (layoutCard && enabled) {
+          layoutCard->orders.push_back(
+              {kind, peekSide, glm::vec2(at.x, at.y), glm::vec2(at.x + kSlot, at.y + kSlot)});
+        }
         return pressed;
       };
       Slot(OrderIcon::Move, true, K::Move, 0, 0);

@@ -154,6 +154,24 @@ struct SquadPanelActions {
   std::optional<SquadCardAction> card;
 };
 
+// Where the squad panel actually drew this frame, in window pixels, for
+// callers that aim real input at it (the HUD input tests). `body` is the
+// card's focus/tap area (above the order row), `order` each order button.
+struct SquadPanelLayout {
+  struct OrderButton {
+    SquadCardAction::Kind kind = SquadCardAction::Kind::Focus;
+    int peekSide = 0;
+    glm::vec2 min{0.0f}, max{0.0f};
+  };
+  struct Card {
+    int unitId = -1;
+    glm::vec2 min{0.0f}, max{0.0f};  // Card body (tap-to-focus area).
+    std::vector<OrderButton> orders;  // Empty while the row is greyed out.
+  };
+  std::vector<Card> cards;
+  bool collapsed = false;
+};
+
 // Draws `team`'s squad panel (issue #425) bottom-left in `rect`, above the
 // turn-timeline strip: a titled, collapsible window (like the Round panel)
 // tagged with the phase -- PLANNING / LIVE / STANDBY / ENDED -- holding one
@@ -177,13 +195,14 @@ struct SquadPanelActions {
 // marching dashes (FigureTrackerState).
 // `forceCollapsed` / `forceHoverUnit` pin the collapse state and a card's
 // hover for the headless visual runner, which has no real mouse; interactive
-// callers leave them unset.
+// callers leave them unset. `layout`, when given, is filled with where the
+// cards and their order buttons were drawn this frame (SquadPanelLayout).
 SquadPanelActions DrawSquadPanel(const tactics::GameLogic& game, tactics::Team team,
                                  bool planning, const PaneRect& rect, int windowHeight,
                                  const gfx::OrbitCamera& camera,
                                  std::optional<bool> forceCollapsed = std::nullopt,
                                  std::optional<int> forceHoverUnit = std::nullopt,
-                                 double time = 0.0);
+                                 double time = 0.0, SquadPanelLayout* layout = nullptr);
 
 // Button presses on the turn-timeline strip (issue #143); like HudActions,
 // reported back for the caller to apply to its TimelinePlayback.

@@ -7,3 +7,7 @@ visual_out/
 
 # Default --out-dir of the map visual runner.
 map_visual_out/
+
+# HUD browser tests (web/tests/hud): local Playwright install and output.
+node_modules/
+test-results/

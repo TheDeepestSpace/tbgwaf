@@ -81,7 +81,9 @@ jobs:
         run: python3 scripts/ci_matrix.py check build
 
       - name: Test review/performance page generators
-        run: python3 -B tests/scripts/test_master_baseline_overlay.py
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          python3 -B tests/scripts/test_master_baseline_overlay.py
 
       - id: matrix
         run: echo "matrix=$(python3 scripts/ci_matrix.py matrix build)" >> "$GITHUB_OUTPUT"

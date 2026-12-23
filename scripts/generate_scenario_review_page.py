@@ -866,7 +866,7 @@ def write_baseline_meta(out: Path, head: str, repo_root: Path) -> None:
     import datetime
     import os
     commit = subprocess.run(["git", "rev-parse", head], cwd=repo_root,
-                            capture_output=True, text=True).stdout.strip()
+                            capture_output=True, text=True, check=True).stdout.strip()
     run_id = os.environ.get("GITHUB_RUN_ID", "")
     repo = os.environ.get("GITHUB_REPOSITORY", "")
     server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")

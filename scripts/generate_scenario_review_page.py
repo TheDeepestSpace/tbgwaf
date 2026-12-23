@@ -45,9 +45,9 @@ from pathlib import Path
 
 SCENARIO_DIR = "tests/scenarios"
 
-# Collapsible folders, in page order: (category tag, title). Every scenario
+# Tabs, in page order: (category tag, title). Every scenario
 # YAML must carry at least one of these tags (explicit `tags: [...]`, never
-# derived from the name); "other" is the catch-all folder.
+# derived from the name); "other" is the catch-all tab.
 CATEGORIES = [
     ("combat", "Combat"),
     ("movement", "Movement"),
@@ -125,14 +125,16 @@ PAGE_TEMPLATE = """<!DOCTYPE html>
   .step .u {{ font-weight: bold; }}
   .step .u.blue {{ color: #6d9eeb; }}
   .step .u.red {{ color: #e06666; }}
-  details.folder {{ margin: 1.2rem 0; border: 1px solid #3a3f47; border-radius: 6px;
-                   padding: 0 1rem; background: #181b20; }}
-  details.folder > summary {{ cursor: pointer; font-size: 1.25rem; font-weight: bold;
-                             padding: 0.7rem 0; }}
-  details.folder > summary .count {{ color: #8a919c; font-weight: normal; font-size: 1rem; }}
+  .tabs {{ display: flex; flex-wrap: wrap; gap: 0.2rem; margin-top: 1.2rem;
+          border-bottom: 1px solid #3a3f47; }}
+  .tab {{ background: none; color: #8a919c; border: 1px solid transparent; border-bottom: none;
+         border-radius: 6px 6px 0 0; padding: 0.5rem 0.8rem; margin-bottom: -1px;
+         cursor: pointer; font: inherit; }}
+  .tab[aria-selected="true"] {{ background: #14161a; color: #e8e8e8; border-color: #3a3f47;
+                               border-bottom: 1px solid #14161a; font-weight: bold; }}
   .badge {{ background: #d0a24a; color: #14161a; border-radius: 10px; font-size: 0.75rem;
            padding: 0.1rem 0.55rem; margin-left: 0.4rem; vertical-align: middle; }}
-  details.folder h2 {{ font-size: 1.05rem; margin: 1.2rem 0 0; border-bottom: 1px dashed #3a3f47; }}
+  [role="tabpanel"] h2 {{ font-size: 1.05rem; margin: 1.2rem 0 0; border-bottom: 1px dashed #3a3f47; }}
   .filters {{ margin: 1rem 0; display: flex; flex-wrap: wrap; gap: 0.4rem;
              align-items: center; }}
   .filters input[type="search"] {{ background: #1a1d22; color: #e8e8e8; padding: 0.3rem 0.6rem;
@@ -388,26 +390,40 @@ function init(sc) {
 }
 document.querySelectorAll(".scenario.has-video").forEach(init);
 
-// Tag chips (multi-select, any-of) + name search. Hides non-matching scenarios,
-// empty groups and empty folders; folders with matches open while filtering.
+// Category tabs, plus tag chips (multi-select, any-of) and name search.
+// Filtering hides non-matching scenarios, empty groups and empty tabs.
 const chips = Array.from(document.querySelectorAll(".chip"));
 const search = document.getElementById("scenario-search");
-const folders = Array.from(document.querySelectorAll("details.folder"));
-const initialOpen = new Map(folders.map(f => [f, f.open]));
+const tabs = Array.from(document.querySelectorAll(".tab"));
+const panelOf = t => document.getElementById(t.getAttribute("aria-controls"));
+const noMatch = document.getElementById("no-match");
+// The tab the reader last picked; a filter can move off it only temporarily.
+let picked = tabs.find(t => t.getAttribute("aria-selected") === "true");
+function show(active) {
+  tabs.forEach(t => {
+    const on = t === active, panel = panelOf(t);
+    t.setAttribute("aria-selected", on ? "true" : "false");
+    t.tabIndex = on ? 0 : -1;
+    panel.hidden = !on;
+    if (!on) panel.querySelectorAll("video").forEach(v => v.pause());
+  });
+  // Charts can't size themselves while hidden: redraw the revealed ones.
+  window.dispatchEvent(new Event("resize"));
+}
 function applyFilter() {
   const want = chips.filter(c => c.getAttribute("aria-pressed") === "true")
                     .map(c => c.dataset.tag);
   const q = search.value.trim().toLowerCase();
-  const filtering = want.length > 0 || q !== "";
-  folders.forEach(f => {
+  tabs.forEach(t => {
     let total = 0;
-    f.querySelectorAll(".group").forEach(g => {
+    panelOf(t).querySelectorAll(".group").forEach(g => {
       let n = 0;
       g.querySelectorAll(".scenario").forEach(sc => {
         const tags = sc.dataset.tags.split(" ");
-        const ok = (!want.length || want.some(t => tags.includes(t))) &&
+        const ok = (!want.length || want.some(x => tags.includes(x))) &&
                    (!q || sc.dataset.name.includes(q));
         sc.hidden = !ok;
+        if (!ok) sc.querySelectorAll("video").forEach(v => v.pause());
         if (ok) n++;
       });
       g.hidden = n === 0;
@@ -415,12 +431,25 @@ function applyFilter() {
       if (c) c.textContent = "(" + n + ")";
       total += n;
     });
-    f.hidden = filtering && total === 0;
-    const fc = f.querySelector("summary .count");
-    if (fc) fc.textContent = "(" + total + ")";
-    f.open = filtering ? total > 0 : initialOpen.get(f);
+    t.hidden = total === 0;
+    t.querySelector(".count").textContent = "(" + total + ")";
   });
+  const visible = tabs.filter(t => !t.hidden);
+  if (noMatch) noMatch.hidden = visible.length > 0;
+  show(visible.includes(picked) ? picked : visible[0]);
 }
+tabs.forEach(t => {
+  t.addEventListener("click", () => { picked = t; show(t); });
+  t.addEventListener("keydown", e => {
+    const step = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+    if (!step) return;
+    const visible = tabs.filter(x => !x.hidden);
+    picked = visible[(visible.indexOf(t) + step + visible.length) % visible.length];
+    show(picked);
+    picked.focus();
+    e.preventDefault();
+  });
+});
 chips.forEach(c => c.addEventListener("click", () => {
   c.setAttribute("aria-pressed", c.getAttribute("aria-pressed") === "true" ? "false" : "true");
   applyFilter();
@@ -984,12 +1013,12 @@ def scenario_entry(path: str, info: dict | None,
 
 def build_section(title: str, paths: list[str], results: dict | None,
                   breakdowns: dict[str, tuple[str, str] | None] | None = None,
-                  tags: dict[str, list[str]] | None = None, heading: str = "h2",
+                  tags: dict[str, list[str]] | None = None,
                   hide_empty: bool = False) -> str:
     if hide_empty and not paths:
         return ""
-    body = [f'<div class="group"><{heading}>{html.escape(title)} '
-            f'<span class="count">({len(paths)})</span></{heading}>']
+    body = [f'<div class="group"><h2>{html.escape(title)} '
+            f'<span class="count">({len(paths)})</span></h2>']
     if not paths:
         body.append('<p class="empty">None.</p>')
     for path in sorted(paths):
@@ -1008,30 +1037,41 @@ def category_of(tags: list[str]) -> str:
     return next(c for c in CATEGORY_TAGS if c in tags)
 
 
-def build_folders(changes: dict[str, list[str]], results: dict,
-                  breakdowns: dict, tags: dict[str, list[str]]) -> str:
-    """One collapsible folder per category (a scenario with several category
-    tags lives in the first, in page order); inside, changed/new/unchanged
-    groups. Folders holding new or modified scenarios start open."""
-    out = []
+def build_tabs(changes: dict[str, list[str]], results: dict,
+               breakdowns: dict, tags: dict[str, list[str]]) -> str:
+    """One tab per category (a scenario with several category tags lives in
+    the first, in page order); inside, new/modified/unchanged groups. The
+    first tab holding new or modified scenarios starts selected."""
+    cats = []
     for cat, title in CATEGORIES:
-        def mine(kind):
-            return [p for p in changes[kind] if category_of(tags[p]) == cat]
-        a, m, u = mine("A"), mine("M"), mine("U")
-        total = len(a) + len(m) + len(u)
-        if not total:
-            continue
+        groups = [[p for p in changes[kind] if category_of(tags[p]) == cat]
+                  for kind in ("A", "M", "U")]
+        if any(groups):
+            cats.append((cat, title, groups))
+    if not cats:
+        return ""
+    selected = next((c for c, _, (a, m, _u) in cats if a or m), cats[0][0])
+    buttons, panels = [], []
+    for cat, title, (a, m, u) in cats:
+        on = cat == selected
         changed = len(a) + len(m)
         badge = f'<span class="badge">{changed} changed</span>' if changed else ""
-        out.append(
-            f'<details class="folder" data-category="{cat}"{" open" if changed else ""}>'
-            f'<summary>{html.escape(title)} <span class="count">({total})</span>{badge}'
-            "</summary>")
+        buttons.append(
+            f'<button class="tab" type="button" role="tab" id="tab-{cat}" '
+            f'aria-controls="panel-{cat}" aria-selected="{"true" if on else "false"}" '
+            f'tabindex="{0 if on else -1}">{html.escape(title)} '
+            f'<span class="count">({len(a) + len(m) + len(u)})</span>{badge}</button>')
+        panels.append(f'<div role="tabpanel" id="panel-{cat}" '
+                      f'aria-labelledby="tab-{cat}"{"" if on else " hidden"}>')
         for label, group in (("New", a), ("Modified", m), ("Unchanged", u)):
-            out.append(build_section(f"{label} scenarios", group, results, breakdowns,
-                                     tags, heading="h2", hide_empty=True))
-        out.append("</details>")
-    return "\n".join(out)
+            panels.append(build_section(f"{label} scenarios", group, results,
+                                        breakdowns, tags, hide_empty=True))
+        panels.append("</div>")
+    return "\n".join([
+        '<div class="tabs" role="tablist" aria-label="Scenario category">',
+        *buttons, "</div>",
+        '<p class="empty" id="no-match" hidden>No scenarios match the filter.</p>',
+        *panels])
 
 
 def build_filters(tags: dict[str, list[str]]) -> str:
@@ -1141,7 +1181,7 @@ def main() -> int:
         sections = '<p class="empty">This PR does not touch any gameplay scenarios.</p>'
     else:
         sections = "\n".join([
-            build_folders(changes, results, breakdowns, tags),
+            build_tabs(changes, results, breakdowns, tags),
             build_section("Deleted scenarios", changes["D"], None),
         ])
 

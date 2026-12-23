@@ -17,7 +17,9 @@ map:
 friendly_fire: false
 
 units:
-  - {id: 0, team: blue, position: [0, 0, -14], facing_degrees: 90}
+  # From z -20 the lob clears the south parapet. From closer in (z -14) the
+  # arc struck the parapet at y ~5.7 and fell back to the ground outside.
+  - {id: 0, team: blue, position: [0, 0, -20], facing_degrees: 90}
   - {id: 1, team: blue, position: [3, 0, -13], facing_degrees: 90}
   - {id: 2, team: red, position: [-15, 0, 15], facing_degrees: 180}
 

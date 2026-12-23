@@ -798,6 +798,10 @@ void DrawTrackerBox(ImDrawList* dl, ImVec2 mn, ImVec2 mx, ImU32 color, ImU32 fai
 
 // Screen-space extent of `unit`'s bounding box through the pane camera.
 // False when any corner is behind the camera (no sane 2D box then).
+// During a peek the drawn body steps and leans past the corner
+// (Unit::PeekLeanOffset; the sim position stays on the tile), so the box is
+// the union over the parked and the leaned body -- it follows the figure
+// out and back instead of sitting on the empty tile.
 bool FigureScreenBox(const Unit& unit, const gfx::OrbitCamera& camera, const PaneRect& rect,
                      int windowHeight, ImVec2* outMin, ImVec2* outMax) {
   using tactics::constants::kAgentRadius;
@@ -805,15 +809,19 @@ bool FigureScreenBox(const Unit& unit, const gfx::OrbitCamera& camera, const Pan
       camera.ProjectionMatrix(static_cast<float>(rect.width) / static_cast<float>(windowHeight)) *
       camera.ViewMatrix();
   glm::vec2 mn(1e9f), mx(-1e9f);
-  for (int corner = 0; corner < 8; ++corner) {
-    const glm::vec3 world =
-        unit.position + glm::vec3(corner & 1 ? kAgentRadius : -kAgentRadius,
-                                  corner & 2 ? tactics::constants::kUnitHeight : 0.0f,
-                                  corner & 4 ? kAgentRadius : -kAgentRadius);
-    if ((viewProj * glm::vec4(world, 1.0f)).w <= 1e-3f) return false;
-    const glm::vec2 p = WorldToWindow(world, camera, rect, windowHeight);
-    mn = glm::min(mn, p);
-    mx = glm::max(mx, p);
+  const glm::vec3 lean = unit.PeekLeanOffset();
+  const int shifts = glm::dot(lean, lean) > 0.0f ? 2 : 1;
+  for (int shift = 0; shift < shifts; ++shift) {
+    for (int corner = 0; corner < 8; ++corner) {
+      const glm::vec3 world = unit.position + (shift ? lean : glm::vec3(0.0f)) +
+                              glm::vec3(corner & 1 ? kAgentRadius : -kAgentRadius,
+                                        corner & 2 ? tactics::constants::kUnitHeight : 0.0f,
+                                        corner & 4 ? kAgentRadius : -kAgentRadius);
+      if ((viewProj * glm::vec4(world, 1.0f)).w <= 1e-3f) return false;
+      const glm::vec2 p = WorldToWindow(world, camera, rect, windowHeight);
+      mn = glm::min(mn, p);
+      mx = glm::max(mx, p);
+    }
   }
   *outMin = ImVec2(mn.x, mn.y);
   *outMax = ImVec2(mx.x, mx.y);
@@ -863,8 +871,11 @@ float PendingPulse(bool animate, double time) {
 float MarchPhase(double time) { return static_cast<float>(std::fmod(time * 18.0, 1000.0)); }
 
 FigureTrackerState TrackerStateFor(const GameLogic& game, const Unit& unit, bool planning) {
+  // Selected/Confirmed are planning symbology: outside planning (round
+  // executing, replay showing) every figure reads as a plain pending track.
+  if (!planning) return FigureTrackerState::Pending;
   const auto selectedId = game.SelectedUnitId();
-  if (planning && selectedId && *selectedId == unit.id) return FigureTrackerState::Selected;
+  if (selectedId && *selectedId == unit.id) return FigureTrackerState::Selected;
   if (unit.plan.type != tactics::PlannedActionType::None) return FigureTrackerState::Confirmed;
   return FigureTrackerState::Pending;
 }
@@ -929,12 +940,21 @@ void DrawFigureTracker(const Unit& unit, FigureTrackerState state, bool animate,
 }
 
 void DrawFigureTrackers(const GameLogic& game, Team team, bool planning, const PaneRect& rect,
-                        int windowHeight, const gfx::OrbitCamera& camera, double time) {
-  // Own living figures only (never fogged from their own team; the enemy's
-  // state is never shown). Pulse/marching only while planning is open --
-  // during a round or a replay the boxes hold still, like the greyed cards.
+                        int windowHeight, const gfx::OrbitCamera& camera, double time,
+                        const tactics::TeamVisibility* visibility) {
+  // Own living figures (never fogged from their own team) carry the full
+  // state symbology; a seen living enemy figure gets the plain Pending box
+  // (its plan/state is never shown). Pulse/marching only while planning is
+  // open -- during a round or a replay the boxes hold still, like the
+  // greyed cards.
   for (const Unit& unit : game.GetScene().units) {
-    if (!unit.alive || unit.team != team) continue;
+    if (!unit.alive) continue;
+    if (unit.team != team) {
+      if (visibility && !visibility->UnitVisible(unit.id)) continue;
+      DrawFigureTracker(unit, FigureTrackerState::Pending, planning, time, rect, windowHeight,
+                        camera);
+      continue;
+    }
     DrawFigureTracker(unit, TrackerStateFor(game, unit, planning), planning, time, rect,
                       windowHeight, camera);
   }
@@ -1101,24 +1121,16 @@ SquadPanelActions DrawSquadPanel(const GameLogic& game, Team team, bool planning
     // bounding box through the pane camera and frame the screen-space
     // extent. Own figures are never fogged, so the box always points at a
     // drawn figure.
-    if (hovered) {
-      using tactics::constants::kAgentRadius;
-      glm::vec2 mn(1e9f), mx(-1e9f);
-      for (int corner = 0; corner < 8; ++corner) {
-        const glm::vec3 world =
-            unit.position + glm::vec3(corner & 1 ? kAgentRadius : -kAgentRadius,
-                                      corner & 2 ? tactics::constants::kUnitHeight : 0.0f,
-                                      corner & 4 ? kAgentRadius : -kAgentRadius);
-        const glm::vec2 p = WorldToWindow(world, camera, rect, windowHeight);
-        mn = glm::min(mn, p);
-        mx = glm::max(mx, p);
-      }
+    ImVec2 trackMin, trackMax;
+    if (hovered && FigureScreenBox(unit, camera, rect, windowHeight, &trackMin, &trackMax)) {
       constexpr float kBoxPad = 4.0f;
       char trackLabel[24];
       std::snprintf(trackLabel, sizeof(trackLabel), "TRK %02d%s", static_cast<int>(i) + 1,
                     unit.alive ? "" : " KIA");
-      DrawTrackerBox(ImGui::GetForegroundDrawList(), ImVec2(mn.x - kBoxPad, mn.y - kBoxPad),
-                     ImVec2(mx.x + kBoxPad, mx.y + kBoxPad), track, trackFaint, trackLabel);
+      DrawTrackerBox(ImGui::GetForegroundDrawList(),
+                     ImVec2(trackMin.x - kBoxPad, trackMin.y - kBoxPad),
+                     ImVec2(trackMax.x + kBoxPad, trackMax.y + kBoxPad), track, trackFaint,
+                     trackLabel);
     }
 
     // Order rows: live only in planning, and only for a living figure. Built

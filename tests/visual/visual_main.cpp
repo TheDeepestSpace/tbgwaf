@@ -332,13 +332,18 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
   // each team's own RemoteClient mirror in --server mode.
   using PaneGames = std::array<const GameLogic*, ui::kPaneCount>;
   auto renderPanes = [&](const PaneGames& games, const ClickMarker* marker = nullptr) {
+    // Kept across the pane render loop so the HUD's figure trackers draw
+    // from the same fog-of-war set the 3D pane was rendered with.
+    std::array<TeamVisibility, ui::kPaneCount> paneVisibility;
+    std::array<bool, ui::kPaneCount> paneFogActive{};
     for (int pane = 0; pane < 2; ++pane) {
       const GameLogic& game = *games[pane];
       // Once the live match is over, a replay reveals both teams (as in the app).
       const bool matchOver = liveGame && liveGame->Mode() == InputMode::GameOver;
       const bool fogActive = game.Mode() != InputMode::GameOver && !matchOver;
       const Team team = PaneTeam(pane);
-      TeamVisibility visibility;
+      TeamVisibility& visibility = paneVisibility[pane];
+      paneFogActive[pane] = fogActive;
       if (fogActive) visibility = game.ComputeVisibility(team);
       gfx::PaneOverlays overlays = gfx::BuildPaneOverlays(game, team);
       // After the match both teams' FOV is shown to everyone (as in the app).
@@ -381,7 +386,8 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
         // marching dashes sit at a fixed phase in every golden.
         ui::DrawFigureTrackers(g, PaneTeam(pane), planning,
                                ui::ComputePaneRect(pane, kWindowWidth), kWindowHeight,
-                               cameras[pane], 0.0);
+                               cameras[pane], 0.0,
+                               paneFogActive[pane] ? &paneVisibility[pane] : nullptr);
         ui::DrawHud(g, PaneTeam(pane), planning, ui::ComputePaneRect(pane, kWindowWidth),
                     kWindowHeight, cameras[pane], &layouts[pane]);
         if (timelineView && timelinePlayback) {

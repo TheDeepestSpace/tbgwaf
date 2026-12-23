@@ -129,12 +129,15 @@ void DrawFigureTracker(const tactics::Unit& unit, FigureTrackerState state, bool
                        double time, const PaneRect& rect, int windowHeight,
                        const gfx::OrbitCamera& camera);
 
-// Trackers for `team`'s living figures in its own pane. Selected only while
-// `planning`; otherwise a figure with a plan stays Confirmed and the rest
-// Pending, both static (round executing / replay / commit locked).
+// Trackers for `team`'s living figures in its own pane, plus a Pending box
+// over every seen living enemy figure (`visibility` is the pane team's
+// fog-of-war set; null means fog is off and every enemy is seen). The
+// Selected/Confirmed symbology only shows while `planning`; otherwise
+// (round executing / replay showing) every box -- own and enemy -- is the
+// static Pending style.
 void DrawFigureTrackers(const tactics::GameLogic& game, tactics::Team team, bool planning,
                         const PaneRect& rect, int windowHeight, const gfx::OrbitCamera& camera,
-                        double time);
+                        double time, const tactics::TeamVisibility* visibility = nullptr);
 
 // Squad profile cards panel (issue #425): one press on a card this frame,
 // reported back for the caller to apply (like HudActions). `Focus` is a

@@ -2,14 +2,19 @@ name: figure_trackers
 description: >
   Figure state trackers: 2D drone-style boxes over each own figure (they
   replaced the 3D ground rings), all green, told apart by shape and motion.
+  A seen enemy figure gets the plain pending box too (its state is never
+  shown): the red unit sits in blue's line of sight, so blue's pane tracks
+  it from turn 0.
   Turn 0: every blue figure needs orders (dim corner brackets, pending).
   Turns 1-2: figures 1 and 2 get plans (move / shoot) and turn confirmed
   (solid frame + a tag with the planned order's glyph). Turn 3: figure 0 is
   selected (bright brackets + marching dashed outline) while placing a move,
   turn 4 back at its order menu. Turn 5: it passes,
   so the whole squad is confirmed. Each squad
-  card's frame mirrors its figure's state. After the commit the round's
-  plans are spent and every figure is pending again.
+  card's frame mirrors its figure's state. The selected/confirmed symbology
+  is planning-only: while the committed round executes (and during a
+  replay) every box drops to the static pending style. After the commit the
+  round's plans are spent and every figure is pending again.
 
 map:
   obstacles:

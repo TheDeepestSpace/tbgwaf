@@ -2161,11 +2161,12 @@ int main() {
         netInfo.peerReady = remote->peerReady();
         netInfoPtr = &netInfo;
       }
-      // Figure state trackers (2D boxes over the pane team's own figures;
-      // these replaced the 3D ground rings).
+      // Figure state trackers (2D boxes over the pane team's own figures and
+      // every seen enemy figure; these replaced the 3D ground rings).
       ui::DrawFigureTrackers(*paneGame[pane], paneTeam(pane),
                              hudHumanPlanning && !replayActive[pane], paneRects[pane],
-                             windowHeight, cameras[pane], ImGui::GetTime());
+                             windowHeight, cameras[pane], ImGui::GetTime(),
+                             fogActive ? &paneVisibility[pane] : nullptr);
       const ui::HudActions hud = ui::DrawHud(*paneGame[pane], paneTeam(pane), hudHumanPlanning && !replayActive[pane],
                                              paneRects[pane], windowHeight, cameras[pane],
                                              pane == 0 ? &hudLayout0 : nullptr,

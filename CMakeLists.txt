@@ -89,6 +89,7 @@ set(GAME_LOGIC_SOURCES
   src/game/ReproLog.cpp
   src/game/DemoScenes.cpp
   src/game/BuilderScene.cpp
+  src/game/VoxelOccupancy.cpp
 )
 
 # Repro logs (Builder and demo scenes) record which build made them. Resolved
@@ -135,6 +136,7 @@ set(APP_GFX_SOURCES
   src/gfx/FrontierField.cpp
   src/gfx/FigureRig.cpp
   src/gfx/AmbientOcclusion.cpp
+  src/gfx/VoxelAo.cpp
   src/gfx/Ragdoll.cpp
   src/gfx/SceneRenderer.cpp
   src/gfx/StreetFixtureMesh.cpp
@@ -202,6 +204,7 @@ if(EMSCRIPTEN)
     src/gfx/Mesh.cpp
     src/gfx/Camera.cpp
     src/gfx/AmbientOcclusion.cpp
+    src/gfx/VoxelAo.cpp
     src/gfx/SceneRenderer.cpp
     src/gfx/StreetFixtureMesh.cpp
     src/gfx/Trees.cpp
@@ -250,6 +253,12 @@ else()
   target_include_directories(tactics_logic_tests PRIVATE src)
   target_link_libraries(tactics_logic_tests PRIVATE tactics_logic)
   add_test(NAME logic_tests COMMAND tactics_logic_tests)
+
+  # Voxel-AO occupancy bake (issue #447): CPU-side, no GL.
+  add_executable(tactics_voxel_occupancy_tests tests/voxel_occupancy_tests.cpp)
+  target_include_directories(tactics_voxel_occupancy_tests PRIVATE src)
+  target_link_libraries(tactics_voxel_occupancy_tests PRIVATE tactics_logic)
+  add_test(NAME voxel_occupancy_tests COMMAND tactics_voxel_occupancy_tests)
 
   add_executable(tactics_cover_tests tests/cover_tests.cpp)
   target_include_directories(tactics_cover_tests PRIVATE src)
@@ -409,6 +418,7 @@ else()
       src/gfx/Camera.cpp
       src/gfx/FigureRig.cpp
       src/gfx/AmbientOcclusion.cpp
+      src/gfx/VoxelAo.cpp
       src/gfx/Ragdoll.cpp
       src/gfx/SceneRenderer.cpp
       src/gfx/StreetFixtureMesh.cpp
@@ -566,6 +576,20 @@ else()
       )
       set_tests_properties(npr_render_tests PROPERTIES
         TIMEOUT 120
+        ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;SDL_VIDEODRIVER=x11"
+      )
+      # Voxel AO hybrid (issue #447): toggle/determinism/bounce/re-bake
+      # assertions without goldens.
+      add_executable(tactics_voxel_ao_render_tests tests/visual/voxel_ao_render_tests.cpp)
+      target_link_libraries(tactics_voxel_ao_render_tests PRIVATE tactics_gfx PkgConfig::SDL2
+                                                               PkgConfig::EGL)
+      add_test(
+        NAME voxel_ao_render_tests
+        COMMAND ${XVFB_RUN_EXECUTABLE} --auto-servernum
+                $<TARGET_FILE:tactics_voxel_ao_render_tests>
+      )
+      set_tests_properties(voxel_ao_render_tests PROPERTIES
+        TIMEOUT 240
         ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;SDL_VIDEODRIVER=x11"
       )
       # Golden-screenshot regression run (no --video: ffmpeg isn't needed for

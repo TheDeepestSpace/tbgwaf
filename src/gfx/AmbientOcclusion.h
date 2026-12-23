@@ -1,8 +1,18 @@
 #pragma once
 
 #include "gfx/Shader.h"
+#include "gfx/VoxelAo.h"
 
 namespace gfx {
+
+// What the AO passes need to sample a baked voxel grid (issue #447); built
+// from a VoxelAoGrid by the caller. A null/zero binding disables the term.
+struct VoxelAoBinding {
+  GLuint texture = 0;
+  glm::vec3 origin{0.0f};
+  glm::vec3 invExtent{0.0f};  // 1 / (dims * voxelSize).
+  float voxelSize = 1.0f;     // Effective world units per voxel.
+};
 
 // Debug-panel tunables for the thermal contact shading (PR #178 review asked
 // for softer, less choppy occlusion with knobs to play with). Defaults are
@@ -52,15 +62,28 @@ class AmbientOcclusion {
   bool Init();
   void Destroy();
   bool Begin(int width, int height, float background);
+  // `voxel`/`grid` (issue #447): optional voxel-AO term layered under the
+  // screen-space one -- hemisphere rays marched through the baked occupancy
+  // grid, combined as 1-(1-ssao)(1-voxel). A null `voxel` -- or one with
+  // default-constructed settings (enabled false, scale 1), or an unready
+  // grid with scale 1 -- keeps today's screen-space-only output
+  // bit-identical. `voxel->resolutionScale` < 1 runs the occlusion pass at
+  // reduced resolution (the composite stays full-res), like the NPR path's
+  // half-res; it applies even with the voxel term off, so a cheap
+  // SSAO-only fallback tier stays cheap.
   void Composite(GLuint target, int x, int y, const glm::mat4& view,
                  const glm::mat4& projection, bool blackHot,
                  const AmbientOcclusionSettings& settings,
+                 const VoxelAoSettings* voxel = nullptr,
+                 const VoxelAoBinding* grid = nullptr,
                  const NprSettings* outlines = nullptr);  // Non-null: NPR outlines on top.
   // NPR variant: half-res AO, then one full-res pass that applies the AO
   // and draws depth/normal outlines. Figures (normal alpha 0) keep their
   // team color; only a lightly darkened rim is drawn on them.
   void CompositeNpr(GLuint target, int x, int y, const glm::mat4& view,
-                    const glm::mat4& projection, const NprSettings& settings);
+                    const glm::mat4& projection, const NprSettings& settings,
+                    const VoxelAoSettings* voxel = nullptr,
+                    const VoxelAoBinding* grid = nullptr);
   // See-through geometry: BeginFaded() rebinds the G-buffer (keeping the
   // opaque depth, stencil cleared) so the faded blocks can be drawn into it
   // tagged (normal alpha 0.75 for the shell, 0.5 for a faded building's

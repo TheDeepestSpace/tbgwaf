@@ -176,9 +176,14 @@ struct BombPanelState {
 
 // `wasmHeapBytes` is the WASM linear-memory size (nullopt on native builds,
 // shown as N/A). WASM memory never shrinks, so this is also the peak.
+// `aoQualityPreset`/`voxelAo` (issue #447): the AO quality combo and the
+// voxel-AO tunables under it. The caller applies the preset's parameter set
+// when the combo changes; sliders moved afterwards tune from there (like the
+// "Dark mode" profile).
 void DrawDebugPanel(bool& disableFov, bool& coverView, bool& disableShadows, bool& thermal, bool& thermalBlackHot,
                     bool& darkMode, float& thermalFovAlpha, float& whiteHotGray, float& whiteHotContrast,
                     float& aoRadius, float& aoStrength, int& aoQuality, int& aoSoftness,
+                    int& aoQualityPreset, gfx::VoxelAoSettings& voxelAo,
                     bool& disableOcclusionFade, bool& npr, gfx::NprSettings& nprSettings,
                     bool& showFps, bool& showRotationDome, bool& showServerMemory,
                     float fps, float frameMs,

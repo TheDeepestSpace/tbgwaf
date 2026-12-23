@@ -1,0 +1,220 @@
+// Exercise the voxel-AO hybrid (issue #447) without screenshot goldens: the
+// toggle changes the image and is deterministic, disabling it restores the
+// screen-space-only output bit-exactly (golden safety), voxel-only darkens
+// building bases, the bounce tint warms the grayscale world, the reduced-
+// resolution path works, and a world change re-bakes the grid in place.
+// Set VOXEL_AO_DUMP_DIR to also write PPM images.
+#include <SDL.h>
+#include <GLES3/gl3.h>
+
+#include <cstdio>
+#include <cstdlib>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "game/GameLogic.h"
+#include "game/WorldChange.h"
+#include "gfx/SceneRenderer.h"
+
+namespace {
+void Require(bool ok, const char* message) {
+  if (!ok) throw std::runtime_error(message);
+}
+
+std::vector<unsigned char> Capture(int x, int y, int width, int height) {
+  std::vector<unsigned char> pixels(width * height * 4);
+  glReadPixels(x, y, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+  Require(glGetError() == GL_NO_ERROR, "GL error during voxel AO render/readback");
+  return pixels;
+}
+
+void Dump(const char* name, const std::vector<unsigned char>& px, int w, int h) {
+  const char* dir = std::getenv("VOXEL_AO_DUMP_DIR");
+  if (!dir) return;
+  const std::string path = std::string(dir) + "/" + name + ".ppm";
+  FILE* f = std::fopen(path.c_str(), "wb");
+  if (!f) return;
+  std::fprintf(f, "P6\n%d %d\n255\n", w, h);
+  for (int row = h - 1; row >= 0; --row)
+    for (int col = 0; col < w; ++col) std::fwrite(&px[(row * w + col) * 4], 1, 3, f);
+  std::fclose(f);
+}
+
+long TotalRed(const std::vector<unsigned char>& px) {
+  long sum = 0;
+  for (size_t i = 0; i < px.size(); i += 4) sum += px[i];
+  return sum;
+}
+
+// Pixels leaning warm (r > b): the bounce tint's signature in a world that
+// is otherwise gray or cool.
+long WarmPixels(const std::vector<unsigned char>& px) {
+  long warm = 0;
+  for (size_t i = 0; i < px.size(); i += 4) {
+    if (px[i] > px[i + 2] + 2) ++warm;
+  }
+  return warm;
+}
+
+void CheckRenderer() {
+  constexpr int width = 320, height = 192, x = 7, y = 5;
+  constexpr int targetWidth = 340, targetHeight = 200;
+  GLuint fbo = 0, color = 0, depth = 0;
+  glGenFramebuffers(1, &fbo);
+  glGenTextures(1, &color);
+  glBindTexture(GL_TEXTURE_2D, color);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, targetWidth, targetHeight, 0, GL_RGBA,
+               GL_UNSIGNED_BYTE, nullptr);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+  glGenRenderbuffers(1, &depth);
+  glBindRenderbuffer(GL_RENDERBUFFER, depth);
+  glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, targetWidth, targetHeight);
+  glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, color, 0);
+  glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, depth);
+  Require(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE,
+          "Offscreen framebuffer incomplete");
+
+  // A street canyon: two tall slabs with a gap between them, so the voxel
+  // term has long-reach geometry the screen-space pass cannot see.
+  tactics::Scene scene;
+  scene.mapHalfExtent = 12.0f;
+  const auto slab = [](glm::vec3 lo, glm::vec3 hi) {
+    tactics::Obstacle o;
+    o.bounds = {lo, hi};
+    o.footprint = {{lo.x, lo.z}, {hi.x, lo.z}, {hi.x, hi.z}, {lo.x, hi.z}};
+    return o;
+  };
+  scene.obstacles.push_back(slab({-6.0f, 0.0f, -8.0f}, {-2.0f, 9.0f, 8.0f}));
+  scene.obstacles.push_back(slab({2.0f, 0.0f, -8.0f}, {6.0f, 9.0f, 8.0f}));
+  tactics::Unit enemy;
+  enemy.id = 7;
+  enemy.team = tactics::Team::Red;
+  enemy.position = glm::vec3(9.0f, 0.0f, 0.0f);
+  scene.units.push_back(enemy);
+  tactics::GameLogic game(scene);
+  gfx::OrbitCamera camera;
+  camera.FitToExtent(scene.mapHalfExtent);
+  gfx::SceneRenderer renderer;
+  Require(renderer.Init(), "Renderer initialization failed");
+  glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+  glClearColor(1.0f, 0.0f, 1.0f, 1.0f);
+  glClear(GL_COLOR_BUFFER_BIT);
+
+  gfx::RenderDebugOptions options;
+  options.disableFov = true;
+  options.thermal = true;  // The AO view, like the live app and the goldens.
+  auto render = [&]() {
+    renderer.RenderPane(game, tactics::Team::Blue, false, {}, camera, x, y, width, height, {},
+                        fbo, options);
+    return Capture(x, y, width, height);
+  };
+
+  const auto ssaoOnly = render();
+  Dump("ssao_only", ssaoOnly, width, height);
+  Require(render() == ssaoOnly, "Baseline SSAO render is not deterministic");
+
+  gfx::ApplyAoQualityPreset(gfx::AoQualityPreset::Desktop, &options.voxelAo);
+  options.voxelAo.bounce = false;  // Bounce is asserted separately below.
+  const auto hybrid = render();
+  Dump("hybrid", hybrid, width, height);
+  Require(hybrid != ssaoOnly, "Enabling voxel AO did not change the image");
+  Require(render() == hybrid, "Voxel AO render is not deterministic");
+  Require(TotalRed(hybrid) < TotalRed(ssaoOnly),
+          "The voxel term should darken the street canyon");
+  Require(Capture(0, 0, 1, 1) == std::vector<unsigned char>({255, 0, 255, 255}),
+          "Voxel AO wrote outside its viewport");
+
+  // Voxel-only: still darker than no AO at all, and different from hybrid
+  // (the screen-space contact detail is really gone).
+  options.voxelAo.ssao = false;
+  const auto voxelOnly = render();
+  Dump("voxel_only", voxelOnly, width, height);
+  Require(voxelOnly != hybrid, "Disabling SSAO under the hybrid had no effect");
+  Require(TotalRed(voxelOnly) < TotalRed(ssaoOnly),
+          "Voxel-only AO should still darken the scene");
+  options.voxelAo.ssao = true;
+  Require(render() == hybrid, "SSAO toggle leaked state");
+
+  // Bounce tint: warms the occluded fraction of the grayscale world.
+  options.voxelAo.bounce = true;
+  const auto bounced = render();
+  Dump("bounce", bounced, width, height);
+  Require(bounced != hybrid, "Bounce tint had no effect");
+  Require(WarmPixels(bounced) > WarmPixels(hybrid) + 100,
+          "Bounce tint did not warm the occluded areas");
+  options.voxelAo.bounce = false;
+  Require(render() == hybrid, "Bounce setting leaked state");
+
+  // Reduced-resolution AO (the mobile preset's path): deterministic and
+  // restores the exact full-res output when set back.
+  options.voxelAo.resolutionScale = 0.5f;
+  const auto halfRes = render();
+  Require(halfRes != hybrid, "Half-res AO should differ from full-res");
+  Require(render() == halfRes, "Half-res AO render is not deterministic");
+  options.voxelAo.resolutionScale = 1.0f;
+  Require(render() == hybrid, "Resolution scale leaked state");
+
+  // Destruction: removing a building re-bakes the grid in place (same
+  // GameLogic, bumped sight revision) and visibly lifts the street shading.
+  {
+    tactics::WorldChange change;
+    change.id = static_cast<int>(game.WorldLog().size());
+    change.kind = tactics::WorldChangeKind::ObstacleRemoved;
+    change.target = 0;
+    Require(game.AcceptWorldChange(change), "World change was rejected");
+    const auto afterBlast = render();
+    Dump("after_blast", afterBlast, width, height);
+    Require(afterBlast != hybrid, "Voxel grid did not re-bake after a world change");
+    Require(TotalRed(afterBlast) > TotalRed(hybrid),
+            "Removing a canyon wall should brighten the street");
+    Require(render() == afterBlast, "Post-change voxel AO render is not deterministic");
+  }
+
+  // Switching the feature off restores the screen-space-only output
+  // bit-exactly -- the golden-safety guarantee (the destroyed wall changed
+  // the scene, so compare against a fresh SSAO-only render).
+  gfx::ApplyAoQualityPreset(gfx::AoQualityPreset::Off, &options.voxelAo);
+  const auto offAfter = render();
+  options.voxelAo = gfx::VoxelAoSettings{};
+  Require(render() == offAfter, "Preset Off must equal the default-constructed settings");
+
+  renderer.Destroy();
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  glDeleteRenderbuffers(1, &depth);
+  glDeleteTextures(1, &color);
+  glDeleteFramebuffers(1, &fbo);
+}
+}  // namespace
+
+int main() {
+  if (SDL_Init(SDL_INIT_VIDEO) != 0) return 1;
+  SDL_SetHint(SDL_HINT_VIDEO_X11_FORCE_EGL, "1");
+  SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+  SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+  SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+  SDL_Window* window = SDL_CreateWindow("Voxel AO renderer tests", 0, 0, 340, 200,
+                                        SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
+  SDL_GLContext context = window ? SDL_GL_CreateContext(window) : nullptr;
+  if (!context) {
+    std::fprintf(stderr, "GL context failed: %s\n", SDL_GetError());
+    if (window) SDL_DestroyWindow(window);
+    SDL_Quit();
+    return 1;
+  }
+  int result = 0;
+  try {
+    CheckRenderer();
+    std::puts(
+        "PASS voxel AO renderer: hybrid combine, voxel-only, bounce tint, half-res, re-bake");
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "FAIL voxel AO renderer: %s\n", e.what());
+    result = 1;
+  }
+  SDL_GL_DeleteContext(context);
+  SDL_DestroyWindow(window);
+  SDL_Quit();
+  return result;
+}

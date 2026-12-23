@@ -503,6 +503,7 @@ TimelineActions DrawTimeline(const tactics::TurnTimeline& timeline,
 void DrawDebugPanel(bool& disableFov, bool& coverView, bool& disableShadows, bool& thermal, bool& thermalBlackHot,
                     bool& darkMode, float& thermalFovAlpha, float& whiteHotGray, float& whiteHotContrast,
                     float& aoRadius, float& aoStrength, int& aoQuality, int& aoSoftness,
+                    int& aoQualityPreset, gfx::VoxelAoSettings& voxelAo,
                     bool& disableOcclusionFade, bool& npr, gfx::NprSettings& nprSettings,
                     bool& showFps, bool& showRotationDome, bool& showServerMemory,
                     float fps, float frameMs,
@@ -546,6 +547,29 @@ void DrawDebugPanel(bool& disableFov, bool& coverView, bool& disableShadows, boo
     ImGui::SliderInt("AO quality", &aoQuality, 1, 20);
     ImGui::SetNextItemWidth(130.0f);
     ImGui::SliderInt("AO softness", &aoSoftness, 0, 10);
+    // Voxel AO (issue #447): preset combo plus the per-knob tunables. The
+    // caller re-applies the preset's parameter set when the combo changes;
+    // a slider moved afterwards tunes from there.
+    ImGui::SetNextItemWidth(130.0f);
+    const char* aoPresets[] = {"Off (SSAO only)", "Mobile", "Desktop", "Ultra"};
+    aoQualityPreset = std::clamp(aoQualityPreset, 0, 3);
+    ImGui::Combo("AO preset", &aoQualityPreset, aoPresets, 4);
+    ImGui::Checkbox("Voxel AO", &voxelAo.enabled);
+    if (voxelAo.enabled) {
+      ImGui::SameLine();
+      ImGui::Checkbox("SSAO", &voxelAo.ssao);
+      ImGui::SetNextItemWidth(130.0f);
+      ImGui::SliderInt("Voxel rays", &voxelAo.rayCount, 4, 160);
+      ImGui::SetNextItemWidth(130.0f);
+      ImGui::SliderFloat("Voxel reach", &voxelAo.maxDistance, 2.0f, 48.0f, "%.0f");
+      ImGui::SetNextItemWidth(130.0f);
+      ImGui::SliderFloat("Voxel size", &voxelAo.voxelSize, 0.5f, 4.0f, "%.2f");
+      ImGui::SetNextItemWidth(130.0f);
+      ImGui::SliderFloat("Voxel strength", &voxelAo.strength, 0.0f, 3.0f, "%.2f");
+      ImGui::Checkbox("Bounce tint", &voxelAo.bounce);
+      ImGui::SetNextItemWidth(130.0f);
+      ImGui::SliderFloat("AO resolution", &voxelAo.resolutionScale, 0.25f, 1.0f, "%.2f");
+    }
   }
   // Grayscale NPR look; with the AO view on, only its outlines are layered on top.
   ImGui::Checkbox("NPR", &npr);

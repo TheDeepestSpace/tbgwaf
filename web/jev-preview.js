@@ -1,4 +1,4 @@
-import { matchOptions } from "./maps.js";
+import { aoOptions, matchOptions } from "./maps.js";
 const MODES = Object.freeze({
   human: { label: "Human vs Human", ai: [] },
   "player-v-ai": { label: "Blue vs Jev", ai: ["red"] },
@@ -385,6 +385,9 @@ function bootstrap() {
   const spectate = Boolean(server) && config.mode === "ai-v-ai";
   let pending = serverJev ? 1 : spectate ? 3 : 2;
   const match = matchOptions(new URLSearchParams(window.location.search));
+  // Voxel AO quality (issue #447): preset + overrides from the URL, or the
+  // platform default. Same settings for every pane on the page.
+  const ao = aoOptions(new URLSearchParams(window.location.search));
   const startPlayer = (player) => {
     const pane = document.getElementById(`pane-${player}`);
     const moduleConfig = {
@@ -392,6 +395,7 @@ function bootstrap() {
       tbgwafPlayer: player,
       tbgwafMap: match.map,
       tbgwafMapSeed: match.seed,
+      ...ao,
       ...(server
         ? { tbgwafServer: server.url, tbgwafRoom: server.room, tbgwafAutoEnter: true }
         : { tbgwafBus: bus }),
@@ -417,6 +421,7 @@ function bootstrap() {
       tbgwafBotMode: "ai-v-ai",
       tbgwafMap: match.map,
       tbgwafMapSeed: match.seed,
+      ...ao,
       tbgwafServerSpectate: true,
       tbgwafSpectator: true,
       tbgwafAutoEnter: true,

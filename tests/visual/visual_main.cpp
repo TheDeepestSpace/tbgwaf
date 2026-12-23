@@ -102,10 +102,41 @@ struct Options {
   // include GPU time -- under llvmpipe that is CPU rasterization time).
   bool forceShadowMapFov = false;
   bool profile = false;
+  // Voxel AO overrides (issue #447), applied after any scenario `render:`
+  // settings -- the screenshot/benchmark matrix renders one scenario under
+  // every preset x mode without committing a golden per combination.
+  std::string aoPreset;  // "off" | "mobile" | "desktop" | "ultra"; empty = scenario's.
+  std::string aoMode;    // "ssao" | "voxel" | "hybrid"; empty = scenario's/preset's.
   int pixelThreshold = 25;       // Max per-channel delta still considered "same".
   double maxDiffFraction = 0.002;  // Max fraction of differing pixels still passing.
   std::vector<fs::path> scenarios;
 };
+
+// Scenario/CLI AO quality settings -> render options (issue #447).
+void ApplyAoSettings(const std::string& preset, const std::string& mode,
+                     gfx::RenderDebugOptions* debug) {
+  if (!preset.empty()) {
+    gfx::AoQualityPreset parsed = gfx::AoQualityPreset::Off;
+    if (gfx::ParseAoQualityPreset(preset.c_str(), &parsed)) {
+      gfx::ApplyAoQualityPreset(parsed, &debug->voxelAo);
+    } else {
+      std::fprintf(stderr, "unknown AO preset '%s' (off/mobile/desktop/ultra)\n",
+                   preset.c_str());
+    }
+  }
+  if (mode == "ssao") {
+    debug->voxelAo.enabled = false;
+    debug->voxelAo.ssao = true;
+  } else if (mode == "voxel") {
+    debug->voxelAo.enabled = true;
+    debug->voxelAo.ssao = false;
+  } else if (mode == "hybrid") {
+    debug->voxelAo.enabled = true;
+    debug->voxelAo.ssao = true;
+  } else if (!mode.empty()) {
+    std::fprintf(stderr, "unknown AO mode '%s' (ssao/voxel/hybrid)\n", mode.c_str());
+  }
+}
 
 // One ffmpeg process fed raw RGB frames over a pipe, encoding a browser-
 // playable VP9 WebM (the PR review page embeds these directly). Realtime
@@ -305,6 +336,11 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
   // the default goldens pin the plain AO view.
   renderDebug.npr = scenario.npr;
   renderDebug.nprSettings = gfx::DefaultAppNprSettings();
+  // Voxel AO (issue #447): the scenario's `render:` settings, overridden by
+  // the --ao-preset/--ao-mode flags. The default stays the pre-#447
+  // SSAO-only look every existing golden pins.
+  ApplyAoSettings(options.aoPreset.empty() ? scenario.aoPreset : options.aoPreset,
+                  options.aoMode.empty() ? scenario.aoMode : options.aoMode, &renderDebug);
   // --profile: per-pane RenderPane wall time (glFinish before and after)
   // and the number of own living units whose cones were drawn, so the cost
   // per pane and per unit can be read off.
@@ -879,6 +915,14 @@ bool ParseArgs(int argc, char** argv, Options* options) {
       options->video = true;
     } else if (arg == "--fov-shadow-map") {
       options->forceShadowMapFov = true;
+    } else if (arg == "--ao-preset") {
+      const char* v = NextValue("--ao-preset");
+      if (!v) return false;
+      options->aoPreset = v;
+    } else if (arg == "--ao-mode") {
+      const char* v = NextValue("--ao-mode");
+      if (!v) return false;
+      options->aoMode = v;
     } else if (arg == "--profile") {
       options->profile = true;
     } else if (arg == "--pixel-threshold") {
@@ -894,6 +938,7 @@ bool ParseArgs(int argc, char** argv, Options* options) {
           "usage: tactics_visual_tests [--update-baselines] [--skip-goldens] [--video]\n"
           "         [--server tbgwaf_server_testctl]\n"
           "         [--fov-shadow-map] [--profile]\n"
+          "         [--ao-preset off|mobile|desktop|ultra] [--ao-mode ssao|voxel|hybrid]\n"
           "         [--goldens-dir DIR] [--out-dir DIR] [--pixel-threshold N]\n"
           "         [--max-diff-fraction F] [scenario.yaml ...]\n"
           "Runs all scenarios under tests/scenarios/ when none are listed.\n"

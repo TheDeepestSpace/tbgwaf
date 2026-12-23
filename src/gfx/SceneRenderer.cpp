@@ -3893,6 +3893,8 @@ bool SceneRenderer::Init() {
 }
 
 void SceneRenderer::Destroy() {
+  voxelAoGrids_[0].Destroy();
+  voxelAoGrids_[1].Destroy();
   frontierFill_.Destroy();
   frontierBorder_.Destroy();
   frontierBorderDim_.Destroy();
@@ -5353,11 +5355,29 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   litShader_.SetVec3("uBoundary", boundaryLine);
 
   if (thermalAo) {
+    // Voxel AO (issue #447): bake/refresh this pane's occupancy grid and
+    // hand its binding to the composite. The bake is revision-gated, so a
+    // quiet frame costs one counter compare; destruction re-rasterises and
+    // re-uploads only the chunks around the changed primitives.
+    VoxelAoBinding voxelBinding;
+    const VoxelAoBinding* voxelGrid = nullptr;
+    if (debug.voxelAo.enabled) {
+      VoxelAoGrid& grid = voxelAoGrids_[team == Team::Blue ? 0 : 1];
+      if (grid.Update(game.GetScene(), game.SightRevision(), debug.voxelAo.voxelSize)) {
+        voxelBinding.texture = grid.Texture();
+        voxelBinding.origin = grid.Origin();
+        voxelBinding.invExtent = grid.InvExtent();
+        voxelBinding.voxelSize = grid.VoxelSize();
+        voxelGrid = &voxelBinding;
+      }
+    }
     if (nprActive) {
-      thermalOcclusion_.CompositeNpr(targetFramebuffer, x, y, view, proj, debug.nprSettings);
+      thermalOcclusion_.CompositeNpr(targetFramebuffer, x, y, view, proj, debug.nprSettings,
+                                     &debug.voxelAo, voxelGrid);
     } else {
       thermalOcclusion_.Composite(targetFramebuffer, x, y, view, proj, debug.thermalBlackHot,
-                                  debug.thermalAo, debug.npr ? &debug.nprSettings : nullptr);
+                                  debug.thermalAo, &debug.voxelAo, voxelGrid,
+                                  debug.npr ? &debug.nprSettings : nullptr);
     }
     litShader_.Use();
     glActiveTexture(GL_TEXTURE0);

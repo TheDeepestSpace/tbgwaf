@@ -239,12 +239,20 @@ struct Scenario {
   //   npr: false (default) | true -- screen-space ink outlines on top of the
   //     AO view (RenderDebugOptions::npr), including the see-through pass's
   //     outlines of faded buildings and their window edges.
+  //   ao_preset: "off" | "mobile" | "desktop" | "ultra" -- voxel AO quality
+  //     preset (issue #447; gfx::ApplyAoQualityPreset). Empty (default)
+  //     keeps the pre-#447 SSAO-only look all existing goldens pin.
+  //   ao_mode: "ssao" | "voxel" | "hybrid" -- which AO terms stay on, applied
+  //     after ao_preset (the screenshot matrix: SSAO only / voxel only /
+  //     both). Empty keeps the preset's own flags.
   enum class FovOverlay { Cpu, ShadowMap };
   FovOverlay fovOverlay = FovOverlay::Cpu;
   float fovProbeHeight = 0.0f;
   bool thermal = false;
   bool thermalBlackHot = true;
   bool npr = false;
+  std::string aoPreset;
+  std::string aoMode;
 };
 
 // Throws std::runtime_error with a descriptive message on malformed YAML.

@@ -64,6 +64,11 @@ struct RenderDebugOptions {
   float thermalFovAlpha = 0.25f;
   // Contact-shading tunables for the thermal view's debug-panel sliders.
   AmbientOcclusionSettings thermalAo;
+  // Voxel AO (issue #447): world-space rays through a baked occupancy grid,
+  // layered under the screen-space term above. Off by default so the
+  // headless visual runner (and its goldens) is unchanged; the live app
+  // applies a quality preset (ApplyAoQualityPreset) per platform.
+  VoxelAoSettings voxelAo;
   // Issue #136: skip the camera-occlusion see-through pass (occluding
   // blocks/decks are then always drawn fully opaque).
   bool disableOcclusionFade = false;
@@ -214,6 +219,11 @@ class SceneRenderer {
   Shader depthShader_;
   Shader thermalSensorShader_;
   AmbientOcclusion thermalOcclusion_;
+  // Voxel AO occupancy grids (issue #447), one per pane team: during
+  // timeline replay the two panes can render different worlds (separate
+  // GameLogic instances), and a shared grid would re-bake on every pane
+  // switch. Baked lazily, only while voxel AO is enabled.
+  VoxelAoGrid voxelAoGrids_[2];
   GLuint thermalSceneTex_ = 0;
   GLuint thermalSensorVao_ = 0;
   int thermalSceneWidth_ = 0;

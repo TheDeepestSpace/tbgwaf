@@ -233,6 +233,28 @@ camera-faded building's walls, floors and window frames are outlined.
 The AO sliders in the debug panel tune the contact shading: radius (default
 6.0), strength (1.0), quality (4 samples per ray) and softness (3 px blur).
 
+**Voxel AO hybrid (issue #447).** On top of the screen-space term, the AO
+view can march world-space hemisphere rays through a coarse occupancy grid
+baked from the static scene (buildings, massing, decks, terrain), adding the
+long-reach darkening in streets and courtyards that screen-space AO cannot
+see; destruction re-bakes only the grid chunks around the changed geometry.
+Quality comes in presets -- `Mobile` (12 rays, 2-unit voxels, 8-unit reach,
+half-res AO buffer), `Desktop` (48 rays, 1-unit voxels, 16-unit reach, warm
+bounce tint) and `Ultra` (128 rays, 0.5-unit voxels, 24-unit reach) -- picked
+in the debug panel's **AO preset** combo, by `?ao=off|mobile|desktop|ultra`
+on the web (plus numeric overrides `aoRays`, `aoGrid`, `aoDist`,
+`aoStrength`, `aoScale`, and 0/1 `aoVoxel`/`aoSsao`/`aoBounce`), or by the
+matching `TBGWAF_AO_PRESET` / `TBGWAF_AO_*` env vars natively. The web page
+defaults mobile browsers (coarse pointer) to `mobile` and desktops to
+`desktop`; when no preset is pinned, the app steps the tier down whenever
+frame time stays over a 40 ms budget. Scenario YAML pins it with
+`render: {ao_preset: desktop, ao_mode: hybrid}` (`ao_mode` selects
+`ssao` / `voxel` / `hybrid`), and the visual runner's `--ao-preset` /
+`--ao-mode` flags override it for screenshot or profiling sweeps; the
+`voxel_ao_hybrid_desktop` scenario pins the desktop hybrid look, and
+`voxel_ao_render_tests` covers the combine, bounce tint, half-res path and
+the post-destruction re-bake.
+
 ### Flag objective (CTF part 1)
 
 A scene (or scenario YAML `flag:` block) can enable a neutral flag at the map

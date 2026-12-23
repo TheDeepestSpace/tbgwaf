@@ -235,6 +235,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Build tactics_app (WASM/WebGL2)
+        shell: bash # emsdk_env.sh can't locate itself when sourced from sh
         run: |
           . /opt/emsdk/emsdk_env.sh > /dev/null
           emcmake cmake -B build-web -G Ninja -DCMAKE_BUILD_TYPE=Release

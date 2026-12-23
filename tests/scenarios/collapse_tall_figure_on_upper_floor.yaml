@@ -36,6 +36,7 @@ script:
   - action: commit
   - assert: {unit: 2, alive: false, comment: The falling floors killed the figure}
   - assert: {winner: blue}
+  - assert: {no_floating: true, comment: Nothing structural is left hanging once the collapse settles.}
   - action: timeline_play
     seconds: 1.2
     comment: Just after the blast.

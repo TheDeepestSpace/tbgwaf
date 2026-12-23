@@ -37,6 +37,7 @@ script:
   - action: commit
   - assert: {unit: 2, alive: true}
   - assert: {solid_at: [0, 1.5, -4.85], solid: false, comment: Ground-floor south wall gone}
+  - assert: {no_floating: true, comment: Nothing structural is left hanging once the collapse settles.}
   - action: timeline_play
     seconds: 1.2
     comment: Just after the blast.

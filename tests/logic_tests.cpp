@@ -6203,6 +6203,55 @@ void TestSupportSolveDetachesExpectedCluster() {
   CHECK(!Contains(cluster.obstacles, tb.walls[1][3]));
 }
 
+// Two slender corner stubs are no footing (issue #445): with the ground
+// floor blown out except a small stub at each end of one edge, the upper
+// storey must not span between them -- the stubs' group falls short of
+// kMinBearingArea, so they feed no hull and everything above comes down.
+// (With full walls in their place -- the opposite-walls case above -- the
+// same span legitimately holds.)
+void TestSupportSlenderStubsCarryNothing() {
+  Scene scene;
+  scene.mapHalfExtent = 20.0f;
+  const TestBuilding tb = AppendTestBuilding(&scene, {0.0f, 0.0f}, 3.0f, 2);
+  AddFarUnits(&scene);
+
+  // Blow out every ground wall, then stand a 0.5 m-wide full-height stub at
+  // each end of edge 0 (y = 0..3, like fracture remnants at the corners).
+  WorldChange gone;
+  gone.kind = WorldChangeKind::ObstacleRemoved;
+  for (const int e : {0, 1, 2, 3}) {
+    gone.target = tb.walls[0][e];
+    CHECK(ApplyWorldChange(&scene, gone));
+  }
+  const auto addStub = [&](float x0, float x1) {
+    Obstacle stub;
+    stub.kind = ObstacleKind::Wall;
+    stub.building = tb.building;
+    stub.footprint = {{x0, -3.0f}, {x1, -3.0f}, {x1, -2.7f}, {x0, -2.7f}};
+    stub.bounds.min = glm::vec3(x0, 0.0f, -3.0f);
+    stub.bounds.max = glm::vec3(x1, 3.0f, -2.7f);
+    scene.obstacles.push_back(std::move(stub));
+  };
+  addStub(-3.0f, -2.5f);
+  addStub(2.5f, 3.0f);
+
+  const std::vector<SupportCluster> clusters = SolveSupport(scene);
+  CHECK(clusters.size() == 1);
+  if (clusters.size() != 1) return;
+  // The whole upper storey detaches: 4 upper walls, ceiling, roof, floor.
+  const SupportCluster& cluster = clusters[0];
+  CHECK(cluster.obstacles.size() == 6);
+  for (const int e : {0, 1, 2, 3}) CHECK(Contains(cluster.obstacles, tb.walls[1][e]));
+  CHECK(Contains(cluster.obstacles, tb.ceilings[0]));
+  CHECK(Contains(cluster.obstacles, tb.roof));
+  CHECK(cluster.surfaces == std::vector<int>{tb.floorSurfaces[0]});
+  // The anchored stubs themselves keep standing.
+  const int stubA = static_cast<int>(scene.obstacles.size()) - 2;
+  const int stubB = static_cast<int>(scene.obstacles.size()) - 1;
+  CHECK(!Contains(cluster.obstacles, stubA));
+  CHECK(!Contains(cluster.obstacles, stubB));
+}
+
 // An undamaged building never sheds anything: every generated building of a
 // whole city map -- on flat lots and at the lip of terrain slopes alike --
 // solves to no unsupported cluster.
@@ -6963,6 +7012,7 @@ int main() {
   TestFigureBesideBlastKeepsMoves();
   TestMassingCutKeepsSlopedTop();
   TestSupportSolveDetachesExpectedCluster();
+  TestSupportSlenderStubsCarryNothing();
   TestSupportSolveHoldsIntactCity();
   TestCollapseShattersIntactPanels();
   TestCollapseKillsFigureOnUpperFloor();

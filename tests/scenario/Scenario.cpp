@@ -10,6 +10,7 @@
 
 #include "game/Geometry.h"
 #include "game/MapGenerator.h"
+#include "game/Support.h"
 #include "net/SceneSpec.h"
 #include "game/GameLogic.h"
 #include "game/TurnTimeline.h"
@@ -330,6 +331,12 @@ ScenarioAssertion ParseAssertion(const YAML::Node& node) {
     assertion.debrisInsideCircle = node["debris_inside_circle"].as<bool>();
     if (!assertion.debrisInsideCircle) {
       throw std::runtime_error("assert.debris_inside_circle only takes 'true'");
+    }
+  }
+  if (node["no_floating"]) {
+    assertion.noFloating = node["no_floating"].as<bool>();
+    if (!assertion.noFloating) {
+      throw std::runtime_error("assert.no_floating only takes 'true'");
     }
   }
   if (node["winner"]) {
@@ -925,6 +932,31 @@ void CheckAssertionImpl(const GameLogic& game, const ScenarioAssertion& a, int s
         if (!scene.litter[i].dead) check(scene.litter[i], "litter", i);
       }
       if (pieces == 0) Fail("'debris_inside_circle': no debris at all (did the blast reach?)");
+    }
+  }
+
+  if (a.noFloating) {
+    const Scene& scene = game.GetScene();
+    const std::vector<SupportCluster> clusters = SolveSupport(scene);
+    for (const SupportCluster& c : clusters) {
+      std::string what;
+      for (const int o : c.obstacles) what += " obstacle " + std::to_string(o);
+      for (const int s : c.surfaces) what += " surface " + std::to_string(s);
+      for (const int m : c.massing) what += " massing " + std::to_string(m);
+      Fail("'no_floating': building " + std::to_string(c.building) +
+           " still has an unsupported cluster of" + what);
+    }
+    for (size_t m = 0; m < scene.massing.size(); ++m) {
+      const MassingDetail& d = scene.massing[m];
+      if (d.dead || d.footprint.size() < 3 || d.building < 0) continue;
+      if (d.building < static_cast<int>(scene.buildings.size()) &&
+          scene.buildings[d.building].dead) {
+        continue;
+      }
+      if (!MassingHasFooting(scene, d)) {
+        Fail("'no_floating': massing " + std::to_string(m) + " (y " + std::to_string(d.y0) +
+             ".." + std::to_string(d.y1) + ") hangs with no live supporter under it");
+      }
     }
   }
 

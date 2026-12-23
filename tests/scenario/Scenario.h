@@ -194,6 +194,12 @@ struct ScenarioAssertion {
   std::optional<glm::vec3> solidAt;
   std::optional<bool> solid;
   bool debrisInsideCircle = false;
+  // `no_floating: true`: once everything settles, the structural solve finds
+  // nothing left to bring down (SolveSupport returns no cluster) and no live
+  // massing detail hangs in the air with its whole footing gone. Guards
+  // against a collapse leaving pieces the support model says should fall
+  // (issue #445: the top of a tower floating above its own rubble).
+  bool noFloating = false;
 };
 
 struct ScenarioStep {

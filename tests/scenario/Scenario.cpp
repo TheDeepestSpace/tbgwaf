@@ -10,6 +10,7 @@
 
 #include "game/Geometry.h"
 #include "game/MapGenerator.h"
+#include "game/WorldChange.h"
 #include "net/SceneSpec.h"
 #include "game/GameLogic.h"
 #include "game/TurnTimeline.h"
@@ -321,6 +322,7 @@ ScenarioAssertion ParseAssertion(const YAML::Node& node) {
     assertion.flagVisibleTo =
         ParseTeam(node["flag_visible_to"].as<std::string>(), "assert.flag_visible_to");
   }
+  if (node["no_orphan_openings"]) assertion.noOrphanOpenings = node["no_orphan_openings"].as<bool>();
   if (node["solid_at"]) assertion.solidAt = ParseVec3(node["solid_at"], "assert.solid_at");
   if (node["solid"]) assertion.solid = node["solid"].as<bool>();
   if (assertion.solidAt.has_value() != assertion.solid.has_value()) {
@@ -897,6 +899,56 @@ void CheckAssertionImpl(const GameLogic& game, const ScenarioAssertion& a, int s
       Fail(std::string("expected ") + (*a.solid ? "solid" : "open") + " at " + ToString(p) +
            (hit >= 0 ? " but obstacle " + std::to_string(hit) + " stands there"
                      : " but nothing stands there"));
+    }
+  }
+
+  if (a.noOrphanOpenings) {
+    const Scene& scene = game.GetScene();
+    const auto held = [&](const glm::vec2& a0, const glm::vec2& d, const std::vector<glm::vec2>& probes,
+                          float yLo, float yHi) {
+      for (const Obstacle& w : scene.obstacles) {
+        if (w.dead || w.navOnly || w.kind == ObstacleKind::Rubble) continue;
+        if (w.bounds.max.y - w.bounds.min.y < 0.6f) continue;
+        if (w.bounds.max.y < yLo || w.bounds.min.y > yHi) continue;
+        const std::vector<glm::vec2> fp = ObstacleFootprint(w);
+        if (fp.size() < 3) continue;
+        for (const glm::vec2& pr : probes) {
+          const glm::vec2 xz = a0 + d * pr.x;
+          if (pr.y < w.bounds.min.y || pr.y > w.bounds.max.y) continue;
+          if (xz.x >= w.bounds.min.x - 0.1f && xz.x <= w.bounds.max.x + 0.1f &&
+              xz.y >= w.bounds.min.z - 0.1f && xz.y <= w.bounds.max.z + 0.1f) return true;
+        }
+      }
+      return false;
+    };
+    int frames = 0, orphans = 0;
+    for (const FacadeOpening& f : scene.facadeOpenings) {
+      if (f.dead || f.kind == FacadeOpening::Kind::Breach) continue;
+      glm::vec2 e0, e1;
+      if (!FacadeOpeningEdge(scene, f, &e0, &e1)) continue;
+      ++frames;
+      const glm::vec2 d = glm::normalize(e1 - e0);
+      const float um = 0.5f * (f.u0 + f.u1), ym = 0.5f * (f.y0 + f.y1);
+      if (!held(e0, d, {{um, f.y0 - 0.12f}, {um, f.y1 + 0.12f}, {f.u0 - 0.12f, ym}, {f.u1 + 0.12f, ym}},
+                f.y0 - 0.35f, f.y1 + 0.35f)) {
+        ++orphans;
+      }
+    }
+    for (const MassingDetail& m : scene.massing) {
+      if (m.dead || m.kind != MassingDetail::Kind::Awning || m.footprint.size() < 4) continue;
+      const glm::vec2 b = m.footprint[1] - m.footprint[0];
+      const glm::vec2 out = m.footprint[3] - m.footprint[0];
+      if (glm::length(b) < 1e-4f || glm::length(out) < 1e-4f) continue;
+      ++frames;
+      const float len = glm::length(b), ym = 0.5f * (m.y0 + m.y1);
+      if (!held(m.footprint[0] - glm::normalize(out) * 0.1f, glm::normalize(b),
+                {{0.1f * len, ym}, {0.5f * len, ym}, {0.9f * len, ym}}, m.y0 - 0.35f, m.y1 + 0.35f)) {
+        ++orphans;
+      }
+    }
+    if (orphans > 0) {
+      Fail(std::to_string(orphans) + " of " + std::to_string(frames) +
+           " window/door frames or awnings hang on no standing wall");
     }
   }
 

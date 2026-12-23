@@ -681,6 +681,12 @@ std::vector<DebrisTrack> SimulateDebris(const DebrisWorldDesc& world,
         if (p.x < -world.extent + kMargin) addVertexContact(p, glm::vec3(1, 0, 0), -world.extent - p.x);
         if (p.z > world.extent - kMargin) addVertexContact(p, glm::vec3(0, 0, -1), p.z - world.extent);
         if (p.z < -world.extent + kMargin) addVertexContact(p, glm::vec3(0, 0, 1), -world.extent - p.z);
+        if (world.radius > 0.0f) {
+          const float r = std::sqrt(p.x * p.x + p.z * p.z);
+          if (r > world.radius - kMargin && r > 1e-4f) {
+            addVertexContact(p, glm::vec3(-p.x / r, 0.0f, -p.z / r), r - world.radius);
+          }
+        }
         for (const Deck& deck : decks) {
           if (p.x < deck.lo.x || p.x > deck.hi.x || p.z < deck.lo.y || p.z > deck.hi.y) continue;
           if (p.y > deck.maxY + kMargin || p.y < deck.minY - kDeckThickness) continue;

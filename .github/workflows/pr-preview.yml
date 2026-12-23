@@ -428,7 +428,7 @@ jobs:
     needs: [preview, plan_shards, scenario_shard]
     if: ${{ github.event.action != 'closed' && needs.preview.result == 'success' && (needs.scenario_shard.result == 'success' || (needs.scenario_shard.result == 'skipped' && needs.plan_shards.result == 'success')) }}
     concurrency:
-      group: gh-pages-publish
+      group: gh-pages-deploy
       cancel-in-progress: false
       queue: max
     runs-on: ubuntu-latest
@@ -524,7 +524,7 @@ jobs:
     needs: [preview, performance]
     if: ${{ github.event.action != 'closed' && needs.preview.result == 'success' && needs.performance.result == 'success' }}
     concurrency:
-      group: gh-pages-publish
+      group: gh-pages-deploy
       cancel-in-progress: false
       queue: max
     runs-on: ubuntu-latest

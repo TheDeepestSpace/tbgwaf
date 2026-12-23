@@ -210,13 +210,19 @@ on the references in PR #178: pale clay-like surroundings, gray streets and
 figures in their team color. Screen-space ambient occlusion adds soft contact
 shading at building bases, parapets, roof furniture and feet. It samples
 nearby visible geometry, so hidden/offscreen surfaces cannot contribute.
-Uncheck **Black hot** to invert the gray world (figures keep their team
+Uncheck **Black hot** for the white-hot look (figures keep their team
 color). Apparent heat is assigned by material; this is a visual
 approximation, not a temperature simulation. Light sensor blur and grain
 affect the shaded world before the gameplay overlays are drawn in their
 normal in-game colors (selection, paths, ropes, FOV); only the HUD switches
 to green. The **FOV opacity** slider (while AO is on) sets the team FOV tint strength over
-the thermal world (default 0.25; the normal view uses 0.15). The `thermal_urban_black_hot` and
+the thermal world (default 0.25; the normal view uses 0.15). White-hot is its own gray look
+rather than an inverted black-hot (light roofs, darker walls, dark windows and crevices); its
+**Gray level** and **Gray contrast** sliders (shown with Black hot off) shift and spread those
+tones. The **Dark mode** checkbox (on by default) is a profile: checked, it switches to
+white-hot with the tuned dark look (gray level -0.22, gray contrast 0.51, AO strength 2.1,
+AO softness 1, outline strength 0.62, outline LOD 0.06); unchecked, it restores the earlier
+default black-hot look. The sliders and **Black hot** still tune from there. The `thermal_urban_black_hot` and
 `thermal_urban_white_hot` scenarios show both polarities on the same city;
 scenario YAML selects them with `render: {thermal: true, thermal_black_hot: false}`
 for white-hot (omit `thermal_black_hot` for black-hot). `render: {npr: true}`
@@ -627,7 +633,7 @@ flowchart TD
 ## Controls
 
 - **Left click** one of your own figures (in your own viewport) to select
-  it, then choose **Move**, **Shoot**, or **Pass** from the
+  it, then choose **Move**, **Shoot**, **Throw**, or **Pass** from the
   action menu.
   - Move: click a destination on the ground; the figure paths around
     obstacles via its navmesh. A move can only reach as far as the figure
@@ -637,6 +643,16 @@ flowchart TD
     cone with a clear line of sight -- including mid-round, if the target
     only walks into view while the round plays out. If that never happens
     before everything stops moving, the shot expires as a miss.
+  - Throw: click a surface point within 25 units to place the landing
+    mark; the predicted flight (arc, bounces off geometry) and blast radius
+    preview, then confirm with **Throw**. Needs a grenade in the figure's
+    supply (2 each; committing the throw spends one). When the round
+    executes the grenade flies the previewed arc and detonates on a fixed
+    2 s fuse: every figure whose torso is inside the 4-unit blast radius
+    dies unless cover blocks the line from the blast centre (the friendly
+    fire setting applies). Walls and terrain are untouched. Enemy grenades
+    are fogged like figures: visible only while inside your squad's FOV;
+    the explosion itself is shown to everyone.
 - **Right-click drag** to orbit the camera; **scroll** to zoom. Either side
   can freely look around its own viewport at any time.
 - **Esc** cancels the current action/selection.

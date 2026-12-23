@@ -87,17 +87,62 @@ void CheckRenderer() {
               "White-hot lost a figure's team color");
       continue;
     }
-    // Sensor noise/8-bit rounding may differ by a few levels; the heat
-    // image itself must invert, including the off-map background.
-    Require(std::abs(int(blackHot[i]) + int(whiteHot[i]) - 255) <= 5,
-            "White-hot did not invert the same heat image");
-    if (blackHot[i] > 240) ++paleRoofPixels;
+    // White-hot is not an inversion of black-hot (issue #420, PR #421
+    // review): it is its own gray look -- light roofs, darker walls, dark
+    // crevices -- so the world must stay off both ends of the ramp.
+    Require(whiteHot[i] > 25, "White-hot left a near-black pixel");
+    Require(whiteHot[i] < 235, "White-hot blew a surface out to white");
+    if (blackHot[i] > 240) {
+      ++paleRoofPixels;
+      // Exposed roofs are the lightest large surfaces in both polarities.
+      Require(whiteHot[i] > 130, "White-hot roof was not a light gray");
+    }
     if (blackHot[i] > 100 && blackHot[i] < 225) ++midtonePixels;
   }
   Require(paleRoofPixels > 20 && midtonePixels > 100,
           "Thermal scene lost its roof/surroundings contrast");
   // No figures in this scene: the world itself carries no color.
   Require(coloredPixels == 0, "Thermal world has a color tint");
+  // The white-hot debug sliders: gray level lifts the image, contrast
+  // spreads it; neither touches black-hot.
+  auto mean = [](const std::vector<unsigned char>& pixels) {
+    double sum = 0.0;
+    for (size_t i = 0; i < pixels.size(); i += 4) sum += pixels[i];
+    return sum / double(pixels.size() / 4);
+  };
+  auto spread = [](const std::vector<unsigned char>& pixels) {
+    unsigned char lo = 255, hi = 0;
+    for (size_t i = 0; i < pixels.size(); i += 4) {
+      lo = std::min(lo, pixels[i]);
+      hi = std::max(hi, pixels[i]);
+    }
+    return int(hi) - int(lo);
+  };
+  options.thermalWhiteHotGray = 0.15f;
+  Require(mean(render(x + width + 8, width, height)) > mean(whiteHot) + 20.0,
+          "White-hot gray level slider did not lift the image");
+  options.thermalWhiteHotGray = 0.0f;
+  options.thermalWhiteHotContrast = 0.3f;
+  Require(spread(render(x + width + 8, width, height)) < spread(whiteHot) - 10,
+          "White-hot contrast slider did not flatten the image");
+  options.thermalBlackHot = true;
+  options.thermalWhiteHotGray = 0.15f;
+  Require(render(x, width, height) == blackHot, "White-hot sliders changed black-hot");
+  options.thermalWhiteHotGray = 0.0f;
+  options.thermalWhiteHotContrast = 1.0f;
+  // The debug panel's "Dark mode" profile: dark is the tuned white-hot
+  // look, darker and flatter than the plain white-hot defaults; light is
+  // exactly the earlier default black-hot render.
+  gfx::ApplyThermalProfile(true, &options);
+  Require(!options.thermalBlackHot, "Dark mode profile is not white-hot");
+  {
+    const std::vector<unsigned char> dark = render(x + width + 8, width, height);
+    Require(mean(dark) < mean(whiteHot) - 20.0, "Dark mode profile is not darker than white-hot");
+    Require(mean(dark) > 30.0, "Dark mode profile rendered near-black");
+  }
+  gfx::ApplyThermalProfile(false, &options);
+  Require(options.thermalBlackHot, "Light profile is not black-hot");
+  Require(render(x, width, height) == blackHot, "Light profile changed the black-hot look");
   options.thermalBlackHot = true;
   // The AO targets grow to the largest pane and are shared: a smaller pane
   // (the other half of an odd-width window) must render into their corner

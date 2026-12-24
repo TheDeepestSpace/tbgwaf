@@ -486,7 +486,7 @@ jobs:
             --head ${{ github.event.pull_request.head.sha }} \
             --out site/scenarios \
             --collect \
-            --baseline-url ../../../scenario-baseline \
+            --baseline-url ../../../scenarios \
             --performance-url ../../../performance/ \
             --hud-url ../hud/
           rm -f site/scenarios/shard-*.json

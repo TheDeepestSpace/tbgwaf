@@ -2,7 +2,8 @@
 # Add files to an existing gh-pages preview directory without touching the rest
 # of it (the pr-preview action replaces the whole directory, so late-finishing
 # jobs publish themselves with a plain commit instead).
-# Usage: publish_to_preview.sh <dest-dir-on-gh-pages> <source-dir>
+# Usage: [REPLACE_DEST=1] publish_to_preview.sh <dest-dir-on-gh-pages> <source-dir>
+# REPLACE_DEST=1 first removes the destination so stale files do not linger.
 set -euo pipefail
 dest="$1"; src="$2"
 git config --global --add safe.directory "$GITHUB_WORKSPACE"
@@ -12,6 +13,7 @@ for attempt in 1 2 3 4 5 6; do
   git fetch --depth=1 origin gh-pages
   rm -rf /tmp/ghp && git worktree prune
   git worktree add -f --detach /tmp/ghp FETCH_HEAD
+  [ "${REPLACE_DEST:-}" = 1 ] && rm -rf "/tmp/ghp/$dest"
   mkdir -p "/tmp/ghp/$dest"
   cp -r "$src"/. "/tmp/ghp/$dest"/
   (cd /tmp/ghp && git add -A "$dest" && { git diff --cached --quiet || git commit -qm "Publish $dest ($GITHUB_JOB)"; })

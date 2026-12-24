@@ -166,6 +166,17 @@ def renderer_note(renderer: str) -> str:
             "absolute numbers.")
 
 
+def baseline_note(baselines: list[dict]) -> str:
+    """Say which master runs the comparison columns come from."""
+    if not baselines:
+        return "No master baseline for this configuration yet."
+    latest = max(baselines, key=lambda item: item.get("metadata", {}).get("timestamp", ""))
+    meta = latest.get("metadata", {})
+    return (f"Master baseline: median of {len(baselines)} preserved master run(s); latest is commit "
+            f"<code>{html.escape(meta.get('commit', '')[:10])}</code> "
+            f"(run {html.escape(meta.get('run_id', ''))}, {html.escape(meta.get('timestamp', ''))}).")
+
+
 def build_page(current: dict, runs: list[dict], title: str = "Performance suite", hud_url: str = "") -> str:
     metadata = current.get("metadata", {})
     config = current.get("configuration", {})
@@ -207,10 +218,11 @@ tbody th,td:nth-child(1) {{ text-align: left; }} code {{ font-size: .9em; }}
 </head>
 <body>
 <h1>{html.escape(title)}</h1>
-<nav class="nav"><a href="../">Game</a><a href="../gallery/">Asset gallery</a>{f'<a href="{html.escape(hud_url, quote=True)}">HUD test review</a>' if hud_url else ""}<a href="{html.escape(current.get("_href") or "latest/results.json", quote=True)}">Raw JSON</a></nav>
+<nav class="nav"><a href="../">Game</a><a href="../gallery/">Asset gallery</a><a href="../scenarios/">Scenario review</a>{f'<a href="{html.escape(hud_url, quote=True)}">HUD test review</a>' if hud_url else ""}<a href="{html.escape(current.get("_href") or "latest/results.json", quote=True)}">Raw JSON</a></nav>
 <p>Observational software-rendering measurements for 10 pinned <code>urban-auto</code> maps. Values are medians;
 master ranges show the median from each preserved master run. Timing changes are reported, not gated.</p>
 <p class="note">{renderer_note(renderer)}</p>
+<p class="muted">{baseline_note(baselines)}</p>
 <div class="cards">{cards(current, baselines)}</div>
 <h2>Per-map measurements</h2>
 <div class="scroll"><table><thead><tr>{''.join(header_cells)}</tr><tr>{''.join(sub_cells)}</tr></thead>

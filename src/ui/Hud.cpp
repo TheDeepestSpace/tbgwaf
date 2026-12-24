@@ -46,6 +46,10 @@ bool& PlaybookOpen(Team team) {
 // Set while the thermal HUD style is pushed, so draw-list text (the pane
 // team label) can follow the green symbology too.
 bool g_thermalHudStyle = false;
+// Set while the thermal HUD style is pushed for the black-hot (light mode)
+// scene, so symbology drawn straight over the pale 3D view switches to the
+// dark overlay greens (SceneRenderer kThermalGreenDark) instead of washing out.
+bool g_thermalLightScene = false;
 
 const char* ReactionName(tactics::ReactionAction a) {
   static const char* names[] = {"Do Nothing", "Shoot", "Stop", "Continue", "Shoot + Stop",
@@ -845,14 +849,25 @@ std::optional<OrderIcon> PlannedIcon(const tactics::PlannedAction& plan) {
 
 // Green shades of the figure/card state symbology (the whole HUD stays
 // green; states differ by shape, brightness and motion, not hue). The
-// thermal view uses the sensor-HUD greens.
+// thermal view uses the sensor-HUD greens. `overScene` marks symbology drawn
+// straight over the 3D view (figure trackers): in light mode (black-hot,
+// pale scene) those use dark greens around kThermalGreenDark -- emphasis by
+// going darker, not brighter. Card frames sit on the dark squad panel in
+// both modes and keep the bright greens.
 struct TrackerPalette {
   ImU32 pending, selected, confirmed, tagBg;
 };
-TrackerPalette TrackerColors(float pendingAlpha) {
+TrackerPalette TrackerColors(float pendingAlpha, bool overScene = false) {
   const bool thermal = g_thermalHudStyle;
   const int a = static_cast<int>(std::round(255.0f * pendingAlpha));
   TrackerPalette p;
+  if (thermal && overScene && g_thermalLightScene) {
+    p.pending = IM_COL32(5, 115, 36, a);
+    p.selected = IM_COL32(0, 70, 18, 255);
+    p.confirmed = IM_COL32(5, 115, 36, 255);
+    p.tagBg = IM_COL32(232, 246, 234, 220);
+    return p;
+  }
   p.pending = thermal ? IM_COL32(70, 170, 85, a) : IM_COL32(50, 160, 70, a);
   p.selected = thermal ? IM_COL32(150, 255, 165, 255) : IM_COL32(130, 255, 150, 255);
   p.confirmed = thermal ? IM_COL32(110, 255, 130, 255) : IM_COL32(60, 230, 90, 255);
@@ -904,7 +919,7 @@ void DrawFigureTracker(const Unit& unit, FigureTrackerState state, bool animate,
   // Background list: over the 3D scene (so through walls), under HUD windows.
   ImDrawList* dl = ImGui::GetBackgroundDrawList();
   dl->PushClipRect(clipMin, clipMax, true);
-  const TrackerPalette pal = TrackerColors(PendingPulse(animate, time));
+  const TrackerPalette pal = TrackerColors(PendingPulse(animate, time), /*overScene=*/true);
   switch (state) {
     case FigureTrackerState::Pending:
       DrawTrackerBrackets(dl, mn, mx, pal.pending, 2.0f);
@@ -1030,8 +1045,11 @@ SquadPanelActions DrawSquadPanel(const GameLogic& game, Team team, bool planning
   const ImU32 bright = thermal ? IM_COL32(110, 255, 130, 255) : IM_COL32(235, 235, 245, 255);
   const ImU32 dim = thermal ? IM_COL32(60, 110, 70, 255) : IM_COL32(110, 110, 125, 255);
   const ImU32 faint = thermal ? IM_COL32(45, 90, 55, 255) : IM_COL32(80, 80, 95, 255);
-  const ImU32 track = IM_COL32(60, 230, 90, 255);
-  const ImU32 trackFaint = IM_COL32(60, 230, 90, 90);
+  // Card-hover TRK box: drawn over the 3D view, so it takes the light-mode
+  // dark green on the pale black-hot scene (see TrackerColors).
+  const bool lightScene = thermal && g_thermalLightScene;
+  const ImU32 track = lightScene ? IM_COL32(5, 115, 36, 255) : IM_COL32(60, 230, 90, 255);
+  const ImU32 trackFaint = lightScene ? IM_COL32(5, 115, 36, 110) : IM_COL32(60, 230, 90, 90);
 
   for (size_t i = 0; i < squad.size(); ++i) {
     const Unit& unit = *squad[i];
@@ -1593,8 +1611,9 @@ void DrawRotationDome(gfx::OrbitCamera& camera, const PaneRect& rect, float wind
   ImGui::PopStyleVar();
 }
 
-void PushThermalHudStyle() {
+void PushThermalHudStyle(bool blackHot) {
   g_thermalHudStyle = true;
+  g_thermalLightScene = blackHot;
   const ImVec4 text(0.55f, 1.00f, 0.60f, 1.00f);
   const ImVec4 textDim(0.32f, 0.62f, 0.36f, 1.00f);
   const ImVec4 bright(0.30f, 0.90f, 0.40f, 1.00f);
@@ -1627,6 +1646,7 @@ void PushThermalHudStyle() {
 void PopThermalHudStyle() {
   ImGui::PopStyleColor(19);
   g_thermalHudStyle = false;
+  g_thermalLightScene = false;
 }
 
 }  // namespace ui

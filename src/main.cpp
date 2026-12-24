@@ -2144,7 +2144,7 @@ int main() {
     // --- UI ---
     // Thermal view restyles the whole HUD (both panes and the debug panel
     // below) to sensor-green symbology; popped after the debug panel.
-    if (debugOptions.thermal) ui::PushThermalHudStyle();
+    if (debugOptions.thermal) ui::PushThermalHudStyle(debugOptions.thermalBlackHot);
     float roundPanelBottom = 2.0f;
     // Where pane 0's squad cards and HUD buttons were drawn this frame, for
     // the HUD input tests (native driver / browser probe) that aim real taps

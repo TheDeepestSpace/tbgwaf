@@ -376,7 +376,7 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
     std::array<ui::HudLayout, ui::kPaneCount> layouts;
     auto drawHud = [&]() {
       // Thermal scenarios get the same sensor-green HUD as the live app.
-      if (renderDebug.thermal) ui::PushThermalHudStyle();
+      if (renderDebug.thermal) ui::PushThermalHudStyle(renderDebug.thermalBlackHot);
       for (int pane = 0; pane < ui::kPaneCount; ++pane) {
         const GameLogic& g = *games[pane];
         const bool planning =

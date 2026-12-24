@@ -300,8 +300,10 @@ void DrawRotationDome(gfx::OrbitCamera& camera, const PaneRect& rect, float wind
 
 // Thermal view (issue #177): restyles every HUD window drawn in between to
 // the monochrome green symbology of real thermal footage, pane team label
-// included. Push before the frame's HUD windows, pop after.
-void PushThermalHudStyle();
+// included. Push before the frame's HUD windows, pop after. `blackHot` (the
+// light-mode, pale scene) switches symbology drawn over the 3D view, like the
+// figure trackers, to the dark overlay greens.
+void PushThermalHudStyle(bool blackHot = false);
 void PopThermalHudStyle();
 
 }  // namespace ui

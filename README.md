@@ -344,6 +344,16 @@ visibility, round number, winner). They run as the
 `scenario_tests` ctest target; see `tests/scenario/Scenario.h` for the full
 field reference and `tests/scenarios/*.yaml` for examples.
 
+Each scenario also gets a *Script* breakdown pane on the review page (see
+below). CI's `scenario-breakdowns` job fails the PR if any scenario's
+breakdown can't be built (invalid YAML, or a flow-mapping value with an
+unquoted `, ` such as `{comment: a, b}`, which YAML reads as an extra `b` key);
+run the same check locally before pushing:
+
+```sh
+python3 scripts/generate_scenario_review_page.py --check-breakdowns
+```
+
 ### Visual regression tests
 
 The same scenarios also run in an expensive *visual* mode (the

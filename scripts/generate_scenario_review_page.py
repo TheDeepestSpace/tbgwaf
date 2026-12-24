@@ -17,10 +17,11 @@ each executed action to its frame/timestamp in the (frame-identical) blue
 and red videos; the page's JS drives both panes from one shared transport,
 highlights the breakdown step currently playing, and seeks both videos to a
 step's start when it is clicked. The camera, asserts and YAML `description`/`comment` keys appear as inert
-italic prose so the page conveys everything the YAML does. The scenario YAML is parsed with a small
-built-in subset parser (block/flow mappings and sequences, plain scalars) so
-the script keeps its no-dependency footprint; a scenario whose YAML falls
-outside that subset just loses its breakdown column, never the page.
+italic prose so the page conveys everything the YAML does. The scenario YAML is parsed with
+PyYAML. A scenario whose breakdown can't be built gets a visible error on its
+page entry (and a GitHub error annotation); `--check-breakdowns` runs the same
+builder over every tests/scenarios/*.y{a,}ml and fails on any error, which CI
+gates every PR on.
 
 Must run with a working X display (CI wraps it in xvfb-run) and ffmpeg on
 PATH. Always writes an index.html, even when the PR touches no scenarios.
@@ -36,6 +37,7 @@ the script records everything and builds the page in one process.
 import argparse
 import html
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -385,183 +387,31 @@ document.querySelectorAll(".scenario.has-video").forEach(init);
 </script>"""
 
 
-# --- Minimal YAML-subset parser (just enough for tests/scenarios/*.yaml:
-# block mappings/sequences, flow mappings/sequences, plain scalars, comments).
-# Raises ValueError on anything outside the subset; callers degrade to "no
-# breakdown" rather than failing the page build.
+# --- Scenario YAML loading. ---
+# PyYAML (python3-yaml, in the CI/dev images) is a full YAML parser like the
+# C++ loader's yaml-cpp, so anything the loader accepts parses here too.
+# Imported lazily: --plan runs on a bare runner and never parses scenarios.
 
-def _strip_comment(line: str) -> str:
-    in_single = in_double = False
-    for i, c in enumerate(line):
-        if c == "'" and not in_double:
-            in_single = not in_single
-        elif c == '"' and not in_single:
-            in_double = not in_double
-        elif c == "#" and not in_single and not in_double and (i == 0 or line[i - 1] in " \t"):
-            return line[:i]
-    return line
+class BreakdownError(ValueError):
+    """A scenario YAML the breakdown can't render; `line` is 1-based or None."""
+
+    def __init__(self, message: str, line: int | None = None):
+        super().__init__(message)
+        self.line = line
 
 
-def _scalar(token: str):
-    token = token.strip()
-    if len(token) >= 2 and token[0] == token[-1] and token[0] in "'\"":
-        return token[1:-1]
-    if token in ("true", "True"):
-        return True
-    if token in ("false", "False"):
-        return False
-    if token in ("null", "~", ""):
-        return None
+def load_scenario_yaml(text: str):
+    import yaml
+    loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
     try:
-        return int(token)
-    except ValueError:
-        pass
-    try:
-        return float(token)
-    except ValueError:
-        pass
-    return token
-
-
-def _skip_ws(s: str, i: int) -> int:
-    while i < len(s) and s[i] in " \t":
-        i += 1
-    return i
-
-
-def _parse_flow_value(s: str, i: int):
-    i = _skip_ws(s, i)
-    if i < len(s) and s[i] in "{[":
-        return _parse_flow(s, i)
-    if i < len(s) and s[i] in "'\"":
-        end = s.find(s[i], i + 1)
-        if end >= 0:
-            return s[i + 1:end], end + 1
-    j = i
-    while j < len(s) and s[j] not in ",}]":
-        j += 1
-    return _scalar(s[i:j]), j
-
-
-def _parse_flow(s: str, i: int):
-    i = _skip_ws(s, i)
-    if i >= len(s) or s[i] not in "{[":
-        raise ValueError(f"expected flow collection at: {s[i:]!r}")
-    closer = "}" if s[i] == "{" else "]"
-    out = {} if closer == "}" else []
-    i = _skip_ws(s, i + 1)
-    if i < len(s) and s[i] == closer:
-        return out, i + 1
-    while True:
-        if closer == "}":
-            i = _skip_ws(s, i)
-            j = s.find(":", i)
-            if j < 0:
-                raise ValueError(f"missing ':' in flow mapping: {s[i:]!r}")
-            key = s[i:j].strip().strip("'\"")
-            value, i = _parse_flow_value(s, j + 1)
-            out[key] = value
-        else:
-            value, i = _parse_flow_value(s, i)
-            out.append(value)
-        i = _skip_ws(s, i)
-        if i >= len(s):
-            raise ValueError(f"unterminated flow collection: {s!r}")
-        if s[i] == ",":
-            i += 1
-            continue
-        if s[i] == closer:
-            return out, i + 1
-        raise ValueError(f"unexpected {s[i]!r} in flow collection: {s!r}")
-
-
-def _parse_block(lines: list[tuple[int, str]], i: int, indent: int):
-    if lines[i][1] == "-" or lines[i][1].startswith("- "):
-        return _parse_block_seq(lines, i, indent)
-    return _parse_block_map(lines, i, indent)
-
-
-def _parse_block_map(lines: list[tuple[int, str]], i: int, indent: int):
-    out: dict = {}
-    while i < len(lines) and lines[i][0] == indent and not lines[i][1].startswith("- "):
-        text = lines[i][1]
-        key, sep, rest = text.partition(":")
-        if not sep or " " in key.strip():
-            raise ValueError(f"expected 'key: value', got: {text!r}")
-        key = key.strip().strip("'\"")
-        rest = rest.strip()
-        if rest in (">", "|", ">-", "|-"):
-            # Block scalar: the deeper-indented lines, folded onto one line.
-            i += 1
-            body = []
-            while i < len(lines) and lines[i][0] > indent:
-                body.append(lines[i][1])
-                i += 1
-            out[key] = " ".join(body)
-        elif rest:
-            out[key] = _parse_flow(rest, 0)[0] if rest[0] in "{[" else _scalar(rest)
-            i += 1
-        else:
-            i += 1
-            if i < len(lines) and lines[i][0] > indent:
-                out[key], i = _parse_block(lines, i, lines[i][0])
-            else:
-                out[key] = None
-    return out, i
-
-
-def _parse_block_seq(lines: list[tuple[int, str]], i: int, indent: int):
-    out: list = []
-    while i < len(lines) and lines[i][0] == indent and (
-            lines[i][1] == "-" or lines[i][1].startswith("- ")):
-        rest = lines[i][1][2:].strip()
-        if not rest:
-            i += 1
-            if i < len(lines) and lines[i][0] > indent:
-                value, i = _parse_block(lines, i, lines[i][0])
-                out.append(value)
-            else:
-                out.append(None)
-        elif rest[0] in "{[":
-            out.append(_parse_flow(rest, 0)[0])
-            i += 1
-        elif ":" in rest:
-            # "- key: value" starts a mapping whose further keys sit two
-            # columns in (right where the text after "- " starts): rewrite
-            # this line without the dash and parse the mapping from there.
-            lines[i] = (indent + 2, rest)
-            value, i = _parse_block_map(lines, i, indent + 2)
-            out.append(value)
-        else:
-            out.append(_scalar(rest))
-            i += 1
-    return out, i
-
-
-def _open_flow(text: str) -> bool:
-    """True when a line opens a [...] / {...} flow collection it doesn't close."""
-    return (text.count("[") + text.count("{")) > (text.count("]") + text.count("}"))
-
-
-def load_yaml_subset(text: str):
-    lines: list[tuple[int, str]] = []
-    for raw in text.splitlines():
-        if "\t" in raw:
-            raise ValueError("tabs are outside the supported YAML subset")
-        stripped = _strip_comment(raw).rstrip()
-        if not stripped.strip():
-            continue
-        if lines and _open_flow(lines[-1][1]):
-            # Continuation of a flow collection wrapped over several lines.
-            lines[-1] = (lines[-1][0], lines[-1][1] + " " + stripped.strip())
-            continue
-        lines.append((len(stripped) - len(stripped.lstrip(" ")), stripped.strip()))
-    if not lines:
-        return {}
-    value, i = _parse_block(lines, 0, lines[0][0])
-    if i != len(lines):
-        raise ValueError(f"trailing unparsed content at: {lines[i][1]!r}")
-    return value
+        return yaml.load(text, Loader=loader)
+    except yaml.YAMLError as e:
+        mark = getattr(e, "problem_mark", None) or getattr(e, "context_mark", None)
+        problem = getattr(e, "problem", None)
+        context = getattr(e, "context", None)
+        message = " ".join(str(x) for x in (context, problem) if x) or str(e)
+        raise BreakdownError(f"invalid YAML: {message}",
+                             mark.line + 1 if mark is not None else None) from None
 
 
 # --- Script breakdown: YAML -> per-round action blocks. ---
@@ -642,7 +492,7 @@ def _fmt_value(v) -> str:
 
 def _fmt_extras(d: dict, known: set) -> str:
     """Keys the formatters don't know about, so no YAML detail is dropped."""
-    return "".join(f", {html.escape(k.replace('_', ' '))} {_fmt_value(v)}"
+    return "".join(f", {html.escape(str(k).replace('_', ' '))} {_fmt_value(v)}"
                    for k, v in d.items() if k not in known)
 
 
@@ -659,7 +509,7 @@ def _assert_text(check: dict, units: dict) -> str:
         if "position" in check:
             parts.append(f"{subject} is at {_fmt_point(check.pop('position'))}")
         if "cover_pose" in check:
-            parts.append(f"{subject} cover pose is {check.pop('cover_pose')}")
+            parts.append(f"{subject} cover pose is {html.escape(str(check.pop('cover_pose')))}")
         if "facing_degrees" in check:
             parts.append(f"{subject} faces {_fmt_num(check.pop('facing_degrees'))}°")
         if "visible" in check:
@@ -674,6 +524,8 @@ def _assert_text(check: dict, units: dict) -> str:
             parts.append(text)
         if tol is not None:
             parts[-1:] = [parts[-1] + f" (tolerance {_fmt_num(tol)})"] if parts else []
+    if "flag_visible_to" in check:
+        parts.append(f"flag is visible to {html.escape(str(check.pop('flag_visible_to')))}")
     if "winner" in check:
         parts.append(f"winner: {html.escape(str(check.pop('winner')))}")
     if "round" in check:
@@ -710,6 +562,28 @@ def _setup_html(doc: dict) -> list[str]:
     return out
 
 
+def _line_of(text: str, needle: str) -> int | None:
+    for number, line in enumerate(text.splitlines(), start=1):
+        if needle in line:
+            return number
+    return None
+
+
+def _check_stray_keys(step: dict, yaml_text: str) -> None:
+    """An unquoted ', ' inside a flow-mapping value ({comment: a, b}) makes
+    'b' a key with no value, silently truncating the text (yaml-cpp reads it
+    the same way). Multi-word null keys are never real scenario fields."""
+    for d in (step, step.get("assert")):
+        if not isinstance(d, dict):
+            continue
+        for key, value in d.items():
+            if value is None and isinstance(key, str) and " " in key.strip():
+                raise BreakdownError(
+                    f"key {key!r} has no value: an unquoted ',' in a flow-mapping "
+                    "value splits it into a new key; quote the string",
+                    _line_of(yaml_text, f", {key}") or _line_of(yaml_text, key))
+
+
 def build_breakdown_html(yaml_text: str) -> tuple[str, str]:
     """Parses a scenario YAML into (description, breakdown HTML): the
     scenario's `description` text (shown under its name) and the rounds/steps
@@ -720,11 +594,12 @@ def build_breakdown_html(yaml_text: str) -> tuple[str, str]:
     italic .detail prose: the camera, a step's
     `description` (describes the round it opens), a step's or assert's
     `comment`, and the asserts themselves. Units and obstacles are omitted
-    (visible in the video). Raises ValueError on YAML outside the supported
-    subset."""
-    doc = load_yaml_subset(yaml_text)
+    (visible in the video). Raises BreakdownError on YAML it can't render."""
+    doc = load_scenario_yaml(yaml_text)
     if not isinstance(doc, dict):
-        raise ValueError("scenario YAML is not a mapping")
+        raise BreakdownError("scenario YAML is not a mapping")
+    if not isinstance(doc.get("script") or [], list):
+        raise BreakdownError("`script` is not a list of steps")
     units: dict = {}
     for unit in doc.get("units") or []:
         if isinstance(unit, dict) and "id" in unit:
@@ -737,6 +612,7 @@ def build_breakdown_html(yaml_text: str) -> tuple[str, str]:
     for step in doc.get("script") or []:
         if not isinstance(step, dict):
             continue
+        _check_stray_keys(step, yaml_text)
         if step.get("description"):
             current_desc.append(_note(str(step["description"])))
         if "action" in step:
@@ -763,8 +639,6 @@ def build_breakdown_html(yaml_text: str) -> tuple[str, str]:
             line = f'<div class="detail">Check: {text}{suffix}</div>'
             # Right after a commit, the check is about the round just resolved.
             (current if current or not rounds else rounds[-1][1]).append(line)
-    if not action_index:
-        raise ValueError("scenario script has no actions")
     out = ['<div class="rounds">']
     setup = _setup_html(doc)
     if setup:
@@ -775,7 +649,9 @@ def build_breakdown_html(yaml_text: str) -> tuple[str, str]:
         rounds.append((current_desc, current))
     for number, (desc, steps) in enumerate(rounds, start=1):
         title = f"Round {number}"
-        if number > committed_rounds:
+        if not action_index:  # Assert-only script: checks on the initial state.
+            title = "Checks"
+        elif number > committed_rounds:
             title += " (uncommitted)"
         out.append(f'<div class="round"><div class="round-title">{title}</div>')
         out.extend(desc)
@@ -785,15 +661,57 @@ def build_breakdown_html(yaml_text: str) -> tuple[str, str]:
     return str(doc.get("description") or ""), "\n".join(out)
 
 
-def build_breakdowns(paths: list[str], repo_root: Path) -> dict[str, tuple[str, str] | None]:
-    breakdowns: dict[str, tuple[str, str] | None] = {}
+def breakdown_or_error(path: str, repo_root: Path) -> tuple[str, str] | BreakdownError:
+    """build_breakdown_html for one scenario file, returning (not raising) the
+    error. Any exception counts: a renderer crash on an unexpected YAML shape
+    must surface just like a parse error."""
+    try:
+        return build_breakdown_html((repo_root / path).read_text())
+    except BreakdownError as e:
+        return e
+    except Exception as e:  # noqa: BLE001 - report, never drop the pane silently
+        return BreakdownError(f"{type(e).__name__}: {e}")
+
+
+def format_breakdown_error(path: str, err: BreakdownError) -> str:
+    where = f"{path}:{err.line}" if err.line else path
+    return f"{where}: script breakdown failed: {err}"
+
+
+def annotate_breakdown_error(path: str, err: BreakdownError) -> None:
+    """Prints the error, plus a GitHub ::error annotation when in Actions."""
+    print(f"[scenario-review] {format_breakdown_error(path, err)}", file=sys.stderr)
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        loc = f"file={path}" + (f",line={err.line}" if err.line else "")
+        msg = str(err).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+        print(f"::error {loc},title=Scenario script breakdown::{msg}")
+
+
+def build_breakdowns(paths: list[str], repo_root: Path
+                     ) -> dict[str, tuple[str, str] | BreakdownError]:
+    breakdowns: dict[str, tuple[str, str] | BreakdownError] = {}
     for path in paths:
-        try:
-            breakdowns[path] = build_breakdown_html((repo_root / path).read_text())
-        except (OSError, ValueError) as e:
-            print(f"[scenario-review] {path}: no script breakdown ({e})", file=sys.stderr)
-            breakdowns[path] = None
+        breakdowns[path] = breakdown_or_error(path, repo_root)
+        if isinstance(breakdowns[path], BreakdownError):
+            annotate_breakdown_error(path, breakdowns[path])
     return breakdowns
+
+
+def check_breakdowns(repo_root: Path) -> int:
+    """--check-breakdowns: builds every scenario's breakdown from the working
+    tree; returns the number of scenarios that failed."""
+    root = repo_root / SCENARIO_DIR
+    paths = sorted(str(p.relative_to(repo_root))
+                   for p in [*root.glob("*.yaml"), *root.glob("*.yml")])
+    failed = 0
+    for path in paths:
+        result = breakdown_or_error(path, repo_root)
+        if isinstance(result, BreakdownError):
+            annotate_breakdown_error(path, result)
+            failed += 1
+    print(f"[scenario-review] script breakdowns: {len(paths) - failed}/{len(paths)} ok",
+          file=sys.stderr)
+    return failed
 
 
 def classify_changes(base: str, head: str, repo_root: Path) -> dict[str, list[str]]:
@@ -864,7 +782,6 @@ def write_baseline_meta(out: Path, head: str, repo_root: Path) -> None:
     """Record which master commit/run these scenario timings came from; PR pages
     fetch it (baseline.json) to say what they are compared against."""
     import datetime
-    import os
     commit = subprocess.run(["git", "rev-parse", head], cwd=repo_root,
                             capture_output=True, text=True, check=True).stdout.strip()
     run_id = os.environ.get("GITHUB_RUN_ID", "")
@@ -902,8 +819,9 @@ def plan_shards(count: int, target_per_shard: int, max_shards: int) -> int:
 
 
 def scenario_entry(path: str, info: dict | None,
-                   breakdown: tuple[str, str] | None = None) -> str:
-    description, breakdown = breakdown or ("", "")
+                   breakdown: tuple[str, str] | BreakdownError | None = None) -> str:
+    error = breakdown if isinstance(breakdown, BreakdownError) else None
+    description, breakdown = ("", "") if error or breakdown is None else breakdown
     name = html.escape(Path(path).stem)
     if info is None:  # Deleted: nothing to render.
         return (f'<div class="scenario"><h3>{name}</h3>'
@@ -919,6 +837,11 @@ def scenario_entry(path: str, info: dict | None,
         if info["have_video"]:
             note += "; video below stops at the failing step"
         lines.append(f'<p class="note">⚠ {html.escape(note)}.</p>')
+    if error:
+        lines.append(f'<p class="note breakdown-error">⚠ '
+                     f'{html.escape(format_breakdown_error(path, error))} '
+                     f'(run <code>scripts/generate_scenario_review_page.py '
+                     f'--check-breakdowns</code>).</p>')
     if info["have_video"] or breakdown:
         lines.append('<div class="panes">')
         if info["have_video"]:
@@ -952,7 +875,8 @@ def scenario_entry(path: str, info: dict | None,
 
 
 def build_section(title: str, paths: list[str], results: dict | None,
-                  breakdowns: dict[str, tuple[str, str] | None] | None = None) -> str:
+                  breakdowns: dict[str, tuple[str, str] | BreakdownError] | None = None
+                  ) -> str:
     body = [f'<h2>{html.escape(title)} <span class="count">({len(paths)})</span></h2>']
     if not paths:
         body.append('<p class="empty">None.</p>')
@@ -985,6 +909,10 @@ def main() -> int:
     mode.add_argument("--collect", action="store_true",
                       help="Build the page from shard-*.json + media/ already "
                            "present in --out; fails if a shard is missing")
+    mode.add_argument("--check-breakdowns", action="store_true",
+                      help="Build the Script breakdown of every scenario under "
+                           f"--repo-root/{SCENARIO_DIR} (working tree) and exit "
+                           "non-zero, with a per-file message, if any fails")
     parser.add_argument("--target-per-shard", type=int, default=3,
                         help="--plan: scenarios per shard to aim for")
     parser.add_argument("--max-shards", type=int, default=18,
@@ -1002,6 +930,8 @@ def main() -> int:
     parser.add_argument("--performance-url", default="../../../performance/",
                         help="URL of the published Performance suite report")
     args = parser.parse_args()
+    if args.check_breakdowns:
+        return 1 if check_breakdowns(args.repo_root) else 0
     if args.master:
         args.head = args.head or "HEAD"
         if args.base:
@@ -1078,8 +1008,9 @@ def main() -> int:
     print(f"[scenario-review] wrote {args.out / 'index.html'} "
           f"({len(changes['A'])} new, {len(changes['M'])} modified, "
           f"{len(changes['U'])} unchanged, {len(changes['D'])} deleted)", file=sys.stderr)
-    # Video failures are surfaced on the page itself; the page build only
-    # fails if git classification failed (raised above).
+    # Video and breakdown failures are surfaced on the page itself (breakdown
+    # failures also as ::error annotations; CI's --check-breakdowns is the
+    # gate); the page build only fails if git classification failed.
     return 0
 
 

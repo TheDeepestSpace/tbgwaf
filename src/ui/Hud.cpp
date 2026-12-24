@@ -253,6 +253,11 @@ HudActions DrawHud(const GameLogic& game, Team team, bool planning, const PaneRe
             "Click an enemy figure to lock on, or any surface point in the green area to place "
             "a free-aim shot ('+'). Set the shot count with the bar, then Fire. Esc cancels.");
         break;
+      case InputMode::AwaitingThrowTarget:
+        ImGui::TextWrapped(
+            "Click a surface point within throw range to place the landing mark; the arc "
+            "and blast radius preview. Then Throw to confirm. Esc cancels.");
+        break;
       case InputMode::Executing:
         ImGui::TextWrapped("Round executing: both teams' plans are playing out...");
         break;
@@ -294,7 +299,8 @@ HudActions DrawHud(const GameLogic& game, Team team, bool planning, const PaneRe
       if (selected && selected->team == team &&
           (game.Mode() == InputMode::ActionMenu ||
            game.Mode() == InputMode::AwaitingMoveDestination ||
-           game.Mode() == InputMode::AwaitingShootTarget)) {
+           game.Mode() == InputMode::AwaitingShootTarget ||
+           game.Mode() == InputMode::AwaitingThrowTarget)) {
         const glm::vec2 pos = WorldToWindow(selected->position + glm::vec3(0.0f, 1.9f, 0.0f),
                                             camera, rect, windowHeight);
         ImGui::SetNextWindowPos(ImVec2(pos.x, pos.y), ImGuiCond_Always, ImVec2(0.5f, 1.0f));
@@ -315,6 +321,10 @@ HudActions DrawHud(const GameLogic& game, Team team, bool planning, const PaneRe
             ImGui::SameLine();
           }
           if (Button("Pass")) actions.pass = true;
+          ImGui::SameLine();
+          ImGui::BeginDisabled(selected->grenades <= 0);
+          if (Button("Throw")) actions.throwGrenade = true;
+          ImGui::EndDisabled();
         } else {
           if (game.Mode() == InputMode::AwaitingMoveDestination) {
             if (Button("Done")) actions.done = true;
@@ -325,6 +335,10 @@ HudActions DrawHud(const GameLogic& game, Team team, bool planning, const PaneRe
           if (game.Mode() == InputMode::AwaitingShootTarget &&
               (game.GetAimPreview() || game.GetLockPreview())) {
             if (Button("Fire")) actions.fire = true;
+            ImGui::SameLine();
+          }
+          if (game.Mode() == InputMode::AwaitingThrowTarget && game.GetAimPreview()) {
+            if (Button("Throw")) actions.fire = true;
             ImGui::SameLine();
           }
           if (Button("Cancel")) actions.cancel = true;
@@ -487,7 +501,7 @@ TimelineActions DrawTimeline(const tactics::TurnTimeline& timeline,
 }
 
 void DrawDebugPanel(bool& disableFov, bool& coverView, bool& disableShadows, bool& thermal, bool& thermalBlackHot,
-                    float& thermalFovAlpha,
+                    bool& darkMode, float& thermalFovAlpha, float& whiteHotGray, float& whiteHotContrast,
                     float& aoRadius, float& aoStrength, int& aoQuality, int& aoSoftness,
                     bool& disableOcclusionFade, bool& npr, gfx::NprSettings& nprSettings,
                     bool& showFps, bool& showRotationDome, bool& showServerMemory,
@@ -508,9 +522,19 @@ void DrawDebugPanel(bool& disableFov, bool& coverView, bool& disableShadows, boo
     // Polarity toggle, like the white-hot/black-hot switch on a real FLIR.
     ImGui::SameLine();
     ImGui::Checkbox("Black hot", &thermalBlackHot);
+    // Look profile: the caller applies its parameter set (polarity, tones,
+    // AO, outlines) when this flips; the sliders below then tune from there.
+    ImGui::Checkbox("Dark mode", &darkMode);
     // Team FOV tint opacity over the thermal world (normal view: 0.15).
     ImGui::SetNextItemWidth(130.0f);
     ImGui::SliderFloat("FOV opacity", &thermalFovAlpha, 0.0f, 1.0f, "%.2f");
+    if (!thermalBlackHot) {
+      // White-hot tone tuning: overall gray level and tonal spread.
+      ImGui::SetNextItemWidth(130.0f);
+      ImGui::SliderFloat("Gray level", &whiteHotGray, -0.30f, 0.30f, "%.2f");
+      ImGui::SetNextItemWidth(130.0f);
+      ImGui::SliderFloat("Gray contrast", &whiteHotContrast, 0.0f, 2.0f, "%.2f");
+    }
     // Contact-shading tuning: radius is the world-space reach of the
     // shadow, strength its darkness, quality the samples per ray, softness
     // the blur half-width.
@@ -572,6 +596,33 @@ void DrawDebugPanel(bool& disableFov, bool& coverView, bool& disableShadows, boo
       ImGui::SameLine();
       if (ImGui::Button("Arm")) bomb->requestArm = true;
       if (bomb->armed) ImGui::TextUnformatted("Armed: goes off in the next round");
+    }
+  }
+  // Grenade blast: thrown grenades kill and fracture like the bomb; these
+  // tune how far the blast reaches and how hard the debris is thrown.
+  if (bomb && ImGui::CollapsingHeader("Grenade blast")) {
+    bool edited = false;
+    ImGui::SetNextItemWidth(130.0f);
+    edited |= ImGui::SliderFloat("Grenade radius", &bomb->grenadeRadius, 0.5f, 10.0f, "%.1f");
+    ImGui::SetNextItemWidth(130.0f);
+    edited |= ImGui::SliderFloat("Grenade impulse", &bomb->grenadeImpulse, 0.0f, 6.0f, "%.2fx");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Scales debris launch velocity (1 = stock)");
+    if (edited) bomb->grenadeEdited = true;
+  }
+  // Debug grenade: launched from the camera along its view when the round is
+  // committed (never earlier -- the world is frozen while planning), flies
+  // unlimited range, explodes on first contact with anything.
+  if (bomb && ImGui::CollapsingHeader("Debug grenade")) {
+    if (ImGui::Button(bomb->aimingCameraGrenade ? "Cancel aiming" : "Throw from camera...")) {
+      bomb->requestCameraGrenade = true;
+    }
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("Then click anywhere on the map to pick the landing point.\n"
+                        "Launches from the camera on Commit, explodes on first contact.");
+    }
+    if (bomb->aimingCameraGrenade) ImGui::TextUnformatted("Click the map to place it (Esc cancels)");
+    if (bomb->queuedCameraGrenades > 0) {
+      ImGui::Text("%d queued: launches on commit", bomb->queuedCameraGrenades);
     }
   }
   ImGui::Checkbox("Disable occlusion fade", &disableOcclusionFade);

@@ -8,19 +8,19 @@ map:
   generate: {type: urban, seed: 22, arteries: 2, features: {furniture: off, terrain: off}}
 
 units:
-  - {id: 0, team: blue, position: [-56.5523, 0.3712, -53.0766], facing_degrees: 0}
+  - {id: 0, team: blue, position: [-62.4400, 0.5190, -57.9200], facing_degrees: 0}
   - {id: 1, team: red, position: [-64.7858, 0.025, -64.9037], facing_degrees: 180}
 
 camera:
-  target: [-54.1, -49.5]
+  target: [-59.9, -54.2]
   zoom: 34
 
 script:
   - action: move
     actor: 0
-    destination: [-51.6121, 2.6756, -45.9804]
+    destination: [-57.3100, 2.5310, -50.5500]
   - action: pass
     actor: 1
   - action: commit
-  - assert: {unit: 0, position: [-51.6121, 2.6756, -45.9804], tolerance: 0.05}
+  - assert: {unit: 0, position: [-57.3100, 2.5310, -50.5500], tolerance: 0.05}
   - assert: {round: 2}

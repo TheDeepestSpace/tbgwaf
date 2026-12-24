@@ -202,6 +202,11 @@ struct Building {
   // Windows on every floor are real cutouts in the walls (issue #158).
   // Non-enterable buildings keep the solid-massing rendering.
   bool enterable = false;
+  // Issue #398: no-detail building past the playable circle (a whole parcel
+  // beyond it, or the outer part of one the circle cuts in two): a plain
+  // solid prism -- never enterable, no facade openings, roof dressing,
+  // interior floors or zipline roof. It still blocks movement and LOS.
+  bool simplified = false;
   float doorWidth = 0.0f;   // Enterable only: frontage doorway size, per BuildingKind.
   float doorHeight = 0.0f;  // Lintel underside above the ground (>= kUnitHeight).
   // Enterable only: optional rear doorway (-1 = none, wall stays solid),
@@ -220,6 +225,39 @@ struct Building {
   std::vector<int> stairSurfaces;
   int stairEdge = -1;
   float stairU0 = 0.0f, stairU1 = 0.0f;
+  // Very large multi-storey buildings get further straight stairs, each on
+  // its own interior wall far from the others (one flight per storey gap,
+  // bottom-up, like `stairSurfaces`), so vertical traversal is not chokepointed.
+  struct ExtraStair {
+    int edge = -1;
+    float u0 = 0.0f, u1 = 0.0f;
+    std::vector<int> surfaces;
+  };
+  std::vector<ExtraStair> extraStairs;
+  // The building's full outline (the parcel footprint). Generated buildings
+  // always carry it; consumers must prefer it over `obstacle`'s footprint,
+  // which for a roof-access building is only one piece of the split slab.
+  std::vector<glm::vec2> footprint;
+  // Roof access (issue #160, roadmap 5.6/5.7). A multi-storey enterable
+  // building gets one more flight (`roofStair`, a stair WalkSurface) from its
+  // top floor through a hatch in the roof slab onto a walkable roof: the
+  // `roofSurfaces` pieces around the hatch, linked to each other and to the
+  // flight (so the roof is reachable only up the stairs -- it never
+  // connectsToGround). The slab (`obstacle` points at its first piece) is
+  // emitted in pieces around the hatch. The flight runs along footprint edge
+  // `roofStairEdge`, spanning roofU0..roofU1 from footprint[roofStairEdge]:
+  // either the stairwell's own edge (one more flight in the main well) or
+  // another interior wall (a free-standing flight, which notches the top
+  // floor too). `roofBulkhead` roofs the hatch with a 3-walled bulkhead and
+  // cap, its doorway at the high end of the climb; otherwise the hatch is
+  // open to the sky. Empty roofSurfaces / roofStair == -1: no roof access
+  // (single-storey buildings, solid buildings, MapGeneratorConfig::roofAccess
+  // off).
+  std::vector<int> roofSurfaces;
+  int roofStair = -1;
+  int roofStairEdge = -1;
+  float roofU0 = 0.0f, roofU1 = 0.0f;
+  bool roofBulkhead = false;
   // Every prism of the building was removed by a world change.
   bool dead = false;
 
@@ -237,7 +275,7 @@ struct Building {
 // hammerhead/crossbeam under the deck) and DeckRail (the overpass's raised
 // sides, issue #223) belong to the highway, not a building: building == -1.
 struct MassingDetail {
-  enum class Kind : uint8_t { Parapet, RoofFixture, Awning, PierCap, DeckRail };
+  enum class Kind : uint8_t { Parapet, RoofFixture, Awning, PierCap, DeckRail, Bulkhead };
   Kind kind = Kind::Parapet;
   std::vector<glm::vec2> footprint;  // Counter-clockwise.
   float y0 = 0.0f, y1 = 0.0f;
@@ -502,6 +540,9 @@ constexpr float kMuzzleHeight = 0.93f;
 constexpr float kMuzzleSide = 0.30f;
 constexpr float kConeStartAlpha = 0.5f;  // Shot-cone opacity at the gun tip; fades to 0 at kShootRange.
 constexpr float kShootHalfFovDegrees = 75.0f;  // 150 degree total FOV cone.
+// Length given to a blast victim's knockdownAxis (normally unit length): the ragdoll reads it as
+// a harder shove. Visual only.
+constexpr float kBlastAxisLength = 2.0f;
 constexpr float kKnockdownDuration = 0.4f;  // Seconds for the rigid (non-ragdoll) tip-over.
 // Longest a ragdoll fall can run (gfx/Ragdoll.h simulates at most this much);
 // knockdownElapsed stops here. It only advances while a round executes (or
@@ -599,11 +640,48 @@ constexpr bool kFriendlyFireDefault = true;
 // A free-aim trace flies until it hits something, capped at the sight range
 // (chance has long since fallen off by then; there is no hard shot range cap).
 constexpr float kAimTraceRange = kSightRange;
+// Throw action (grenades, issue #349). Planning rules: the aim point must
+// lie within kThrowRange (horizontal distance) of the thrower, and the
+// thrower needs a grenade in its supply (kStartingGrenades at match start;
+// committing a Throw spends one). The flight is a ballistic arc from the
+// hand (kThrowReleaseHeight above the feet) under constant gravity
+// kThrowGravity; the flight time is the 3D distance to the aim point /
+// kThrowFlightSpeed (never under kThrowMinFlightSeconds), so the pace does
+// not depend on the target's height. SimulateThrow steps it at the fixed
+// kSimStepSeconds (30 Hz), bouncing off obstacles/walk surfaces/terrain
+// (restitution kGrenadeRestitution vertically, kGrenadeFriction kept
+// tangentially; slower than kGrenadeRestSpeed on a floor contact = at
+// rest), and the grenade detonates kGrenadeFuseSeconds after release --
+// always within the round window. The blast kills figures whose torso is
+// within kGrenadeBlastRadius of the detonation point unless geometry blocks
+// the line from the blast centre (lifted kGrenadeBlastLift off the surface
+// so the resting grenade doesn't occlude itself on the floor).
+constexpr float kThrowRange = 25.0f;
+constexpr int kStartingGrenades = 2;
+constexpr float kGrenadeBlastRadius = 4.0f;
+constexpr float kThrowReleaseHeight = 1.5f;
+constexpr float kThrowGravity = 20.0f;  // Constant, so pace is independent of target height.
+constexpr float kThrowFlightSpeed = 16.0f;
+constexpr float kThrowMinFlightSeconds = 0.5f;
+constexpr float kGrenadeFuseSeconds = 2.0f;
+constexpr float kGrenadeRadius = 0.12f;
+constexpr float kGrenadeRestitution = 0.4f;
+constexpr float kGrenadeFriction = 0.3f;
+constexpr float kGrenadeRestSpeed = 2.0f;
+constexpr float kGrenadeBlastLift = 0.3f;
+// Debug-menu grenade launch speed (camera -> along its view direction).
+constexpr float kDebugGrenadeSpeed = 60.0f;
+// How long the explosion visual (flash + expanding ring) stays on screen.
+constexpr float kExplosionVisualSeconds = 0.9f;
 // Neutral flag objective (CTF part 1). A living figure whose path touches
 // the flag -- within kFlagGrabRadius in XZ and kFlagGrabHeight vertically
 // (so a deck above/below the flag does not grab it) -- picks it up for free.
 constexpr float kFlagGrabRadius = 0.6f;
 constexpr float kFlagGrabHeight = 1.2f;
+// Grenade throw beat on the thrower: a short wind-up (arm cocked back), then
+// the overarm release at kThrowReleaseTime and a follow-through. Purely visual.
+constexpr float kThrowAnimDuration = 0.8f;
+constexpr float kThrowReleaseTime = 0.3f;
 constexpr float kGrabAnimDuration = 0.6f;  // Visual reach/pickup beat on the grabber.
 constexpr float kFlagDropDuration = 0.8f;  // Visual drop/plant settle of a dropped flag.
 }  // namespace constants

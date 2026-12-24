@@ -178,8 +178,16 @@ Scene BuildDefaultScene() {
   return scene;
 }
 
+bool InsidePlayableArea(const Scene& scene, float x, float z, float margin) {
+  const float half = scene.mapHalfExtent - margin;
+  if (std::abs(x) > half || std::abs(z) > half) return false;
+  if (scene.mapRadius <= 0.0f) return true;
+  const float r = scene.mapRadius - margin;
+  return r > 0.0f && x * x + z * z <= r * r;
+}
+
 bool IsFreeSpot(const Scene& scene, float x, float z) {
-  if (std::abs(x) > scene.mapHalfExtent || std::abs(z) > scene.mapHalfExtent) return false;
+  if (!InsidePlayableArea(scene, x, z)) return false;
   const float m = constants::kAgentRadius;
   for (const Obstacle& o : scene.obstacles) {
     if (o.dead) continue;
@@ -231,7 +239,10 @@ glm::vec2 NearestFreeSpot(const Scene& scene, glm::vec2 target) {
 }
 
 void SuggestSpawnHints(Scene* scene) {
-  const float corner = scene->mapHalfExtent * 0.8f;
+  // Round maps keep the corners inside the circle (0.85 of the radius out).
+  const float corner = scene->mapRadius > 0.0f
+                           ? std::min(scene->mapHalfExtent, scene->mapRadius) * 0.85f * 0.70710678f
+                           : scene->mapHalfExtent * 0.8f;
   scene->spawnHints.blue = glm::vec2(-corner, -corner);
   scene->spawnHints.red = glm::vec2(corner, corner);
   scene->spawnHints.flag = glm::vec2(0.0f, 0.0f);
@@ -387,10 +398,35 @@ std::vector<Obstacle> SightObstacles(const Scene& scene) {
       prism.bounds.max.z = std::max(prism.bounds.max.z, p.y);
     }
     prism.building = d.building;
-    prism.leanable = d.kind == MassingDetail::Kind::DeckRail;
+    // Deck rails and roof parapets (the wraparound a figure on a walkable
+    // roof leans on) are elbow rests; ClassifyAttackPosition still checks
+    // the height against the feet.
+    prism.leanable =
+        d.kind == MassingDetail::Kind::DeckRail || d.kind == MassingDetail::Kind::Parapet;
     out.push_back(std::move(prism));
   }
   return out;
+}
+
+bool OnStairSurface(const Scene& scene, const glm::vec3& position) {
+  for (const WalkSurface& surface : scene.walkSurfaces) {
+    if (!surface.stair || surface.dead || surface.vertices.size() < 3) continue;
+    // Cheap broad phase: a flight is small, so reject on its bounds first.
+    glm::vec3 lo = surface.vertices[0], hi = surface.vertices[0];
+    for (const glm::vec3& v : surface.vertices) {
+      lo = glm::min(lo, v);
+      hi = glm::max(hi, v);
+    }
+    if (position.x < lo.x - 0.05f || position.x > hi.x + 0.05f || position.z < lo.z - 0.05f ||
+        position.z > hi.z + 0.05f || position.y < lo.y - 0.5f || position.y > hi.y + 0.5f) {
+      continue;
+    }
+    if (!SurfaceContainsXZ(surface, position.x, position.z)) continue;
+    if (std::fabs(SurfaceHeightAt(surface, position.x, position.z) - position.y) <= 0.4f) {
+      return true;
+    }
+  }
+  return false;
 }
 
 std::vector<char> BuildingsContainingPoints(const Scene& scene,
@@ -403,22 +439,51 @@ std::vector<char> BuildingsContainingPoints(const Scene& scene,
       continue;
     }
     const Obstacle& roof = scene.obstacles[building.obstacle];
-    if (roof.footprint.size() < 3) continue;
+    // A roof-access building's `obstacle` is one piece of its split slab
+    // (issue #160); the full outline lives in Building::footprint.
+    const std::vector<glm::vec2>& outline =
+        building.footprint.size() >= 3 ? building.footprint : roof.footprint;
+    if (outline.size() < 3) continue;
+    glm::vec2 lo(outline[0]), hi(outline[0]);
+    for (const glm::vec2& v : outline) {
+      lo = glm::min(lo, v);
+      hi = glm::max(hi, v);
+    }
     const float floorY = building.baseY - 0.5f;
     const float ceilingY = roof.bounds.min.y;
     for (const glm::vec3& p : points) {
       if (p.y < floorY || p.y >= ceilingY) continue;
-      if (p.x < roof.bounds.min.x || p.x > roof.bounds.max.x || p.z < roof.bounds.min.z ||
-          p.z > roof.bounds.max.z) {
-        continue;
-      }
-      if (PointInConvexPolygon(glm::vec2(p.x, p.z), roof.footprint)) {
+      if (p.x < lo.x || p.x > hi.x || p.z < lo.y || p.z > hi.y) continue;
+      if (PointInConvexPolygon(glm::vec2(p.x, p.z), outline)) {
         inside[b] = 1;
         break;
       }
     }
   }
   return inside;
+}
+
+float RoofSlabTop(const Scene& scene, const Building& building) {
+  if (building.obstacle < 0 || building.obstacle >= static_cast<int>(scene.obstacles.size())) {
+    return -std::numeric_limits<float>::infinity();
+  }
+  return scene.obstacles[building.obstacle].bounds.max.y;
+}
+
+int BuildingRoofUnder(const Scene& scene, const glm::vec3& point) {
+  // Roof walk pieces float a few cm over the slab; the band above covers a
+  // figure's feet, its probes and the frontier nodes on the roof.
+  constexpr float kBelow = 0.1f, kAbove = 2.5f;
+  for (size_t b = 0; b < scene.buildings.size(); ++b) {
+    const Building& building = scene.buildings[b];
+    if (building.roofSurfaces.empty() || building.footprint.size() < 3) continue;
+    const float top = RoofSlabTop(scene, building);
+    if (point.y < top - kBelow || point.y > top + kAbove) continue;
+    if (PointInConvexPolygon(glm::vec2(point.x, point.z), building.footprint)) {
+      return static_cast<int>(b);
+    }
+  }
+  return -1;
 }
 
 void FillLevelEdgeDistances(const Scene& scene, ReachField* field) {

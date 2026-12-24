@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdint>
 #include <cstdlib>
 #include <exception>
 #include <fstream>
@@ -13,6 +14,7 @@
 #include <string>
 #include <vector>
 
+#include "game/GameLogic.h"
 #include "scenario/PassResults.h"
 #include "scenario/Scenario.h"
 
@@ -26,6 +28,34 @@ static long RssKiB() {
   if (!(f >> pages >> rss)) return 0;
   return rss * 4;  // 4 KiB pages on Linux CI
 }
+
+namespace {
+
+// Everything a destruction/collapse run leaves behind that must repeat
+// exactly: the state hash after every action, and the final world-change log.
+struct RunFingerprint {
+  std::vector<uint64_t> hashes;
+  std::vector<tactics::WorldChange> worldLog;
+};
+
+RunFingerprint Fingerprint(const tactics::scenario::Scenario& scenario) {
+  RunFingerprint fp;
+  tactics::scenario::PlaybackHooks hooks;
+  hooks.onActionComplete = [&](const tactics::GameLogic& game, int) {
+    fp.hashes.push_back(game.StateHash());
+    fp.worldLog = game.WorldLog();
+  };
+  tactics::scenario::RunScenario(scenario, hooks);
+  return fp;
+}
+
+bool NeedsDeterminismCheck(const tactics::scenario::Scenario& scenario) {
+  return std::find_if(scenario.tags.begin(), scenario.tags.end(), [](const std::string& tag) {
+           return tag == "destruction" || tag == "collapse";
+         }) != scenario.tags.end();
+}
+
+}  // namespace
 
 int main(int argc, char** argv) {
   // --results-json PATH: per-scenario results for the review page's "Local" pill.
@@ -80,13 +110,28 @@ int main(int argc, char** argv) {
                      std::to_string(first / 1024) + " | " + std::to_string(peak / 1024) + " | " +
                      std::to_string((last - first) / 1024) + " |");
     }
-    if (result.Passed()) {
+    // Destruction/collapse scenarios must be bit-for-bit reproducible: run a
+    // second time and compare per-action state hashes and the world log.
+    tactics::scenario::ScenarioResult determinism;
+    if (NeedsDeterminismCheck(scenario)) {
+      const RunFingerprint a = Fingerprint(scenario);
+      const RunFingerprint b = Fingerprint(scenario);
+      if (a.hashes != b.hashes || !(a.worldLog == b.worldLog)) {
+        determinism.failures.push_back("non-deterministic: two runs of the same scenario diverged");
+      }
+    }
+    if (result.Passed() && determinism.Passed()) {
       std::printf("PASS %s (%s)\n", scenario.name.c_str(), file.string().c_str());
       passResults.Add(file, "pass");
     } else {
-      passResults.Add(file, "fail", result.failures);
+      std::vector<std::string> failures = result.failures;
+      failures.insert(failures.end(), determinism.failures.begin(), determinism.failures.end());
+      passResults.Add(file, "fail", failures);
       std::fprintf(stderr, "FAIL %s (%s):\n", scenario.name.c_str(), file.string().c_str());
       for (const auto& msg : result.failures) {
+        std::fprintf(stderr, "  %s\n", msg.c_str());
+      }
+      for (const auto& msg : determinism.failures) {
         std::fprintf(stderr, "  %s\n", msg.c_str());
       }
       ++scenarioFailures;

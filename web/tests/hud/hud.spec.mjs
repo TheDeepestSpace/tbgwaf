@@ -13,6 +13,25 @@ import { expect, test } from "@playwright/test";
 
 const PAGE = "/index.html?prealpha=1&local=1&hudprobe=1";
 
+// Every tap/click this test performs, for the PR HUD review page (attached
+// as "hud-taps"; scripts/generate_hud_review_page.py lists them next to the
+// run video). `t` is seconds since the test started -- about where the
+// video (recorded from page creation) shows it.
+const tapLog = { entries: [], start: Date.now(), phase: "boot" };
+
+function logTap(project, point, what) {
+  tapLog.entries.push({
+    t: Math.round((Date.now() - tapLog.start) / 10) / 100,
+    kind: project === "mobile" ? "tap" : "click",
+    input: project === "mobile" ? "touch" : "mouse",
+    target: what.target,
+    unit: what.unit ?? -1,
+    x: Math.round(point.x),
+    y: Math.round(point.y),
+    phase: tapLog.phase,
+  });
+}
+
 async function hudState(page) {
   return page.evaluate(() => globalThis.__tbgwafHud?.solo ?? null);
 }
@@ -44,7 +63,8 @@ function toPage(state, box, x, y) {
 // coalesced before ImGui sees a hover. `holdMs` is calibrated from the
 // probe's frame counter at boot. Mobile taps go through CDP touch events --
 // the same touchstart/touchend path a finger takes.
-async function tap(page, project, point, holdMs, cdp) {
+async function tap(page, project, point, holdMs, cdp, what) {
+  logTap(project, point, what);
   if (project === "mobile") {
     await cdp.send("Input.dispatchTouchEvent", {
       type: "touchStart",
@@ -118,7 +138,10 @@ async function tapCardExpectSelected(page, project, unitId, label, holdMs, cdp, 
     const card = state.cards.find((c) => c.unitId === unitId);
     expect(card, `card for unit ${unitId} (${label})`).toBeTruthy();
     const center = cardCenter(state, card);
-    await tap(page, project, toPage(state, box, center.x, center.y), holdMs, cdp);
+    await tap(page, project, toPage(state, box, center.x, center.y), holdMs, cdp, {
+      target: attempt ? `card (retry ${attempt})` : "card",
+      unit: unitId,
+    });
     try {
       await expect
         .poll(async () => (await hudState(page)).selected, { timeout: 10_000 })
@@ -133,6 +156,20 @@ async function tapCardExpectSelected(page, project, unitId, label, holdMs, cdp, 
 test("figure/card tap alternation keeps selection in sync and never freezes", async ({
   page,
 }, testInfo) => {
+  tapLog.entries = [];
+  tapLog.start = Date.now();
+  tapLog.phase = "boot";
+  try {
+    await runAlternation(page, testInfo);
+  } finally {
+    await testInfo.attach("hud-taps", {
+      body: JSON.stringify(tapLog.entries),
+      contentType: "application/json",
+    });
+  }
+});
+
+async function runAlternation(page, testInfo) {
   const project = testInfo.project.name;
   const cdp = project === "mobile" ? await page.context().newCDPSession(page) : null;
   page.on("pageerror", (e) => console.log(`[${project}] pageerror:`, String(e).slice(0, 500)));
@@ -157,10 +194,14 @@ test("figure/card tap alternation keeps selection in sync and never freezes", as
   // World select: planning opens with nothing selected, where a tap on a
   // figure selects it. (Skipped with a note if no figure projects clear of
   // the HUD on this viewport -- the native suite covers this path too.)
+  tapLog.phase = "world select";
   let state = await hudState(page);
   const fig = figureSpot(state);
   if (fig && state.selected === -1) {
-    await tap(page, project, toPage(state, box, fig.x, fig.y), holdMs, cdp);
+    await tap(page, project, toPage(state, box, fig.x, fig.y), holdMs, cdp, {
+      target: "figure",
+      unit: fig.unitId,
+    });
     await expect
       .poll(async () => (await hudState(page)).selected, {
         message: "a tap on a figure must select it",
@@ -181,11 +222,15 @@ test("figure/card tap alternation keeps selection in sync and never freezes", as
   state = await hudState(page);
   const [cardA, cardB] = state.cards;
   for (let i = 0; i < 3; ++i) {
+    tapLog.phase = `careful alternation ${i + 1}`;
     await tapCardExpectSelected(page, project, cardA.unitId, `alternation ${i} A`, holdMs, cdp, box);
     state = await hudState(page);
     const spot = figureSpot(state);
     if (spot) {
-      await tap(page, project, toPage(state, box, spot.x, spot.y), holdMs, cdp);
+      await tap(page, project, toPage(state, box, spot.x, spot.y), holdMs, cdp, {
+        target: "figure (no-op, menu open)",
+        unit: spot.unitId,
+      });
       await page.waitForTimeout(2 * holdMs);
       expect((await hudState(page)).selected, "figure tap over an open menu is a no-op").toBe(
         cardA.unitId,
@@ -196,24 +241,35 @@ test("figure/card tap alternation keeps selection in sync and never freezes", as
   }
 
   // Rapid burst: alternating card/figure taps with no settling.
+  tapLog.phase = "rapid burst";
   for (let i = 0; i < 12; ++i) {
     state = await hudState(page);
     console.log(`[${project}] burst ${i}: frame ${state.frame} selected ${state.selected}`);
     if (i % 2 === 0) {
       const card = state.cards[(i / 2) % 2 === 0 ? 0 : 1];
       const center = cardCenter(state, card);
-      await tap(page, project, toPage(state, box, center.x, center.y), holdMs, cdp);
+      await tap(page, project, toPage(state, box, center.x, center.y), holdMs, cdp, {
+        target: "card",
+        unit: card.unitId,
+      });
     } else {
       const spot = figureSpot(state);
-      if (spot) await tap(page, project, toPage(state, box, spot.x, spot.y), holdMs, cdp);
+      if (spot) {
+        await tap(page, project, toPage(state, box, spot.x, spot.y), holdMs, cdp, {
+          target: "figure",
+          unit: spot.unitId,
+        });
+      }
     }
   }
 
   // The UI must still respond after the burst, and -- with a selection held,
   // its marching-dash symbology animating on wall-clock time -- frames must
   // keep advancing (the original freeze hit exactly this state).
+  tapLog.phase = "after burst";
   await tapCardExpectSelected(page, project, cardA.unitId, "after burst", holdMs, cdp, box);
+  tapLog.phase = "selection soak";
   await page.waitForTimeout(3_000);
   await expectFramesAdvance(page, "selection soak");
   expect((await hudState(page)).selected).toBe(cardA.unitId);
-});
+}

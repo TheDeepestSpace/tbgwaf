@@ -15,6 +15,12 @@
 // The app quits when the script finishes; the process exit code is the
 // test result (0 pass). A watchdog thread exits 2 if frames stop advancing
 // (the UI froze mid-frame).
+//
+// TBGWAF_HUD_TEST_RECORD=<dir> also records the full run for the PR HUD
+// review page into <dir>/hud_input_<script>/: video.webm (every rendered
+// frame, piped to ffmpeg like the scenario review videos, paced to wall
+// clock), taps.jsonl (one line per injected tap/zoom, with its video time)
+// and result.json (status, duration, frames, failure message).
 
 #include <memory>
 
@@ -53,6 +59,10 @@ class Driver {
 
   // Valid once Frame returned true. 0 = pass.
   int ExitCode() const;
+
+  // Call right before SwapWindow: appends the rendered frame to the run
+  // video when TBGWAF_HUD_TEST_RECORD is set (no-op otherwise).
+  void CaptureFrame(SDL_Window* window);
 
  private:
   explicit Driver(bool touch);

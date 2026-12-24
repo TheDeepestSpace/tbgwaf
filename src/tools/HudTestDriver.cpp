@@ -7,9 +7,12 @@
 #include <cstdlib>
 #include <cstring>
 #include <optional>
+#include <string>
+#include <sys/stat.h>
 #include <thread>
 #include <vector>
 
+#include <GLES3/gl3.h>
 #include <glm/glm.hpp>
 #include <imgui.h>
 
@@ -36,12 +39,53 @@ glm::vec2 CardCenter(const ui::SquadPanelLayout::Card& card) {
   return (card.min + card.max) * 0.5f;
 }
 
+// Run-recording video rate (TBGWAF_HUD_TEST_RECORD). Software-GL frames
+// arrive at a few fps; each is repeated to keep the video on wall-clock time,
+// so tap timestamps line up with what the video shows.
+constexpr int kVideoFps = 10;
+
+std::string JsonEscape(const std::string& in) {
+  std::string out;
+  for (char c : in) {
+    if (c == '"' || c == '\\') {
+      out += '\\';
+      out += c;
+    } else if (static_cast<unsigned char>(c) < 0x20) {
+      out += ' ';
+    } else {
+      out += c;
+    }
+  }
+  return out;
+}
+
 }  // namespace
 
 struct Driver::Impl {
-  explicit Impl(bool touchMode) : touch(touchMode) {}
+  explicit Impl(bool touchMode) : touch(touchMode), runStart(std::chrono::steady_clock::now()) {
+    if (const char* dir = std::getenv("TBGWAF_HUD_TEST_RECORD"); dir && *dir) {
+      ::mkdir(dir, 0755);
+      recordDir = std::string(dir) + "/hud_input_" + (touch ? "touch" : "mouse");
+      ::mkdir(recordDir.c_str(), 0755);
+      tapLog = std::fopen((recordDir + "/taps.jsonl").c_str(), "w");
+      WriteResult("running", "");
+    }
+  }
 
   const bool touch;
+  const std::chrono::steady_clock::time_point runStart;
+
+  // Run recording (TBGWAF_HUD_TEST_RECORD); empty dir = off.
+  std::string recordDir;
+  FILE* tapLog = nullptr;
+  FILE* video = nullptr;
+  bool videoFailed = false;
+  int videoWidth = 0;
+  int videoHeight = 0;
+  uint64_t videoFramesWritten = 0;
+  std::chrono::steady_clock::time_point videoStart;
+  std::vector<unsigned char> pixels;
+  std::string phase = "boot";
 
   // Script state.
   int pc = 0;
@@ -90,6 +134,10 @@ struct Driver::Impl {
                        "the UI stopped advancing\n",
                        kWatchdogSeconds, static_cast<unsigned long long>(last));
           std::fflush(stderr);
+          if (tapLog) std::fflush(tapLog);
+          WriteResult("failed", "freeze: no frame finished for " +
+                                    std::to_string(kWatchdogSeconds) + " s (phase: " + phase +
+                                    ")");
           std::_Exit(2);
         }
       }
@@ -99,6 +147,99 @@ struct Driver::Impl {
   ~Impl() {
     stopWatchdog.store(true);
     if (watchdog.joinable()) watchdog.join();
+    if (video) {
+      if (pclose(video) != 0) std::fprintf(stderr, "HUD_TEST: run video encoding failed\n");
+      video = nullptr;
+    }
+    if (tapLog) std::fclose(tapLog);
+  }
+
+  // --- Run recording. ---
+
+  double Seconds() const {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - runStart).count();
+  }
+  // Position in the run video (0 before its first frame).
+  double VideoSeconds() const {
+    if (!video) return 0.0;
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - videoStart).count();
+  }
+
+  // Rewritten at start and on finish; the watchdog writes it on a freeze
+  // (best-effort: plain fopen/fprintf from the watchdog thread right before
+  // _Exit).
+  void WriteResult(const char* status, const std::string& message) const {
+    if (recordDir.empty()) return;
+    FILE* f = std::fopen((recordDir + "/result.json").c_str(), "w");
+    if (!f) return;
+    std::fprintf(f,
+                 "{\"name\":\"hud_input_%s\",\"input\":\"%s\",\"status\":\"%s\","
+                 "\"durationSeconds\":%.2f,\"frames\":%llu,\"videoFrames\":%llu,"
+                 "\"video\":%s,\"message\":\"%s\"}\n",
+                 touch ? "touch" : "mouse", touch ? "touch" : "mouse", status, Seconds(),
+                 static_cast<unsigned long long>(frame),
+                 static_cast<unsigned long long>(videoFramesWritten),
+                 videoFramesWritten > 0 ? "\"video.webm\"" : "null",
+                 JsonEscape(message).c_str());
+    std::fclose(f);
+  }
+
+  void LogInput(const char* kind, const char* target, int unitId, glm::vec2 at) {
+    if (!tapLog) return;
+    std::fprintf(tapLog,
+                 "{\"t\":%.2f,\"frame\":%llu,\"kind\":\"%s\",\"input\":\"%s\","
+                 "\"target\":\"%s\",\"unit\":%d,\"x\":%.0f,\"y\":%.0f,\"phase\":\"%s\"}\n",
+                 VideoSeconds(), static_cast<unsigned long long>(frame), kind,
+                 touch ? "touch" : "mouse", target, unitId, at.x, at.y,
+                 JsonEscape(phase).c_str());
+    std::fflush(tapLog);
+  }
+
+  void Capture(SDL_Window* window) {
+    if (recordDir.empty() || videoFailed || !window || !resized) return;
+    int w = 0, h = 0;
+    SDL_GL_GetDrawableSize(window, &w, &h);
+    if (w <= 0 || h <= 0) return;
+    if (!video) {
+      // Start once the script's resize took effect (the boot frames before
+      // it are the splash at the old size).
+      if (w != 960 && frame < 30) return;
+      w &= ~1;  // yuv420p needs even dimensions.
+      h &= ~1;
+      char cmd[1024];
+      std::snprintf(cmd, sizeof(cmd),
+                    "ffmpeg -loglevel error -y -f rawvideo -pixel_format rgba "
+                    "-video_size %dx%d -framerate %d -i - -vf vflip -c:v libvpx-vp9 -b:v 0 "
+                    "-crf 34 -deadline realtime -cpu-used 6 -row-mt 1 -pix_fmt yuv420p "
+                    "\"%s/video.webm\"",
+                    w, h, kVideoFps, recordDir.c_str());
+      video = popen(cmd, "w");
+      if (!video) {
+        videoFailed = true;
+        return;
+      }
+      videoWidth = w;
+      videoHeight = h;
+      videoStart = std::chrono::steady_clock::now();
+      pixels.resize(static_cast<size_t>(w) * h * 4);
+    }
+    if (w < videoWidth || h < videoHeight) return;  // Window shrank: skip.
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels(0, h - videoHeight, videoWidth, videoHeight, GL_RGBA, GL_UNSIGNED_BYTE,
+                 pixels.data());
+    // Repeat the frame up to the wall-clock frame count (at least once).
+    const uint64_t due = static_cast<uint64_t>(VideoSeconds() * kVideoFps) + 1;
+    uint64_t copies = due > videoFramesWritten ? due - videoFramesWritten : 1;
+    for (; copies > 0; --copies) {
+      if (std::fwrite(pixels.data(), 1, pixels.size(), video) != pixels.size()) {
+        std::fprintf(stderr, "HUD_TEST: run video pipe closed (is ffmpeg installed?)\n");
+        pclose(video);
+        video = nullptr;
+        videoFailed = true;
+        return;
+      }
+      ++videoFramesWritten;
+    }
   }
 
   void Fail(const char* what) {
@@ -107,6 +248,7 @@ struct Driver::Impl {
     std::fprintf(stderr, "  last tap at (%.0f, %.0f)\n", lastTapAt.x, lastTapAt.y);
     exitCode = 1;
     done = true;
+    WriteResult("failed", std::string(what) + " (phase: " + phase + ")");
   }
   void DumpState(const FrameState& s) {
     const auto sel = s.game->SelectedUnitId();
@@ -125,6 +267,7 @@ struct Driver::Impl {
                 static_cast<unsigned long long>(frame));
     exitCode = 0;
     done = true;
+    WriteResult("passed", "");
   }
 
   // --- Event injection: the same SDL events the platform layer delivers. ---
@@ -173,10 +316,12 @@ struct Driver::Impl {
   // Touch: the finger events plus the emulated mouse events (SDL's
   // touch->mouse synthesis, which = SDL_TOUCH_MOUSEID) a mobile browser's
   // SDL port produces -- motion+down together on touchstart, up on touchend.
-  void QueueTap(const FrameState& s, glm::vec2 at, int holdFrames = 3) {
+  void QueueTap(const FrameState& s, glm::vec2 at, const char* target, int unitId,
+                int holdFrames = 3) {
     const int x = static_cast<int>(std::lround(at.x));
     const int y = static_cast<int>(std::lround(at.y));
     lastTapAt = at;
+    LogInput("tap", target, unitId, at);
     if (touch) {
       // Park the inert desktop cursor under the tap first. This is not part
       // of the gesture: ImGui's SDL2 backend re-polls the global (X11)
@@ -371,6 +516,7 @@ struct Driver::Impl {
     // pointer position updated by the events before it in this frame's poll
     // (with no real cursor in touch mode, a later frame would reset it).
     queue.push_back({0, e});
+    LogInput(wheelY < 0.0f ? "zoom out" : "zoom in", "world", -1, center);
   }
 
   bool SelectedIs(const FrameState& s, int unitId) const {
@@ -379,7 +525,7 @@ struct Driver::Impl {
   }
 
   void TapCard(const FrameState& s, int unitId) {
-    if (const auto* card = FindCard(s, unitId)) QueueTap(s, CardCenter(*card));
+    if (const auto* card = FindCard(s, unitId)) QueueTap(s, CardCenter(*card), "card", unitId);
   }
 
   // --- The script: one tap per step, selection asserted between. ---
@@ -417,6 +563,7 @@ bool Driver::Impl::Step(const FrameState& s) {
       }
       if (alive < 2) return false;
       StartWatchdog();
+      phase = "world select";
       pc = 1;
       waitUntilFrame = frame + 40;  // Let intro/camera settle.
       deadlineFrame = frame + 800;
@@ -458,7 +605,8 @@ bool Driver::Impl::Step(const FrameState& s) {
         }
         return false;
       }
-      QueueTap(s, target->at);
+      phase = "world select";
+      QueueTap(s, target->at, "figure", target->unitId);
       deadlineFrame = frame + kTapTimeoutFrames;
       pc = 2;
       return false;
@@ -499,6 +647,7 @@ bool Driver::Impl::Step(const FrameState& s) {
     // on a figure only selects from AwaitingSelection), then the card taps
     // that actually switch the selection, asserted each time.
     case 3: {  // Tap the other figure's card; it must take the selection.
+      phase = "careful alternation " + std::to_string(alternations + 1);
       TapCard(s, cardUnit);
       deadlineFrame = frame + kTapTimeoutFrames;
       pc = 4;
@@ -534,7 +683,9 @@ bool Driver::Impl::Step(const FrameState& s) {
       if (s.game->FindUnit(worldUnit)) {
         // Only if it lands clear of HUD windows (otherwise skip the no-op).
         const auto target = PickWorldTarget(s, cardUnit);
-        if (target && target->unitId == worldUnit) QueueTap(s, target->at);
+        if (target && target->unitId == worldUnit) {
+          QueueTap(s, target->at, "figure (no-op, menu open)", worldUnit);
+        }
       }
       pc = 6;
       waitUntilFrame = frame + 15;
@@ -575,6 +726,7 @@ bool Driver::Impl::Step(const FrameState& s) {
       return false;
     }
     case 8: {  // Rapid alternation burst: no settling, no per-tap asserts.
+      phase = "rapid burst";
       if (burstTaps >= kBurstTaps) {
         pc = 9;
         waitUntilFrame = frame + 20;
@@ -586,7 +738,7 @@ bool Driver::Impl::Step(const FrameState& s) {
         default: {
           const int unitId = burstTaps % 4 == 1 ? worldUnit : cardUnit;
           if (const tactics::Unit* unit = s.game->FindUnit(unitId); unit && unit->alive) {
-            if (const auto pos = ProjectUnit(s, *unit)) QueueTap(s, *pos, 1);
+            if (const auto pos = ProjectUnit(s, *unit)) QueueTap(s, *pos, "figure", unitId, 1);
           }
           break;
         }
@@ -596,6 +748,7 @@ bool Driver::Impl::Step(const FrameState& s) {
       return false;
     }
     case 9: {  // After the burst the UI must still respond: a card tap selects.
+      phase = "after burst";
       TapCard(s, cardUnit);
       deadlineFrame = frame + kTapTimeoutFrames;
       retries = 0;
@@ -620,6 +773,7 @@ bool Driver::Impl::Step(const FrameState& s) {
       return false;
     }
     case 11: {
+      phase = "selection soak";
       if (!SelectedIs(s, cardUnit)) {
         Fail("selection lost during the animation soak");
         return true;
@@ -648,5 +802,7 @@ std::unique_ptr<Driver> Driver::FromEnv() {
 bool Driver::Frame(const FrameState& s) { return impl_->Step(s); }
 
 int Driver::ExitCode() const { return impl_->exitCode; }
+
+void Driver::CaptureFrame(SDL_Window* window) { impl_->Capture(window); }
 
 }  // namespace hudtest

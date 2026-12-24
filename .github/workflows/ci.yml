@@ -215,8 +215,23 @@ jobs:
       - name: Build
         run: cmake --build build --target tactics_app tactics_hud_tests
 
+      # Full runs recorded (video + taps, src/tools/HudTestDriver.cpp) and
+      # uploaded pass or fail; the PR preview publishes the same recordings
+      # on its HUD review page.
       - name: Run HUD suite
-        run: ctest --test-dir build --output-on-failure -R '^hud_'
+        env:
+          TBGWAF_HUD_TEST_RECORD: ${{ github.workspace }}/hud-native
+        run: |
+          mkdir -p hud-native
+          ctest --test-dir build --output-on-failure -R '^hud_' --output-junit "$PWD/hud-native/junit.xml"
+
+      - name: Upload HUD recordings
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: hud-native-test-results
+          path: hud-native
+          if-no-files-found: warn
 
   # HUD browser input tests (PR #426): Playwright drives the WASM build in
   # headless Chromium -- real canvas taps (mobile touch emulation and desktop
@@ -249,12 +264,14 @@ jobs:
       - name: Run HUD browser tests
         run: npm run test:hud-browser
 
+      # Every test's video + trace (video/trace: "on"), pass or fail.
       - name: Upload Playwright output
-        if: failure()
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: hud-browser-test-results
           path: test-results
+          if-no-files-found: warn
 
   # The only required check: the shard matrix size is dynamic, so branch
   # protection must not name individual shard jobs.

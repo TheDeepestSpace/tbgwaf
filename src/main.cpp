@@ -2823,6 +2823,11 @@ int main() {
     ImGui::Render();
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
 
+#ifndef __EMSCRIPTEN__
+    // HUD test run recording for the PR HUD review page (no-op unless
+    // TBGWAF_HUD_TEST_RECORD is set).
+    if (hudTestDriver) hudTestDriver->CaptureFrame(window);
+#endif
     SDL_GL_SwapWindow(window);
 
 #ifdef __EMSCRIPTEN__

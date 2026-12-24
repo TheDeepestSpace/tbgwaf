@@ -1,0 +1,7 @@
+version: 1
+jobs:
+  - name: urban-generator
+    cron: '0 3 * * *'      # 03:00 UTC daily
+    prompt_file: .the-intern/prompts/urban-generator.md
+    timeout: 180m
+    access: read/write     # opens one PR per night

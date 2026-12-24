@@ -341,6 +341,34 @@ void CollapseCluster(Scene* scratch, const SupportCluster& cluster, uint32_t see
     cut.rect = glm::vec4(lo.x - 0.1f, lo.y - 0.1f, hi.x + 0.1f, hi.y + 0.1f);
     details[i].removed = planChange(std::move(cut));
   }
+  // Partial massing failures (a parapet ring snapping where its footing
+  // fell): the cut keeps the standing segments as their own details; the
+  // removed spans join this cluster's debris.
+  for (const SupportCluster::MassingBreak& brk : cluster.massingBreaks) {
+    if (brk.massing < 0 || brk.massing >= static_cast<int>(scratch->massing.size())) continue;
+    const MassingDetail& d = scratch->massing[brk.massing];
+    if (d.dead || d.footprint.size() < 3 || d.y1 <= d.y0) continue;
+    const float y0 = d.y0, y1 = d.y1;
+    WorldChange cut;
+    cut.kind = WorldChangeKind::MassingCut;
+    cut.target = brk.massing;
+    cut.rect = brk.rect;
+    for (const Poly& keep : brk.kept) {
+      Obstacle piece;
+      piece.footprint = keep;
+      piece.bounds.min = glm::vec3(1e30f, y0, 1e30f);
+      piece.bounds.max = glm::vec3(-1e30f, y1, -1e30f);
+      for (const glm::vec2& p : keep) {
+        piece.bounds.min.x = std::min(piece.bounds.min.x, p.x);
+        piece.bounds.max.x = std::max(piece.bounds.max.x, p.x);
+        piece.bounds.min.z = std::min(piece.bounds.min.z, p.y);
+        piece.bounds.max.z = std::max(piece.bounds.max.z, p.y);
+      }
+      cut.pieces.push_back(std::move(piece));
+    }
+    if (!planChange(std::move(cut))) continue;
+    for (const Poly& gone : brk.removed) details.push_back({gone, y0, y1, true});
+  }
   for (size_t i = 0; i < prisms.size(); ++i) {
     WorldChange gone;
     gone.kind = WorldChangeKind::ObstacleRemoved;

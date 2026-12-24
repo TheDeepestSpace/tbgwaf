@@ -5086,6 +5086,8 @@ bool EmitHollowBuilding(Scene* scene, const Parcel& parcel, const std::vector<Pa
   constexpr float kStairMinSlope = 0.75f;    // Gentlest flight (rise over run) when the wall allows.
   constexpr float kStairMaxSlope = 1.1f;     // Steepest; still under kMaxWalkSlope.
   constexpr float kStairPassage = 2.0f * constants::kAgentRadius + 0.6f;  // Floor left beside the flight.
+  constexpr float kStairAreaPer = 100.0f;    // Footprint area (m^2) per stair of a very large building.
+  constexpr int kMaxStairs = 4;
   constexpr float kRoofWalkLift = 0.05f;   // Roof walk pieces float over the slab (cf. zipline slabs).
   constexpr float kRoofExitRoom = 0.8f;    // Clear roof wanted beyond a free flight's head.
   constexpr float kBulkheadWall = 0.25f;   // Bulkhead wall thickness (issue #160).
@@ -5164,6 +5166,86 @@ bool EmitHollowBuilding(Scene* scene, const Parcel& parcel, const std::vector<Pa
     if (stairEdge < 0) return false;
   }
 
+  // Extra stairs for very large buildings (deterministic, no draws): one more
+  // per kStairAreaPer of footprint (up to kMaxStairs in all), each on its own
+  // interior wall, chosen greedily to be as far from the stairs already
+  // placed as the walls allow. Small and medium buildings are unchanged.
+  struct StairPlan {
+    size_t edge;
+    float u0, u1, v;
+  };
+  std::vector<StairPlan> extraPlans;
+  if (storeys >= 2) {
+    const int wanted = std::min(kMaxStairs, static_cast<int>(PolygonArea(fp) / kStairAreaPer));
+    float maxRise = 0.0f;
+    for (int f = 0; f + 1 < storeys; ++f) {
+      maxRise = std::max(maxRise, b->floors[f + 1].y0 - b->floors[f].y0);
+    }
+    const auto centreOf = [&](size_t e, float u0, float u1, float v) {
+      glm::vec2 d, in;
+      frame(e, &d, &in);
+      return fp[e] + d * (0.5f * (u0 + u1)) + in * (v + 0.5f * kStairWidth);
+    };
+    std::vector<glm::vec2> placed = {
+        centreOf(static_cast<size_t>(stairEdge), stairU0, stairU1, stairV)};
+    // The well plus its walking room, padded: a new stair never crowds one
+    // already placed (matters at corners where two walls' stairs meet).
+    const auto zoneOf = [&](size_t e, float u0, float u1, float v) {
+      glm::vec2 d, in;
+      frame(e, &d, &in);
+      const auto at = [&](float u, float depth) { return fp[e] + d * u + in * depth; };
+      return std::vector<glm::vec2>{at(u0 - 0.3f, v - 0.3f), at(u1 + 0.3f, v - 0.3f),
+                                    at(u1 + 0.3f, v + kStairWidth + kStairPassage + 0.3f),
+                                    at(u0 - 0.3f, v + kStairWidth + kStairPassage + 0.3f)};
+    };
+    std::vector<std::vector<glm::vec2>> zones = {
+        zoneOf(static_cast<size_t>(stairEdge), stairU0, stairU1, stairV)};
+    while (static_cast<int>(placed.size()) < wanted) {
+      float bestSep = 0.0f;
+      StairPlan best{};
+      bool found = false;
+      for (size_t e = 0; e < n; ++e) {
+        if (e == door || static_cast<int>(e) == stairEdge) continue;
+        bool used = false;
+        for (const StairPlan& x : extraPlans) used |= x.edge == e;
+        if (used) continue;
+        glm::vec2 d, in;
+        frame(e, &d, &in);
+        const float uA = glm::dot(interior[e] - fp[e], d);
+        const float uB = glm::dot(interior[(e + 1) % n] - fp[e], d);
+        const float v = glm::dot(interior[e] - fp[e], in);
+        const float avail = uB - uA - 2.0f * kStairEndMargin;
+        const float run = std::min(maxRise / kStairMinSlope, avail);
+        if (run < maxRise / kStairMaxSlope) continue;
+        const float u0 = 0.5f * (uA + uB) - 0.5f * run, u1 = u0 + run;
+        const auto at = [&](float u, float depth) { return fp[e] + d * u + in * depth; };
+        bool fits = true;
+        for (const glm::vec2& q : {at(u0, v), at(u1, v), at(u1, v + kStairWidth),
+                                   at(u0, v + kStairWidth), at(u0, v + kStairWidth + kStairPassage),
+                                   at(u1, v + kStairWidth + kStairPassage)}) {
+          fits &= PointInConvexPolygon(q, interior, 1e-3f);
+        }
+        if (!fits) continue;
+        const std::vector<glm::vec2> zone = zoneOf(e, u0, u1, v);
+        bool crowded = false;
+        for (const std::vector<glm::vec2>& other : zones) crowded |= PolygonsOverlap(zone, other);
+        if (crowded) continue;
+        const glm::vec2 c = centreOf(e, u0, u1, v);
+        float sep = 1e9f;
+        for (const glm::vec2& p : placed) sep = std::min(sep, glm::distance(c, p));
+        if (sep > bestSep) {
+          bestSep = sep;
+          best = {e, u0, u1, v};
+          found = true;
+        }
+      }
+      if (!found) break;
+      extraPlans.push_back(best);
+      placed.push_back(centreOf(best.edge, best.u0, best.u1, best.v));
+      zones.push_back(zoneOf(best.edge, best.u0, best.u1, best.v));
+    }
+  }
+
   // Rear doorway (50/50 via `rearOpen`): the longest edge facing away from the
   // frontage with open ground behind it (back-to-back parcels share walls),
   // never the stair wall.
@@ -5175,6 +5257,9 @@ bool EmitHollowBuilding(Scene* scene, const Parcel& parcel, const std::vector<Pa
     const glm::vec2 frontOut(fd.y, -fd.x);
     for (size_t e = 0; e < n; ++e) {
       if (e == door || static_cast<int>(e) == stairEdge) continue;
+      bool extraWall = false;
+      for (const StairPlan& x : extraPlans) extraWall |= x.edge == e;
+      if (extraWall) continue;
       if (static_cast<int>(e) == parcel.boundaryEdge) continue;  // Against the plain piece.
       const glm::vec2 a = fp[e], q = fp[(e + 1) % n];
       const float len = glm::distance(a, q);
@@ -5250,6 +5335,7 @@ bool EmitHollowBuilding(Scene* scene, const Parcel& parcel, const std::vector<Pa
   // Upper floors and the stair (roadmap 5.4/5.5).
   b->floorSurfaces.clear();
   b->stairSurfaces.clear();
+  b->extraStairs.clear();
   b->roofSurfaces.clear();
   b->roofStair = -1;
   b->roofStairEdge = -1;
@@ -5287,12 +5373,20 @@ bool EmitHollowBuilding(Scene* scene, const Parcel& parcel, const std::vector<Pa
     };
     // `polygon` with the stairwell notched out of edge `se` (the notch runs
     // from the polygon's edge in to the stairwell's inner side).
-    const auto notched = [&](const std::vector<glm::vec2>& polygon, float edgeDepth) {
+    // `atFootprint`: the polygon is the footprint itself (notches start on
+    // its line) rather than the interior inset (they start at each well's v).
+    const auto notched = [&](const std::vector<glm::vec2>& polygon, bool atFootprint) {
       std::vector<glm::vec2> out;
       for (size_t i = 0; i < n; ++i) {
         out.push_back(polygon[i]);
-        if (i != se) continue;
-        wellNotch(&out, se, edgeDepth, stairU0, stairU1, stairV + kStairWidth);
+        if (i == se) {
+          wellNotch(&out, se, atFootprint ? 0.0f : stairV, stairU0, stairU1, stairV + kStairWidth);
+        }
+        for (const StairPlan& x : extraPlans) {
+          if (x.edge == i) {
+            wellNotch(&out, i, atFootprint ? 0.0f : x.v, x.u0, x.u1, x.v + kStairWidth);
+          }
+        }
       }
       return out;
     };
@@ -5331,8 +5425,8 @@ bool EmitHollowBuilding(Scene* scene, const Parcel& parcel, const std::vector<Pa
       return -1;
     };
     std::vector<std::vector<int>> floorPieces(storeys);  // Per storey (ground: none).
-    const ConvexDecomposition floorPlan = DecomposeToConvex(notched(interior, stairV));
-    const ConvexDecomposition ceilingPlan = DecomposeToConvex(notched(fp, 0.0f));
+    const ConvexDecomposition floorPlan = DecomposeToConvex(notched(interior, false));
+    const ConvexDecomposition ceilingPlan = DecomposeToConvex(notched(fp, true));
 
     // --- Roof access plan (issue #160), settled before the floors are laid
     // so a free-standing roof flight can notch the top floor around its own
@@ -5355,6 +5449,9 @@ bool EmitHollowBuilding(Scene* scene, const Parcel& parcel, const std::vector<Pa
       // past the hatch and (for a bulkhead) its wall strips inside the roof.
       const auto planFree = [&](size_t e, float* u0, float* u1, float* v) {
         if (e == door || static_cast<int>(e) == stairEdge) return false;
+        for (const StairPlan& x : extraPlans) {
+          if (x.edge == e) return false;
+        }
         glm::vec2 ed, ein;
         frame(e, &ed, &ein);
         const float uA = glm::dot(interior[e] - fp[e], ed);
@@ -5379,7 +5476,17 @@ bool EmitHollowBuilding(Scene* scene, const Parcel& parcel, const std::vector<Pa
         const std::vector<glm::vec2> hole = {p(*u0 - 0.1f, *v - 0.1f), p(*u1 + 0.1f, *v - 0.1f),
                                              p(*u1 + 0.1f, *v + kStairWidth + 0.1f),
                                              p(*u0 - 0.1f, *v + kStairWidth + 0.1f)};
-        return !PolygonsOverlap(hole, mainWell);
+        if (PolygonsOverlap(hole, mainWell)) return false;
+        for (const StairPlan& x : extraPlans) {
+          glm::vec2 xd, xin;
+          frame(x.edge, &xd, &xin);
+          const auto xp = [&](float u, float dv) { return fp[x.edge] + xd * u + xin * dv; };
+          const std::vector<glm::vec2> xwell = {xp(x.u0, x.v), xp(x.u1, x.v),
+                                                xp(x.u1, x.v + kStairWidth),
+                                                xp(x.u0, x.v + kStairWidth)};
+          if (PolygonsOverlap(hole, xwell)) return false;
+        }
+        return true;
       };
       std::vector<std::array<float, 4>> candidates;  // (edge, u0, u1, v).
       for (size_t e = 0; e < n; ++e) {
@@ -5487,6 +5594,9 @@ bool EmitHollowBuilding(Scene* scene, const Parcel& parcel, const std::vector<Pa
       for (size_t i = 0; i < n; ++i) {
         outline.push_back(interior[i]);
         if (i == se) wellNotch(&outline, se, stairV, stairU0, stairU1, stairV + kStairWidth);
+        for (const StairPlan& x : extraPlans) {
+          if (x.edge == i) wellNotch(&outline, i, x.v, x.u0, x.u1, x.v + kStairWidth);
+        }
         if (i == static_cast<size_t>(roofEdge)) {
           wellNotch(&outline, i, roofV, roofU0, roofU1, roofV + kStairWidth);
         }
@@ -5523,6 +5633,33 @@ bool EmitHollowBuilding(Scene* scene, const Parcel& parcel, const std::vector<Pa
         const int below = pieceWithEdge(floorPieces[f], wellLo0, wellLo1);
         if (below >= 0) link(flight, below);
       }
+    }
+
+    // Extra stairs: the same stacked flights in each extra well.
+    for (const StairPlan& x : extraPlans) {
+      glm::vec2 xd, xin;
+      frame(x.edge, &xd, &xin);
+      const auto xat = [&](float u, float v) { return fp[x.edge] + xd * u + xin * v; };
+      const glm::vec2 lo0 = xat(x.u0, x.v), lo1 = xat(x.u0, x.v + kStairWidth);
+      const glm::vec2 hi0 = xat(x.u1, x.v), hi1 = xat(x.u1, x.v + kStairWidth);
+      Building::ExtraStair extra;
+      extra.edge = static_cast<int>(x.edge);
+      extra.u0 = x.u0;
+      extra.u1 = x.u1;
+      for (int f = 0; f + 1 < storeys; ++f) {
+        const float y0 = b->floors[f].y0, y1 = b->floors[f + 1].y0;
+        const int flight = pushSurface({{lo0.x, y0, lo0.y}, {hi0.x, y1, hi0.y},
+                                        {hi1.x, y1, hi1.y}, {lo1.x, y0, lo1.y}},
+                                       /*connectsToGround=*/f == 0, /*stair=*/true);
+        extra.surfaces.push_back(flight);
+        const int above = pieceWithEdge(floorPieces[f + 1], hi0, hi1);
+        if (above >= 0) link(flight, above);
+        if (f > 0) {
+          const int below = pieceWithEdge(floorPieces[f], lo0, lo1);
+          if (below >= 0) link(flight, below);
+        }
+      }
+      b->extraStairs.push_back(std::move(extra));
     }
 
     // --- Roof access emission (issue #160): the flight through the hatch,

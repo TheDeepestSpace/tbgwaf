@@ -42,6 +42,9 @@ void RefreshBuildingLiveness(Scene* scene, int building) {
   b.dead = true;
   for (const int s : b.floorSurfaces) KillWalkSurface(scene, s);
   for (const int s : b.stairSurfaces) KillWalkSurface(scene, s);
+  for (const Building::ExtraStair& x : b.extraStairs) {
+    for (const int s : x.surfaces) KillWalkSurface(scene, s);
+  }
   for (const int s : b.roofSurfaces) KillWalkSurface(scene, s);
   KillWalkSurface(scene, b.roofStair);
   for (MassingDetail& d : scene->massing) {

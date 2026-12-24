@@ -97,12 +97,21 @@ class AmbientOcclusion {
   void CompositeFadedOutlines(GLuint target, int x, int y, const glm::mat4& view,
                               const glm::mat4& projection, const NprSettings& settings,
                               float opacity, float interiorOpacity);
+  // The occlusion target the last Composite/CompositeNpr sampled, so the
+  // see-through colour redraw can shade its ghost by the same per-pixel
+  // occlusion the composite applied to the opaque backdrop (PR #448 review:
+  // unshaded flat-white slabs over the AO-darkened world read as angle-
+  // dependent patches). OcclusionUvScale() maps pane-relative UVs (0..1
+  // across the pane) into this texture, reduced AO resolution included.
+  GLuint OcclusionTexture() const { return occlusion_; }
+  glm::vec2 OcclusionUvScale() const { return occlusionUvScale_; }
 
  private:
   Shader occlusionShader_, compositeShader_, nprShader_, fadedOutlineShader_;
   GLuint sceneFbo_ = 0, occlusionFbo_ = 0, vao_ = 0;
   GLuint color_ = 0, normal_ = 0, depth_ = 0, occlusion_ = 0;
   glm::vec2 haze_{0.0f};
+  glm::vec2 occlusionUvScale_{0.0f};
   int width_ = 0, height_ = 0;                    // Current pane.
   int allocatedWidth_ = 0, allocatedHeight_ = 0;  // Target textures.
   bool warned_ = false;

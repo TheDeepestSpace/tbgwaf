@@ -637,10 +637,11 @@ void AmbientOcclusion::Composite(GLuint target, int x, int y, const glm::mat4& v
   compositeShader_.SetVec2("uUvScale", uvScale);
   // Exact per-axis ratios: a rounded shared scalar would sample stale rows
   // past the rendered region when height * scale is fractional (stripes).
-  compositeShader_.SetVec2("uAoScale",
-                           scale == 1.0f ? glm::vec2(1.0f)
-                                         : glm::vec2(static_cast<float>(aoW) / paneSize.x,
-                                                     static_cast<float>(aoH) / paneSize.y));
+  const glm::vec2 aoScale = scale == 1.0f ? glm::vec2(1.0f)
+                                          : glm::vec2(static_cast<float>(aoW) / paneSize.x,
+                                                      static_cast<float>(aoH) / paneSize.y);
+  compositeShader_.SetVec2("uAoScale", aoScale);
+  occlusionUvScale_ = uvScale * aoScale;
   SetBounceUniforms(compositeShader_, voxel, voxelBound);
   compositeShader_.SetFloat("uStrength", std::max(settings.strength, 0.0f));
   compositeShader_.SetInt("uBlurRadius", std::max(settings.softness, 0));
@@ -715,8 +716,10 @@ void AmbientOcclusion::CompositeNpr(GLuint target, int x, int y, const glm::mat4
   nprShader_.SetMat4("uInverseViewProjection", inverse);
   nprShader_.SetVec2("uPaneSize", paneSize);
   nprShader_.SetVec2("uUvScale", uvScale);
-  nprShader_.SetVec2("uAoScale", glm::vec2(static_cast<float>(halfW) / paneSize.x,
-                                           static_cast<float>(halfH) / paneSize.y));
+  const glm::vec2 aoScale(static_cast<float>(halfW) / paneSize.x,
+                          static_cast<float>(halfH) / paneSize.y);
+  nprShader_.SetVec2("uAoScale", aoScale);
+  occlusionUvScale_ = uvScale * aoScale;
   SetBounceUniforms(nprShader_, voxel, voxelBound);
   nprShader_.SetFloat("uStrength", std::max(settings.ao.strength, 0.0f));
   nprShader_.SetInt("uBlurRadius", std::max(settings.ao.softness, 0));

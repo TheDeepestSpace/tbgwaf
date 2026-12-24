@@ -253,7 +253,13 @@ frame time stays over a 40 ms budget. Scenario YAML pins it with
 `--ao-mode` flags override it for screenshot or profiling sweeps; the
 `voxel_ao_hybrid_desktop` scenario pins the desktop hybrid look, and
 `voxel_ao_render_tests` covers the combine, bounce tint, half-res path and
-the post-destruction re-bake.
+the post-destruction re-bake. Camera-faded (see-through) geometry is
+excluded from that pane's grid -- a still-sealed voxel interior would
+darken everything seen through the cutaway to the occlusion cap -- and the
+see-through redraw itself is shaded by the occlusion the composite applied
+to the backdrop, so the ghost stays in the same tonal range as the world
+behind it instead of reading as flat white patches that flip with the
+camera angle (PR #448 review).
 
 ### Flag objective (CTF part 1)
 

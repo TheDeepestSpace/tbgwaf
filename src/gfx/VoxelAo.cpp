@@ -80,14 +80,14 @@ void VoxelAoGrid::Destroy() {
 }
 
 bool VoxelAoGrid::Update(const tactics::Scene& scene, unsigned long long revision,
-                         float voxelSize) {
+                         float voxelSize, const tactics::VoxelOccupancy::FadeMask* fade) {
   // GLES 3.0 guarantees only 256 texels per 3D-texture axis; the bake grows
   // its voxel size to fit the device limit.
   if (maxDim_ == 0) {
     glGetIntegerv(GL_MAX_3D_TEXTURE_SIZE, &maxDim_);
     if (maxDim_ <= 0) maxDim_ = 256;
   }
-  grid_.Update(scene, revision, voxelSize, maxDim_);
+  grid_.Update(scene, revision, voxelSize, maxDim_, fade);
   if (!grid_.Baked()) return false;
   const glm::ivec3 dims = grid_.Dims();
   if (dims == failedDims_) return false;  // Allocation already failed; don't retry per frame.

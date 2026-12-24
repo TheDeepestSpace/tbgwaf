@@ -81,6 +81,28 @@ bool SurfaceAlive(const WalkSurface& s) {
   return !s.dead && !s.climbProxy && s.vertices.size() >= 3;
 }
 
+// A fade mask shorter than its container (or absent) leaves the tail unfaded.
+bool FadedAt(const std::vector<char>& mask, size_t i) { return i < mask.size() && mask[i] != 0; }
+
+bool FadedAt(const std::vector<char>* mask, size_t i) {
+  return mask && i < mask->size() && (*mask)[i] != 0;
+}
+
+bool SameFade(const std::vector<char>& stored, const std::vector<char>* incoming, size_t count) {
+  for (size_t i = 0; i < count; ++i) {
+    if (FadedAt(stored, i) != FadedAt(incoming, i)) return false;
+  }
+  return true;
+}
+
+void CopyFade(const std::vector<char>* incoming, std::vector<char>* out) {
+  if (incoming) {
+    *out = *incoming;
+  } else {
+    out->clear();
+  }
+}
+
 }  // namespace
 
 void VoxelOccupancy::ChunkRange(int chunkIndex, glm::ivec3* lo, glm::ivec3* hi) const {
@@ -148,9 +170,10 @@ void VoxelOccupancy::SnapshotPrims(const Scene& scene, PrimSnapshot* out) const 
   out->obstacles.reserve(scene.obstacles.size());
   out->massing.reserve(scene.massing.size());
   out->surfaces.reserve(scene.walkSurfaces.size());
-  for (const Obstacle& o : scene.obstacles) {
+  for (size_t i = 0; i < scene.obstacles.size(); ++i) {
+    const Obstacle& o = scene.obstacles[i];
     PrimBox box;
-    box.alive = ObstacleAlive(o);
+    box.alive = ObstacleAlive(o) && !FadedAt(fadeObstacles_, i);
     if (box.alive) {
       box.min = o.bounds.min;
       box.max = o.bounds.max;
@@ -168,9 +191,10 @@ void VoxelOccupancy::SnapshotPrims(const Scene& scene, PrimSnapshot* out) const 
     }
     out->obstacles.push_back(box);
   }
-  for (const MassingDetail& d : scene.massing) {
+  for (size_t i = 0; i < scene.massing.size(); ++i) {
+    const MassingDetail& d = scene.massing[i];
     PrimBox box;
-    box.alive = MassingAlive(d);
+    box.alive = MassingAlive(d) && !FadedAt(fadeMassing_, i);
     if (box.alive) {
       glm::vec2 lo(std::numeric_limits<float>::max()), hi(-std::numeric_limits<float>::max());
       for (const glm::vec2& v : d.footprint) {
@@ -182,9 +206,10 @@ void VoxelOccupancy::SnapshotPrims(const Scene& scene, PrimSnapshot* out) const 
     }
     out->massing.push_back(box);
   }
-  for (const WalkSurface& s : scene.walkSurfaces) {
+  for (size_t i = 0; i < scene.walkSurfaces.size(); ++i) {
+    const WalkSurface& s = scene.walkSurfaces[i];
     PrimBox box;
-    box.alive = SurfaceAlive(s);
+    box.alive = SurfaceAlive(s) && !FadedAt(fadeSurfaces_, i);
     if (box.alive) {
       glm::vec3 lo(std::numeric_limits<float>::max()), hi(-std::numeric_limits<float>::max());
       for (const glm::vec3& v : s.vertices) {
@@ -321,14 +346,16 @@ void VoxelOccupancy::RasterizeChunk(const Scene& scene, int cx, int cy, int cz) 
   };
 
   static const std::vector<glm::vec2> kNoPoly;
-  for (const Obstacle& o : scene.obstacles) {
-    if (!ObstacleAlive(o)) continue;
+  for (size_t i = 0; i < scene.obstacles.size(); ++i) {
+    const Obstacle& o = scene.obstacles[i];
+    if (!ObstacleAlive(o) || FadedAt(fadeObstacles_, i)) continue;
     // Fracture profiles are ignored: the plain prism is the conservative
     // envelope, and a torn edge is far below one voxel of detail.
     rasterPrism(o.footprint.size() >= 3 ? o.footprint : kNoPoly, o.bounds.min, o.bounds.max);
   }
-  for (const MassingDetail& d : scene.massing) {
-    if (!MassingAlive(d)) continue;
+  for (size_t i = 0; i < scene.massing.size(); ++i) {
+    const MassingDetail& d = scene.massing[i];
+    if (!MassingAlive(d) || FadedAt(fadeMassing_, i)) continue;
     glm::vec2 fLo(std::numeric_limits<float>::max()), fHi(-std::numeric_limits<float>::max());
     for (const glm::vec2& v : d.footprint) {
       fLo = glm::min(fLo, v);
@@ -340,8 +367,9 @@ void VoxelOccupancy::RasterizeChunk(const Scene& scene, int cx, int cy, int cz) 
   // Walk surfaces: a possibly sloped slab kDeckThickness below the surface
   // plane, so long ramps fill a thin following band, not their whole AABB.
   std::vector<glm::vec2> poly;
-  for (const WalkSurface& surface : scene.walkSurfaces) {
-    if (!SurfaceAlive(surface)) continue;
+  for (size_t i = 0; i < scene.walkSurfaces.size(); ++i) {
+    const WalkSurface& surface = scene.walkSurfaces[i];
+    if (!SurfaceAlive(surface) || FadedAt(fadeSurfaces_, i)) continue;
     glm::vec3 vLo(std::numeric_limits<float>::max()), vHi(-std::numeric_limits<float>::max());
     for (const glm::vec3& v : surface.vertices) {
       vLo = glm::min(vLo, v);
@@ -389,11 +417,20 @@ void VoxelOccupancy::RasterizeChunk(const Scene& scene, int cx, int cy, int cz) 
 }
 
 bool VoxelOccupancy::Update(const Scene& scene, unsigned long long revision, float voxelSize,
-                            int maxDim) {
+                            int maxDim, const FadeMask* fade) {
   voxelSize = std::max(voxelSize, 0.25f);
   const bool sameGrid = baked_ && requestedVoxelSize_ == voxelSize &&
                         origin_.x == -(scene.mapHalfExtent + kMargin);
-  if (sameGrid && revision == revision_) return false;
+  const bool sameFade =
+      SameFade(fadeObstacles_, fade ? fade->obstacles : nullptr, scene.obstacles.size()) &&
+      SameFade(fadeMassing_, fade ? fade->massing : nullptr, scene.massing.size()) &&
+      SameFade(fadeSurfaces_, fade ? fade->surfaces : nullptr, scene.walkSurfaces.size());
+  if (sameGrid && revision == revision_ && sameFade) return false;
+  if (!sameFade) {
+    CopyFade(fade ? fade->obstacles : nullptr, &fadeObstacles_);
+    CopyFade(fade ? fade->massing : nullptr, &fadeMassing_);
+    CopyFade(fade ? fade->surfaces : nullptr, &fadeSurfaces_);
+  }
 
   PrimSnapshot prims;
   SnapshotPrims(scene, &prims);

@@ -28,15 +28,30 @@ class VoxelOccupancy {
  public:
   static constexpr int kChunk = 16;  // Chunk edge, in voxels.
 
+  // Camera-faded (see-through) primitives, excluded from the bake so the
+  // cutaway's AO reads as if the faded shell were gone -- the screen-space
+  // term already sees the world that way because the opaque pass skips
+  // faded geometry, and a sealed voxel interior would darken everything
+  // behind the ghost to the occlusion cap (PR #448 review). Each vector is
+  // indexed like its scene container; nonzero = faded. Null vectors (or
+  // indices past a vector's end) mean not faded.
+  struct FadeMask {
+    const std::vector<char>* obstacles = nullptr;
+    const std::vector<char>* massing = nullptr;
+    const std::vector<char>* surfaces = nullptr;
+  };
+
   // Refreshes the grid for `scene`. `revision` is the caller's world-change
-  // counter (GameLogic::SightRevision()); while it is unchanged the call is
-  // a no-op. `voxelSize` is the requested resolution in world units; it is
-  // grown automatically when the map would exceed the voxel budget (mobile
-  // memory) or `maxDim` voxels along any axis (the GL 3D-texture limit; 0 =
-  // unconstrained). Returns true when any voxels changed; the changed
-  // chunks stay listed in DirtyChunks() until ClearDirty().
+  // counter (GameLogic::SightRevision()); while it and the fade mask are
+  // unchanged the call is a no-op. `voxelSize` is the requested resolution
+  // in world units; it is grown automatically when the map would exceed the
+  // voxel budget (mobile memory) or `maxDim` voxels along any axis (the GL
+  // 3D-texture limit; 0 = unconstrained). A changed fade mask re-rasterises
+  // just the chunks around the primitives whose fade state flipped, like a
+  // world change. Returns true when any voxels changed; the changed chunks
+  // stay listed in DirtyChunks() until ClearDirty().
   bool Update(const Scene& scene, unsigned long long revision, float voxelSize,
-              int maxDim = 0);
+              int maxDim = 0, const FadeMask* fade = nullptr);
 
   bool Baked() const { return baked_; }
   glm::vec3 Origin() const { return origin_; }
@@ -86,6 +101,10 @@ class VoxelOccupancy {
 
   bool baked_ = false;
   unsigned long long revision_ = 0;
+  // The fade mask the current bake used (empty = nothing faded), kept so an
+  // unchanged mask stays a no-op and SnapshotPrims/RasterizeChunk agree on
+  // which primitives the bake drops.
+  std::vector<char> fadeObstacles_, fadeMassing_, fadeSurfaces_;
   float requestedVoxelSize_ = 0.0f;
   float voxelSize_ = 1.0f;
   glm::vec3 origin_{0.0f};

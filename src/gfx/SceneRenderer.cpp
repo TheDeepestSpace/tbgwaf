@@ -276,6 +276,20 @@ uniform int uThermalBlackHot;  // 1 = hot reads dark (the review reference), 0 =
 uniform vec2 uWhiteHotTone;  // x = gray level offset, y = contrast (debug sliders).
 // Sun-shadow darkening under the thermal view: visibility * darkness (0 = none).
 uniform float uThermalShadow;
+// See-through colour redraw under the AO view only (PR #448 review): the
+// composite already darkened the opaque backdrop by its screen-space/voxel
+// occlusion, but the ghost blended over it got none, so its slabs read as
+// flat white patches whose brightness flips with the camera angle (the
+// 0.5/0.8 opacity classes are camera-dependent by design and only stay
+// subtle when ghost and backdrop share a tonal range). Shading the ghost by
+// the occlusion already computed for its pixel keeps the cutaway consistent
+// with the world behind it. uFadedAoRect: xy = pane origin in target
+// pixels, zw = pane size. uFadedAoParams: x = strength (0 = off), y = the
+// composite's occlusion cap, z = its darkening factor.
+uniform sampler2D uFadedAoTex;
+uniform vec4 uFadedAoRect;
+uniform vec2 uFadedAoUvScale;
+uniform vec3 uFadedAoParams;
 uniform int uThermalMaterial;  // ThermalMaterial; only figures use uColor.
 uniform int uNpr;
 // G-buffer pass for outlining see-through geometry: 1 shell, 2 interior,
@@ -351,6 +365,27 @@ float ComputeShadow(vec3 normal) {
   return shadow / 9.0;
 }
 
+float FadedAoShade() {
+  if (uFadedAoParams.x <= 0.0) return 1.0;
+  vec2 paneUV = clamp((gl_FragCoord.xy - uFadedAoRect.xy) / uFadedAoRect.zw,
+                      vec2(0.0), vec2(1.0));
+  vec2 texel = 1.0 / vec2(textureSize(uFadedAoTex, 0));
+  // The occlusion texture holds the raw, per-pixel-dithered pass (the
+  // composite smooths it with a bilateral blur); a small box average keeps
+  // that grain off the ghost. Taps clamp to the pane's corner of the
+  // grow-only target: texels beyond it hold stale data.
+  vec2 maxUV = uFadedAoUvScale - texel * 0.5;
+  float ao = 0.0;
+  for (int dy = -1; dy <= 1; ++dy) {
+    for (int dx = -1; dx <= 1; ++dx) {
+      vec2 uv = paneUV * uFadedAoUvScale + vec2(dx, dy) * texel;
+      ao += texture(uFadedAoTex, clamp(uv, vec2(0.0), maxUV)).r;
+    }
+  }
+  float occ = min(ao / 9.0 * uFadedAoParams.x, uFadedAoParams.y);
+  return 1.0 - occ * uFadedAoParams.z;
+}
+
 void main() {
   vec3 normal = normalize(vWorldNormal);
   vec3 viewDir = normalize(uViewPos - vWorldPos);
@@ -407,6 +442,7 @@ void main() {
     }
     // Optional sun shadows (debug sliders; 0 skips the shadow-map lookup).
     float sunShade = uThermalShadow > 0.0 ? 1.0 - ComputeShadow(normal) * uThermalShadow : 1.0;
+    sunShade *= FadedAoShade();
     float heat;
     float skyFacing = clamp(normal.y, 0.0, 1.0);
     // Project onto the dominant face: walls get 2D texture too, instead
@@ -5375,7 +5411,18 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     const VoxelAoBinding* voxelGrid = nullptr;
     if (debug.voxelAo.enabled) {
       VoxelAoGrid& grid = voxelAoGrids_[team == Team::Blue ? 0 : 1];
-      if (grid.Update(game.GetScene(), game.SightRevision(), debug.voxelAo.voxelSize)) {
+      // This pane's see-through geometry is dropped from the bake: the
+      // screen-space term already treats faded geometry as absent (the
+      // opaque pass skips it), and a still-sealed voxel interior would
+      // darken everything seen through the ghost to the occlusion cap,
+      // which read as angle-dependent dark patches on the cutaway's floors
+      // (PR #448 review).
+      tactics::VoxelOccupancy::FadeMask fadeMask;
+      fadeMask.obstacles = &fadeObstacle;
+      fadeMask.massing = &fadeMassing;
+      fadeMask.surfaces = &fadeSurface;
+      if (grid.Update(game.GetScene(), game.SightRevision(), debug.voxelAo.voxelSize,
+                      &fadeMask)) {
         voxelBinding.texture = grid.Texture();
         voxelBinding.origin = grid.Origin();
         voxelBinding.invExtent = grid.InvExtent();
@@ -5522,6 +5569,28 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     // The faded block would otherwise be shadowed by its own shadow-map
     // entry (it is a caster), darkening its faces into patchy slabs.
     litShader_.SetInt("uDisableShadows", 1);
+    // AO (thermal) view: shade the ghost by the occlusion the composite
+    // already applied to the opaque backdrop at each pixel, so the cutaway
+    // sits in the same tonal range as the world it blends over (see the
+    // uFadedAoParams comment in the shader). The ghost's own geometry never
+    // reached the AO G-buffer, so this backdrop term is the only occlusion
+    // available for it.
+    const bool fadedAo = thermalAo && debug.thermal;
+    if (fadedAo) {
+      litShader_.SetInt("uFadedAoTex", 1);
+      glActiveTexture(GL_TEXTURE1);
+      glBindTexture(GL_TEXTURE_2D, thermalOcclusion_.OcclusionTexture());
+      glActiveTexture(GL_TEXTURE0);
+      litShader_.SetVec4("uFadedAoRect",
+                         glm::vec4(static_cast<float>(x), static_cast<float>(y),
+                                   static_cast<float>(width), static_cast<float>(height)));
+      litShader_.SetVec2("uFadedAoUvScale", thermalOcclusion_.OcclusionUvScale());
+      // The thermal composite's darkening: occlusion * strength capped at
+      // 0.78, softened to 0.85 in the white-hot polarity.
+      litShader_.SetVec3("uFadedAoParams",
+                         glm::vec3(std::max(debug.thermalAo.strength, 0.0f), 0.78f,
+                                   debug.thermalBlackHot ? 1.0f : 0.85f));
+    }
     // Outlines apply to the see-through blocks in both the NPR view and the
     // NPR-over-AO view.
     const bool fadedOutlines = thermalAo && debug.npr;
@@ -6189,6 +6258,14 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     glStencilOp(GL_KEEP, GL_KEEP, GL_INCR);
     if (fadedOutlines) drawOpeningEdgesOverInterior();
     litShader_.SetInt("uDisableShadows", sunShadows ? 0 : 1);
+    if (fadedAo) {
+      // Later lit draws (overlays, the other pane) must not pick up the
+      // ghost's backdrop-occlusion shading or keep the AO target bound.
+      litShader_.SetVec3("uFadedAoParams", glm::vec3(0.0f));
+      glActiveTexture(GL_TEXTURE1);
+      glBindTexture(GL_TEXTURE_2D, 0);
+      glActiveTexture(GL_TEXTURE0);
+    }
     glDisable(GL_CULL_FACE);
     glFrontFace(GL_CCW);
     glDisable(GL_STENCIL_TEST);

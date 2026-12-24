@@ -192,6 +192,45 @@ void MaxDimClampsAxes() {
   CHECK(grid.OccupiedAtWorld({0.0f, 2.0f, 0.0f}));
 }
 
+// PR #448 review: a camera-faded (see-through) building is dropped from the
+// bake so the cutaway's AO reads as if the shell were gone; a mask change
+// re-rasterises only the chunks around the flipped primitives, an unchanged
+// mask stays a no-op, and clearing it restores the solid bake.
+void FadeMaskExcludesAndRebakes() {
+  tactics::Scene scene = FlatScene(32.0f);
+  scene.obstacles.push_back(Box({-2.0f, 0.0f, -2.0f}, {2.0f, 4.0f, 2.0f}));
+  scene.obstacles.push_back(Box({20.0f, 0.0f, 20.0f}, {24.0f, 4.0f, 24.0f}));
+  tactics::VoxelOccupancy grid;
+  CHECK(grid.Update(scene, 1, 1.0f));
+  CHECK(grid.OccupiedAtWorld({0.0f, 2.0f, 0.0f}));
+  grid.ClearDirty();
+
+  // Fading the first box empties its voxels without touching the other's.
+  std::vector<char> fadeObstacles = {1, 0};
+  tactics::VoxelOccupancy::FadeMask mask;
+  mask.obstacles = &fadeObstacles;
+  CHECK(grid.Update(scene, 1, 1.0f, 0, &mask));
+  CHECK(!grid.OccupiedAtWorld({0.0f, 2.0f, 0.0f}));
+  CHECK(grid.OccupiedAtWorld({22.0f, 2.0f, 22.0f}));
+  CHECK(!grid.DirtyChunks().empty());
+  // Only the chunks around the faded box were re-rasterised, not the city.
+  const glm::ivec3 chunks = grid.ChunkDims();
+  CHECK(grid.LastRasterizedChunks() <
+        chunks.x * chunks.y * chunks.z);
+  grid.ClearDirty();
+
+  // Same mask, same revision: a no-op.
+  CHECK(!grid.Update(scene, 1, 1.0f, 0, &mask));
+  CHECK(grid.DirtyChunks().empty());
+
+  // An all-zero mask equals no mask; unfading restores the solid bake.
+  CHECK(grid.Update(scene, 1, 1.0f, 0, nullptr));
+  CHECK(grid.OccupiedAtWorld({0.0f, 2.0f, 0.0f}));
+  std::vector<char> noneFaded = {0, 0};
+  mask.obstacles = &noneFaded;
+  CHECK(!grid.Update(scene, 1, 1.0f, 0, &mask));
+}
+
 void VoxelBudgetGrowsVoxels() {
   tactics::Scene scene = FlatScene(500.0f);
   scene.obstacles.push_back(Box({0.0f, 0.0f, 0.0f}, {4.0f, 30.0f, 4.0f}));
@@ -215,6 +254,7 @@ int main() {
   DestructionRebakesOnlyChangedChunks();
   AppendedObstacleDiffsOnlyItself();
   MaxDimClampsAxes();
+  FadeMaskExcludesAndRebakes();
   VoxelBudgetGrowsVoxels();
   if (g_failures == 0) std::printf("voxel_occupancy_tests: all passed\n");
   return g_failures == 0 ? 0 : 1;

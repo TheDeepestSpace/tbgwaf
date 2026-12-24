@@ -205,6 +205,53 @@ void CheckRenderer() {
   options.thermalShadowVisibility = 0.0f;
   Require(render() == offAfter, "Zero shadow visibility must restore the plain AO output");
 
+  // Soft lighting (PR #448 follow-up): hemisphere ambient changes the image
+  // deterministically; ambient-only AO darkens less than whole-pixel AO;
+  // albedo variation and exposure act; the coloured bounce warms the
+  // occluded pixels around the red figure by the remaining canyon wall; and
+  // neutral settings restore the legacy output bit-exactly.
+  {
+    gfx::ApplyAoQualityPreset(gfx::AoQualityPreset::Desktop, &options.voxelAo);
+    options.voxelAo.bounce = false;
+    const auto legacy = render();
+    gfx::LightingSettings& lighting = options.lighting;
+    gfx::ApplyLightingPreset(gfx::AoQualityPreset::Desktop, &lighting, &options.thermalAo,
+                             &options.thermalShadowVisibility, &options.thermalShadowDarkness);
+    lighting.colorBounce = false;
+    const auto soft = render();
+    Dump("soft_lighting", soft, width, height);
+    Require(soft != legacy, "Soft lighting had no effect");
+    Require(render() == soft, "Soft lighting render is not deterministic");
+
+    lighting.aoAmbientOnly = 0.0f;
+    Require(TotalRed(render()) < TotalRed(soft),
+            "Whole-pixel AO should darken more than ambient-only AO");
+    lighting.aoAmbientOnly = 1.0f;
+
+    lighting.albedoVariation = 0.0f;
+    Require(render() != soft, "Albedo variation had no effect");
+    lighting.albedoVariation = 0.55f;
+
+    const float exposure = lighting.exposure;
+    lighting.exposure = exposure * 1.3f;
+    Require(TotalRed(render()) > TotalRed(soft), "Exposure should brighten the image");
+    lighting.exposure = exposure;
+
+    lighting.colorBounce = true;
+    const auto colorBounced = render();
+    Dump("color_bounce", colorBounced, width, height);
+    Require(WarmPixels(colorBounced) > WarmPixels(soft) + 50,
+            "Coloured bounce did not tint the occluded pixels near the red figure");
+    lighting.colorBounce = false;
+    Require(render() == soft, "Coloured bounce leaked state");
+
+    options.lighting = gfx::LightingSettings{};
+    options.thermalAo = gfx::AmbientOcclusionSettings{};
+    options.thermalShadowVisibility = 0.0f;
+    options.thermalShadowDarkness = 0.5f;
+    Require(render() == legacy, "Neutral lighting must restore the legacy output");
+  }
+
   renderer.Destroy();
   glBindFramebuffer(GL_FRAMEBUFFER, 0);
   glDeleteRenderbuffers(1, &depth);
@@ -232,7 +279,7 @@ int main() {
   try {
     CheckRenderer();
     std::puts(
-        "PASS voxel AO renderer: hybrid combine, voxel-only, bounce tint, half-res, re-bake");
+        "PASS voxel AO renderer: hybrid combine, voxel-only, bounce tint, half-res, re-bake, soft lighting");
   } catch (const std::exception& e) {
     std::fprintf(stderr, "FAIL voxel AO renderer: %s\n", e.what());
     result = 1;

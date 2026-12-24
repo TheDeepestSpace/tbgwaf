@@ -76,6 +76,12 @@ struct RenderDebugOptions {
   // headless visual runner (and its goldens) is unchanged; the live app
   // applies a quality preset (ApplyAoQualityPreset) per platform.
   VoxelAoSettings voxelAo;
+  // Soft-lighting look for the AO view (PR #448 follow-up): hemisphere
+  // ambient, ambient-only AO, albedo variation, coloured bounce and
+  // exposure/contrast. Neutral defaults are an exact no-op (goldens); the
+  // live app and the runner's ao_preset scenarios apply
+  // ApplyLightingPreset alongside the AO quality preset.
+  LightingSettings lighting;
   // Issue #136: skip the camera-occlusion see-through pass (occluding
   // blocks/decks are then always drawn fully opaque).
   bool disableOcclusionFade = false;

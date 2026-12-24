@@ -505,6 +505,7 @@ void DrawDebugPanel(bool& disableFov, bool& coverView, bool& disableShadows, boo
                     bool& darkMode, float& thermalFovAlpha, float& whiteHotGray, float& whiteHotContrast,
                     float& aoRadius, float& aoStrength, int& aoQuality, int& aoSoftness,
                     int& aoQualityPreset, gfx::VoxelAoSettings& voxelAo,
+                    gfx::LightingSettings& lighting, bool& lightingReset,
                     float& shadowVisibility, float& shadowDarkness,
                     bool& disableOcclusionFade, bool& npr, gfx::NprSettings& nprSettings,
                     bool& showFps, bool& showRotationDome, bool& showServerMemory,
@@ -648,6 +649,36 @@ void DrawDebugPanel(bool& disableFov, bool& coverView, bool& disableShadows, boo
     const char* aoPresets[] = {"Off (SSAO only)", "Mobile", "Desktop", "Ultra"};
     aoQualityPreset = std::clamp(aoQualityPreset, 0, 3);
     ImGui::Combo("AO preset", &aoQualityPreset, aoPresets, 4);
+    // Restore the active preset's whole look (lighting, voxel AO, contact
+    // AO, shadow sliders); edits made since are kept per preset otherwise.
+    if (ImGui::Button("Reset to preset")) lightingReset = true;
+    // Soft lighting (PR #448 follow-up): hemisphere ambient and the knobs
+    // layered on it. Hemisphere off = the legacy flat-tone look; the other
+    // sliders then have nothing to act on and are hidden.
+    ImGui::Checkbox("Hemisphere light", &lighting.hemisphere);
+    if (lighting.hemisphere) {
+      ImGui::ColorEdit3("Sky color", &lighting.skyColor.x, ImGuiColorEditFlags_NoInputs);
+      ImGui::SetNextItemWidth(130.0f);
+      ImGui::SliderFloat("Ambient intensity", &lighting.ambientIntensity, 0.0f, 2.0f, "%.2f");
+      ImGui::ColorEdit3("Ground color", &lighting.groundColor.x, ImGuiColorEditFlags_NoInputs);
+      ImGui::SetNextItemWidth(130.0f);
+      ImGui::SliderFloat("Sun intensity", &lighting.sunIntensity, 0.0f, 1.5f, "%.2f");
+      // 1 = AO darkens only the ambient share of a pixel's light (sunlit
+      // surfaces keep their light); 0 = the legacy whole-pixel darkening.
+      ImGui::SetNextItemWidth(130.0f);
+      ImGui::SliderFloat("AO ambient only", &lighting.aoAmbientOnly, 0.0f, 1.0f, "%.2f");
+      ImGui::SetNextItemWidth(130.0f);
+      ImGui::SliderFloat("Albedo variation", &lighting.albedoVariation, 0.0f, 1.0f, "%.2f");
+      ImGui::Checkbox("Colored bounce", &lighting.colorBounce);
+      if (lighting.colorBounce) {
+        ImGui::SetNextItemWidth(130.0f);
+        ImGui::SliderFloat("Bounce strength", &lighting.colorBounceStrength, 0.0f, 2.0f, "%.2f");
+      }
+      ImGui::SetNextItemWidth(130.0f);
+      ImGui::SliderFloat("Exposure", &lighting.exposure, 0.5f, 2.0f, "%.2f");
+      ImGui::SetNextItemWidth(130.0f);
+      ImGui::SliderFloat("Contrast", &lighting.contrast, 0.5f, 2.0f, "%.2f");
+    }
     ImGui::Checkbox("Voxel AO", &voxelAo.enabled);
     if (voxelAo.enabled) {
       ImGui::SameLine();

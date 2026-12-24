@@ -291,6 +291,22 @@ uniform vec4 uFadedAoRect;
 uniform vec2 uFadedAoUvScale;
 uniform vec3 uFadedAoParams;
 uniform int uThermalMaterial;  // ThermalMaterial; only figures use uColor.
+// Soft-lighting look for the AO view (PR #448 follow-up): albedo lit by a
+// sky/ground hemisphere ambient plus a sun diffuse term, instead of the
+// flat material tones. 0 keeps the legacy output bit-identical.
+uniform int uHemisphere;
+uniform vec3 uSkyAmbient;     // skyColor * ambientIntensity.
+uniform vec3 uGroundAmbient;  // groundColor * ambientIntensity.
+uniform float uSunIntensity;
+uniform float uAlbedoVariation;
+// Capture pass into the AO G-buffer only: write the pixel's ambient light
+// fraction to alpha for the composite's ambient-only AO. Off during the
+// see-through redraw, whose alpha must stay the fade opacity for blending.
+uniform int uAmbientAlphaOut;
+// Exposure/contrast of the soft look, see-through redraw only: the
+// composite applies the same affine pair to the captured scene, and the
+// ghost blends over that output directly (1/1 = no-op).
+uniform vec2 uSceneTone;
 uniform int uNpr;
 // G-buffer pass for outlining see-through geometry: 1 shell, 2 interior,
 // 3 interior drawn at the shell's opacity, 4 a stair seen through a slab.
@@ -386,6 +402,49 @@ float FadedAoShade() {
   return 1.0 - occ * uFadedAoParams.z;
 }
 
+// Soft-lighting shading (uHemisphere): the material's grayscale tone as
+// albedo, lit by the hemisphere ambient (cool sky above, warm ground bounce
+// below) plus a slightly warm sun diffuse. Sun shadows (`shadowAtten`, the
+// shadow lookup scaled by the AO view's sliders) attenuate only the sun
+// term, so shade settles at the ambient's cool mid tone instead of going
+// black. `p` is the caller's dominant-face projection for the albedo noise.
+vec4 HemisphereShade(float albedoTone, vec3 normal, vec2 p, float shadowAtten) {
+  vec3 albedo = vec3(albedoTone);
+  if (uAlbedoVariation > 0.0) {
+    // Per-material chroma: faint warm masonry/ground against cool asphalt,
+    // metal and glazing -- matte tone shifts, not gloss.
+    vec3 tint = vec3(1.0);
+    if (uThermalMaterial == 3) tint = vec3(1.03, 1.00, 0.95);
+    else if (uThermalMaterial == 2) tint = vec3(0.96, 0.97, 1.01);
+    else if (uThermalMaterial == 4) tint = vec3(0.94, 0.97, 1.03);
+    else if (uThermalMaterial == 6) tint = vec3(0.90, 0.95, 1.05);
+    else if (uThermalMaterial == 0) tint = vec3(1.02, 1.00, 0.96);
+    // Low-frequency patchiness at building scale plus a medium grain, so
+    // adjacent roofs and wall bays stop reading as one continuous sheet.
+    float blotch = (ThermalNoise(p * 0.055) - 0.5) * 0.22 +
+                   (ThermalNoise(p * 0.45) - 0.5) * 0.06;
+    albedo *= mix(vec3(1.0), tint, uAlbedoVariation);
+    albedo *= 1.0 + blotch * uAlbedoVariation;
+  }
+  float sky = clamp(normal.y * 0.5 + 0.5, 0.0, 1.0);
+  vec3 ambient = mix(uGroundAmbient, uSkyAmbient, sky);
+  float diffuse = max(dot(normal, -uLightDir), 0.0);
+  vec3 direct = vec3(1.0, 0.97, 0.92) * (uSunIntensity * diffuse * (1.0 - shadowAtten));
+  vec3 color = albedo * (ambient + direct);
+  color *= FadedAoShade();  // See-through redraw only (1.0 elsewhere).
+  vec4 result = WithBoundary(vec4(clamp(color, 0.0, 1.0), uColor.a));
+  // Tonemap after the boundary haze, matching the composite's order on the
+  // captured backdrop (it tonemaps the already-hazed scene).
+  if (uSceneTone.x != 1.0) result.rgb *= uSceneTone.x;
+  if (uSceneTone.y != 1.0) result.rgb = (result.rgb - 0.5) * uSceneTone.y + 0.5;
+  if (uAmbientAlphaOut != 0) {
+    float ambientLum = dot(ambient, vec3(0.299, 0.587, 0.114));
+    float directLum = dot(direct, vec3(0.299, 0.587, 0.114));
+    result.a = ambientLum / max(ambientLum + directLum, 1e-4);
+  }
+  return result;
+}
+
 void main() {
   vec3 normal = normalize(vWorldNormal);
   vec3 viewDir = normalize(uViewPos - vWorldPos);
@@ -441,8 +500,8 @@ void main() {
       return;
     }
     // Optional sun shadows (debug sliders; 0 skips the shadow-map lookup).
-    float sunShade = uThermalShadow > 0.0 ? 1.0 - ComputeShadow(normal) * uThermalShadow : 1.0;
-    sunShade *= FadedAoShade();
+    float shadowAtten = uThermalShadow > 0.0 ? ComputeShadow(normal) * uThermalShadow : 0.0;
+    float sunShade = (1.0 - shadowAtten) * FadedAoShade();
     float heat;
     float skyFacing = clamp(normal.y, 0.0, 1.0);
     // Project onto the dominant face: walls get 2D texture too, instead
@@ -485,6 +544,10 @@ void main() {
       // Debug sliders: contrast pivots on the road tone, gray level shifts
       // the whole image (the void follows it on the CPU side).
       tone = (tone - roadT) * uWhiteHotTone.y + roadT + uWhiteHotTone.x;
+      if (uHemisphere != 0) {
+        FragColor = HemisphereShade(clamp(tone, 0.0, 1.0), normal, p, shadowAtten);
+        return;
+      }
       tone *= sunShade;
       FragColor = WithBoundary(vec4(vec3(clamp(tone, 0.0, 1.0)), uColor.a));
       return;
@@ -504,6 +567,10 @@ void main() {
       heat = 0.09 + textureHeat * 0.05;
     }
     heat += (1.0 - max(dot(normal, viewDir), 0.0)) * 0.018;
+    if (uHemisphere != 0) {
+      FragColor = HemisphereShade(clamp(1.0 - heat, 0.0, 1.0), normal, p, shadowAtten);
+      return;
+    }
     float gray = (1.0 - heat) * sunShade;
     FragColor = WithBoundary(vec4(vec3(clamp(gray, 0.0, 1.0)), uColor.a));
     return;
@@ -5153,6 +5220,39 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   litShader_.SetInt("uThermal", thermalFlag);
   litShader_.SetInt("uThermalBlackHot", debug.thermalBlackHot ? 1 : 0);
   litShader_.SetFloat("uThermalShadow", sunShadows ? thermalShadow : 0.0f);
+  // Soft-lighting look (PR #448 follow-up): hemisphere ambient uniforms,
+  // premultiplied by the ambient intensity. The capture pass writes the
+  // per-pixel ambient fraction to alpha (for the composite's ambient-only
+  // AO) only while rendering into the AO G-buffer; the see-through redraw
+  // later flips uAmbientAlphaOut off, alpha being its fade opacity there.
+  const LightingSettings& lighting = debug.lighting;
+  const bool softLighting = debug.thermal && lighting.hemisphere;
+  litShader_.SetInt("uHemisphere", softLighting ? 1 : 0);
+  if (softLighting) {
+    // Normalised so a fully sunlit, sky-facing surface gets exactly its
+    // albedo brightness: the hemisphere look keeps each profile's tuned
+    // tonal ceiling (clay stays clay-bright, Dark mode stays dark), and
+    // the ambient/sun sliders shape the shade depth and hue rather than
+    // re-exposing the whole image -- that's the exposure slider's job.
+    const float ambientIntensity = std::max(lighting.ambientIntensity, 0.0f);
+    glm::vec3 skyAmbient = lighting.skyColor * ambientIntensity;
+    glm::vec3 groundAmbient = lighting.groundColor * ambientIntensity;
+    float sunIntensity = std::max(lighting.sunIntensity, 0.0f);
+    const glm::vec3 lumWeights(0.299f, 0.587f, 0.114f);
+    const float ceiling = glm::dot(skyAmbient, lumWeights) +
+                          sunIntensity * glm::dot(glm::vec3(1.0f, 0.97f, 0.92f), lumWeights);
+    if (ceiling > 1e-4f) {
+      skyAmbient /= ceiling;
+      groundAmbient /= ceiling;
+      sunIntensity /= ceiling;
+    }
+    litShader_.SetVec3("uSkyAmbient", skyAmbient);
+    litShader_.SetVec3("uGroundAmbient", groundAmbient);
+    litShader_.SetFloat("uSunIntensity", sunIntensity);
+    litShader_.SetFloat("uAlbedoVariation", std::clamp(lighting.albedoVariation, 0.0f, 1.0f));
+  }
+  litShader_.SetInt("uAmbientAlphaOut", softLighting && thermalAo ? 1 : 0);
+  litShader_.SetVec2("uSceneTone", glm::vec2(1.0f, 1.0f));
   litShader_.SetVec2("uWhiteHotTone", glm::vec2(debug.thermalWhiteHotGray,
                                                 std::max(debug.thermalWhiteHotContrast, 0.0f)));
   const bool nprActive = npr && thermalAo;
@@ -5430,13 +5530,50 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
         voxelGrid = &voxelBinding;
       }
     }
+    // Coloured bounce sources (PR #448 follow-up): the saturated objects of
+    // this pane's view -- its visible figures (team colours) and in-flight
+    // grenades. Capped to the sources nearest the camera; the composite's
+    // uniform array holds 16.
+    std::vector<BounceLight> bounceLights;
+    if (!nprActive && debug.thermal && lighting.hemisphere && lighting.colorBounce &&
+        lighting.colorBounceStrength > 0.0f) {
+      const auto teamColor = [](Team t) {
+        return t == Team::Blue ? glm::vec3(0.2f, 0.45f, 0.95f) : glm::vec3(0.9f, 0.25f, 0.22f);
+      };
+      for (const Unit& unit : game.GetScene().units) {
+        if (!unit.alive) continue;
+        if (!IsUnitVisibleForRender(unit, team, fogActive, visibility, game.GetScene())) continue;
+        bounceLights.push_back(
+            {unit.position + glm::vec3(0.0f, 0.9f, 0.0f), 3.2f, teamColor(unit.team)});
+      }
+      for (const auto& grenade : game.Grenades()) {
+        if (fogActive && grenade.team != team &&
+            !game.GrenadePointVisibleTo(team, grenade.position)) {
+          continue;
+        }
+        bounceLights.push_back({grenade.position, 1.8f, teamColor(grenade.team)});
+      }
+      if (bounceLights.size() > 16) {
+        const glm::vec3 cameraPos = camera.Position();
+        const auto distanceSq = [&](const glm::vec3& p) {
+          const glm::vec3 d = p - cameraPos;
+          return glm::dot(d, d);
+        };
+        std::sort(bounceLights.begin(), bounceLights.end(),
+                  [&](const BounceLight& a, const BounceLight& b) {
+                    return distanceSq(a.position) < distanceSq(b.position);
+                  });
+        bounceLights.resize(16);
+      }
+    }
     if (nprActive) {
       thermalOcclusion_.CompositeNpr(targetFramebuffer, x, y, view, proj, debug.nprSettings,
                                      &debug.voxelAo, voxelGrid);
     } else {
       thermalOcclusion_.Composite(targetFramebuffer, x, y, view, proj, debug.thermalBlackHot,
                                   debug.thermalAo, &debug.voxelAo, voxelGrid,
-                                  debug.npr ? &debug.nprSettings : nullptr);
+                                  debug.npr ? &debug.nprSettings : nullptr, &lighting,
+                                  &bounceLights);
     }
     litShader_.Use();
     glActiveTexture(GL_TEXTURE0);
@@ -5586,10 +5723,34 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
                                    static_cast<float>(width), static_cast<float>(height)));
       litShader_.SetVec2("uFadedAoUvScale", thermalOcclusion_.OcclusionUvScale());
       // The thermal composite's darkening: occlusion * strength capped at
-      // 0.78, softened to 0.85 in the white-hot polarity.
+      // 0.78, softened to 0.85 in the white-hot polarity. Under the soft
+      // look the composite applied the AO to the ambient share only, so the
+      // ghost scales its strength by the look's typical ambient fraction
+      // (per-pixel on the backdrop; a scene-average is enough for a
+      // translucent ghost) to stay in the same tonal range.
+      float fadedStrength = std::max(debug.thermalAo.strength, 0.0f);
+      if (softLighting) {
+        const glm::vec3 lum(0.299f, 0.587f, 0.114f);
+        const float ambientLum = glm::dot((lighting.skyColor + lighting.groundColor) * 0.5f, lum) *
+                                 std::max(lighting.ambientIntensity, 0.0f);
+        const float directLum =
+            glm::dot(glm::vec3(1.0f, 0.97f, 0.92f), lum) * std::max(lighting.sunIntensity, 0.0f) *
+            0.5f;  // Average diffuse over orientations.
+        const float frac = ambientLum / std::max(ambientLum + directLum, 1e-4f);
+        fadedStrength *= 1.0f + std::clamp(lighting.aoAmbientOnly, 0.0f, 1.0f) * (frac - 1.0f);
+      }
       litShader_.SetVec3("uFadedAoParams",
-                         glm::vec3(std::max(debug.thermalAo.strength, 0.0f), 0.78f,
+                         glm::vec3(fadedStrength, 0.78f,
                                    debug.thermalBlackHot ? 1.0f : 0.85f));
+    }
+    // See-through redraw: alpha is the fade opacity again, and the ghost
+    // tonemaps itself to match the composited backdrop it blends over.
+    if (softLighting) {
+      litShader_.SetInt("uAmbientAlphaOut", 0);
+      if (thermalAo) {
+        litShader_.SetVec2("uSceneTone", glm::vec2(std::max(lighting.exposure, 0.01f),
+                                                   std::max(lighting.contrast, 0.0f)));
+      }
     }
     // Outlines apply to the see-through blocks in both the NPR view and the
     // NPR-over-AO view.
@@ -6265,6 +6426,12 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       glActiveTexture(GL_TEXTURE1);
       glBindTexture(GL_TEXTURE_2D, 0);
       glActiveTexture(GL_TEXTURE0);
+    }
+    // Later lit draws are not the ghost: no tonemap, and the next pane's
+    // capture writes the ambient fraction again.
+    if (softLighting) {
+      litShader_.SetVec2("uSceneTone", glm::vec2(1.0f, 1.0f));
+      litShader_.SetInt("uAmbientAlphaOut", thermalAo ? 1 : 0);
     }
     glDisable(GL_CULL_FACE);
     glFrontFace(GL_CCW);

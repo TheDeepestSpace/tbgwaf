@@ -119,6 +119,12 @@ void ApplyAoSettings(const std::string& preset, const std::string& mode,
     gfx::AoQualityPreset parsed = gfx::AoQualityPreset::Off;
     if (gfx::ParseAoQualityPreset(preset.c_str(), &parsed)) {
       gfx::ApplyAoQualityPreset(parsed, &debug->voxelAo);
+      // A preset pins the whole look the live app ships at that tier (PR
+      // #448 follow-up): the soft-lighting settings plus the softened
+      // contact AO and the shadow sliders. Scenarios without ao_preset
+      // keep the legacy neutral defaults their goldens pin.
+      gfx::ApplyLightingPreset(parsed, &debug->lighting, &debug->thermalAo,
+                               &debug->thermalShadowVisibility, &debug->thermalShadowDarkness);
     } else {
       std::fprintf(stderr, "unknown AO preset '%s' (off/mobile/desktop/ultra)\n",
                    preset.c_str());

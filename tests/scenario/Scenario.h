@@ -240,8 +240,10 @@ struct Scenario {
   //     AO view (RenderDebugOptions::npr), including the see-through pass's
   //     outlines of faded buildings and their window edges.
   //   ao_preset: "off" | "mobile" | "desktop" | "ultra" -- voxel AO quality
-  //     preset (issue #447; gfx::ApplyAoQualityPreset). Empty (default)
-  //     keeps the pre-#447 SSAO-only look all existing goldens pin.
+  //     preset (issue #447; gfx::ApplyAoQualityPreset), which also applies
+  //     that tier's soft-lighting look (PR #448 follow-up;
+  //     gfx::ApplyLightingPreset). Empty (default) keeps the pre-#447
+  //     SSAO-only look all existing goldens pin.
   //   ao_mode: "ssao" | "voxel" | "hybrid" -- which AO terms stay on, applied
   //     after ao_preset (the screenshot matrix: SSAO only / voxel only /
   //     both). Empty keeps the preset's own flags.

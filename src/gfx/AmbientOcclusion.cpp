@@ -215,6 +215,16 @@ uniform int uBlurRadius;  // Bilateral blur half-width in pixels.
 uniform vec2 uAoScale;    // Occlusion texture resolution relative to the pane, per axis.
 uniform float uBounce;      // Voxel bounce-tint amount (0 = off).
 uniform vec3 uBounceTint;   // Multiplicative tint where voxel occlusion is high.
+// Soft-lighting look (PR #448 follow-up). All defaults are exact no-ops.
+uniform float uAoAmbient;   // Scale AO by the scene's ambient fraction (its alpha).
+uniform float uExposure;    // Post multiply on the composited pane...
+uniform float uContrast;    // ...then a pivot around mid-gray.
+// Coloured bounce: occluded pixels near a saturated object lean toward its
+// albedo. 0 lights = off; positions/radii in world space.
+uniform int uBounceLightCount;
+uniform vec4 uBounceLightPos[16];   // xyz world position, w radius.
+uniform vec3 uBounceLightColor[16];
+uniform float uBounceLightStrength;
 uniform float uThickness;  // NPR outline reach in pixels (0 = no outlines).
 uniform float uOutline;    // NPR outline opacity.
 // Round maps (issue #398): x = playable radius (0 = none), y = haze depth.
@@ -231,7 +241,8 @@ vec3 WorldPosition(vec2 uv, float depth) {
 
 void main() {
   float depth = texture(uDepth, vUV * uUvScale).r;
-  vec3 rgb = texture(uScene, vUV * uUvScale).rgb;
+  vec4 sceneSample = texture(uScene, vUV * uUvScale);
+  vec3 rgb = sceneSample.rgb;
   if (depth < 1.0) {
     vec3 p = WorldPosition(vUV, depth);
     vec4 normalSample = texture(uNormal, vUV * uUvScale);
@@ -259,6 +270,11 @@ void main() {
     float ao = total.x / max(weightSum, 0.001);
     float clear = HazeClear(p);
     float occ = min(ao * uStrength, 0.78) * clear;
+    // Soft-lighting look: AO multiplies only the ambient share of the
+    // pixel's light (the capture pass wrote that fraction to its alpha), so
+    // contact shading lives in the shade tones and never crushes sunlit
+    // surfaces. uAoAmbient 0 keeps the legacy whole-pixel darkening.
+    if (uAoAmbient > 0.0) occ *= mix(1.0, sceneSample.a, uAoAmbient);
     if (keepsColor) {
       // Contact shading darkens a figure's color in both polarities.
       rgb *= 1.0 - occ;
@@ -273,10 +289,41 @@ void main() {
     // warm instead of neutral gray. Exact no-op at uBounce == 0.
     float voxAo = total.y / max(weightSum, 0.001);
     rgb *= mix(vec3(1.0), uBounceTint, clamp(voxAo * uBounce, 0.0, 1.0) * clear);
+    // Per-object coloured bounce (PR #448 follow-up): the light reaching an
+    // occluded pixel near a saturated object partly bounced off it, so the
+    // shaded fraction leans toward that object's albedo (a red crate casts
+    // a faint red glow into the corner it sits in). A cheap approximation:
+    // distance-weighted chroma of the nearby sources, applied as a
+    // luminance-neutral multiplicative tint scaled by the occlusion.
+    if (uBounceLightCount > 0) {
+      vec3 sum = vec3(0.0);
+      float wsum = 0.0;
+      for (int i = 0; i < 16; ++i) {
+        if (i >= uBounceLightCount) break;
+        float w = max(1.0 - distance(p, uBounceLightPos[i].xyz) /
+                                max(uBounceLightPos[i].w, 0.01), 0.0);
+        w *= w;
+        sum += uBounceLightColor[i] * w;
+        wsum += w;
+      }
+      if (wsum > 1e-4) {
+        vec3 chroma = sum / wsum;
+        chroma /= max(dot(chroma, vec3(0.299, 0.587, 0.114)), 1e-3);
+        float amount = clamp(wsum, 0.0, 1.0) * clamp(ao * 1.6, 0.0, 1.0) *
+                       uBounceLightStrength * clear;
+        rgb *= mix(vec3(1.0), chroma, clamp(amount, 0.0, 1.0));
+      }
+    }
     // NPR outlines over the AO view (no-op unless enabled).
     float amount = OutlineEdge(p, n) * uOutline * (keepsColor ? 0.5 : 1.0) * clear;
     rgb = mix(rgb, rgb * 0.12, clamp(amount, 0.0, 1.0));
   }
+  // Exposure/contrast of the soft-lighting look, void background included.
+  // Branch-guarded so the 1/1 defaults are an exact no-op (goldens). The
+  // mapping is affine, so the see-through redraw blended on top afterwards
+  // can apply the same pair to its own pixels and stay consistent.
+  if (uExposure != 1.0) rgb *= uExposure;
+  if (uContrast != 1.0) rgb = (rgb - 0.5) * uContrast + 0.5;
   FragColor = vec4(rgb, 1.0);
   // Preserve opaque depth for see-through buildings and gameplay overlays.
   // Writing it avoids format-dependent depth blits to the browser canvas.
@@ -489,6 +536,31 @@ void SetBounceUniforms(const Shader& shader, const VoxelAoSettings* voxel, bool 
   shader.SetVec3("uBounceTint", glm::vec3(1.06f, 0.99f, 0.90f));
 }
 
+// Soft-lighting composite uniforms (PR #448 follow-up); neutral/null
+// settings set the exact no-op values every pre-existing golden pins.
+void SetLightingUniforms(const Shader& shader, const LightingSettings* lighting,
+                         const std::vector<BounceLight>* bounceLights) {
+  const bool soft = lighting && lighting->hemisphere;
+  shader.SetFloat("uAoAmbient",
+                  soft ? std::clamp(lighting->aoAmbientOnly, 0.0f, 1.0f) : 0.0f);
+  shader.SetFloat("uExposure", soft ? std::max(lighting->exposure, 0.01f) : 1.0f);
+  shader.SetFloat("uContrast", soft ? std::max(lighting->contrast, 0.0f) : 1.0f);
+  int count = 0;
+  if (soft && lighting->colorBounce && lighting->colorBounceStrength > 0.0f && bounceLights) {
+    count = static_cast<int>(std::min<size_t>(bounceLights->size(), 16));
+    for (int i = 0; i < count; ++i) {
+      const BounceLight& light = (*bounceLights)[i];
+      char name[32];
+      std::snprintf(name, sizeof(name), "uBounceLightPos[%d]", i);
+      shader.SetVec4(name, glm::vec4(light.position, std::max(light.radius, 0.01f)));
+      std::snprintf(name, sizeof(name), "uBounceLightColor[%d]", i);
+      shader.SetVec3(name, light.color);
+    }
+    shader.SetFloat("uBounceLightStrength", std::max(lighting->colorBounceStrength, 0.0f));
+  }
+  shader.SetInt("uBounceLightCount", count);
+}
+
 void Allocate(GLuint& texture, GLint format, GLenum channels, GLenum type, int width, int height) {
   if (!texture) glGenTextures(1, &texture);
   glBindTexture(GL_TEXTURE_2D, texture);
@@ -499,6 +571,39 @@ void Allocate(GLuint& texture, GLint format, GLenum channels, GLenum type, int w
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 }
 }  // namespace
+
+void ApplyLightingPreset(AoQualityPreset preset, LightingSettings* lighting,
+                         AmbientOcclusionSettings* contact, float* shadowVisibility,
+                         float* shadowDarkness) {
+  if (preset == AoQualityPreset::Off) {
+    // The legacy neutral look; the contact AO and shadow sliders keep
+    // whatever the active profile set.
+    *lighting = LightingSettings{};
+    return;
+  }
+  LightingSettings l;
+  l.hemisphere = true;
+  l.skyColor = glm::vec3(0.60f, 0.67f, 0.78f);
+  l.groundColor = glm::vec3(0.78f, 0.74f, 0.68f);
+  l.ambientIntensity = 0.85f;
+  l.sunIntensity = 0.35f;
+  l.aoAmbientOnly = 1.0f;
+  l.albedoVariation = 0.55f;
+  l.colorBounce = preset != AoQualityPreset::Mobile;  // Off on Mobile (cost).
+  l.colorBounceStrength = 0.6f;
+  l.exposure = 1.0f;
+  l.contrast = 1.08f;
+  *lighting = l;
+  if (contact) {
+    // Short, gentle contact gradients; the voxel term owns the long reach.
+    contact->radius = 3.0f;
+    contact->strength = 0.85f;
+  }
+  // Shadows on by default under the soft look: they only attenuate the sun
+  // term there, so shade lifts to the hemisphere ambient, never near black.
+  if (shadowVisibility) *shadowVisibility = 1.0f;
+  if (shadowDarkness) *shadowDarkness = 0.7f;
+}
 
 bool AmbientOcclusion::Init() {
   return occlusionShader_.Compile(kVertex, kOcclusion) &&
@@ -578,7 +683,8 @@ void AmbientOcclusion::Composite(GLuint target, int x, int y, const glm::mat4& v
                                  const glm::mat4& projection, bool blackHot,
                                  const AmbientOcclusionSettings& settings,
                                  const VoxelAoSettings* voxel, const VoxelAoBinding* grid,
-                                 const NprSettings* outlines) {
+                                 const NprSettings* outlines, const LightingSettings* lighting,
+                                 const std::vector<BounceLight>* bounceLights) {
   const glm::mat4 inverse = glm::inverse(projection * view);
   const glm::vec2 paneSize(static_cast<float>(width_), static_cast<float>(height_));
   const glm::vec2 uvScale(paneSize.x / static_cast<float>(allocatedWidth_),
@@ -643,6 +749,7 @@ void AmbientOcclusion::Composite(GLuint target, int x, int y, const glm::mat4& v
   compositeShader_.SetVec2("uAoScale", aoScale);
   occlusionUvScale_ = uvScale * aoScale;
   SetBounceUniforms(compositeShader_, voxel, voxelBound);
+  SetLightingUniforms(compositeShader_, lighting, bounceLights);
   compositeShader_.SetFloat("uStrength", std::max(settings.strength, 0.0f));
   compositeShader_.SetInt("uBlurRadius", std::max(settings.softness, 0));
   compositeShader_.SetFloat("uThickness",

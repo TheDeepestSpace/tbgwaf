@@ -1140,6 +1140,54 @@ int main() {
   aoOverride("TBGWAF_AO_SCALE", "tbgwafAoScale", [&](double v) {
     voxelAo.resolutionScale = std::clamp(static_cast<float>(v), 0.25f, 1.0f);
   });
+  // Per-preset look memory (PR #448 follow-up): the soft-lighting and AO
+  // sliders persist per preset within a session -- switching presets saves
+  // the current values into the old preset's slot and restores the new
+  // one's; the debug panel's "Reset to preset" rebuilds the active slot
+  // from the preset defaults.
+  struct PresetLook {
+    gfx::LightingSettings lighting;
+    gfx::VoxelAoSettings voxelAo;
+    gfx::AmbientOcclusionSettings contactAo;
+    float shadowVisibility = 0.0f;
+    float shadowDarkness = 0.5f;
+  };
+  const auto presetLookDefaults = [](int index, bool dark) {
+    PresetLook look;
+    // Contact-AO/shadow baselines come from the thermal profile; the
+    // lighting preset overrides them for the soft tiers.
+    gfx::RenderDebugOptions base;
+    gfx::ApplyThermalProfile(dark, &base);
+    look.contactAo = base.thermalAo;
+    look.shadowVisibility = base.thermalShadowVisibility;
+    look.shadowDarkness = base.thermalShadowDarkness;
+    gfx::ApplyAoQualityPreset(static_cast<gfx::AoQualityPreset>(index), &look.voxelAo);
+    gfx::ApplyLightingPreset(static_cast<gfx::AoQualityPreset>(index), &look.lighting,
+                             &look.contactAo, &look.shadowVisibility, &look.shadowDarkness);
+    return look;
+  };
+  std::array<PresetLook, 4> presetLooks;
+  for (int i = 0; i < 4; ++i) presetLooks[i] = presetLookDefaults(i, darkMode);
+  const auto applyPresetLook = [&debugOptions](const PresetLook& look) {
+    debugOptions.lighting = look.lighting;
+    debugOptions.voxelAo = look.voxelAo;
+    debugOptions.thermalAo = look.contactAo;
+    debugOptions.thermalShadowVisibility = look.shadowVisibility;
+    debugOptions.thermalShadowDarkness = look.shadowDarkness;
+  };
+  const auto saveCurrentLook = [&debugOptions, &presetLooks](int index) {
+    presetLooks[index] = {debugOptions.lighting, debugOptions.voxelAo, debugOptions.thermalAo,
+                          debugOptions.thermalShadowVisibility,
+                          debugOptions.thermalShadowDarkness};
+  };
+  {
+    // Apply the startup preset's look, but keep whatever the TBGWAF_AO_*
+    // env vars / URL params tuned on top of the voxel preset.
+    const gfx::VoxelAoSettings pinnedVoxelAo = debugOptions.voxelAo;
+    applyPresetLook(presetLooks[aoPresetIndex]);
+    debugOptions.voxelAo = pinnedVoxelAo;
+    saveCurrentLook(aoPresetIndex);
+  }
   bool showFps = true;
   // Server memory graph (debug-panel flag, on by default): 1 Hz server RSS
   // samples in a draggable top-right panel, remote matches only.
@@ -1961,9 +2009,9 @@ int main() {
       constexpr float kAoFrameBudgetMs = 40.0f;  // ~25 FPS.
       if (frameMs > kAoFrameBudgetMs) {
         if (++aoOverBudgetFrames >= 90) {
+          saveCurrentLook(aoPresetIndex);
           --aoPresetIndex;
-          gfx::ApplyAoQualityPreset(static_cast<gfx::AoQualityPreset>(aoPresetIndex),
-                                    &debugOptions.voxelAo);
+          applyPresetLook(presetLooks[aoPresetIndex]);
           std::fprintf(stderr, "AO quality fell back to '%s': frame time over %.0f ms budget\n",
                        gfx::AoQualityPresetName(static_cast<gfx::AoQualityPreset>(aoPresetIndex)),
                        static_cast<double>(kAoFrameBudgetMs));
@@ -2543,6 +2591,7 @@ int main() {
     const bool wasDarkMode = darkMode;
     const int wasAoPreset = aoPresetIndex;
     const gfx::VoxelAoSettings wasVoxelAo = debugOptions.voxelAo;
+    bool lightingReset = false;
     ui::DrawDebugPanel(debugOptions.disableFov, debugOptions.coverView,
                        debugOptions.disableShadows, debugOptions.thermal,
                        debugOptions.thermalBlackHot, darkMode, debugOptions.thermalFovAlpha,
@@ -2551,6 +2600,7 @@ int main() {
                        debugOptions.thermalAo.strength, debugOptions.thermalAo.quality,
                        debugOptions.thermalAo.softness,
                        aoPresetIndex, debugOptions.voxelAo,
+                       debugOptions.lighting, lightingReset,
                        debugOptions.thermalShadowVisibility,
                        debugOptions.thermalShadowDarkness,
                        debugOptions.disableOcclusionFade, debugOptions.npr,
@@ -2561,8 +2611,14 @@ int main() {
     if (aoPresetIndex != wasAoPreset) {
       // A hand-picked preset also stops the auto-fallback from re-downgrading.
       aoPinned = true;
-      gfx::ApplyAoQualityPreset(static_cast<gfx::AoQualityPreset>(aoPresetIndex),
-                                &debugOptions.voxelAo);
+      // Tuned sliders persist per preset: the outgoing preset keeps them,
+      // the incoming one restores its own (defaults until edited).
+      saveCurrentLook(wasAoPreset);
+      applyPresetLook(presetLooks[aoPresetIndex]);
+    } else if (lightingReset) {
+      // "Reset to preset": rebuild the active slot from the preset defaults.
+      presetLooks[aoPresetIndex] = presetLookDefaults(aoPresetIndex, darkMode);
+      applyPresetLook(presetLooks[aoPresetIndex]);
     } else if (debugOptions.voxelAo != wasVoxelAo) {
       // Any hand-tuned voxel knob pins too: the fallback would overwrite it
       // (and could re-enable a term the user just switched off).

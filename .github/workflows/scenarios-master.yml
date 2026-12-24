@@ -42,7 +42,15 @@ jobs:
         run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 
       - name: Build visual scenario runner
-        run: cmake --build build --target tactics_visual_tests tbgwaf_server_testctl
+        run: cmake --build build --target tactics_visual_tests tbgwaf_server_testctl tactics_scenario_tests tactics_net_scenario_tests
+
+      # Local / Network pills on the page; failures are shown there, not fatal here.
+      - name: Run local and network scenario passes
+        run: |
+          mkdir -p pass-results
+          build/tactics_scenario_tests tests/scenarios --results-json pass-results/local.json || true
+          build/tactics_net_scenario_tests build/tbgwaf_server_testctl tests/scenarios \
+            --results-json pass-results/network.json || true
 
       - name: Record scenarios and build page
         env:
@@ -56,6 +64,8 @@ jobs:
               --runner build/tactics_visual_tests \
               --server build/tbgwaf_server_testctl \
               --out site/scenarios \
+              --local-results pass-results/local.json \
+              --network-results pass-results/network.json \
               --performance-url ../performance/
 
       # Replace scenarios/ wholesale so removed scenarios' media don't linger;

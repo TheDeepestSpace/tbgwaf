@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include "scenario/PassResults.h"
 #include "scenario/Scenario.h"
 
 namespace fs = std::filesystem;
@@ -27,6 +28,9 @@ static long RssKiB() {
 }
 
 int main(int argc, char** argv) {
+  // --results-json PATH: per-scenario results for the review page's "Local" pill.
+  const std::string resultsJson = tactics::scenario::TakeResultsJsonArg(&argc, argv);
+  tactics::scenario::PassResults passResults("local");
   const fs::path scenarioDir = argc > 1 ? fs::path(argv[1]) : fs::path("tests/scenarios");
 
   if (!fs::is_directory(scenarioDir)) {
@@ -57,6 +61,7 @@ int main(int argc, char** argv) {
       scenario = tactics::scenario::LoadScenarioFromFile(file.string());
     } catch (const std::exception& e) {
       std::fprintf(stderr, "FAIL %s: %s\n", file.string().c_str(), e.what());
+      passResults.Add(file, "fail", {e.what()});
       ++scenarioFailures;
       continue;
     }
@@ -77,7 +82,9 @@ int main(int argc, char** argv) {
     }
     if (result.Passed()) {
       std::printf("PASS %s (%s)\n", scenario.name.c_str(), file.string().c_str());
+      passResults.Add(file, "pass");
     } else {
+      passResults.Add(file, "fail", result.failures);
       std::fprintf(stderr, "FAIL %s (%s):\n", scenario.name.c_str(), file.string().c_str());
       for (const auto& msg : result.failures) {
         std::fprintf(stderr, "  %s\n", msg.c_str());
@@ -93,6 +100,10 @@ int main(int argc, char** argv) {
     if (const char* out = std::getenv("TACTICS_PROFILE_OUT")) std::ofstream(out) << md;
   }
 
+  if (!passResults.Write(resultsJson)) {
+    std::fprintf(stderr, "could not write %s\n", resultsJson.c_str());
+    return 1;
+  }
   if (scenarioFailures == 0) {
     std::printf("All %zu scenario(s) passed.\n", files.size());
     return 0;

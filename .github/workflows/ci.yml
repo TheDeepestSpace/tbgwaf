@@ -84,6 +84,7 @@ jobs:
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           python3 -B tests/scripts/test_master_baseline_overlay.py
+          python3 -B tests/scripts/test_scenario_pass_pills.py
 
       - id: matrix
         run: echo "matrix=$(python3 scripts/ci_matrix.py matrix build)" >> "$GITHUB_OUTPUT"

@@ -470,6 +470,12 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
   std::vector<double> clientMiB;
   std::vector<double> serverMiB;
   tactics::scenario::PlaybackHooks hooks;
+  // --server: services the rig's sockets after every captured frame, so a
+  // long software-GL render stretch (a rendered round, hold frames, camera
+  // glides) never leaves the server's keepalive pings unanswered -- the
+  // server drops a connection silent for 60 s, which cut videos short with
+  // "blue barrier timed out" (issue #449).
+  std::function<void()> serviceNet;
   // Declared outside the `if`: the hooks below outlive its scope.
   auto writePaneFrames = [&](const PaneGames& games, const ClickMarker* marker) {
     const Uint64 t0 = SDL_GetPerformanceCounter();
@@ -485,6 +491,7 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
       }
     }
     ++framesWritten;
+    if (serviceNet) serviceNet();
   };
   auto writeVideoFrame = [&](const GameLogic& game, const ClickMarker* marker) {
     writePaneFrames({&game, &game}, marker);
@@ -617,7 +624,12 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
       result.failures.push_back(error);
       return result;
     }
-    tactics::testing::Rig rig(net->server.gamePort, &net->control);
+    tactics::testing::Rig rig(net->server.gamePort, &net->control, &net->server);
+    serviceNet = [&rig] { rig.KeepAlive(); };
+    struct ClearOnExit {
+      std::function<void()>& f;
+      ~ClearOnExit() { f = nullptr; }
+    } clearServiceNet{serviceNet};
     auto drawFrame = [&] { writePaneFrames({&rig.Blue().game, &rig.Red().game}, nullptr); };
     // Advance both mirrors one frame the way main.cpp's loop does: a client
     // skips GameLogic::Update while a round plays back (snapshots pose it;

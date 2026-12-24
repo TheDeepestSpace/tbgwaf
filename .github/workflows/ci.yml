@@ -212,9 +212,7 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: visual_out
-          path: |
-            build/visual_out
-            build/map_visual_out
+          path: build/map_visual_out
 
   # Server-only build: proves the SDL2/EGL/GLESv2 dev packages aren't
   # needed for the headless targets (runs from a scratch build dir).

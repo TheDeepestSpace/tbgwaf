@@ -1,5 +1,5 @@
 name: collapse_tall_figure_on_upper_floor
-tags: [collapse, destruction, physics]
+tags: [physics, collapse, destruction]
 description: >
   Tall-building collapse with a figure on an upper floor: red0 stands on the third storey
   (y 5.4) when the ground-floor supports are blown out. The floors fall with it.

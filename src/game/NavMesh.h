@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <vector>
 
 #include <glm/glm.hpp>
@@ -340,8 +341,12 @@ class NavMesh {
                       std::vector<glm::vec3>* outPath) const;
   bool FindPlanarGroundPath(glm::vec3 start, glm::vec3 goal,
                             std::vector<glm::vec3>* outPath) const;
+  // `maxLength` (optional) abandons the search as soon as no route shorter
+  // than it can remain (the caller already holds one of that length).
   bool FindSlopeAwareGroundPath(glm::vec3 start, glm::vec3 goal,
-                                std::vector<glm::vec3>* outPath) const;
+                                std::vector<glm::vec3>* outPath,
+                                float maxLength =
+                                    std::numeric_limits<float>::infinity()) const;
   // True if the terrain along the XZ segment a -> b never exceeds the walkable slope.
   bool GroundSegmentWalkable(glm::vec2 a, glm::vec2 b) const;
   // True if the XZ segment a -> b clears every padded obstacle footprint.

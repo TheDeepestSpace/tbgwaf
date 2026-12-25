@@ -751,7 +751,14 @@ bool NavMesh::WalkSlid(const SlidRoute& slid, glm::vec3 goal, float* cost,
     glm::vec3 from = routeOrigin_;
     for (size_t i = 0; i <= n; ++i) {
       const TraversalLink link = i < n ? slid.spans[i]->At(u[i]) : TraversalLink{};
-      if (!LinkApproach(from, i < n ? link.from : goal, &walks[i]) || walks[i].empty()) return false;
+      if (!LinkApproach(from, i < n ? link.from : goal, &walks[i]) || walks[i].empty()) {
+        // Crossings between themselves hop on straight visibility edges, but
+        // the walk out of the last landing must match what ComputeReachField
+        // priced from it -- around interior corners, onto a stair or floor
+        // the goal sits on -- or the boundary covers spots a click then
+        // refuses (seed 2929826991's west staircases).
+        if (i < n || !FindPath(from, goal, &walks[i]) || walks[i].empty()) return false;
+      }
       outPath->insert(outPath->end(), walks[i].begin() + (i > 0 ? 1 : 0), walks[i].end());
       if (i == n) break;
       outRides->push_back({static_cast<int>(outPath->size()) - 1, -1, {link}});

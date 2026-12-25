@@ -1,8 +1,11 @@
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 
 #include "ai/JevPlanner.h"
 #include "game/GameLogic.h"
+#include "game/MapGenerator.h"
+#include "game/NavMesh.h"
 #include "net/ActionApply.h"
 #include "net/RemoteClient.h"
 #include "server/GameSession.h"
@@ -616,6 +619,87 @@ void TestServerAndJev() {
   }
   CHECK(jumped);
 }
+
+void TestWalkOutBends() {
+  // Through the window and on to a goal the landing's straight visibility
+  // hop cannot serve: up a stair flight (a ground-to-surface leg), or on
+  // the ground behind an interior wall of a polygon-footprint scene. The
+  // reach field prices both walk-outs, so the click must route them too
+  // (issue behind PR #435's report: seed 2929826991's west staircases).
+  auto scene = Arena({-2, 0, 0});
+  scene.obstacles.push_back(Obstacle{AABB{{-0.15f, 0, -0.6f}, {0.15f, 0.75f, 0.6f}}});
+  scene.obstacles.back().leanable = true;
+  scene.obstacles.push_back(Obstacle{AABB{{-0.15f, 1.95f, -0.6f}, {0.15f, 3, 0.6f}}});
+  scene.obstacles.push_back(Obstacle{AABB{{-0.15f, 0, -40}, {0.15f, 3, -0.6f}}});
+  scene.obstacles.push_back(Obstacle{AABB{{-0.15f, 0, 0.6f}, {0.15f, 3, 40}}});
+  WalkSurface stair;
+  stair.vertices = {{3, 0, -1.5f}, {3, 0, 1.5f}, {5, 1.2f, 1.5f}, {5, 1.2f, -1.5f}};
+  stair.connectsToGround = true;
+  stair.stair = true;
+  scene.walkSurfaces.push_back(stair);
+  GameLogic game(scene);
+  game.SetMoveFrontierEnabled(true);
+  game.ClickUnit(0, Team::Blue);
+  game.ChooseMove();
+  const ReachField* field = game.MoveFrontier();
+  const glm::vec3 onStair(4.5f, 0.9f, 0);
+  CHECK(field && field->CoversPoint(onStair, 0.5f));
+  CHECK(Plan(game, onStair));
+  CHECK(game.FindUnit(0)->plan.moveRides.size() == 1);
+
+  scene.walkSurfaces.clear();
+  Obstacle wall{AABB{{2.0f, 0, -4.0f}, {2.3f, 3, 1.0f}}};
+  wall.footprint = {{2.0f, -4.0f}, {2.3f, -4.0f}, {2.3f, 1.0f}, {2.0f, 1.0f}};
+  scene.obstacles.push_back(wall);
+  GameLogic bend(scene);
+  bend.SetMoveFrontierEnabled(true);
+  bend.ClickUnit(0, Team::Blue);
+  bend.ChooseMove();
+  field = bend.MoveFrontier();
+  const glm::vec3 behind(3.2f, 0, 0);
+  CHECK(field && field->CoversPoint(behind, 0.5f));
+  CHECK(Plan(bend, behind));
+  CHECK(bend.FindUnit(0)->plan.moveRides.size() == 1);
+}
+
+void TestUrbanStairClicks() {
+  // Seed 2929826991, west-side staircases (reported on PR #435): the move
+  // boundary covered these stair feet while the click's route came back
+  // over budget. The window walk-outs bend, and overlapping padded wall
+  // pieces swallow the visibility graph's corners, so its routes detoured
+  // around corridors the reach field walks straight through.
+  const Scene scene = GenerateUrbanMap(2929826991u);
+  const float speed = constants::kMoveSpeed;
+  const float budget = speed * constants::kRoundDuration;
+  const struct {
+    glm::vec3 start, goal;
+  } cases[] = {
+      {{-88.16f, 0, 95.95f}, {-87.91f, 11.15f, 88.20f}},
+      {{-116.84f, 0, 55.38f}, {-123.84f, 11.15f, 52.38f}},
+      {{-121.66f, 0, -19.55f}, {-125.66f, 11.15f, -21.55f}},
+  };
+  for (const auto& test : cases) {
+    glm::vec3 start = test.start;
+    start.y = scene.ground.HeightAt(start.x, start.z);
+    const float reach = budget + kMaxJumpGap + 3.0f * constants::kAgentRadius;
+    const float half = scene.mapHalfExtent;
+    NavRegion region;
+    region.xMin = std::max(-half, start.x - reach);
+    region.xMax = std::min(half, start.x + reach);
+    region.zMin = std::max(-half, start.z - reach);
+    region.zMax = std::min(half, start.z + reach);
+    NavMesh mesh;
+    mesh.Build(scene.obstacles, region, constants::kAgentRadius, &scene.ground,
+               &scene.walkSurfaces, &scene.terrainTunnels);
+    mesh.PrepareTraversals(scene.obstacles, start, speed, budget);
+    const ReachField field = mesh.ComputeReachField(start, budget, 0.25f);
+    CHECK(field.CoversPoint(test.goal, 1.0f));
+    std::vector<glm::vec3> path;
+    std::vector<PathRide> rides;
+    CHECK(mesh.FindMovePath(start, test.goal, budget, &path, &rides));
+    CHECK(!path.empty() && MovePathCost(path, rides, speed) <= budget + 1e-3f);
+  }
+}
 }  // namespace
 
 int main() {
@@ -638,5 +722,7 @@ int main() {
   TestServerAgreesMidAir();
   TestFiresMidAir();
   TestNoFireWhileClimbing();
+  TestWalkOutBends();
+  TestUrbanStairClicks();
   return g_failures ? 1 : 0;
 }

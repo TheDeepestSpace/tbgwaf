@@ -1,4 +1,5 @@
 name: voxel_ao_hybrid_desktop
+tags: [other, rendering]
 description: >
   Voxel AO + SSAO hybrid (issue #447) at the desktop preset on the seed-7
   city: long-reach darkening in the streets and courtyards from the baked

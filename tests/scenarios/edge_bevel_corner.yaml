@@ -1,4 +1,5 @@
 name: edge_bevel_corner
+tags: [other, rendering]
 description: >
   Close-up of a building corner under the desktop hybrid preset (issue #448
   follow-up): the soft block-edge bevel turns the normal toward the adjacent

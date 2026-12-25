@@ -225,6 +225,15 @@ struct Building {
   std::vector<int> stairSurfaces;
   int stairEdge = -1;
   float stairU0 = 0.0f, stairU1 = 0.0f;
+  // Very large multi-storey buildings get further straight stairs, each on
+  // its own interior wall far from the others (one flight per storey gap,
+  // bottom-up, like `stairSurfaces`), so vertical traversal is not chokepointed.
+  struct ExtraStair {
+    int edge = -1;
+    float u0 = 0.0f, u1 = 0.0f;
+    std::vector<int> surfaces;
+  };
+  std::vector<ExtraStair> extraStairs;
   // The building's full outline (the parcel footprint). Generated buildings
   // always carry it; consumers must prefer it over `obstacle`'s footprint,
   // which for a roof-access building is only one piece of the split slab.

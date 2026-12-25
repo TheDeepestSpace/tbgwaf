@@ -1,5 +1,5 @@
 name: collapse_tall_grenades_ground_floor
-tags: [collapse, destruction]
+tags: [physics, collapse, destruction]
 description: >
   Tall-building collapse by grenades: three blue figures lob grenades at the south wall over two
   turns. Do grenade blasts alone bring a tall building down?

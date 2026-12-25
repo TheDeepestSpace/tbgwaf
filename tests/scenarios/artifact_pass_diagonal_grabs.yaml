@@ -1,4 +1,5 @@
 name: artifact_pass_diagonal_grabs
+tags: [game-modes, artifact]
 description: >
   Artifacts: a diagonal move that passes within pickup reach of an artifact (not exactly over
   it) still grabs it; one that passes well clear leaves it loose.

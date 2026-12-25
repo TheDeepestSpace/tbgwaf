@@ -1,4 +1,5 @@
 name: artifact_dropped_enemy_picks_up
+tags: [game-modes, artifact]
 description: >
   Artifacts: after the carrier dies and the artifact drops, an enemy figure that walks over
   it picks it up, so the score moves to the other team.

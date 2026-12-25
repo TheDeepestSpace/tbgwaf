@@ -1,4 +1,5 @@
 name: artifact_pass_through_grabs
+tags: [game-modes, artifact]
 description: >
   Artifacts: a figure whose move passes straight through an artifact's spot grabs it on the
   way, without stopping there.

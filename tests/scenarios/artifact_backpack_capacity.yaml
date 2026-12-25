@@ -1,4 +1,5 @@
 name: artifact_backpack_capacity
+tags: [game-modes, artifact]
 description: >
   Artifacts: a backpack holds at most 3. With four artifacts in a row, the carrier ends up
   with 3 and the fourth stays loose on the ground.

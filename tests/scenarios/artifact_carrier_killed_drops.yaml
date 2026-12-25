@@ -1,4 +1,5 @@
 name: artifact_carrier_killed_drops
+tags: [game-modes, artifact]
 description: >
   Artifacts: the carrier is shot dead, so its artifact drops as a loose ball and the team's
   score falls back to zero (only living carriers count).

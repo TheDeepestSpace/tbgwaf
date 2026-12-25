@@ -1,4 +1,5 @@
 name: artifact_walk_over_picks_up
+tags: [game-modes, artifact]
 description: >
   Artifacts: walking over a loose artifact puts it in the figure's backpack. It counts toward
   the team's score; it is not a win condition, so the match carries on.

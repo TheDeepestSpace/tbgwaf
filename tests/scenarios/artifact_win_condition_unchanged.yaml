@@ -1,4 +1,5 @@
 name: artifact_win_condition_unchanged
+tags: [game-modes, artifact]
 description: >
   Artifacts do not decide the match: Blue holds an artifact but Red wins by eliminating the
   last Blue figure. Carrying one is only a score, so at game over the dead carrier's score is 0.

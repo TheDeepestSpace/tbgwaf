@@ -7,3 +7,10 @@ jobs:
     model: gpt-6.3-astra
     timeout: 180m
     access: read/write     # opens one PR per night
+  - name: optimizer
+    cron: '0 5 * * *'      # 05:00 UTC daily
+    prompt_file: .the-intern/prompts/optimizer.md
+    backend: claude
+    model: claude-opus-5-5
+    timeout: 180m
+    access: read/write     # opens at most one PR per night

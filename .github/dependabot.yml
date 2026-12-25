@@ -1,0 +1,13 @@
+version: 2
+updates:
+  # Keeps the SHA-pinned actions (and their version comments) current.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    # Let a release age before adopting it.
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]

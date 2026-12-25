@@ -15,22 +15,33 @@ permissions:
 
 jobs:
   live-smoke:
-    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    # Fork and Dependabot PRs get no secrets.
+    if: github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
     runs-on: ubuntu-latest
     timeout-minutes: 2
     env:
-      TBGWAF_JEV_API_KEY: ${{ secrets.TBGWAF_JEV_API_KEY }}
+      # Preview-only key: this job runs the PR head's script, so it must never
+      # receive the production key (docs/deploy-secrets.md).
+      TBGWAF_JEV_API_KEY: ${{ secrets.TBGWAF_JEV_PREVIEW_API_KEY }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Require repository Jev secret
+      - name: Require preview Jev secret
+        id: key
         shell: bash
         run: |
-          if [ -z "$TBGWAF_JEV_API_KEY" ]; then
-            echo "::error::TBGWAF_JEV_API_KEY is not available to this workflow"
+          if [ -n "$TBGWAF_JEV_API_KEY" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          elif [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            # Not an error, so PRs stay green until the owner provisions the key.
+            echo "::warning::TBGWAF_JEV_PREVIEW_API_KEY is not set; live smoke skipped"
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::TBGWAF_JEV_PREVIEW_API_KEY is not available to this workflow"
             exit 1
           fi
 
       - name: Run one-request live smoke
+        if: steps.key.outputs.present == 'true'
         run: node scripts/jev_live_smoke.mjs

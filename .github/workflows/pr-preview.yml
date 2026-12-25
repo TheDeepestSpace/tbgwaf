@@ -350,10 +350,11 @@ jobs:
           retention-days: 1
 
   # --- HUD test review page (PR #426): full recorded runs of every HUD
-  # test, pass or fail, published at pr-preview/pr-N/hud/ with its own
-  # sticky comment. A separate suite from the scenario review page. These
-  # jobs record and upload; the pass/fail gate stays in ci.yml, so a failing
-  # test still publishes (and shows red on the page and in the comment). ---
+  # test, pass or fail, published at pr-preview/pr-N/hud/ and linked from the
+  # shared review comment. A separate suite from the scenario review page.
+  # These jobs record and upload; the pass/fail gate stays in ci.yml, so a
+  # failing test still publishes (and shows red on the page and in the
+  # comment's counts). ---
   hud_browser:
     needs: dev_image
     if: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.event.action != 'closed' }}
@@ -528,8 +529,9 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: scripts/publish_to_preview.sh "pr-preview/pr-${PR_NUMBER}" site
 
-  # HUD review page + its own sticky comment (marker <!-- hud-test-review -->),
-  # published whatever the HUD jobs' outcome: a missing artifact (e.g. the
+  # HUD review page, linked from the shared <!-- gameplay-scenario-review -->
+  # comment (one idempotent line; needs `preview`, which creates that comment
+  # first), published whatever the HUD jobs' outcome: a missing artifact (e.g. the
   # WASM build broke) is reported on the page instead.
   publish_hud:
     needs: [preview, hud_browser, hud_native]
@@ -582,14 +584,12 @@ jobs:
             --head "$HEAD_SHA" \
             --reencode-videos \
             --title "HUD test review · PR #${PR_NUMBER}" \
-            --performance-url ../performance/ \
-            --page-url "https://${owner}.github.io/${repo}/pr-preview/pr-${PR_NUMBER}/hud/"
+            --performance-url ../performance/
 
       - name: Publish into the PR preview
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          mv site/hud/summary.md hud-summary.md
           scripts/publish_to_preview.sh "pr-preview/pr-${PR_NUMBER}" site
 
       - name: Link HUD review page on the PR
@@ -598,21 +598,29 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          marker='<!-- hud-test-review -->'
+          marker='<!-- gameplay-scenario-review -->'
+          line_tag='<!-- hud-line -->'
           owner="${GITHUB_REPOSITORY_OWNER,,}"
           repo="${GITHUB_REPOSITORY#*/}"
           url="https://${owner}.github.io/${repo}/pr-preview/pr-${PR_NUMBER}/hud/"
           counts="$(jq -r '[.counts | to_entries[] | "\(.value) \(.key)"] | join(", ")' site/hud/summary.json)"
-          {
-            echo "$marker"
-            echo "🧪 [HUD test review page](${url}) — full recorded runs of every HUD test (browser desktop/mobile + native mouse/touch), with video, pass/fail, duration and the clicks/taps performed, at \`${HEAD_SHA:0:7}\`: ${counts:-no results}."
-            echo
-            cat hud-summary.md
-          } > hud-comment.md
-          existing=$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
-            --paginate --jq ".[] | select(.body | startswith(\"${marker}\")) | .id" | head -n1)
-          if [ -n "$existing" ]; then
-            gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${existing}" -F body=@hud-comment.md > /dev/null
-          else
-            gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" -F body=@hud-comment.md > /dev/null
+          line="🧪 [HUD test review page](${url}) — recorded runs of every HUD test at \`${HEAD_SHA:0:7}\`: ${counts:-no results}. ${line_tag}"
+          comments="repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments"
+          # Retire the standalone HUD comment older runs posted.
+          gh api "$comments" --paginate \
+            --jq '.[] | select(.body | startswith("<!-- hud-test-review -->")) | .id' |
+            while read -r old; do
+              gh api -X DELETE "repos/${GITHUB_REPOSITORY}/issues/comments/${old}" > /dev/null
+            done
+          # Edit only our line in the shared comment (the preview job owns the
+          # rest and rewrites it from scratch on every run, before this job).
+          existing=$(gh api "$comments" --paginate \
+            --jq ".[] | select(.body | startswith(\"${marker}\")) | .id" | head -n1)
+          if [ -z "$existing" ]; then
+            echo "::warning::shared review comment not found; skipping HUD link"
+            exit 0
           fi
+          current="$(gh api "repos/${GITHUB_REPOSITORY}/issues/comments/${existing}" --jq .body)"
+          body="$(printf '%s\n' "$current" | grep -vF "$line_tag")"
+          body="$(printf '%s\n\n%s' "$body" "$line")"
+          gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${existing}" -f body="$body" > /dev/null

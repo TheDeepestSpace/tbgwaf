@@ -1,4 +1,5 @@
 name: turn_chain_peek_then_move_exact_budget
+tags: [game-modes, turn-budget]
 description: >
   Multi-action turn (issue #399) on the exact 5.0 s boundary. Blue peeks around the
   wall's open corner (the fixed 3.0 s out/hold/return beat), then walks the 8 units the

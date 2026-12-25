@@ -1,4 +1,5 @@
 name: turn_chain_interrupted_by_stop
+tags: [game-modes, turn-budget]
 description: >
   A chain interrupted mid-way (issue #399). Red plans two runs back to back; its
   playbook halts a moving figure that sights an enemy, so the first run stops short as

@@ -1,4 +1,5 @@
 name: turn_overrun_mid_shoot_carry_and_recover
+tags: [game-modes, turn-budget]
 description: >
   Overrun mid-burst, repeated overruns, then recovery (issue #399). Blue's sniper (1.0 s
   per shot) runs 4 units (1.0 s) and then fires 5 shots (5.0 s): 6.0 s planned. Four

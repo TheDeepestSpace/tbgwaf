@@ -1,4 +1,5 @@
 name: turn_chain_window_aim_in_move_budget
+tags: [game-modes, turn-budget]
 description: >
   Window aim is part of the move (issue #399): on a tiny map with one small building,
   Blue runs 3 units onto the east ground-floor window's attack position, aimed left of

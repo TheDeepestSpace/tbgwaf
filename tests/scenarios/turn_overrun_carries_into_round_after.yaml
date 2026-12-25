@@ -1,4 +1,5 @@
 name: turn_overrun_carries_into_round_after
+tags: [game-modes, turn-budget]
 description: >
   A carry-over longer than most of a turn rolls on (issue #399). Blue's sniper runs 18
   units (4.5 s) and then starts a 5-shot burst (5.0 s): 4.5 s overrun. Round 2 opens

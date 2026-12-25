@@ -1,4 +1,5 @@
 name: turn_chain_invalid_appends
+tags: [game-modes, turn-budget]
 description: >
   Multi-action turns (issue #399), unhappy paths at planning time. "Then..." is refused
   for a figure with nothing planned and after a Pass (a pass ends the turn: nothing

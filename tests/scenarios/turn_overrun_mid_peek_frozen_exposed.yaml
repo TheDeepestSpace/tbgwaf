@@ -1,4 +1,5 @@
 name: turn_overrun_mid_peek_frozen_exposed
+tags: [game-modes, turn-budget]
 description: >
   Overrun mid-peek (issue #399). Blue runs 12 units onto the corner tile (3.0 s), then
   peeks: the 3.0 s beat starts at 3.0 s, so the chain needs 6.0 s -- 1.0 s past the

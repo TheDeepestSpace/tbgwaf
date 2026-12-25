@@ -1,4 +1,5 @@
 name: turn_chain_three_actions
+tags: [game-modes, turn-budget]
 description: >
   Multi-action turn (issue #399): a three-action chain under budget. Blue's assault rifle
   runs 4 units (1.0 s), fires a 5-shot burst (0.8 s), then runs 4 more units (1.0 s):

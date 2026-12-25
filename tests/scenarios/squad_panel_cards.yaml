@@ -1,4 +1,5 @@
 name: squad_panel_cards
+tags: [other]
 description: >
   Squad profile cards panel (issue #425): each pane carries a bottom-left panel
   of its own squad's fixed-size cards (HP bar on top, wireframe bust from the

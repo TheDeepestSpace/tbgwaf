@@ -1,4 +1,5 @@
 name: squad_panel_collapsed
+tags: [other]
 description: >
   Squad profile cards panel (issue #425), collapsed: the mobile space-saver
   state, where only the header bar with the alive count remains bottom-left

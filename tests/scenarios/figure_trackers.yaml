@@ -1,4 +1,5 @@
 name: figure_trackers
+tags: [visibility]
 description: >
   Figure state trackers: 2D drone-style boxes over each own figure (they
   replaced the 3D ground rings), all green, told apart by shape and motion.

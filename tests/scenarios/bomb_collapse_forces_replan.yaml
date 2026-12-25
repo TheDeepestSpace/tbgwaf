@@ -1,4 +1,5 @@
 name: bomb_collapse_forces_replan
+tags: [combat, bomb, physics, destruction]
 description: >
   Destruction I (issue #350): replanning after a collapse. Blue0 queues a valid three-leg route
   along the north face of a building, hemmed in by a wall to the north, so the corridor is the

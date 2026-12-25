@@ -1,4 +1,5 @@
 name: climb_stairs_to_roof
+tags: [movement, climb]
 description: >
   Issue #160: the roof of a multi-storey enterable building is reachable by
   a climbable stair. Blue's figure starts outside the door of a two-storey

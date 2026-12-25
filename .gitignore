@@ -13,3 +13,4 @@ node_modules/
 test-results/
 # Native HUD run recordings (TBGWAF_HUD_TEST_RECORD in CI).
 hud-native/
+__pycache__/

@@ -1,4 +1,5 @@
 name: free_aim_surface_hit
+tags: [combat, free-aim]
 description: >
   Free-aim surface placement (issue #129): a camera ray onto open ground inside the
   shooter's 360-degree LOS resolves to a "+" selector at the surface point (the acid-green

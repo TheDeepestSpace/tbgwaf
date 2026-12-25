@@ -1,4 +1,5 @@
 name: free_aim_blind_fire_miss_no_reveal
+tags: [combat, free-aim]
 description: >
   Issue #129 blind fire, the miss half: same layout as
   free_aim_blind_fire_hit_reveals but with full-height cover (a figure's eye is sighted over

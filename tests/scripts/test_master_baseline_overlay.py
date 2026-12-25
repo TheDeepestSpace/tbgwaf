@@ -37,7 +37,7 @@ def render_sample(out: Path) -> None:
                                                        "have_video": True, "detail": ""}
         sections = page.build_section("Scenarios", list(results), results)
         (root / "index.html").write_text(page.PAGE_TEMPLATE.format(
-            intro="", game_url="../", sections=sections, page_js=page.PAGE_JS,
+            intro="", game_url="../", filters="", sections=sections, page_js=page.PAGE_JS,
             baseline_url="" if root is master else "../../../scenarios",
             performance_url="../performance/", hud_link=""))
     page.write_baseline_meta(master, "HEAD", ROOT)

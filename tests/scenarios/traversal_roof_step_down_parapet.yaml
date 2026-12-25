@@ -1,4 +1,5 @@
 name: traversal_roof_step_down_parapet
+tags: [movement]
 description: >
   Stepped roofs on real generated buildings with parapets: a three-storey
   building (seed 17, roof at 8.15) shares a party wall with a two-storey

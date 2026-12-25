@@ -1,4 +1,5 @@
 name: traversal_window_vault
+tags: [movement]
 description: >
   Window vault on a real generated building (seed 7, two storeys). Blue
   stands outside the east facade, in front of a ground-floor window (sill

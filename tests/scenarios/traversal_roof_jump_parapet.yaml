@@ -1,4 +1,5 @@
 name: traversal_roof_jump_parapet
+tags: [movement]
 description: >
   Roof jump between two real generated buildings (seeds 16 and 25, two
   storeys, walkable roofs at the same height, each wrapped by a parapet).

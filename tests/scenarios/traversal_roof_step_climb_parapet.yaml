@@ -1,4 +1,5 @@
 name: traversal_roof_step_climb_parapet
+tags: [movement]
 description: >
   A small step between real generated roofs with parapets: a three-storey
   residential building (seed 17, roof at 8.15) next to a three-storey

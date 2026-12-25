@@ -1,4 +1,5 @@
 name: traversal_ledge_climb
+tags: [movement]
 description: >
   Climbing a ledge and dropping off it, on plain boxes with no parapet.
   The crate's top is 0.85 above the street, inside the 0.9 climb limit,

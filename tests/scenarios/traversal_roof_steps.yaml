@@ -1,4 +1,5 @@
 name: traversal_roof_steps
+tags: [movement]
 description: >
   Stepped roofs with no parapet: three plain boxes in a row, 1 apart, with
   roofs at 4.05, 3.35 and 1.35. The 0.7 step between the first two is low

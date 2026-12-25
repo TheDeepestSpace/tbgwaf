@@ -1,4 +1,5 @@
 name: traversal_roof_drop_to_street
+tags: [movement]
 description: >
   Dropping from a roof to the street, on a plain box with no parapet. The
   roof is 3.45 above the street, inside the 3.6 drop limit, so Blue walks

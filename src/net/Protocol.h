@@ -50,6 +50,10 @@
 //                                                  "team","round","winner"?,"room","seed","map"?,"ctf"?,
 //                                                  "units","world" (last committed state, for thumbnails),"created","updated"}]}  own games only,
 //                                                  newest first; usable without a join
+//   {"t":"delete_game","game":"<id>","token":"<token>"}  -> the refreshed {"t":"games",...} list. Drops the
+//                                                  token's seat only (the opponent keeps the game); the
+//                                                  game is erased once no device holds a seat. Usable
+//                                                  without a join; not one's own game: {"t":"error"}
 //   A dropped player's seat is held: the opponent gets {"t":"opponent_away"}, then {"t":"opponent_back"}.
 //   {"t":"move","unit":3,"waypoints":[[x,y,z],...],"facing":yaw,"pitch":p}   pitch: up/down look at an
 //                                                  attack destination (issue #370), optional

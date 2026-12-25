@@ -15,6 +15,14 @@ void GamesClient::OnOpen() {
   outgoing_.push_back(ask.Dump());
 }
 
+void GamesClient::Delete(const std::string& id) {
+  Json ask;
+  ask.Set("t", "delete_game");
+  ask.Set("game", id);
+  ask.Set("token", token_);
+  outgoing_.push_back(ask.Dump());
+}
+
 std::vector<std::string> GamesClient::TakeOutgoing() {
   std::vector<std::string> out;
   out.swap(outgoing_);

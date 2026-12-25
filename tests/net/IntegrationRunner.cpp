@@ -248,6 +248,20 @@ bool Runner::StartMatchClient(App& a, std::unique_ptr<net::RemoteClient> client,
 
 bool Runner::Click(App& a, const std::string& button, int row) {
   flow::Event event;
+  if (a.screen == flow::State::MyGames && button == "Delete") {
+    // Delete + Confirm delete on that card; the server answers with the new list.
+    if (row < 0 || row >= static_cast<int>(a.games.entries().size())) {
+      return Fail(a.name + ": no row " + std::to_string(row) + " on My games");
+    }
+    hooks_->OnMenuClick(a, button, row);
+    const size_t before = a.games.entries().size();
+    a.games.Delete(a.games.entries()[row].id);
+    SendOutgoing(a);
+    if (!PumpUntil([&] { return a.games.entries().size() != before; })) {
+      return Fail(a.name + ": deleting row " + std::to_string(row) + " never took effect");
+    }
+    return true;
+  }
   if (a.screen == flow::State::MyGames && (button == "Resume" || button == "Replay")) {
     if (row < 0 || row >= static_cast<int>(a.games.entries().size())) {
       return Fail(a.name + ": no row " + std::to_string(row) + " on My games");

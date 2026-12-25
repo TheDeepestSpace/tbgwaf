@@ -1389,6 +1389,7 @@ int main() {
           if (gamesClient.OnMessage(event.substr(1))) {
             gamesMenu.loaded = true;
             gamesMenu.rows.clear();
+            gamesMenu.confirmDeleteId.clear();
             for (GLuint texture : gameThumbnails) {
               if (texture != 0) glDeleteTextures(1, &texture);
             }
@@ -1865,6 +1866,18 @@ int main() {
         builderStatus = where.empty() ? "Download failed" : "Saved " + where;
       }
       if (builderMenu.deleteIndex >= 0) deleteBuilderScene(builderMenu.deleteIndex);
+#ifdef __EMSCRIPTEN__
+      // My games Delete (confirmed): the server answers with the refreshed list.
+      if (gamesMenu.deleteIndex >= 0 &&
+          gamesMenu.deleteIndex < static_cast<int>(gamesMenu.rows.size())) {
+        if (gamesSocketOpen) {
+          gamesClient.Delete(gamesMenu.rows[gamesMenu.deleteIndex].id);
+          for (const std::string& frame : gamesClient.TakeOutgoing()) tbgwaf_ws_send(frame.c_str());
+        } else {
+          gamesMenu.status = "Not connected: reopen My games and try again.";
+        }
+      }
+#endif
       // Headless smoke run: walk the menu automatically so gameplay is
       // exercised (the builder smoke walks into the sample scene's editor).
       bool autoEnterGameplay = isSmokeTest;

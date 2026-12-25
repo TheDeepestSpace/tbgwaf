@@ -114,6 +114,9 @@ class Lobby {
   void StartMatch(Room& room);
   // my_games: the token's own stored games.
   void HandleMyGames(int conn, const net::Json& message);
+  // delete_game: drops the token's seat in a stored game (GameStore::Forget),
+  // then answers with the refreshed list, like my_games.
+  void HandleDeleteGame(int conn, const net::Json& message);
   // Replays a stored active game into a room (false if the room name is taken or
   // the replay fails).
   bool LoadStoredRoom(const GameStore::Game& game);

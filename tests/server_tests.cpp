@@ -2193,6 +2193,37 @@ void TestMyGamesListsOnlyOwn() {
   for (const char* suffix : {"", "-wal", "-shm"}) std::remove((path + suffix).c_str());
 }
 
+// Delete from My games: drops only the caller's seat; the game is erased once
+// neither device holds one, and nobody else can delete it.
+void TestDeleteGame() {
+  const std::string path = TempDbPath("delete");
+  server::GameStore store(path);
+  Wire w;
+  w.lobby.SetGameStore(&store);
+  const std::string gameId = StartStoredMatch(w, "r1", 1, 2);
+  const auto del = [&](const std::string& id, const char* token) {
+    w.Send(9, R"({"t":"delete_game","game":")" + id + R"(","token":")" + token + R"("})");
+    return w.Drain(9);
+  };
+  CHECK(del(gameId, "nobody-has-this-token-1")[0]["t"].AsString() == "error");
+  CHECK(del("no-such-game", kBlueToken)[0]["t"].AsString() == "error");
+  auto reply = del(gameId, kBlueToken);
+  CHECK(reply.size() == 1 && reply[0]["t"].AsString() == "games" &&
+        reply[0]["games"].AsArray().empty());
+  CHECK(store.Find(gameId).has_value());  // Red still has it.
+  w.Send(9, std::string(R"({"t":"my_games","token":")") + kRedToken + R"("})");
+  CHECK(w.Drain(9)[0]["games"].AsArray().size() == 1);
+  CHECK(del(gameId, kBlueToken)[0]["t"].AsString() == "error");  // Already gone for Blue.
+  CHECK(del(gameId, kRedToken)[0]["games"].AsArray().empty());
+  CHECK(!store.Find(gameId).has_value() && store.Turns(gameId).empty() && store.Orders(gameId).empty());
+  // The live room plays on without the store.
+  PassAndCommit(w, 1, 0);
+  PassAndCommit(w, 2, 3);
+  CHECK(Has(w.Drain(1), "round"));
+  CHECK(!store.Find(gameId).has_value());
+  for (const char* suffix : {"", "-wal", "-shm"}) std::remove((path + suffix).c_str());
+}
+
 // A finished game comes back as its final state plus the full reveal, and the
 // reveal equals what the players were sent live.
 void TestFinishedGameReplay() {
@@ -2380,6 +2411,7 @@ int main(int argc, char** argv) {
       TBG_TEST(TestJevMatchPersistsAndResumes),
       TBG_TEST(TestDisconnectHoldsSeat),
       TBG_TEST(TestMyGamesListsOnlyOwn),
+      TBG_TEST(TestDeleteGame),
       TBG_TEST(TestFinishedGameReplay),
       TBG_TEST(TestResumedClientMatchesLive),
       TBG_TEST(TestServerRestoresFromDbFile),

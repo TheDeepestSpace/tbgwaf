@@ -256,4 +256,33 @@ bool GameStore::RoomCodeUsed(const std::string& room) const {
   return s.Step();
 }
 
+bool GameStore::Forget(const std::string& gameId, const std::string& token, bool* erased) {
+  if (erased) *erased = false;
+  if (!db_ || token.empty() || !TeamOf(gameId, token) || !Exec("BEGIN")) return false;
+  // An emptied seat keeps its row (the team stays taken) but no token can
+  // match it: client tokens are at least 16 characters.
+  Stmt seat(db_, "UPDATE players SET token = '' WHERE game_id = ?1 AND token = ?2");
+  seat.Text(1, gameId).Text(2, token);
+  bool ok = seat.Run();
+  bool none = false;
+  if (ok) {
+    Stmt left(db_,
+              "SELECT COUNT(*) FROM players WHERE game_id = ?1 AND token <> '' AND token <> ?2");
+    left.Text(1, gameId).Text(2, kJevToken);
+    none = left.Step() && left.I(0) == 0;
+  }
+  if (ok && none) {
+    for (const char* sql : {"DELETE FROM orders WHERE game_id = ?1", "DELETE FROM turns WHERE game_id = ?1",
+                            "DELETE FROM players WHERE game_id = ?1", "DELETE FROM games WHERE id = ?1"}) {
+      Stmt d(db_, sql);
+      d.Text(1, gameId);
+      if (!(ok = d.Run())) break;
+    }
+  }
+  if (!ok) error_ = sqlite3_errmsg(db_);
+  if (!Exec(ok ? "COMMIT" : "ROLLBACK")) return false;
+  if (ok && erased) *erased = none;
+  return ok;
+}
+
 }  // namespace tactics::server

@@ -31,6 +31,9 @@ class GamesClient {
   explicit GamesClient(std::string token) : token_(std::move(token)) {}
 
   void OnOpen();   // Asks for the list.
+  // Asks the server to drop this device's seat in game `id`; the answer is
+  // the refreshed list (OnMessage). Queued until the next TakeOutgoing().
+  void Delete(const std::string& id);
   void OnClose() { open_ = false; }
   // True if `text` was the games list (then loaded() and entries() are fresh).
   bool OnMessage(const std::string& text);

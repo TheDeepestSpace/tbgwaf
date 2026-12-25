@@ -126,7 +126,47 @@ void CheckNetAssertion(const Scenario& scenario, Rig& rig, const Json& dump,
   truth.rememberedByTeam.reset();
   truth.remembered.reset();
   truth.ghostAlpha.reset();
+  truth.planLegs.reset();  // Plans are not part of the oracle; checked below.
   scenario::CheckAssertion(oracle, truth, step, &result);
+
+  // 1b. Remaining move plan (issue #470): the server's own plan, and the
+  //     owning client's mirror of it (legs anchored where the figure stands).
+  if (a.unit && a.planLegs) {
+    std::vector<glm::vec3> serverLegs;
+    Team owner = Team::Blue;
+    for (const Json& e : dump["units"].AsArray()) {
+      if (static_cast<int>(e["id"].AsNumber(-1)) != *a.unit) continue;
+      if (const auto team = net::ParseTeamName(e["team"].AsString())) owner = *team;
+      net::Action plan;
+      std::string error;
+      if (net::ParseAction(e["plan"], &plan, &error) && plan.kind == net::ActionKind::Move) {
+        serverLegs = plan.waypoints;
+      }
+    }
+    bool same = serverLegs.size() == a.planLegs->size();
+    for (size_t i = 0; same && i < serverLegs.size(); ++i) {
+      same = glm::distance(serverLegs[i], (*a.planLegs)[i]) <= a.tolerance;
+    }
+    if (!same) {
+      std::string ends;
+      for (const glm::vec3& p : serverLegs) {
+        ends += (ends.empty() ? "(" : ", (") + std::to_string(p.x) + ", " + std::to_string(p.y) +
+                ", " + std::to_string(p.z) + ")";
+      }
+      result.failures.push_back("step " + std::to_string(step) + " (assert): server's plan for unit " +
+                                std::to_string(*a.unit) + " has " + std::to_string(serverLegs.size()) +
+                                " leg(s) ending at [" + ends + "], not the expected plan_legs");
+    }
+    ScenarioAssertion mirror;
+    mirror.unit = a.unit;
+    mirror.planLegs = a.planLegs;
+    mirror.tolerance = a.tolerance;
+    ScenarioResult mirrorResult;
+    scenario::CheckAssertion(rig.For(owner).game, mirror, step, &mirrorResult);
+    for (auto& f : mirrorResult.failures) {
+      result.failures.push_back(std::string(net::TeamName(owner)) + " client " + f);
+    }
+  }
 
   if (a.unit) {
     // 2. The server's fog computation must match the oracle's recomputation.

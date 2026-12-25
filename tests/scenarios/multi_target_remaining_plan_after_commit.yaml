@@ -1,0 +1,57 @@
+name: multi_target_remaining_plan_after_commit
+tags: [movement, move]
+description: >
+  Issue #470: two teammates each chain two legs. Blue1's first leg runs along x=0 across the
+  spot blue0's second leg ends on; they use it in different rounds, so both chains are legal.
+  Once the first round has run, each figure's remaining plan must be exactly its second leg,
+  starting where the figure now stands: no leg left over from round one, no route back to
+  the old start, and the server, the owning client's mirror and the next round's outcome all
+  agree. (A networked client used to keep its pre-round chains, re-plan blue0 against blue1's
+  already-walked first leg, fail, and send the stale chain back to the server as a new plan:
+  blue0 was drawn routing from its old start to where it stood and lost a round.)
+
+camera:
+  target: [0, 0]
+  zoom: 22
+
+map:
+  obstacles: []
+
+units:
+  - {id: 0, team: blue, position: [-10, 0, 3], facing_degrees: 90}
+  - {id: 1, team: blue, position: [0, 0, -8], facing_degrees: 0}
+  - {id: 2, team: red, position: [14, 0, -14], facing_degrees: 270}
+
+script:
+  - action: move
+    actor: 0
+    waypoints:
+      - [-4, 0, 3]
+    destination: [0, 0, 3]
+    comment: Two legs east; the second ends on the lane blue1 walks in round one
+  - action: move
+    actor: 1
+    waypoints:
+      - [0, 0, 6]
+    destination: [8, 0, 6]
+    comment: First leg along x=0 over blue0's later destination, second leg away east
+  - action: pass
+    actor: 2
+  - assert: {unit: 0, plan_legs: [[-4, 0, 3], [0, 0, 3]], tolerance: 0.1}
+  - assert: {unit: 1, plan_legs: [[0, 0, 6], [8, 0, 6]], tolerance: 0.1}
+  - action: commit
+  - assert: {round: 2}
+  - assert: {unit: 0, position: [-4, 0, 3], tolerance: 0.1}
+  - assert: {unit: 1, position: [0, 0, 6], tolerance: 0.1}
+  - assert: {unit: 0, plan_legs: [[0, 0, 3]], tolerance: 0.1}
+  - assert: {unit: 1, plan_legs: [[8, 0, 6]], tolerance: 0.1}
+  - action: pass
+    actor: 2
+  - assert: {unit: 0, plan_legs: [[0, 0, 3]], tolerance: 0.1}
+  - assert: {unit: 1, plan_legs: [[8, 0, 6]], tolerance: 0.1}
+  - action: commit
+  - assert: {round: 3}
+  - assert: {unit: 0, position: [0, 0, 3], tolerance: 0.1}
+  - assert: {unit: 1, position: [8, 0, 6], tolerance: 0.1}
+  - assert: {unit: 0, plan_legs: []}
+  - assert: {unit: 1, plan_legs: []}

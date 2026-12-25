@@ -2,6 +2,7 @@
 # retaining wall (issue #155) and turns onto the level over the wall top.
 # This also pins terrain-following pavement and the shadow-map FOV receivers.
 name: city_terrain_ramp_move
+tags: [movement, city-terrain]
 map:
   generate:
     type: urban

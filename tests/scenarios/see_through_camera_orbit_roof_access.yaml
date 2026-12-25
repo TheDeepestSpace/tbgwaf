@@ -1,4 +1,5 @@
 name: see_through_camera_orbit_roof_access
+tags: [visibility, see-through]
 description: >
   PR #436 review: orbiting the camera turns a roof-access building
   see-through. Blue's figure stands at the door of the two-storey garage

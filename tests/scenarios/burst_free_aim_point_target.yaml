@@ -1,4 +1,5 @@
 name: burst_free_aim_point_target
+tags: [combat, burst]
 description: >
   Bursts work for free-aim point-target shots too (issues #138 + #129 + #140): the shooter
   places a blind-fire aim point on the enemy's torso and fires a 5-shot burst at it. Every

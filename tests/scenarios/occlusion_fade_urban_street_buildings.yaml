@@ -1,4 +1,5 @@
 name: occlusion_fade_urban_street_buildings
+tags: [visibility, occlusion-fade]
 description: >
   Issue #197 regression: on a generated urban map with roads and sidewalks,
   a building between Blue's pane camera and its figure is drawn see-through.

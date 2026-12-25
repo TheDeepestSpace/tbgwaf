@@ -1,4 +1,5 @@
 name: zipline_walk_ride_walk
+tags: [movement, zipline]
 description: >
   Issue #166: a pre-built zipline extends a figure's reach. Blue at x=-18 has
   a 20-unit round budget; the destination at x=20 is 38 units away on foot

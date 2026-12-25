@@ -1,4 +1,5 @@
 name: cover_too_low_stands_open
+tags: [cover, cover]
 description: >
   A barrier so low (0.6) that over 30% of a crouched figure would show is no cover:
   the figure neither crouches nor turns its back; the requested facing (+X) is kept.

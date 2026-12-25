@@ -1,4 +1,5 @@
 name: bomb_no_floating_window_frames
+tags: [combat, bomb, physics, destruction]
 description: >
   Issue #437: after a blast brings wall down, window frames, door leaves and
   awnings must not hang in the air in a column whose wall is gone. A generated

@@ -1,4 +1,5 @@
 name: playbook_ignore_idle_no_shots
+tags: [combat, playbook]
 description: >
   Same as playbook_stationary_shoots_idle_enemy but with ignore_idle on: stationary
   watchers skip idle enemies, so nobody fires and everyone survives.

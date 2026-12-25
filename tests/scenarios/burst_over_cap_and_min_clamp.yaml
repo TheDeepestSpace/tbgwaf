@@ -1,4 +1,5 @@
 name: burst_over_cap_and_min_clamp
+tags: [combat, burst]
 description: >
   Burst-size clamping (issue #138): shots above the weapon's cap clamp down to it (the AR
   asks for 99 but fires exactly 30), and shots below 1 clamp up to the single-shot minimum

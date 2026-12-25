@@ -1,6 +1,7 @@
 # Moving + stop: red1 spots the watcher mid-walk and halts short of its destination, alive; nobody shoots.
 # Mirrors TestGameLogicPlaybookMovingRows / TestGameLogicPlaybookEveryCheckbox.
 name: playbook_moving_stop_halts_mid_walk
+tags: [combat, playbook]
 
 camera:
   target: [8, 3]

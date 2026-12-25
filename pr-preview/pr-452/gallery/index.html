@@ -170,7 +170,7 @@
     <div id="layout">
       <div id="sidebar">
         <h1>Asset gallery <a href="../">&larr; game</a></h1>
-        <p style="margin:0 0 8px;font-size:12px"><a href="../scenarios/" style="color:#8ab4ff;text-decoration:none">Scenario review &rarr;</a> · <a id="performanceLink" href="../performance/" style="color:#8ab4ff;text-decoration:none">Performance &rarr;</a></p>
+        <p style="margin:0 0 8px;font-size:12px"><a href="../scenarios/" style="color:#8ab4ff;text-decoration:none">Scenario review &rarr;</a> · <a id="performanceLink" href="../performance/" style="color:#8ab4ff;text-decoration:none">Performance &rarr;</a><span id="hudLink" hidden> · <a href="../hud/" style="color:#8ab4ff;text-decoration:none">HUD tests &rarr;</a></span></p>
         <div id="items"></div>
       </div>
       <div id="main">
@@ -202,6 +202,8 @@
       // performance history is shared at the production Pages root.
       if (location.pathname.indexOf("/pr-preview/") !== -1) {
         document.getElementById("performanceLink").href = "../../../performance/";
+        // The HUD test review page is per-PR only (pr-preview.yml publish_hud).
+        document.getElementById("hudLink").hidden = false;
       }
     </script>
     <script src="map_seeds.js"></script>

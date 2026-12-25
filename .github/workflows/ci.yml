@@ -321,19 +321,45 @@ jobs:
           path: test-results
           if-no-files-found: warn
 
-  # The only required check: the shard matrix size is dynamic, so branch
-  # protection must not name individual shard jobs.
-  ci-gate:
-    if: always()
-    needs: [browser-and-adapter-tests, select_ci_image, plan-shards, test-shard, build-and-test, visual-shard, headless-build-and-test, hud-native-tests, hud-browser-tests]
+  # Drift check: every pull_request job must be gated or explicitly excluded
+  # (.github/ci-gate.json). See docs/ci-gate.md.
+  check-ci-gate:
     runs-on: ubuntu-latest
     steps:
-      - name: Require all jobs to succeed
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - run: python3 -B tests/scripts/test_check_ci_gate.py
+      - run: python3 -B scripts/check_ci_gate.py check
+
+  # The only required check: the shard matrix size is dynamic, so branch
+  # protection must not name individual shard jobs. Covers this workflow via
+  # needs: and the other pull_request workflows via the head-SHA wait below.
+  ci-gate:
+    if: always()
+    needs: [check-ci-gate, browser-and-adapter-tests, ci_image, select_ci_image, plan-shards, test-shard, build-and-test, visual-shard, headless-build-and-test, hud-native-tests, hud-browser-tests]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Require all jobs to succeed (or be legitimately skipped)
         env:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           echo "$RESULTS" | python3 -c '
           import json, sys
-          bad = {k: v["result"] for k, v in json.load(sys.stdin).items() if v["result"] != "success"}
+          bad = {k: v["result"] for k, v in json.load(sys.stdin).items() if v["result"] not in ("success", "skipped")}
           print(bad or "all green")
           sys.exit(1 if bad else 0)'
+
+      - name: Checkout code
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Wait for jobs in other pull_request workflows
+        if: github.event_name == 'pull_request'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 -B scripts/check_ci_gate.py wait

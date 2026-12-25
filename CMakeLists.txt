@@ -656,9 +656,11 @@ else()
           COMMAND ${XVFB_RUN_EXECUTABLE} --auto-servernum --server-args=-screen\ 0\ 1280x1024x24
                   $<TARGET_FILE:tactics_app>
         )
+        # Single pane (Blue only) and HUD-only render: the taps exercise the
+        # HUD and the camera projection, not the 3D scene.
         set_tests_properties(hud_input_${hud_script} PROPERTIES
-          TIMEOUT 600
-          ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;SDL_VIDEODRIVER=x11;TBGWAF_HUD_TEST=${hud_script};TBGWAF_MAP_SEED=7"
+          TIMEOUT 180
+          ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;SDL_VIDEODRIVER=x11;TBGWAF_HUD_TEST=${hud_script};TBGWAF_MAP_SEED=7;TBGWAF_SINGLE_PANE=1;TBGWAF_HUD_ONLY=1"
         )
       endforeach()
     endif()

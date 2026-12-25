@@ -19,6 +19,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <ctime>
 #include <fstream>
 #include <limits>
@@ -299,6 +300,16 @@ EM_JS(int, tbgwaf_hud_probe_enabled, (), {
     return 0;
   }
 });
+// HUD input-test page switches (PR #426): ?hudonly (skip the 3D scene,
+// draw flat figure markers under the full HUD) and ?singlepane (Blue's view
+// only in a one-page local game). Test-only; no page link sets them.
+EM_JS(int, tbgwaf_page_flag, (const char* name), {
+  try {
+    return new URLSearchParams(window.location.search).has(UTF8ToString(name)) ? 1 : 0;
+  } catch (e) {
+    return 0;
+  }
+});
 EM_JS(void, tbgwaf_hud_publish, (const char* json), {
   try {
     const state = JSON.parse(UTF8ToString(json));
@@ -488,6 +499,38 @@ PaneRect ComputePaneRect(int pane, int paneCount, int windowWidth) {
 
 int PaneForX(int x, int paneCount, int windowWidth) {
   return paneCount == 1 || x < windowWidth / 2 ? 0 : 1;
+}
+
+// HUD-only render mode (HUD input tests, PR #426): the 3D scene is skipped,
+// so each figure gets a cheap flat marker at its projected screen position
+// (the same point the HUD trackers and the test taps use) -- a team-coloured
+// disc with its unit id -- to keep the recorded runs reviewable. Drawn on
+// ImGui's background list, under every HUD window and tracker. Enemy figures
+// follow the pane's fog like the real render does.
+void DrawHudOnlyFigureMarkers(const tactics::GameLogic& game, Team paneTeam,
+                              const TeamVisibility* visibility, const PaneRect& rect,
+                              int windowHeight, const gfx::OrbitCamera& camera) {
+  ImDrawList* dl = ImGui::GetBackgroundDrawList();
+  const float aspect = static_cast<float>(rect.width) / static_cast<float>(windowHeight);
+  const glm::mat4 viewProj = camera.ProjectionMatrix(aspect) * camera.ViewMatrix();
+  for (const Unit& unit : game.GetScene().units) {
+    if (unit.team != paneTeam && visibility && !visibility->UnitVisible(unit.id)) continue;
+    const glm::vec3 world = unit.position + glm::vec3(0.0f, 1.0f, 0.0f);
+    if ((viewProj * glm::vec4(world, 1.0f)).w < 0.1f) continue;  // Behind the camera.
+    const glm::vec2 at = ui::WorldToWindow(world, camera, rect, windowHeight);
+    if (at.x < rect.x || at.x > rect.x + rect.width) continue;
+    const ImVec2 c(at.x, at.y);
+    const ImU32 fill = !unit.alive                 ? IM_COL32(110, 110, 110, 200)
+                       : unit.team == Team::Blue ? IM_COL32(60, 130, 255, 230)
+                                                 : IM_COL32(235, 70, 60, 230);
+    dl->AddCircleFilled(c, 11.0f, fill, 20);
+    dl->AddCircle(c, 11.0f, IM_COL32(255, 255, 255, 220), 20, 1.5f);
+    char label[16];
+    std::snprintf(label, sizeof(label), "%d", unit.id);
+    const ImVec2 size = ImGui::CalcTextSize(label);
+    dl->AddText(ImVec2(c.x - size.x * 0.5f, c.y - size.y * 0.5f), IM_COL32(255, 255, 255, 255),
+                label);
+  }
 }
 
 // Frames `camera` on what `bs` actually contains (cubes and figures, plus a
@@ -987,8 +1030,25 @@ int main() {
   // instance mirrors it during execution. A server-mode client never
   // simulates: the server is the only authority.
   bool isSimulator = !remoteMode && (!networked || *fixedTeam == Team::Blue);
+  // HUD input tests (PR #426) only: single pane = Blue's view alone in a
+  // local game (both teams otherwise split the window); HUD-only = skip the
+  // 3D scene render (terrain, buildings, figures, shadows, AO, post) but keep
+  // game state, cameras, figure projection and the whole HUD/ImGui path,
+  // with flat figure markers drawn in place of the figures. Normal play sets
+  // neither.
+#ifdef __EMSCRIPTEN__
+  const bool hudTestSinglePane = tbgwaf_page_flag("singlepane") != 0;
+  const bool hudOnlyRender = tbgwaf_page_flag("hudonly") != 0;
+#else
+  auto envFlag = [](const char* name) {
+    const char* v = std::getenv(name);
+    return v && *v && std::strcmp(v, "0") != 0;
+  };
+  const bool hudTestSinglePane = envFlag("TBGWAF_SINGLE_PANE");
+  const bool hudOnlyRender = envFlag("TBGWAF_HUD_ONLY");
+#endif
   // Panes outside a builder game; a builder game is one hotseat pane.
-  const int defaultPaneCount = networked ? 1 : kMaxPanes;
+  const int defaultPaneCount = networked || hudTestSinglePane ? 1 : kMaxPanes;
   // Builder hotseat: one screen plans for both teams, so the "pane team"
   // (whose HUD, overlays and input tags are used) follows the selected
   // figure, Blue when nothing is selected.
@@ -2151,6 +2211,13 @@ int main() {
     // at them (and keep world taps clear of the floating action menu).
     ui::SquadPanelLayout squadPanelLayout;
     ui::HudLayout hudLayout0;
+    if (hudOnlyRender) {
+      for (int pane = 0; pane < paneCount; ++pane) {
+        DrawHudOnlyFigureMarkers(*paneGame[pane], paneTeam(pane),
+                                 fogActive ? &paneVisibility[pane] : nullptr, paneRects[pane],
+                                 windowHeight, cameras[pane]);
+      }
+    }
     for (int pane = 0; pane < paneCount; ++pane) {
       // Server mode: the HUD shows the commit handshake (greyed button +
       // waiting line) that the local mirror alone cannot know about.
@@ -2807,7 +2874,15 @@ int main() {
     // frame's render pass).
     frameStats = {};
     debugOptions.stats = &frameStats;
-    for (int pane = 0; pane < paneCount; ++pane) {
+    if (hudOnlyRender) {
+      // HUD-only test mode: no scene pass at all, just a flat clear under
+      // the HUD (and the figure markers drawn above).
+      glDisable(GL_SCISSOR_TEST);
+      glViewport(0, 0, windowWidth, windowHeight);
+      glClearColor(0.16f, 0.18f, 0.17f, 1.0f);
+      glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    }
+    for (int pane = 0; pane < paneCount && !hudOnlyRender; ++pane) {
       const PaneRect& rect = paneRects[pane];
       std::optional<glm::vec3> hover;
       // No hover marker over a replay: it belongs to live move planning.

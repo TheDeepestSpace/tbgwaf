@@ -12,11 +12,11 @@ const record = process.env.TBGWAF_HUD_RECORD !== "0";
 export default defineConfig({
   testDir: ".",
   testMatch: "hud.spec.mjs",
-  // The WASM module boots slowly under software GL; one worker keeps the
-  // two instances from starving each other. Recording (screencast + trace)
-  // slows the software-rendered app a lot further (desktop: 5 -> 13 min on a
-  // 4-core box), hence the longer budget while recording.
-  timeout: record ? 1_200_000 : 420_000,
+  // The page runs HUD-only (?hudonly, no 3D scene) and single-pane, so even
+  // under software GL a run takes well under a minute (desktop ~20 s, mobile
+  // ~15 s recorded on a 4-core box); one worker keeps the two instances from
+  // starving each other, and the budget leaves CI headroom for recording.
+  timeout: record ? 180_000 : 120_000,
   workers: 1,
   retries: process.env.CI ? 1 : 0,
   // Full recorded runs for the PR HUD review page (pr-preview.yml,

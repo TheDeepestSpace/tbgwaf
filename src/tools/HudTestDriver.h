@@ -16,10 +16,14 @@
 // test result (0 pass). A watchdog thread exits 2 if frames stop advancing
 // (the UI froze mid-frame).
 //
+// ctest runs them with TBGWAF_SINGLE_PANE=1 (Blue's view only, no split
+// screen) and TBGWAF_HUD_ONLY=1 (no 3D scene render: flat figure markers
+// under the full HUD), see src/main.cpp; the taps only need the HUD and the
+// camera projection, and this keeps the suite fast.
+//
 // TBGWAF_HUD_TEST_RECORD=<dir> also records the full run for the PR HUD
-// review page into <dir>/hud_input_<script>/: video.webm (every rendered
-// frame, piped to ffmpeg like the scenario review videos, paced to wall
-// clock), taps.jsonl (one line per injected tap/zoom, with its video time)
+// review page into <dir>/hud_input_<script>/: video.webm (the window piped
+// to ffmpeg like the scenario review videos, paced to wall clock), taps.jsonl (one line per injected tap/zoom, with its video time)
 // and result.json (status, duration, frames, failure message).
 
 #include <memory>

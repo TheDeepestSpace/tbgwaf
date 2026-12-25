@@ -11,7 +11,10 @@
 // a figure tap while a menu is open must be a harmless no-op.
 import { expect, test } from "@playwright/test";
 
-const PAGE = "/index.html?prealpha=1&local=1&hudprobe=1";
+// ?hudonly skips the 3D scene (flat figure markers under the full HUD) and
+// ?singlepane shows Blue's view alone: the taps only need the HUD and the
+// camera projection (see src/main.cpp), and both keep the run fast.
+const PAGE = "/index.html?prealpha=1&local=1&hudprobe=1&hudonly=1&singlepane=1";
 
 // Every tap/click this test performs, for the PR HUD review page (attached
 // as "hud-taps"; scripts/generate_hud_review_page.py lists them next to the
@@ -58,9 +61,9 @@ function toPage(state, box, x, y) {
   };
 }
 
-// One tap, held across a couple of *game* frames: under software GL the
-// WASM app runs a few fps, and a DOM press+release inside one game frame is
-// coalesced before ImGui sees a hover. `holdMs` is calibrated from the
+// One tap, held across a couple of *game* frames: a DOM press+release
+// inside one game frame is coalesced before ImGui sees a hover (and frame
+// times vary a lot under software GL). `holdMs` is calibrated from the
 // probe's frame counter at boot. Mobile taps go through CDP touch events --
 // the same touchstart/touchend path a finger takes.
 async function tap(page, project, point, holdMs, cdp, what) {
@@ -83,10 +86,10 @@ async function tap(page, project, point, holdMs, cdp, what) {
 
 async function measureHoldMs(page) {
   const before = (await hudState(page)).frame;
-  await page.waitForTimeout(2000);
+  await page.waitForTimeout(1000);
   const after = (await hudState(page)).frame;
-  const frameMs = 2000 / Math.max(1, after - before);
-  return Math.min(1500, Math.max(120, Math.round(frameMs * 2.5)));
+  const frameMs = 1000 / Math.max(1, after - before);
+  return Math.min(1000, Math.max(80, Math.round(frameMs * 2.5)));
 }
 
 async function expectFramesAdvance(page, label) {
@@ -94,7 +97,7 @@ async function expectFramesAdvance(page, label) {
   await expect
     .poll(async () => (await hudState(page)).frame, {
       message: `frames must keep advancing (${label})`,
-      timeout: 30_000,
+      timeout: 15_000,
     })
     .toBeGreaterThan(before);
 }
@@ -178,17 +181,23 @@ async function runAlternation(page, testInfo) {
   });
   await page.goto(PAGE);
 
-  // Boot: WASM + software GL is slow; wait for gameplay with cards.
+  // Boot: wait for gameplay with cards.
   await expect
     .poll(async () => {
       const state = await hudState(page);
       return state && state.gameplay && state.planning && !state.panelCollapsed &&
         state.cards.length >= 2 && state.frame > 10;
-    }, { message: "game must reach planning with squad cards", timeout: 300_000 })
+    }, { message: "game must reach planning with squad cards", timeout: 90_000 })
     .toBe(true);
   await expectFramesAdvance(page, "after boot");
   const holdMs = await measureHoldMs(page);
-  testInfo.annotations.push({ type: "note", description: `tap hold ${holdMs} ms` });
+  {
+    const s = await hudState(page);
+    testInfo.annotations.push({
+      type: "note",
+      description: `tap hold ${holdMs} ms, pane ${s.paneWidth}/${s.width} px`,
+    });
+  }
   const box = await canvasBox(page);
 
   // World select: planning opens with nothing selected, where a tap on a

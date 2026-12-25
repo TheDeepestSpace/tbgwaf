@@ -19,16 +19,22 @@
 namespace hudtest {
 namespace {
 
-// Taps time out after this many frames before a retry / failure. Software-GL
-// CI frames are slow, so these are frame counts, never wall-clock.
+// Taps time out after this many frames before a retry / failure. Frame
+// counts, never wall-clock alone: CI frame rates vary a lot. Settling waits
+// (camera glides, the soak) also have a wall-clock floor, since the tests run
+// HUD-only (TBGWAF_HUD_ONLY) at a high frame rate where a few frames are
+// only milliseconds.
 constexpr int kTapTimeoutFrames = 60;
 constexpr int kTapRetries = 3;
 constexpr int kCarefulAlternations = 3;
 constexpr int kBurstTaps = 24;        // Rapid alternating taps, no settling.
 constexpr int kBurstSpacingFrames = 3;
 constexpr int kSoakFrames = 90;      // Selection held: marching dashes animate.
-constexpr int kWatchdogSeconds = 45;  // No finished frame for this long = froze.
-constexpr double kOverallTimeoutSeconds = 480.0;
+constexpr int kWatchdogSeconds = 20;  // No finished frame for this long = froze.
+constexpr double kOverallTimeoutSeconds = 150.0;
+constexpr double kIntroSettleSeconds = 1.0;  // Gameplay intro / camera framing.
+constexpr double kFocusSettleSeconds = 0.5;  // A card's camera focus glide.
+constexpr double kSoakSeconds = 3.0;         // Same soak as the browser suite.
 
 struct PendingEvent {
   int delayFrames;  // Frames to wait before pushing (relative to the previous event).
@@ -39,10 +45,10 @@ glm::vec2 CardCenter(const ui::SquadPanelLayout::Card& card) {
   return (card.min + card.max) * 0.5f;
 }
 
-// Run-recording video rate (TBGWAF_HUD_TEST_RECORD). Software-GL frames
-// arrive at a few fps; each is repeated to keep the video on wall-clock time,
-// so tap timestamps line up with what the video shows.
-constexpr int kVideoFps = 10;
+// Run-recording video rate (TBGWAF_HUD_TEST_RECORD). Kept on wall-clock time
+// so tap timestamps line up with what the video shows: a slow frame is
+// repeated, frames arriving faster than the video rate are dropped.
+constexpr int kVideoFps = 15;
 
 std::string JsonEscape(const std::string& in) {
   std::string out;
@@ -91,6 +97,7 @@ struct Driver::Impl {
   int pc = 0;
   uint64_t frame = 0;
   uint64_t waitUntilFrame = 0;
+  std::chrono::steady_clock::time_point waitUntilTime{};
   uint64_t deadlineFrame = 0;
   int retries = 0;
   int alternations = 0;
@@ -224,12 +231,14 @@ struct Driver::Impl {
       pixels.resize(static_cast<size_t>(w) * h * 4);
     }
     if (w < videoWidth || h < videoHeight) return;  // Window shrank: skip.
+    // Video frames due by now on wall-clock time (the first one always).
+    const uint64_t due = static_cast<uint64_t>(VideoSeconds() * kVideoFps) + 1;
+    if (due <= videoFramesWritten) return;  // Ahead of the video clock: drop.
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
     glReadPixels(0, h - videoHeight, videoWidth, videoHeight, GL_RGBA, GL_UNSIGNED_BYTE,
                  pixels.data());
-    // Repeat the frame up to the wall-clock frame count (at least once).
-    const uint64_t due = static_cast<uint64_t>(VideoSeconds() * kVideoFps) + 1;
-    uint64_t copies = due > videoFramesWritten ? due - videoFramesWritten : 1;
+    // Repeat the frame up to the wall-clock frame count.
+    uint64_t copies = due - videoFramesWritten;
     for (; copies > 0; --copies) {
       if (std::fwrite(pixels.data(), 1, pixels.size(), video) != pixels.size()) {
         std::fprintf(stderr, "HUD_TEST: run video pipe closed (is ffmpeg installed?)\n");
@@ -356,6 +365,14 @@ struct Driver::Impl {
   }
 
   // --- Script helpers. ---
+
+  // Hold the script for at least `frames` frames and `seconds` wall clock.
+  void WaitFor(int frames, double seconds) {
+    waitUntilFrame = frame + static_cast<uint64_t>(frames);
+    waitUntilTime = std::chrono::steady_clock::now() +
+                    std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                        std::chrono::duration<double>(seconds));
+  }
 
   std::optional<glm::vec2> ProjectUnit(const FrameState& s, const tactics::Unit& unit) const {
     const glm::vec3 world = unit.position + glm::vec3(0.0f, 1.0f, 0.0f);
@@ -538,7 +555,7 @@ bool Driver::Impl::Step(const FrameState& s) {
   heartbeat.fetch_add(1);
   if (done) return true;
   PumpQueue();
-  if (frame < waitUntilFrame) return false;
+  if (frame < waitUntilFrame || std::chrono::steady_clock::now() < waitUntilTime) return false;
   if (scriptStarted && std::chrono::duration<double>(std::chrono::steady_clock::now() -
                                                      scriptStart)
                                .count() > kOverallTimeoutSeconds) {
@@ -549,8 +566,8 @@ bool Driver::Impl::Step(const FrameState& s) {
   switch (pc) {
     case 0: {  // Wait for gameplay with an expanded squad panel (>= 2 alive cards).
       if (!resized && s.window) {
-        // Smaller window: full-size software-GL frames are too slow for a
-        // few hundred scripted frames. Park the real cursor over bare world
+        // Smaller window: keeps the software-GL frames (and the recorded
+        // video) cheap. Park the real cursor over bare world
         // so its hover never shadows the scripted input (see QueueZoom).
         SDL_SetWindowSize(s.window, 960, 540);
         SDL_WarpMouseInWindow(s.window, 300, 160);
@@ -565,7 +582,7 @@ bool Driver::Impl::Step(const FrameState& s) {
       StartWatchdog();
       phase = "world select";
       pc = 1;
-      waitUntilFrame = frame + 40;  // Let intro/camera settle.
+      WaitFor(40, kIntroSettleSeconds);  // Let intro/camera settle.
       deadlineFrame = frame + 800;
       return false;
     }
@@ -664,7 +681,7 @@ bool Driver::Impl::Step(const FrameState& s) {
       if (SelectedIs(s, cardUnit)) {
         retries = 0;
         pc = 5;
-        waitUntilFrame = frame + 15;  // Card focus animates the camera.
+        WaitFor(15, kFocusSettleSeconds);  // Card focus animates the camera.
         return false;
       }
       if (frame > deadlineFrame) {
@@ -758,8 +775,8 @@ bool Driver::Impl::Step(const FrameState& s) {
     case 10: {
       if (SelectedIs(s, cardUnit)) {
         pc = 11;
-        waitUntilFrame = frame + kSoakFrames;  // Selection held: dashes march on
-                                               // real-time phases (freeze soak).
+        // Selection held: dashes march on real-time phases (freeze soak).
+        WaitFor(kSoakFrames, kSoakSeconds);
         return false;
       }
       if (frame > deadlineFrame) {

@@ -1,4 +1,5 @@
 name: zipline_roof_access
+tags: [movement, zipline]
 description: >
   Ziplines run from the street up to a rooftop. The 6-high building's flat
   roof slab joins nothing, so the line is the only way onto it: Blue walks to

@@ -1,0 +1,56 @@
+name: grenade_series_until_wall_gone
+tags: [destruction]
+description: >
+  Destruction series #10: three grenades in successive turns at the same spot on the south wall
+  until a wall section is gone.
+
+camera:
+  target: [0, 0]
+  zoom: -4
+
+map:
+  half_extent: 20
+  buildings:
+    # One fixed generated building for the whole series: seed 3, 10 x 10 m, two storeys
+    # (floor slab at y 2.7, roof at 5.4), a doorway in the +z wall, windows in every wall.
+    - {seed: 3, center: [0, 0], half_extent: [5, 5]}
+
+friendly_fire: false
+
+units:
+  - {id: 0, team: blue, position: [0, 0, -13], facing_degrees: 90}
+  - {id: 1, team: blue, position: [3, 0, -13], facing_degrees: 90}
+  - {id: 2, team: red, position: [-15, 0, 15], facing_degrees: 180}
+
+script:
+  - action: throw
+    actor: 0
+    at: [0, 0, -6.5]
+    comment: Grenade 1.
+  - action: pass
+    actor: 1
+  - action: pass
+    actor: 2
+  - action: commit
+  - action: throw
+    actor: 1
+    at: [0, 0, -6.5]
+    comment: Grenade 2.
+  - action: pass
+    actor: 0
+  - action: pass
+    actor: 2
+  - action: commit
+  - action: throw
+    actor: 0
+    at: [0, 0, -6.5]
+    comment: Grenade 3.
+  - action: pass
+    actor: 1
+  - action: pass
+    actor: 2
+  - action: commit
+  - assert: {solid_at: [-2.1, 1.5, -4.85], solid: false}
+  - action: camera
+    yaw_degrees: -60
+    comment: Overview orbit of the damaged building.

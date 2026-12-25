@@ -1,4 +1,5 @@
 name: ragdoll_shot_off_wall
+tags: [physics, ragdoll]
 description: >
   Issue #217 ragdoll: a figure on top of a tall wall is shot by a figure on the ground at
   the very end of the turn (the 5th and last sniper shot, t=4.0 s; blue 0's long walk keeps

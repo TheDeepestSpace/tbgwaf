@@ -44,11 +44,32 @@ namespace tactics {
 // under its level may reach past their hull before it breaks off.
 constexpr float kMaxOverhang = 1.5f;
 
+// A carried column stack feeds the spanning hull only when its
+// contact-connected group of columns stands on at least this much anchored
+// plan area (m^2). Slimmer remains -- the door-jamb stubs and torn slivers a
+// blast leaves at a corner -- still stand (unbroken material to the ground)
+// but carry nothing: a facade, roof strip or parapet ring cannot ride on
+// them (issue #445: the top of a collapsed tower floating on two 0.4 m^2
+// corner stubs).
+constexpr float kMinBearingArea = 0.75f;
+
 struct SupportCluster {
   int building = -1;
   std::vector<int> obstacles;  // Live obstacle indices that detach.
   std::vector<int> surfaces;   // Floor / stair surfaces going with them.
   std::vector<int> massing;    // Massing details riding on them.
+  // A massing detail that keeps part of its footing does not ride whole: it
+  // snaps. Each break removes the spans of one detail that reach more than
+  // kMaxOverhang past every standing supporter; the `kept` segments stay as
+  // their own details (MassingCut's pieces form) and the `removed` outlines
+  // fall with this cluster.
+  struct MassingBreak {
+    int massing = -1;
+    glm::vec4 rect{0.0f};  // x0, z0, x1, z1 over the removed spans.
+    std::vector<std::vector<glm::vec2>> kept;
+    std::vector<std::vector<glm::vec2>> removed;
+  };
+  std::vector<MassingBreak> massingBreaks;
   float mass = 0.0f;           // Sum of member volumes (m^3).
   glm::vec3 center{0.0f};      // Volume-weighted centroid.
   // Horizontal edge the cluster topples about: the nearest edge of the
@@ -62,5 +83,10 @@ struct SupportCluster {
 // to those building indices; empty solves every building.
 std::vector<SupportCluster> SolveSupport(const Scene& scene,
                                          const std::vector<int>& buildings = {});
+
+// True when some live obstacle of the scene still stands under `detail` (the
+// same supporter rule the massing ride uses). The `no_floating` scenario
+// assertion uses this to catch roof dressing stranded in the air.
+bool MassingHasFooting(const Scene& scene, const MassingDetail& detail);
 
 }  // namespace tactics

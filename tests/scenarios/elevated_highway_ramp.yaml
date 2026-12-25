@@ -5,6 +5,7 @@
 # golden separately shows the full overpass: ramps at both ends, pier bents
 # with usable ground beneath, and the branching on-ramp merging mid-span.
 name: elevated_highway_ramp
+tags: [movement, elevated-highway]
 
 map:
   generate: {type: urban, seed: 7, arteries: 2, elevated: true, elevated_layout: ramp-up-ramp-down, features: {furniture: off, terrain: off}}

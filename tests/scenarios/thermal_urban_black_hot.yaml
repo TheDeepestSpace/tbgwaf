@@ -1,4 +1,5 @@
 name: thermal_urban_black_hot
+tags: [visibility, thermal]
 description: >
   Aerial black-hot reference on the generated city: pale roofs, darker asphalt,
   concrete sidewalks, roof furniture, soft ambient contact shading, and dark

@@ -1,6 +1,7 @@
 # Moving + shoot->stop: red1 fires at the watcher then halts short of its destination.
 # Mirrors TestGameLogicPlaybookMovingRows / TestGameLogicPlaybookEveryCheckbox.
 name: playbook_moving_shoot_stop
+tags: [combat, playbook]
 
 camera:
   target: [8, 3]

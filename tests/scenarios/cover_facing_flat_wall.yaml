@@ -1,4 +1,5 @@
 name: cover_facing_flat_wall
+tags: [cover, cover]
 description: >
   Issue #290 follow-up: reaching flat cover (a tall wall face) turns the figure's back to
   the wall in the lean-back pose. The requested final facing (+X, along the wall) is

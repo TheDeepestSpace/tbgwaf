@@ -1,4 +1,5 @@
 name: playbook_multi_leg_move
+tags: [combat, playbook]
 description: >
   Multi-step move planning: blue0 chains three legs around a wall by clicking a waypoint,
   another waypoint, then the destination (each within one round's reach of the previous

@@ -1,4 +1,5 @@
 name: multi_target_chained_legs_cross_traffic
+tags: [movement, move]
 description: >
   Multi-turn planning for several figures. Blue0 chains two legs east along z=0 while red1
   walks west along the same lane and, after round one, plans its second leg head-on against

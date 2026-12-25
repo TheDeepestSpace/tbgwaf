@@ -1,4 +1,5 @@
 name: playbook_shoot_on_fov_entry
+tags: [combat, playbook]
 description: >
   Standing playbook rule "shoot" (playbook.blue.stationary_*: shoot): blue0 passes (stays
   stationary) while red1 walks out from behind a wall into blue0's view. The moment red1

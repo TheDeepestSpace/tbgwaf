@@ -3,6 +3,7 @@
 # Blue climbs the branch's connecting ramp; the asserted Y proves the
 # ramp-off works, and the goldens show the deck rising from grade at both map edges.
 name: overpass_ramp_up_ramp_down
+tags: [movement, overpass]
 
 map:
   generate: {type: urban, seed: 33, arteries: 2, features: {furniture: off, terrain: off}}

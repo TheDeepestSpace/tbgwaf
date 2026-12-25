@@ -1,4 +1,5 @@
 name: bomb_building_collapse_kills_figure
+tags: [combat, bomb, physics, destruction]
 description: >
   Destruction II (issue #351): blasting out the ground floor brings the building down. A
   generated three-storey building stands mid-map with red0 holding its ground floor. A debug

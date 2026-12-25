@@ -4,6 +4,7 @@
 # Blue climbs the branch's connecting ramp; the asserted Y proves the
 # ramp-off works, and the goldens show the deck crossing the whole map and cut off flush at both edges.
 name: overpass_through
+tags: [movement, overpass]
 
 map:
   generate: {type: urban, seed: 4, arteries: 2, features: {furniture: off, terrain: off}}

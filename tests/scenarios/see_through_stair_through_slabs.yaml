@@ -1,4 +1,5 @@
 name: see_through_stair_through_slabs
+tags: [visibility, see-through]
 description: >
   PR #313 review: the stair outline shows through the floor slabs of a
   camera-faded building. Same building and occupants as

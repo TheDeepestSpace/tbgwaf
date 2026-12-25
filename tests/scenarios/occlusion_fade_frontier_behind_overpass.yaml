@@ -1,4 +1,5 @@
 name: occlusion_fade_frontier_behind_overpass
+tags: [visibility, occlusion-fade]
 description: >
   Issue #136 camera-occlusion see-through on the elevated map (same seed-7
   overpass as elevated_highway_ramp): Blue stands at grade beside the

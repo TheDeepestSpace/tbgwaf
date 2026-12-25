@@ -1,4 +1,5 @@
 name: stairs_only_way_up_building
+tags: [movement, stairs]
 description: >
   PR #304 review: the only way between the storeys of an enterable building
   is its stair. Blue's figure starts on the ground floor of the multi-storey

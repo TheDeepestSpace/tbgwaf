@@ -1,4 +1,5 @@
 name: roof_shooter_kills_then_is_killed
+tags: [combat, roof-shooter]
 description: >
   PR #390 roof combat, end to end, on a real generated building (seed 1: two
   storeys, walkable roof wrapped by a 1.1-high parapet). Blue starts mid-roof

@@ -1,4 +1,5 @@
 name: zipline_opposing_teams_same_direction
+tags: [movement, zipline]
 description: >
   Issue #166: the one-rider-at-a-time rule is team-blind. Blue and Red both
   plan the same line eastward in the same round; one rides first, the other

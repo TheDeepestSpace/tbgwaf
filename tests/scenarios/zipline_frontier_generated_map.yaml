@@ -1,4 +1,5 @@
 name: zipline_frontier_generated_map
+tags: [movement, zipline]
 description: >
   Issue #166: the movement frontier with a zipline region. On generated
   map seed 4 Blue stands at one anchor of a 17-unit line; begin_move leaves

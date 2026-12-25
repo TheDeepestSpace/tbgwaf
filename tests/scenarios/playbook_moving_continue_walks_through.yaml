@@ -1,6 +1,7 @@
 # Moving + continue: red1 walks toward a watcher that sees it; the playbook doesn't interrupt, so it finishes the walk and nobody shoots.
 # Mirrors TestGameLogicPlaybookMovingRows / TestGameLogicPlaybookEveryCheckbox.
 name: playbook_moving_continue_walks_through
+tags: [combat, playbook]
 
 camera:
   target: [8, 3]

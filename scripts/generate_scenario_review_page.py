@@ -183,7 +183,9 @@ MASTER_INTRO = """<p>Scenarios under <code>{scenario_dir}</code> as of master (t
 baseline, so nothing is classified as changed). Every scenario gets a video: the
 full scripted scenario as rendered for that team's fog-of-war pane. Both panes
 play in lockstep from the shared transport below them; click a script step to
-jump both videos to it.</p>"""
+jump both videos to it.</p>
+<p><a href="../beta/">Beta tester &rarr;</a> the scheduled game fuzzer's findings on master
+(shrunk repros, videos, status).</p>"""
 
 # Plain string (not .format-ed), so the braces need no escaping. The blue
 # video is the master clock: the red pane is re-pinned to it on every

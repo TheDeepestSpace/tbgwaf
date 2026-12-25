@@ -207,6 +207,11 @@ std::vector<std::string> RunNetScenario(const Scenario& scenario, int index, Ser
     if (step.action) {
       const ScenarioAction& action = *step.action;
       if (action.kind == ScenarioAction::Kind::Commit) {
+        // Lenient (fuzzer repro): a commit the HUD would grey out is skipped.
+        if (scenario.lenient &&
+            (!rig.Blue().game.CanCommitRound() || !rig.Red().game.CanCommitRound())) {
+          continue;
+        }
         rig.Commit();
       } else if (action.kind == ScenarioAction::Kind::NewGame) {
         rig.NewMatch();
@@ -234,6 +239,7 @@ std::vector<std::string> RunNetScenario(const Scenario& scenario, int index, Ser
       } else {
         const Unit* actor = nullptr;
         for (const Unit& u : scenario.scene.units) if (u.id == action.actor) actor = &u;
+        if (!actor && scenario.lenient) continue;  // A click on nothing.
         if (!actor) {
           rig.Fail("step " + std::to_string(i) + ": unknown actor " + std::to_string(action.actor));
           break;
@@ -241,6 +247,11 @@ std::vector<std::string> RunNetScenario(const Scenario& scenario, int index, Ser
         Player& p = rig.For(actor->team);
         ScenarioResult local;
         const bool ok = scenario::ExecuteAction(p.game, scenario.scene, action, i, &local);
+        if (!ok && scenario.lenient) {
+          scenario::RecoverToSelection(p.game);  // A refused click, not a failure.
+          rig.Sync(p);
+          continue;
+        }
         for (auto& f : local.failures) rig.failures.push_back(f);
         if (ok) rig.Sync(p);
       }

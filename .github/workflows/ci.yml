@@ -80,10 +80,11 @@ jobs:
       - name: Check every test is covered by exactly one shard
         run: python3 scripts/ci_matrix.py check build
 
-      - name: Test review/performance page generators
+      - name: Test review/performance page generators and beta-tester publisher
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           python3 -B tests/scripts/test_master_baseline_overlay.py
+          python3 -B tests/scripts/test_beta_tester.py
 
       - id: matrix
         run: echo "matrix=$(python3 scripts/ci_matrix.py matrix build)" >> "$GITHUB_OUTPUT"

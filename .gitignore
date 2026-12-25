@@ -9,3 +9,6 @@ visual_out/
 map_visual_out/
 
 __pycache__/
+
+# Default --out of the beta-tester fuzzer (tactics_beta_fuzzer).
+beta_out/

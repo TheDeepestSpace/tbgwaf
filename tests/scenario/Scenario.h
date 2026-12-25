@@ -226,6 +226,12 @@ struct Scenario {
   // figures overlap (issue #267) for scenarios that deliberately race figures
   // onto one spot or share a zipline.
   bool rejectFigureOverlap = true;
+  // `lenient: true` (beta-tester fuzzer repros, issue #458): an action step
+  // the game refuses (unreachable move, invalid target, commit with figures
+  // unplanned, ...) is not a scenario failure -- the runner backs the
+  // player out to selection (RecoverToSelection) and carries on, the way a
+  // player shrugs off a rejected click. Assertions still fail as usual.
+  bool lenient = false;
   // `shot_rolls: [0.1, 0.9, ...]`: pins the shot RNG for deterministic
   // outcomes -- rolls are consumed in resolution order and the list repeats
   // when exhausted. Empty keeps the default seeded RNG.
@@ -356,5 +362,11 @@ bool ExecuteAction(GameLogic& game, const Scene& scene, const ScenarioAction& ac
                    int stepIndex, ScenarioResult* result, const PlaybackHooks& hooks = {});
 void CheckAssertion(const GameLogic& game, const ScenarioAssertion& assertion, int stepIndex,
                     ScenarioResult* result);
+
+// Cancels out of any half-finished planning flow (move frontier, aiming,
+// throw placement, action menu) back to AwaitingSelection, the way a player
+// backs out of a rejected click. Bounded; leaves other modes alone. Used by
+// `lenient` scenarios after a refused action step.
+void RecoverToSelection(GameLogic& game);
 
 }  // namespace tactics::scenario

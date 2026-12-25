@@ -22,7 +22,10 @@ std::optional<Event> DrawMenu(State state, int windowWidth, int windowHeight,
                                   BuilderMenu* builder, GamesMenu* games, SquadMenu* squad,
                                   MenuLayout* layout) {
   if (layout) layout->buttons.clear();
-  if (games) games->openIndex = -1;
+  if (games) {
+    games->openIndex = -1;
+    games->deleteIndex = -1;
+  }
   if (squad) squad->changedFigure = -1;
   if (builder) {
     builder->openIndex = -1;
@@ -134,6 +137,8 @@ std::optional<Event> DrawMenu(State state, int windowWidth, int windowHeight,
       constexpr float kCardWidth = 240.0f;
       constexpr float kThumbHeight = 135.0f;
       constexpr float kCardGap = 16.0f;
+      constexpr float kDeleteWidth = 70.0f;
+      const float kTitleHeight = ImGui::GetTextLineHeight() * 2.0f;  // Two wrapped lines.
       const int cardsPerRow = std::max(
           1, std::min(4, static_cast<int>((windowWidth - 60.0f + kCardGap) / (kCardWidth + kCardGap))));
       for (const bool finishedSection : {false, true}) {
@@ -148,9 +153,16 @@ std::optional<Event> DrawMenu(State state, int windowWidth, int windowHeight,
           if (shown % cardsPerRow != 0) ImGui::SameLine(0.0f, kCardGap);
           ImGui::PushID(i);
           ImGui::BeginGroup();
-          ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + kCardWidth);
-          ImGui::TextUnformatted(row.title.c_str());
-          ImGui::PopTextWrapPos();
+          {
+            // Fixed-height title block (clipped), so every card has the same
+            // size however its title wraps.
+            const ImVec2 p = ImGui::GetCursorScreenPos();
+            const ImVec4 clip(p.x, p.y, p.x + kCardWidth, p.y + kTitleHeight);
+            ImGui::GetWindowDrawList()->AddText(
+                ImGui::GetFont(), ImGui::GetFontSize(), p, ImGui::GetColorU32(ImGuiCol_Text),
+                row.title.c_str(), nullptr, kCardWidth, &clip);
+            ImGui::Dummy(ImVec2(kCardWidth, kTitleHeight));
+          }
           if (row.thumbnailTexture != 0) {
             // Offscreen renders come out bottom-up; flip the V axis.
             ImGui::Image(
@@ -162,9 +174,23 @@ std::optional<Event> DrawMenu(State state, int windowWidth, int windowHeight,
                 p, ImVec2(p.x + kCardWidth, p.y + kThumbHeight), IM_COL32(40, 44, 52, 255));
             ImGui::Dummy(ImVec2(kCardWidth, kThumbHeight));
           }
-          if (Button(row.finished ? "Replay" : "Resume", ImVec2(kCardWidth, 32.0f))) {
-            fired = Event::OpenGame;
-            games->openIndex = i;
+          const float spacing = ImGui::GetStyle().ItemSpacing.x;
+          if (games->confirmDeleteId == row.id) {
+            const float half = (kCardWidth - spacing) * 0.5f;
+            if (Button("Confirm delete", ImVec2(half, 32.0f))) {
+              games->deleteIndex = i;
+              games->confirmDeleteId.clear();
+            }
+            ImGui::SameLine();
+            if (Button("Cancel", ImVec2(half, 32.0f))) games->confirmDeleteId.clear();
+          } else {
+            if (Button(row.finished ? "Replay" : "Resume",
+                       ImVec2(kCardWidth - kDeleteWidth - spacing, 32.0f))) {
+              fired = Event::OpenGame;
+              games->openIndex = i;
+            }
+            ImGui::SameLine();
+            if (Button("Delete", ImVec2(kDeleteWidth, 32.0f))) games->confirmDeleteId = row.id;
           }
           ImGui::EndGroup();
           ImGui::PopID();

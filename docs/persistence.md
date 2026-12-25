@@ -61,13 +61,16 @@ player's own commit flag.
 ## Client
 
 The Splash (online only) has **My games** (list: Resume for active, Replay for
-finished). Flow:
+finished, plus Delete with a confirm step). Delete (`delete_game`) blanks
+only the caller's seat token, so the opponent keeps the game; once no device
+holds a seat (or the other seat is Jev) the game's rows are erased, and a
+room still in memory plays on unstored. Flow:
 `flow/app_flow.yaml` (`my_games` state); logic: `net::GamesClient`,
 `RemoteClient::SetToken/SetResume`.
 
 ## Tests
 
-* `tests/server_tests.cpp`: store, restart/resume, seat holding, my games, finished replay.
+* `tests/server_tests.cpp`: store, restart/resume, seat holding, my games, delete, finished replay.
 * `tests/integration/*.yaml` run by `tactics_integration_tests` (ctest
   `integration_tests`): headless apps click the menu buttons against a real
   server with a temp DB: play, kill a client mid-turn, restart or SIGKILL the

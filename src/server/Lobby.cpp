@@ -91,6 +91,10 @@ void Lobby::OnMessage(int conn, const std::string& text) {
     HandleSquad(conn, message, message["t"].AsString() == "squad_put");
     return;
   }
+  if (message["t"].IsString() && message["t"].AsString() == "delete_game") {
+    HandleDeleteGame(conn, message);
+    return;
+  }
   auto it = members_.find(conn);
   if (it == members_.end()) {
     if (message["t"].IsString() && message["t"].AsString() == "join") {
@@ -1131,6 +1135,31 @@ void Lobby::ViewFinished(int conn, const GameStore::Game& game, Team team) {
   reveal.Set("world", std::move(revealWorld));
   reveal.Set("rounds", std::move(rounds));
   Send(conn, reveal);
+}
+
+void Lobby::HandleDeleteGame(int conn, const Json& message) {
+  const std::string token = TokenOf(message);
+  if (token.empty()) {
+    SendError(conn, "a device token is required");
+    return;
+  }
+  if (!gameStore_) {
+    SendError(conn, "game storage is not available");
+    return;
+  }
+  const std::string id = message["game"].IsString() ? message["game"].AsString() : "";
+  bool erased = false;
+  if (id.empty() || !gameStore_->Forget(id, token, &erased)) {
+    SendError(conn, "no such game");
+    return;
+  }
+  // Erased while its room is still in memory: the match plays on unstored.
+  if (erased) {
+    for (auto& [name, room] : rooms_) {
+      if (room.gameId == id) room.gameId.clear();
+    }
+  }
+  HandleMyGames(conn, message);
 }
 
 void Lobby::HandleMyGames(int conn, const Json& message) {

@@ -280,6 +280,7 @@ class Recorder : public RunnerHooks {
     debug_.disableTrees = true;  // Same trade-off as the gameplay scenario videos.
     debug_.coverView = false;
     debug_.thermal = true;
+    debug_.distantCity = true;  // As in the app: the city past the round map's edge.
     debug_.nprSettings = gfx::DefaultAppNprSettings();
   }
 

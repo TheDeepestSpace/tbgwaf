@@ -46,6 +46,10 @@ struct GamesMenu {
   bool loaded = false;       // The server's list arrived.
   std::string status;        // Load error / why a game could not be opened.
   int openIndex = -1;        // Output: row opened (fires OpenGame); reset every frame.
+  // Delete asks first: the card whose Delete was pressed shows Confirm /
+  // Cancel instead (kept across frames, cleared when the list changes).
+  std::string confirmDeleteId;
+  int deleteIndex = -1;      // Output: row whose deletion was confirmed; reset every frame.
 };
 
 // The Squad screen: the squad being edited, the preview of it (a GL texture

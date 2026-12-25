@@ -1,0 +1,34 @@
+name: delete_game_drops_own_seat
+description: >
+  Delete on a My games card removes the game from that device's list only: alice deletes the
+  match she played with bob, bob still sees (and can resume) it. Once bob deletes it too it is
+  gone from the server.
+steps:
+  - server: start
+  - app: [alice, bob]
+  - click: {app: alice, button: New Game}
+  - click: {app: alice, button: Regular}
+  - click: {app: alice, button: Urban}
+  - click: {app: alice, button: Online (2 players)}
+  - click: {app: alice, button: New room}
+  - click: {app: bob, button: New Game}
+  - click: {app: bob, button: Regular}
+  - click: {app: bob, button: Urban}
+  - click: {app: bob, button: Online (2 players)}
+  - type_room_code: {app: bob, from: alice}
+  - click: {app: bob, button: Join}
+  - round: {apps: [alice, bob]}
+  - reload: alice
+  - reload: bob
+  - click: {app: alice, button: My games}
+  - assert: {app: alice, screen: my_games, games_total: 1}
+  - click: {app: alice, button: Delete, row: 0}
+  - assert: {app: alice, screen: my_games, games_total: 0}
+  - click: {app: bob, button: My games}
+  - assert: {app: bob, screen: my_games, games_total: 1, games_active: 1}
+  - screenshot: {app: bob, name: still_listed_for_bob}
+  - click: {app: bob, button: Delete, row: 0}
+  - assert: {app: bob, screen: my_games, games_total: 0}
+  - reload: bob
+  - click: {app: bob, button: My games}
+  - assert: {app: bob, screen: my_games, games_total: 0}

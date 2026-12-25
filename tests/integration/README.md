@@ -11,7 +11,7 @@ A scenario is `name`, `description`, optional `round_limit: N` (the server ends 
 | --- | --- |
 | `server: start\|stop\|restart\|crash` | `restart` = SIGTERM + start, `crash` = SIGKILL + start; the DB file survives |
 | `app: [alice, bob]` | headless apps (menu flow + device token + last game, as in the browser) |
-| `click: {app, button, row?}` | press a menu button by its label (`src/ui/MenuButtons.h`); on My games, `Resume`/`Replay` + `row` |
+| `click: {app, button, row?}` | press a menu button by its label (`src/ui/MenuButtons.h`); on My games, `Resume`/`Replay`/`Delete` (confirmed) + `row` |
 | `type_room_code: {app, from}` | type `from`'s room code into `app`'s Room box |
 | `squad: {app, figure: 1..3, weapon}` | on the Squad screen: pick a gun (autosaved; waits for the server's ack) |
 | `round: {apps: [..], count?}` | plan every figure, commit, play the round out |

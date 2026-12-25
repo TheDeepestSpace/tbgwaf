@@ -88,6 +88,11 @@ class GameStore {
   std::vector<Order> Orders(const std::string& gameId) const;
   std::vector<Turn> Turns(const std::string& gameId) const;
   bool RoomCodeUsed(const std::string& room) const;
+  // "Delete" from My games: drops the token's seat (the opponent keeps the
+  // game in their list). Once no device holds a seat (the other one gone too,
+  // or it was Jev) the game and all its rows are erased; `*erased` says so.
+  // False if the token has no seat in the game.
+  bool Forget(const std::string& gameId, const std::string& token, bool* erased = nullptr);
 
  private:
   bool Exec(const char* sql);

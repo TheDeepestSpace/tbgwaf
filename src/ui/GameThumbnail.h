@@ -72,6 +72,9 @@ inline void RenderIntoThumbnail(GLuint* texture, Draw draw) {
 inline void RenderGameThumbnail(gfx::SceneRenderer& renderer, const tactics::net::GamesClient::Entry& entry,
                          GLuint* texture, gfx::RenderDebugOptions options) {
   tactics::Scene scene = tactics::GenerateMapByKind(entry.seed, entry.map);
+  // The city past the round map's edge (#397/#398), as in the match itself;
+  // without it the ground stops at the square around the circle.
+  scene.distantCity = tactics::BuildDistantCityByKind(entry.seed, entry.map, scene.mapHalfExtent);
   tactics::ApplySpawnHints(&scene);
   scene.flag.enabled = entry.ctf;
   GameLogic preview(std::move(scene));

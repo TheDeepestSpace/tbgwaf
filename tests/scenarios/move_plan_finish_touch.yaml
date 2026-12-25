@@ -1,4 +1,5 @@
 name: move_plan_finish_touch
+tags: [movement]
 description: >
   Mobile (touch) move planning, PR #394: the auto-placed marker is dragged
   to each leg end and sealed with Commit (bottom panel, above the timeline);

@@ -1,4 +1,5 @@
 name: move_plan_finish_mouse
+tags: [movement]
 description: >
   Desktop (mouse) move planning, PR #394: a click on the ground places each
   leg, and the figure's action panel keeps Done + Cancel throughout. turn_01

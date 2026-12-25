@@ -1,5 +1,5 @@
 name: grenade_series_single_exterior_wall
-tags: [destruction]
+tags: [destruction, physics]
 description: >
   Destruction series #1: one grenade against the south exterior wall of the shared two-storey
   building (seed 3). Blue0 lands it just outside the wall; the blast opens the wall at ground level.

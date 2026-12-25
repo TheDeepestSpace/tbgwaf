@@ -96,6 +96,9 @@
       #splash .modes { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
       #splash button, #splash input, #splash select { font-size: 15px; padding: 8px 14px; }
       #splash select { border: 1px solid #5b5f69; border-radius: 4px; background: #292b31; color: inherit; }
+      #splash .dev-links { display: flex; flex-wrap: wrap; gap: 14px; justify-content: center; font-size: 14px; }
+      #splash .dev-links a { color: #8ab4ff; text-decoration: none; }
+      #splash .dev-links a:hover { text-decoration: underline; }
       #match-setup { display: flex; flex-direction: column; gap: 10px; align-items: stretch; width: min(320px, 90vw); }
       #match-setup[hidden] { display: none; }
       #match-setup label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
@@ -116,6 +119,13 @@
         <button type="button" data-splash-mode="ai-v-ai">Jev vs Jev</button>
         <button type="button" id="splash-prealpha">Pre-alpha</button>
       </div>
+      <!-- Relative links: they resolve to the PR's own pages in a preview and to
+           the Pages root on master. -->
+      <nav class="dev-links" aria-label="Dev and test pages">
+        <a href="gallery/">Asset gallery</a>
+        <a href="scenarios/">Scenario review</a>
+        <a href="performance/">Performance</a>
+      </nav>
       <form id="match-setup" hidden>
         <strong id="setup-title"></strong>
         <label>Map <select id="map-select"></select></label>

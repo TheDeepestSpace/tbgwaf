@@ -2,12 +2,13 @@
   "gate_workflow": "ci.yml",
   "gate_job": "ci-gate",
   "external": {
-    "pr-preview.yml": ["ci_image", "dev_image", "build_runner", "plan_shards", "scenario_shard", "performance"]
+    "pr-preview.yml": ["ci_image", "dev_image", "build_runner", "plan_shards", "scenario_shard", "performance", "hud_browser", "hud_native"]
   },
   "excluded": {
     "pr-preview.yml:preview": "Deploys the PR preview to GitHub Pages; not a test.",
     "pr-preview.yml:publish_scenarios": "Publishes scenario pages to GitHub Pages; not a test.",
     "pr-preview.yml:publish_performance": "Publishes the performance report to GitHub Pages; not a test.",
+    "pr-preview.yml:publish_hud": "Publishes the HUD review page to GitHub Pages; not a test.",
     "server-deploy.yml:deploy": "Deploys a Fly.io preview server; needs secrets and external infrastructure.",
     "server-deploy.yml:cleanup": "Destroys the Fly.io app when a PR closes; housekeeping.",
     "jev-live-smoke.yml:live-smoke": "Live paid API call that needs a repository secret and can flake on the network."

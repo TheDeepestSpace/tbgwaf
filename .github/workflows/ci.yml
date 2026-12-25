@@ -160,9 +160,10 @@ jobs:
         run: cmake --build build
 
       # map_generator/urban_terrain/jev_planner/server run in the test-shard jobs,
-      # visual in the visual-shard jobs.
+      # visual in the visual-shard jobs; the hud_* suite (PR #426) has its own
+      # hud-native-tests job.
       - name: Test
-        run: ctest --test-dir build --output-on-failure -j"$(nproc)" -E '^(map_generator|urban_terrain|jev_planner|server|visual)_tests$'
+        run: ctest --test-dir build --output-on-failure -j"$(nproc)" -E '^(map_generator|urban_terrain|jev_planner|server|visual)_tests$|^hud_'
 
       - name: Upload visual test output
         if: failure()
@@ -237,6 +238,89 @@ jobs:
           cmake --build build-headless
           ctest --test-dir build-headless --output-on-failure -j"$(nproc)" -E '^(map_generator|urban_terrain|jev_planner|server)_tests$'
 
+  # HUD input tests (PR #426), their own suite: the hud_tests unit binary
+  # (tracker/card symbology against a real ImGui context, including the
+  # marching-dash freeze regression) and the hud_input_* app runs -- the real
+  # frame loop under xvfb driven by real SDL mouse/touch events aimed at the
+  # squad cards and figures, with selection asserts and a freeze watchdog.
+  hud-native-tests:
+    needs: select_ci_image
+    if: ${{ !cancelled() && needs.select_ci_image.result == 'success' }}
+    runs-on: ubuntu-latest
+    container:
+      image: ${{ needs.select_ci_image.outputs.image-tag }}
+      options: --user root
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Configure
+        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build --target tactics_app tactics_hud_tests
+
+      # Full runs recorded (video + taps, src/tools/HudTestDriver.cpp) and
+      # uploaded pass or fail; the PR preview publishes the same recordings
+      # on its HUD review page.
+      - name: Run HUD suite
+        env:
+          TBGWAF_HUD_TEST_RECORD: ${{ github.workspace }}/hud-native
+        run: |
+          mkdir -p hud-native
+          ctest --test-dir build --output-on-failure -R '^hud_' --output-junit "$PWD/hud-native/junit.xml"
+
+      - name: Upload HUD recordings
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: hud-native-test-results
+          path: hud-native
+          if-no-files-found: warn
+
+  # HUD browser input tests (PR #426): Playwright drives the WASM build in
+  # headless Chromium -- real canvas taps (mobile touch emulation and desktop
+  # mouse) at the probe-reported card/figure coordinates, with selection
+  # asserts and a frame-progress freeze check.
+  hud-browser-tests:
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/thedeepestspace/tbgwaf-dev:latest
+      options: --user root
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build tactics_app (WASM/WebGL2)
+        shell: bash # emsdk_env.sh can't locate itself when sourced from sh
+        run: |
+          . /opt/emsdk/emsdk_env.sh > /dev/null
+          emcmake cmake -B build-web -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-web --target tactics_app_web
+
+      - name: Install Playwright
+        run: |
+          npm install --no-save @playwright/test
+          npx playwright install --with-deps chromium
+
+      - name: Run HUD browser tests
+        run: npm run test:hud-browser
+
+      # Every test's video + trace (video/trace: "on"), pass or fail.
+      - name: Upload Playwright output
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: hud-browser-test-results
+          path: test-results
+          if-no-files-found: warn
+
   # Drift check: every pull_request job must be gated or explicitly excluded
   # (.github/ci-gate.json). See docs/ci-gate.md.
   check-ci-gate:
@@ -253,7 +337,7 @@ jobs:
   # needs: and the other pull_request workflows via the head-SHA wait below.
   ci-gate:
     if: always()
-    needs: [check-ci-gate, browser-and-adapter-tests, ci_image, select_ci_image, plan-shards, test-shard, build-and-test, visual-shard, headless-build-and-test]
+    needs: [check-ci-gate, browser-and-adapter-tests, ci_image, select_ci_image, plan-shards, test-shard, build-and-test, visual-shard, headless-build-and-test, hud-native-tests, hud-browser-tests]
     runs-on: ubuntu-latest
     permissions:
       contents: read

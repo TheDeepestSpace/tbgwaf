@@ -652,12 +652,28 @@ flowchart TD
     interval each). A peek or burst may run past 5 s: the figure freezes
     mid-action at the 5 s mark, holds that pose (exposed, if mid-peek)
     through planning, and finishes first thing next round, which shortens
-    that turn's budget by the same amount. The **Turn budget** panel at each
-    pane's top right shows every figure's bar. See
+    that turn's budget by the same amount. Each squad card shows that figure's
+    turn budget bar. See
     [docs/multi-action-turns.md](docs/multi-action-turns.md).
 - **Right-click drag** to orbit the camera; **scroll** to zoom. Either side
   can freely look around its own viewport at any time.
 - **Esc** cancels the current action/selection.
+- The action menu over the selected figure and the squad cards use icons
+  (name on hover): four-way arrows = Move, reticle = Shoot, eye beside a
+  wall = Peek L / Peek R / Peek over, no-entry sign = Pass, check = Done,
+  closed reticle = Fire, cross = Cancel.
+- The **squad panel** (bottom-left, issue #425) shows a fixed-size profile
+  card per figure of your own squad: HP bar on top, a wireframe bust
+  rendered from the figure's own model, the squad number top-left, a weapon
+  glyph bottom-right and a row of order icons (Move / Shoot / Peek / Pass)
+  along the bottom. Its title tags the phase (`PLANNING` / `LIVE` /
+  `STANDBY`). The order row is live only while planning; while a round
+  executes or a replay is showing (and on dead figures' cards) it stays
+  visible but greyed out, so cards never change size. Clicking a card focuses the camera on the figure (the
+  double-click treatment) and selects it for planning; hovering a card puts
+  a tracker box on the figure. Dead figures' cards grey out, but clicking
+  one still focuses the corpse. The title bar collapses the panel (handy on
+  small/touch screens). Jev-driven squads and spectators get no panel.
 
 Rounds are simultaneous (WEGO): both teams plan every living figure
 concurrently -- each viewport only accepts clicks for its own squad -- and a

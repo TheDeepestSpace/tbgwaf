@@ -18,6 +18,10 @@ units:
   - {id: 0, team: blue, position: [-0.5, 0, 3.1], facing_degrees: 270}
   - {id: 1, team: red, position: [0.55, 0, 10], facing_degrees: 270}
 
+# Squad cards on, so the goldens show each figure's turn budget bar.
+render:
+  squad_panel: true
+
 script:
   - action: peek
     actor: 0

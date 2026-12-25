@@ -65,11 +65,11 @@ one, so they behave as before.
   `choose_then`) arms an append. The next Move/Shoot/Peek goes after the
   current plan, and Pass/Cancel disarm it. Choosing an action *without* it
   re-plans the whole turn.
-- The **Turn budget** panel is pinned top-right in each pane. It shows one
-  bar per own figure, segmented by action: move green, shoot red, peek
-  yellow, carried remainder dimmed and striped. It has a 5 s mark, the
-  overrun in the same colours, hatched, beyond the mark ("+x.x") and again at
-  the start of a "next" bar, and a playhead while the round runs. The action
+- Each squad card (bottom-left squad panel, #425) ends with the figure's
+  turn budget: a "x.x / 5 s" readout and a bar segmented by action, with the
+  carried remainder dimmed and hatched, a white 5 s mark, the overrun
+  hatched beyond it with a red outline and "5.0 s +x.x", and a playhead
+  while the round runs. The action
   menu shows time used. Carried moves are drawn in amber on the map, and
   earlier chained moves in the plan green.
 - Scenario YAML: `then: true` on move/shoot/peek/pass steps. Assertions:

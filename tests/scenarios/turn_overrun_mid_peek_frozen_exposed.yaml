@@ -21,6 +21,10 @@ units:
   - {id: 1, team: red, position: [0.55, 0, 10], facing_degrees: 270}
   - {id: 2, team: blue, position: [-12, 0, -12], facing_degrees: 0}  # Keeps the match going.
 
+# Squad cards on, so the goldens show each figure's turn budget bar.
+render:
+  squad_panel: true
+
 script:
   - action: move
     actor: 0

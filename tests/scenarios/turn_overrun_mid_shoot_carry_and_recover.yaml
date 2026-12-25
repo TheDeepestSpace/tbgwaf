@@ -19,6 +19,10 @@ units:
   - {id: 1, team: blue, position: [-12, 0, 0], facing_degrees: 0}    # Sniper.
   - {id: 2, team: red, position: [12, 0, 0], facing_degrees: 180}
 
+# Squad cards on, so the goldens show each figure's turn budget bar.
+render:
+  squad_panel: true
+
 script:
   - action: pass
     actor: 0

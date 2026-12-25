@@ -568,6 +568,20 @@ else()
         TIMEOUT 120
         ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;SDL_VIDEODRIVER=x11"
       )
+      # Issue #461: see-through occluder set for a roof-standing figure in
+      # move mode (loads tests/scenarios, so it runs from the source dir).
+      add_executable(tactics_see_through_roof_tests tests/visual/see_through_roof_tests.cpp)
+      target_link_libraries(tactics_see_through_roof_tests PRIVATE tactics_gfx tactics_scenario
+                                                                PkgConfig::SDL2 PkgConfig::EGL)
+      add_test(
+        NAME see_through_roof_tests
+        COMMAND ${XVFB_RUN_EXECUTABLE} --auto-servernum $<TARGET_FILE:tactics_see_through_roof_tests>
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+      )
+      set_tests_properties(see_through_roof_tests PROPERTIES
+        TIMEOUT 300
+        ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;SDL_VIDEODRIVER=x11"
+      )
       # Golden-screenshot regression run (no --video: ffmpeg isn't needed for
       # the ctest pass, only for the PR review page built in CI).
       add_test(

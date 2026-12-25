@@ -1,4 +1,5 @@
 name: timeline_scrub_replay
+tags: [game-modes, timeline]
 description: >
   Turn timeline (issue #143): two rounds of movement are recorded, then replayed. Covers
   replay from the Start tick (initial positions restored, mover mid-walk one second in),

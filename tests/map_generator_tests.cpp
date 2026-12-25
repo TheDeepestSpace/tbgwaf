@@ -3375,6 +3375,7 @@ void TestEnterableBuildingsHaveDoorways() {
   c.enterableChance = 1.0f;
   int hollow = 0;
   bool multi = false;
+  int largestStairCount = 1;
   bool wideBay = false;  // Warehouses keep their wide loading bay.
   std::set<BuildingKind> kinds;
   for (uint32_t seed : kSeeds) {
@@ -3455,6 +3456,49 @@ void TestEnterableBuildingsHaveDoorways() {
             if (!other.stair) CHECK(std::fabs(other.vertices.front().y - s.vertices.front().y) < kEps);
           }
         }
+        // Very large buildings get extra stairs on their own walls, spread
+        // apart; small and medium ones keep the single stair.
+        {
+          const int wanted = std::min(4, static_cast<int>(PolygonArea(roof) / 100.0f));
+          CHECK(static_cast<int>(b.extraStairs.size()) <= std::max(0, wanted - 1));
+          if (wanted < 2) CHECK(b.extraStairs.empty());
+          largestStairCount = std::max(largestStairCount, 1 + static_cast<int>(b.extraStairs.size()));
+          std::vector<int> edges = {b.stairEdge};
+          for (const Building::ExtraStair& x : b.extraStairs) {
+            CHECK(x.edge >= 0);
+            CHECK(std::find(edges.begin(), edges.end(), x.edge) == edges.end());
+            edges.push_back(x.edge);
+            CHECK(x.surfaces.size() == b.floors.size() - 1);
+            for (size_t f = 0; f < x.surfaces.size(); ++f) {
+              const WalkSurface& flight = scene.walkSurfaces[x.surfaces[f]];
+              CHECK(flight.stair && flight.building == static_cast<int>(bi));
+              CHECK(flight.connectsToGround == (f == 0));
+              CHECK(!flight.neighbors.empty());
+              float lo = 1e9f, hi = -1e9f;
+              for (const glm::vec3& v : flight.vertices) {
+                lo = std::min(lo, v.y);
+                hi = std::max(hi, v.y);
+              }
+              CHECK(std::fabs(lo - b.floors[f].y0) < kEps && std::fabs(hi - b.floors[f + 1].y0) < kEps);
+              // Reaches the floor above (and the one below, past the ground).
+              bool above = false;
+              for (int ni : flight.neighbors) {
+                above |= std::fabs(scene.walkSurfaces[ni].vertices.front().y - b.floors[f + 1].y0) < kEps;
+              }
+              CHECK(above);
+            }
+            // Spread: no two stairs' wall centres closer than a few metres.
+            const glm::vec2 c = [&] {
+              const glm::vec2 p0 = roof[x.edge], p1 = roof[(x.edge + 1) % roof.size()];
+              return p0 + glm::normalize(p1 - p0) * (0.5f * (x.u0 + x.u1));
+            }();
+            const glm::vec2 m = [&] {
+              const glm::vec2 p0 = roof[b.stairEdge], p1 = roof[(b.stairEdge + 1) % roof.size()];
+              return p0 + glm::normalize(p1 - p0) * (0.5f * (b.stairU0 + b.stairU1));
+            }();
+            CHECK(glm::distance(c, m) > 4.0f);
+          }
+        }
         for (size_t f = 0; f + 1 < b.floors.size(); ++f) {
           const WalkSurface& flight = scene.walkSurfaces[b.stairSurfaces[f]];
           CHECK(flight.stair && flight.building == static_cast<int>(bi));
@@ -3480,6 +3524,7 @@ void TestEnterableBuildingsHaveDoorways() {
   }
   CHECK(hollow > 0);
   CHECK(multi);
+  CHECK(largestStairCount >= 2);  // Some very large building got extra stairs.
   CHECK(wideBay);
   CHECK(kinds.count(BuildingKind::Residential) > 0);
   // Zero chance keeps every building solid.
@@ -3669,7 +3714,11 @@ void TestEnterableFloorsReachableByStairs() {
               onBuilding |= SurfaceContainsXZ(s, p.x, p.z) &&
                             std::fabs(SurfaceHeightAt(s, p.x, p.z) - p.y) < 1e-2f;
             }
-            for (const int si2 : b.stairSurfaces) {
+            std::vector<int> flights = b.stairSurfaces;
+            for (const Building::ExtraStair& x : b.extraStairs) {
+              flights.insert(flights.end(), x.surfaces.begin(), x.surfaces.end());
+            }
+            for (const int si2 : flights) {
               const WalkSurface& s = scene.walkSurfaces[si2];
               onBuilding |= SurfaceContainsXZ(s, p.x, p.z) &&
                             std::fabs(SurfaceHeightAt(s, p.x, p.z) - p.y) < 1e-2f;

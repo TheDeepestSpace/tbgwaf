@@ -1,4 +1,5 @@
 name: burst_stops_on_early_death
+tags: [combat, burst]
 description: >
   A burst keeps firing after its target goes down (the whole requested magazine level is
   taken, issue #140) -- but a dead SHOOTER releases the trigger: blue 0 plans a full

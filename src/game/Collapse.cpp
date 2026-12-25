@@ -339,6 +339,34 @@ void CollapseCluster(Scene* scratch, const SupportCluster& cluster, uint32_t see
     cut.rect = glm::vec4(lo.x - 0.1f, lo.y - 0.1f, hi.x + 0.1f, hi.y + 0.1f);
     details[i].removed = planChange(std::move(cut));
   }
+  // Partial massing failures (a parapet ring snapping where its footing
+  // fell): the cut keeps the standing segments as their own details; the
+  // removed spans join this cluster's debris.
+  for (const SupportCluster::MassingBreak& brk : cluster.massingBreaks) {
+    if (brk.massing < 0 || brk.massing >= static_cast<int>(scratch->massing.size())) continue;
+    const MassingDetail& d = scratch->massing[brk.massing];
+    if (d.dead || d.footprint.size() < 3 || d.y1 <= d.y0) continue;
+    const float y0 = d.y0, y1 = d.y1;
+    WorldChange cut;
+    cut.kind = WorldChangeKind::MassingCut;
+    cut.target = brk.massing;
+    cut.rect = brk.rect;
+    for (const Poly& keep : brk.kept) {
+      Obstacle piece;
+      piece.footprint = keep;
+      piece.bounds.min = glm::vec3(1e30f, y0, 1e30f);
+      piece.bounds.max = glm::vec3(-1e30f, y1, -1e30f);
+      for (const glm::vec2& p : keep) {
+        piece.bounds.min.x = std::min(piece.bounds.min.x, p.x);
+        piece.bounds.max.x = std::max(piece.bounds.max.x, p.x);
+        piece.bounds.min.z = std::min(piece.bounds.min.z, p.y);
+        piece.bounds.max.z = std::max(piece.bounds.max.z, p.y);
+      }
+      cut.pieces.push_back(std::move(piece));
+    }
+    if (!planChange(std::move(cut))) continue;
+    for (const Poly& gone : brk.removed) details.push_back({gone, y0, y1, true});
+  }
   for (size_t i = 0; i < prisms.size(); ++i) {
     WorldChange gone;
     gone.kind = WorldChangeKind::ObstacleRemoved;
@@ -836,6 +864,69 @@ void CollapseCluster(Scene* scratch, const SupportCluster& cluster, uint32_t see
   }
 }
 
+// True when live wall material (a fractured piece judged by its real profile,
+// never a thin floor/roof slab) covers any of the `count` probes -- (u, y)
+// points in the wall plane running from `a` along `d`. Only walls reaching
+// the y band [yLo, yHi] are looked at.
+bool StandingWallAt(const Scene& scene, const glm::vec2& a, const glm::vec2& d,
+                    const glm::vec2* probes, int count, float yLo, float yHi) {
+  for (const Obstacle& w : scene.obstacles) {
+    if (w.dead || w.navOnly || w.kind == ObstacleKind::Rubble) continue;
+    if (w.bounds.max.y < yLo || w.bounds.min.y > yHi) continue;
+    const Poly f = ObstacleFootprint(w);
+    if (f.size() < 3) continue;
+    const Poly fat = ExpandConvexPolygon(f, 0.05f);
+    if (fat.empty()) continue;
+    WallFrame frame;
+    const bool wall = WallFrameOf(w, &frame);
+    if (!wall && w.bounds.max.y - w.bounds.min.y < 0.6f) continue;  // A slab.
+    for (int i = 0; i < count; ++i) {
+      const glm::vec2& pr = probes[i];
+      const glm::vec2 xz = a + d * pr.x;
+      if (pr.y < w.bounds.min.y || pr.y > w.bounds.max.y) continue;
+      if (!PointInConvexPolygon(xz, fat)) continue;
+      if (wall && w.profile.size() >= 3) {
+        const glm::vec2 local(glm::dot(xz - f[0], frame.d), pr.y);
+        if (!PointInConvexPolygon(local, ExpandConvexPolygon(w.profile, 0.05f))) continue;
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
+// Street-level awnings hang off the wall behind them: once no wall stands at
+// their back edge any more they are cut away (MassingCut) with the wall.
+void RemoveOrphanAwnings(Scene* scratch, float delay, const BombSpec& bomb,
+                         std::vector<WorldChange>* plan) {
+  for (size_t i = 0; i < scratch->massing.size(); ++i) {
+    const MassingDetail m = scratch->massing[i];
+    if (m.dead || m.kind != MassingDetail::Kind::Awning || m.footprint.size() < 4) continue;
+    const glm::vec2 a = m.footprint[0], b = m.footprint[1];
+    const glm::vec2 out = m.footprint[3] - m.footprint[0];
+    if (glm::length(b - a) < 1e-4f || glm::length(out) < 1e-4f) continue;
+    const glm::vec2 d = glm::normalize(b - a);
+    const float len = glm::length(b - a);
+    const glm::vec2 in = -glm::normalize(out);
+    // Probe just behind the back edge (into the wall) at both ends and the middle.
+    const glm::vec2 a2 = a + in * 0.1f;
+    const float ym = 0.5f * (m.y0 + m.y1);
+    const glm::vec2 probes[3] = {{0.1f * len, ym}, {0.5f * len, ym}, {0.9f * len, ym}};
+    if (StandingWallAt(*scratch, a2, d, probes, 3, m.y0 - 0.35f, m.y1 + 0.35f)) continue;
+    glm::vec2 lo(1e30f), hi(-1e30f);
+    for (const glm::vec2& p : m.footprint) {
+      lo = glm::min(lo, p);
+      hi = glm::max(hi, p);
+    }
+    WorldChange cut;
+    cut.kind = WorldChangeKind::MassingCut;
+    cut.target = static_cast<int>(i);
+    cut.at = delay;
+    cut.rect = glm::vec4(lo.x - 0.1f, lo.y - 0.1f, hi.x + 0.1f, hi.y + 0.1f);
+    if (ApplyPlannedChange(scratch, cut, bomb, delay)) plan->push_back(std::move(cut));
+  }
+}
+
 // A window frame or door leaf is laid out on the wall around it. Once no wall
 // piece stands near it any more (everything it hung from was blasted away or
 // came down with a collapse) it would float in the air: it goes too -- its
@@ -853,21 +944,17 @@ void RemoveOrphanOpenings(Scene* scratch, float delay, const BombSpec& bomb, uin
     if (!FacadeOpeningEdge(*scratch, o, &a, &b)) continue;
     const glm::vec2 d = glm::normalize(b - a);
     const glm::vec2 n(-d.y, d.x);
-    bool held = false;
-    for (const Obstacle& w : scratch->obstacles) {
-      if (held) break;
-      if (w.dead || w.navOnly || w.kind == ObstacleKind::Rubble) continue;
-      if (w.bounds.max.y < o.y0 - kMargin || w.bounds.min.y > o.y1 + kMargin) continue;
-      float u0 = 1e30f, u1 = -1e30f, n0 = 1e30f, n1 = -1e30f;
-      for (const glm::vec2& v : ObstacleFootprint(w)) {
-        const float u = glm::dot(v - a, d), nn = glm::dot(v - a, n);
-        u0 = std::min(u0, u);
-        u1 = std::max(u1, u);
-        n0 = std::min(n0, nn);
-        n1 = std::max(n1, nn);
-      }
-      held = u1 >= o.u0 - kMargin && u0 <= o.u1 + kMargin && n1 >= -kMargin && n0 <= kMargin;
-    }
+    // Held only if solid material stands right against the frame: probe a
+    // point just outside each of its four sides, in the wall plane. A
+    // fractured wall piece must actually cover the probe (its profile, not
+    // its bounding box), and thin horizontal slabs (floors, roofs) never hold
+    // a frame -- otherwise a frame left in a column of destroyed wall stays
+    // hanging against the neighbouring slab or pillar box.
+    constexpr float kProbe = 0.12f;
+    const float um = 0.5f * (o.u0 + o.u1), ym = 0.5f * (o.y0 + o.y1);
+    const glm::vec2 probes[4] = {{um, o.y0 - kProbe}, {um, o.y1 + kProbe},
+                                 {o.u0 - kProbe, ym}, {o.u1 + kProbe, ym}};
+    const bool held = StandingWallAt(*scratch, a, d, probes, 4, o.y0 - kMargin, o.y1 + kMargin);
     if (held) continue;
     WorldChange gone;
     gone.kind = WorldChangeKind::OpeningRemoved;
@@ -1117,6 +1204,7 @@ std::vector<WorldChange> PlanDestruction(const Scene& scene, const BombSpec& bom
     // Frames left on nothing by this wave go with it.
     RemoveOrphanOpenings(&scratch, waveDelay, bomb,
                          Mix(Mix(bomb.seed, 0x1b873593u), static_cast<uint32_t>(wave)), &plan);
+    RemoveOrphanAwnings(&scratch, waveDelay, bomb, &plan);
 
     if (impacts.empty() || depth >= kMaxCascadeDepth) break;
     // The strongest hit per struck building, hardest first, capped.
@@ -1164,6 +1252,7 @@ std::vector<WorldChange> PlanDestruction(const Scene& scene, const BombSpec& bom
   float end = 0.0f;
   for (const WorldChange& c : plan) end = std::max(end, c.at);
   RemoveOrphanOpenings(&scratch, end, bomb, Mix(bomb.seed, 0xcc9e2d51u), &plan);
+  RemoveOrphanAwnings(&scratch, end, bomb, &plan);
   // The tail, in time order: chunks carried on from where they land, and the
   // mounds. (A height patch touches no obstacle or litter index, so the two
   // interleave freely.)

@@ -114,6 +114,31 @@ float HullDistance(glm::vec2 p, const Poly& hull, glm::vec2* edgeA = nullptr,
   return best;
 }
 
+// Convex `poly` clipped to the axis-aligned rect (x0,z0)-(x1,z1); winding
+// preserved. Fewer than three vertices mean the rect misses it.
+Poly ClipConvexToRect(Poly poly, float x0, float z0, float x1, float z1) {
+  const auto clip = [](const Poly& in, auto inside) {
+    Poly out;
+    for (size_t i = 0; i < in.size(); ++i) {
+      const glm::vec2 a = in[i], b = in[(i + 1) % in.size()];
+      const float da = inside(a), db = inside(b);
+      if (da >= 0.0f) out.push_back(a);
+      if ((da < 0.0f) != (db < 0.0f)) out.push_back(a + (b - a) * (da / (da - db)));
+    }
+    return out;
+  };
+  poly = clip(poly, [&](glm::vec2 p) { return p.x - x0; });
+  poly = clip(poly, [&](glm::vec2 p) { return x1 - p.x; });
+  poly = clip(poly, [&](glm::vec2 p) { return p.y - z0; });
+  poly = clip(poly, [&](glm::vec2 p) { return z1 - p.y; });
+  return poly;
+}
+
+// Massing supporter rule, shared by the ride solve and MassingHasFooting: a
+// supporter's top reaches the detail's base and their outlines touch.
+constexpr float kMassingLevelTol = 0.4f;
+constexpr float kMassingTouchPad = 0.35f;
+
 }  // namespace
 
 std::vector<SupportCluster> SolveSupport(const Scene& scene,
@@ -251,6 +276,36 @@ std::vector<SupportCluster> SolveSupport(const Scene& scene,
       }
     }
 
+    // --- Bearing. Only column stacks with real footing may carry spans: a
+    // contact-connected group of carried columns qualifies when its anchored
+    // members stand on at least kMinBearingArea of plan area. A slimmer
+    // remnant (the torn corner stub a blast leaves) keeps standing itself
+    // but feeds no hull, so nothing rides on it.
+    std::vector<char> bearing(n, 0);
+    {
+      std::vector<char> seen(n, 0);
+      for (size_t i = 0; i < n; ++i) {
+        if (seen[i] || !elems[i].carried || !elems[i].column) continue;
+        std::vector<int> members;
+        std::vector<int> stack{static_cast<int>(i)};
+        seen[i] = 1;
+        float area = 0.0f;
+        while (!stack.empty()) {
+          const int at = stack.back();
+          stack.pop_back();
+          members.push_back(at);
+          if (elems[at].anchored) area += PolygonArea(elems[at].footprint);
+          for (const int next : touch[at]) {
+            if (seen[next] || !elems[next].carried || !elems[next].column) continue;
+            seen[next] = 1;
+            stack.push_back(next);
+          }
+        }
+        if (area < kMinBearingArea) continue;
+        for (const int member : members) bearing[member] = 1;
+      }
+    }
+
     // --- Overhang rule. What the columns reaching a level stand around --
     // their convex hull -- is held up at that level: it spans between them.
     // A piece whose centre of mass lies over that hull rests on it; one
@@ -269,8 +324,9 @@ std::vector<SupportCluster> SolveSupport(const Scene& scene,
         if (level.key == key) return level.hull;
       }
       std::vector<glm::vec2> points;
-      for (const Element& e : elems) {
-        if (!e.carried || !e.column || e.bounds.max.y < y - kLevelTol) continue;
+      for (size_t i = 0; i < n; ++i) {
+        const Element& e = elems[i];
+        if (!bearing[i] || e.bounds.max.y < y - kLevelTol) continue;
         for (const glm::vec2& p : e.footprint) points.push_back(p);
       }
       levels.push_back({key, ConvexHull2D(std::move(points))});
@@ -362,39 +418,156 @@ std::vector<SupportCluster> SolveSupport(const Scene& scene,
     if (local.empty()) continue;
 
     // --- Massing rides on the elements it stands on: it goes with them
-    // when every supporter detaches.
+    // when every supporter detaches. A detail that keeps only part of its
+    // footing snaps instead (issue #445: a parapet ring left whole because
+    // one segment of it still had a supporter): the spans reaching more than
+    // kMaxOverhang past every standing supporter break off and ride, the
+    // rest stays.
     for (int m = 0; m < static_cast<int>(scene.massing.size()); ++m) {
       const MassingDetail& detail = scene.massing[m];
       if (detail.building != b || detail.dead || detail.footprint.size() < 3) continue;
-      bool anySupporter = false, anyStanding = false;
-      int rideCluster = -1;
+      std::vector<int> standing, fallen;
       for (size_t i = 0; i < obstacleCount; ++i) {
         const Element& e = elems[i];
-        if (std::fabs(e.bounds.max.y - detail.y0) > 0.4f) continue;
-        if (!ConvexTouch(e.footprint, detail.footprint, 0.35f)) continue;
-        anySupporter = true;
-        if (supported[i]) {
-          anyStanding = true;
-          break;
-        }
-        if (rideCluster < 0) rideCluster = component[i];
+        if (std::fabs(e.bounds.max.y - detail.y0) > kMassingLevelTol) continue;
+        if (!ConvexTouch(e.footprint, detail.footprint, kMassingTouchPad)) continue;
+        (supported[i] ? standing : fallen).push_back(static_cast<int>(i));
       }
-      if (!anySupporter || anyStanding || rideCluster < 0) continue;
-      SupportCluster& cluster = local[rideCluster];
-      cluster.massing.push_back(m);
-      const float volume =
-          PolygonArea(detail.footprint) * std::max(detail.y1 - detail.y0, 0.01f);
-      glm::vec2 mean(0.0f);
-      for (const glm::vec2& p : detail.footprint) mean += p;
-      mean /= static_cast<float>(detail.footprint.size());
-      cluster.center = (cluster.center * cluster.mass +
-                        glm::vec3(mean.x, 0.5f * (detail.y0 + detail.y1), mean.y) * volume) /
-                       (cluster.mass + volume);
-      cluster.mass += volume;
+      if (fallen.empty()) continue;
+      const float height = std::max(detail.y1 - detail.y0, 0.01f);
+      const auto accrue = [&](SupportCluster* cluster, const Poly& piece) {
+        const float volume = PolygonArea(piece) * height;
+        const glm::vec2 mean = MeanOf(piece);
+        cluster->center = (cluster->center * cluster->mass +
+                           glm::vec3(mean.x, 0.5f * (detail.y0 + detail.y1), mean.y) * volume) /
+                          (cluster->mass + volume);
+        cluster->mass += volume;
+      };
+      if (standing.empty()) {
+        SupportCluster& cluster = local[component[fallen.front()]];
+        cluster.massing.push_back(m);
+        accrue(&cluster, detail.footprint);
+        continue;
+      }
+      // Partial footing: snap along the detail's long axis. A sloped-top
+      // detail (deck rail) cannot be partially cut; it stays whole on what
+      // still holds it.
+      if (!detail.top.empty()) continue;
+      glm::vec2 lo(1e30f), hi(-1e30f);
+      for (const glm::vec2& p : detail.footprint) {
+        lo = glm::min(lo, p);
+        hi = glm::max(hi, p);
+      }
+      const bool alongX = hi.x - lo.x >= hi.y - lo.y;
+      const auto proj = [&](const glm::vec2& p) { return alongX ? p.x : p.y; };
+      std::vector<glm::vec2> covered;  // Held spans: standing footings + overhang.
+      for (const int i : standing) {
+        float s0 = 1e30f, s1 = -1e30f;
+        for (const glm::vec2& p : elems[i].footprint) {
+          s0 = std::min(s0, proj(p));
+          s1 = std::max(s1, proj(p));
+        }
+        covered.emplace_back(s0 - kMaxOverhang, s1 + kMaxOverhang);
+      }
+      std::sort(covered.begin(), covered.end(),
+                [](const glm::vec2& a, const glm::vec2& p) { return a.x < p.x; });
+      const float d0 = alongX ? lo.x : lo.y, d1 = alongX ? hi.x : hi.y;
+      std::vector<glm::vec2> runs;  // Unsupported spans of [d0, d1].
+      float at = d0;
+      for (const glm::vec2& c : covered) {
+        if (c.x > at) runs.emplace_back(at, std::min(c.x, d1));
+        at = std::max(at, c.y);
+        if (at >= d1) break;
+      }
+      if (at < d1) runs.emplace_back(at, d1);
+      SupportCluster::MassingBreak brk;
+      brk.massing = m;
+      glm::vec2 cutLo(1e30f), cutHi(-1e30f);
+      for (const glm::vec2& run : runs) {
+        if (run.y - run.x < 0.2f) continue;
+        const float a0 = alongX ? run.x : lo.x - 0.1f;
+        const float a1 = alongX ? run.y : hi.x + 0.1f;
+        const float c0 = alongX ? lo.y - 0.1f : run.x;
+        const float c1 = alongX ? hi.y + 0.1f : run.y;
+        Poly piece = ClipConvexToRect(detail.footprint, a0, c0, a1, c1);
+        if (piece.size() < 3 || PolygonArea(piece) < 0.02f) continue;
+        brk.removed.push_back(std::move(piece));
+        cutLo = glm::min(cutLo, glm::vec2(a0, c0));
+        cutHi = glm::max(cutHi, glm::vec2(a1, c1));
+      }
+      if (brk.removed.empty()) continue;
+      // What stays: the held spans, clipped back to the detail.
+      float keep = d0;
+      std::vector<glm::vec2> keptRuns;
+      for (const glm::vec2& run : runs) {
+        if (run.x > keep) keptRuns.emplace_back(keep, run.x);
+        keep = std::max(keep, run.y);
+      }
+      if (keep < d1) keptRuns.emplace_back(keep, d1);
+      for (const glm::vec2& run : keptRuns) {
+        const float a0 = alongX ? run.x : lo.x - 0.1f;
+        const float a1 = alongX ? run.y : hi.x + 0.1f;
+        const float c0 = alongX ? lo.y - 0.1f : run.x;
+        const float c1 = alongX ? hi.y + 0.1f : run.y;
+        Poly piece = ClipConvexToRect(detail.footprint, a0, c0, a1, c1);
+        if (piece.size() >= 3 && PolygonArea(piece) >= 0.02f) brk.kept.push_back(std::move(piece));
+      }
+      if (brk.kept.empty()) {
+        // Nothing worth keeping after all: the whole detail rides.
+        SupportCluster& cluster = local[component[fallen.front()]];
+        cluster.massing.push_back(m);
+        accrue(&cluster, detail.footprint);
+        continue;
+      }
+      brk.rect = glm::vec4(cutLo.x, cutLo.y, cutHi.x, cutHi.y);
+      // The cluster of the fallen supporter nearest the removed spans owns
+      // the break (deterministic: ties keep the lowest element index).
+      float mid = 0.0f, span = 0.0f;
+      for (const Poly& piece : brk.removed) {
+        const float area = PolygonArea(piece);
+        mid += proj(MeanOf(piece)) * area;
+        span += area;
+      }
+      mid /= std::max(span, 1e-6f);
+      int owner = fallen.front();
+      float best = 1e30f;
+      for (const int i : fallen) {
+        const float d =
+            std::fabs(proj(glm::vec2(elems[i].centroid.x, elems[i].centroid.z)) - mid);
+        if (d < best - 1e-6f) {
+          best = d;
+          owner = i;
+        }
+      }
+      SupportCluster& cluster = local[component[owner]];
+      for (const Poly& piece : brk.removed) accrue(&cluster, piece);
+      cluster.massingBreaks.push_back(std::move(brk));
     }
     for (SupportCluster& cluster : local) clusters.push_back(std::move(cluster));
   }
   return clusters;
+}
+
+bool MassingHasFooting(const Scene& scene, const MassingDetail& detail) {
+  if (detail.dead || detail.footprint.size() < 3) return true;
+  const Building* home =
+      detail.building >= 0 && detail.building < static_cast<int>(scene.buildings.size())
+          ? &scene.buildings[detail.building]
+          : nullptr;
+  for (int i = 0; i < static_cast<int>(scene.obstacles.size()); ++i) {
+    const Obstacle& o = scene.obstacles[i];
+    if (o.dead || o.navOnly || o.kind == ObstacleKind::Rubble || IsStreetFixture(o.kind)) {
+      continue;
+    }
+    const bool owned = o.building == detail.building ||
+                       (home && home->obstacle == i);
+    if (detail.building >= 0 && !owned) continue;
+    if (std::fabs(o.bounds.max.y - detail.y0) > kMassingLevelTol) continue;
+    const Poly footprint = ObstacleFootprint(o);
+    if (footprint.size() < 3) continue;
+    if (ConvexTouch(footprint, detail.footprint, kMassingTouchPad)) return true;
+  }
+  return false;
 }
 
 }  // namespace tactics

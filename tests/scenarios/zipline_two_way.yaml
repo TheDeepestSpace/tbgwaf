@@ -1,4 +1,5 @@
 name: zipline_two_way
+tags: [movement, zipline]
 description: >
   Issue #166: ziplines are two-way. Same line as zipline_walk_ride_walk; Blue
   starts beside the far anchor and rides back west to a destination 38 units

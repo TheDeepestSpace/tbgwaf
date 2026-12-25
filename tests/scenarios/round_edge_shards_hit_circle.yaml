@@ -1,4 +1,5 @@
 name: round_edge_shards_hit_circle
+tags: [physics, round-edge]
 description: >
   Issue #398: the playable circle is an invisible wall for debris. On a miniature round map
   (r = 10) a concrete wall stands just inside the line with nothing beyond it. A strong blast

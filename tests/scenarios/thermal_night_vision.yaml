@@ -1,4 +1,5 @@
 name: thermal_night_vision
+tags: [visibility, thermal]
 description: >
   Issue #177 thermal rendering, black-hot polarity (modeled on real aerial FLIR
   footage): figures are near-black hot silhouettes on a washed-out bright world

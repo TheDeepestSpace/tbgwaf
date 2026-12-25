@@ -1,5 +1,5 @@
 name: collapse_tall_all_supports_destroyed
-tags: [collapse, destruction]
+tags: [physics, collapse, destruction]
 description: >
   Tall-building collapse (full): a five-storey block (seed 2) has every ground-floor support
   blown out by a bomb armed inside the ground floor. Goldens: before, mid-collapse (replay points)

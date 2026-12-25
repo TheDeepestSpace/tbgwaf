@@ -1,4 +1,5 @@
 name: playbook_sighting_memory_fades_out
+tags: [combat, playbook]
 description: >
   Ghosts show for the turn only: red is seen by blue once, then runs out of blue's FOV. When
   the turn ends the ghosts are fully visible, then fade out over kGhostFadeDuration (0.5s) each,

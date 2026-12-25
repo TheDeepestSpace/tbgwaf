@@ -11,6 +11,7 @@
 # Red 1 then moves across the open lane so the last turn shows figures
 # neither casting nor receiving the mask. Blue 0 passes.
 name: fov_shadow_map_building_walls
+tags: [visibility, fov]
 
 map:
   obstacles:

@@ -60,6 +60,15 @@ struct LightingSettings {
   float colorBounceStrength = 0.6f;
   float exposure = 1.0f;  // Post multiply on the composited pane...
   float contrast = 1.0f;  // ...then a pivot around mid-gray.
+  // Soft, chamfered-looking block edges (issue #448): within bevelRadius of
+  // a building/obstacle block edge the fragment normal turns toward the
+  // adjacent face (a rounded-edge falloff), so edges catch light, shadow
+  // and AO softly. The radius is world metres, constant whatever the block's
+  // scale. Applies to both the normal and the thermal/AO lit paths; figures
+  // and spheres are untouched. Off keeps the legacy hard edges bit-exactly.
+  bool bevel = false;
+  float bevelRadius = 0.06f;   // World metres, 0..0.25.
+  float bevelStrength = 1.0f;  // 0 = hard edges, 1 = fully rounded normals.
 
   bool operator==(const LightingSettings& o) const {
     return hemisphere == o.hemisphere && skyColor == o.skyColor &&
@@ -67,7 +76,8 @@ struct LightingSettings {
            sunIntensity == o.sunIntensity && aoAmbientOnly == o.aoAmbientOnly &&
            albedoVariation == o.albedoVariation && colorBounce == o.colorBounce &&
            colorBounceStrength == o.colorBounceStrength && exposure == o.exposure &&
-           contrast == o.contrast;
+           contrast == o.contrast && bevel == o.bevel && bevelRadius == o.bevelRadius &&
+           bevelStrength == o.bevelStrength;
   }
   bool operator!=(const LightingSettings& o) const { return !(*this == o); }
 };

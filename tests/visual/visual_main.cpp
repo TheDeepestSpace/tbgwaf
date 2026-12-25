@@ -107,6 +107,9 @@ struct Options {
   // every preset x mode without committing a golden per combination.
   std::string aoPreset;  // "off" | "mobile" | "desktop" | "ultra"; empty = scenario's.
   std::string aoMode;    // "ssao" | "voxel" | "hybrid"; empty = scenario's/preset's.
+  // Soft block-edge bevel (issue #448) override for A/B screenshots and
+  // profiling: "on" | "off"; empty keeps the preset's setting.
+  std::string bevel;
   int pixelThreshold = 25;       // Max per-channel delta still considered "same".
   double maxDiffFraction = 0.002;  // Max fraction of differing pixels still passing.
   std::vector<fs::path> scenarios;
@@ -347,6 +350,10 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
   // SSAO-only look every existing golden pins.
   ApplyAoSettings(options.aoPreset.empty() ? scenario.aoPreset : options.aoPreset,
                   options.aoMode.empty() ? scenario.aoMode : options.aoMode, &renderDebug);
+  // --bevel on|off: force the soft block-edge bevel (issue #448) over the
+  // preset's setting, for before/after captures of one scenario.
+  if (options.bevel == "on") renderDebug.lighting.bevel = true;
+  if (options.bevel == "off") renderDebug.lighting.bevel = false;
   // --profile: per-pane RenderPane wall time (glFinish before and after)
   // and the number of own living units whose cones were drawn, so the cost
   // per pane and per unit can be read off.
@@ -929,6 +936,14 @@ bool ParseArgs(int argc, char** argv, Options* options) {
       const char* v = NextValue("--ao-mode");
       if (!v) return false;
       options->aoMode = v;
+    } else if (arg == "--bevel") {
+      const char* v = NextValue("--bevel");
+      if (!v) return false;
+      options->bevel = v;
+      if (options->bevel != "on" && options->bevel != "off") {
+        std::fprintf(stderr, "--bevel takes on or off\n");
+        return false;
+      }
     } else if (arg == "--profile") {
       options->profile = true;
     } else if (arg == "--pixel-threshold") {
@@ -945,6 +960,7 @@ bool ParseArgs(int argc, char** argv, Options* options) {
           "         [--server tbgwaf_server_testctl]\n"
           "         [--fov-shadow-map] [--profile]\n"
           "         [--ao-preset off|mobile|desktop|ultra] [--ao-mode ssao|voxel|hybrid]\n"
+          "         [--bevel on|off]\n"
           "         [--goldens-dir DIR] [--out-dir DIR] [--pixel-threshold N]\n"
           "         [--max-diff-fraction F] [scenario.yaml ...]\n"
           "Runs all scenarios under tests/scenarios/ when none are listed.\n"

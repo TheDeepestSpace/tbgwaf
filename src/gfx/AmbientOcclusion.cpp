@@ -593,6 +593,11 @@ void ApplyLightingPreset(AoQualityPreset preset, LightingSettings* lighting,
   l.colorBounceStrength = 0.6f;
   l.exposure = 1.0f;
   l.contrast = 1.08f;
+  // Soft block edges (issue #448), on at every quality tier: the bevel is
+  // one fragment-shader branch on block geometry, cheap enough for Mobile.
+  l.bevel = true;
+  l.bevelRadius = 0.06f;
+  l.bevelStrength = 1.0f;
   *lighting = l;
   if (contact) {
     // Short, gentle contact gradients; the voxel term owns the long reach.

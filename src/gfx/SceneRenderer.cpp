@@ -244,17 +244,27 @@ void main() {
 const char* kLitVertexShaderSrc = R"(#version 300 es
 layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec3 aNormal;
+// Block box of the soft edge bevel (issue #448), already in world space:
+// center.xyz + U-axis x, half extents (U, Y, V) + U-axis z. Zero half
+// extents (the default, and the generic attribute value for meshes without
+// these arrays) mark non-block geometry, which keeps hard edges.
+layout(location = 2) in vec4 aBevelA;
+layout(location = 3) in vec4 aBevelB;
 uniform mat4 uMVP;
 uniform mat4 uModel;
 uniform mat4 uLightSpaceMatrix;
 out vec3 vWorldPos;
 out vec3 vWorldNormal;
 out vec4 vLightSpacePos;
+out vec4 vBevelA;
+out vec4 vBevelB;
 void main() {
   vec4 world = uModel * vec4(aPos, 1.0);
   vWorldPos = world.xyz;
   vWorldNormal = transpose(inverse(mat3(uModel))) * aNormal;
   vLightSpacePos = uLightSpaceMatrix * world;
+  vBevelA = aBevelA;
+  vBevelB = aBevelB;
   gl_Position = uMVP * vec4(aPos, 1.0);
 }
 )";
@@ -265,7 +275,14 @@ precision highp int;
 in vec3 vWorldPos;
 in vec3 vWorldNormal;
 in vec4 vLightSpacePos;
+in vec4 vBevelA;
+in vec4 vBevelB;
 uniform vec4 uColor;
+// Soft block-edge bevel (issue #448): radius in world metres (constant
+// whatever the block's scale; 0 = off, the legacy hard edges bit-exactly)
+// and how far the normal is turned (0 hard .. 1 fully rounded).
+uniform float uBevelRadius;
+uniform float uBevelStrength;
 uniform vec3 uLightDir;  // Direction the light travels; surfaces face -uLightDir.
 uniform vec3 uViewPos;
 uniform sampler2D uShadowMap;
@@ -361,6 +378,34 @@ vec4 WithBoundary(vec4 color) {
   return vec4(mix(rgb, uHazeColor, haze), color.a);
 }
 
+// Soft, chamfered-looking block edges (issue #448): within uBevelRadius of
+// a block edge, follow the surface normal of the block's box with its edges
+// rounded at that radius -- the normal turns toward the adjacent face, so
+// edges catch light, shadow and AO softly while the geometry stays a hard
+// prism. The box comes in per vertex (vBevelA/vBevelB: center, half extents
+// along its local U/Y/V axes, U a unit XZ direction for yawed pieces); zero
+// half extents mark non-block geometry (ground, figures, debris prisms),
+// which keeps hard edges. uBevelStrength blends between the hard and the
+// rounded normal.
+vec3 BevelNormal(vec3 n) {
+  if (uBevelRadius <= 0.0 || uBevelStrength <= 0.0) return n;
+  vec3 h = vBevelB.xyz;
+  if (h.x <= 0.0 || h.y <= 0.0 || h.z <= 0.0) return n;
+  // Thin pieces cap the radius so opposite faces never share a bevel.
+  float r = min(uBevelRadius, min(h.x, min(h.y, h.z)) * 0.95);
+  if (r <= 0.0) return n;
+  vec2 u = vec2(vBevelA.w, vBevelB.w);  // The box's U axis in world XZ.
+  vec3 d = vWorldPos - vBevelA.xyz;
+  vec3 p = vec3(dot(d.xz, u), d.y, dot(d.xz, vec2(-u.y, u.x)));
+  vec3 q = abs(p) - (h - vec3(r));
+  vec3 rounded = max(q, vec3(0.0));
+  float len = length(rounded);
+  if (len < 1e-5) return n;
+  vec3 soft = sign(p) * (rounded / len);
+  vec3 world = vec3(soft.x * u.x - soft.z * u.y, soft.y, soft.x * u.y + soft.z * u.x);
+  return normalize(mix(n, world, uBevelStrength));
+}
+
 float ComputeShadow(vec3 normal) {
   if (uDisableShadows != 0) return 0.0;
   vec3 proj = vLightSpacePos.xyz / vLightSpacePos.w;
@@ -446,7 +491,7 @@ vec4 HemisphereShade(float albedoTone, vec3 normal, vec2 p, float shadowAtten) {
 }
 
 void main() {
-  vec3 normal = normalize(vWorldNormal);
+  vec3 normal = BevelNormal(normalize(vWorldNormal));
   vec3 viewDir = normalize(uViewPos - vWorldPos);
   if (dot(normal, viewDir) < 0.0) normal = -normal;
   // Alpha tags see-through geometry for its outline-only pass: 0.75 the
@@ -864,6 +909,19 @@ void DrawBoxLit(const Shader& shader, const CubeMesh& cube, const glm::mat4& vie
       glm::translate(glm::mat4(1.0f), minCorner) * glm::scale(glm::mat4(1.0f), size);
   DrawBoxLitModel(shader, cube, viewProj, lightSpaceMatrix, model, color);
 }
+
+// Bevel box for a dynamic CubeMesh draw of an axis-aligned block (issue
+// #448): CubeMesh VAOs carry no bevel arrays, so attribute locations 2/3
+// fall back to the generic current values set here. That state is global
+// (not per-VAO), so ClearCubeBevel must follow the draw -- its zero half
+// extents are what keep every other CubeMesh/SphereMesh draw unbevelled.
+void SetCubeBevel(const glm::vec3& minCorner, const glm::vec3& size) {
+  const glm::vec3 center = minCorner + 0.5f * size;
+  glVertexAttrib4f(2, center.x, center.y, center.z, 1.0f);
+  glVertexAttrib4f(3, 0.5f * size.x, 0.5f * size.y, 0.5f * size.z, 0.0f);
+}
+
+void ClearCubeBevel() { glVertexAttrib4f(3, 0.0f, 0.0f, 0.0f, 0.0f); }
 
 void DrawBoxDepth(const Shader& shader, const CubeMesh& cube, const glm::mat4& lightSpaceMatrix,
                   const glm::vec3& minCorner, const glm::vec3& size) {
@@ -2150,6 +2208,58 @@ unsigned long long ObstacleFingerprint(const tactics::Scene& scene) {
   return h;
 }
 
+// The box frame of an obstacle the soft edge bevel (issue #448) can treat
+// as a block: a plain bounds box, or a 4-point rectangular footprint (yawed
+// building wall pieces, collapse slabs). Out-params are the box center,
+// half extents along (U, world Y, V) and the unit U axis in world XZ.
+// False for everything else: fractured pieces with a torn `profile` keep
+// their hard edges, and non-rectangular convex footprints have no box frame
+// (noted in the PR as the chamfered-mesh follow-up).
+bool ObstacleBevelBox(const tactics::Obstacle& o, glm::vec3* center, glm::vec3* half,
+                      glm::vec2* axis) {
+  if (!o.profile.empty()) return false;
+  const float midY = 0.5f * (o.bounds.min.y + o.bounds.max.y);
+  const float halfY = 0.5f * (o.bounds.max.y - o.bounds.min.y);
+  if (o.footprint.empty()) {
+    *center = glm::vec3(0.5f * (o.bounds.min.x + o.bounds.max.x), midY,
+                        0.5f * (o.bounds.min.z + o.bounds.max.z));
+    *half = glm::vec3(0.5f * (o.bounds.max.x - o.bounds.min.x), halfY,
+                      0.5f * (o.bounds.max.z - o.bounds.min.z));
+    *axis = glm::vec2(1.0f, 0.0f);
+    return true;
+  }
+  if (o.footprint.size() != 4) return false;
+  const std::vector<glm::vec2>& f = o.footprint;
+  const glm::vec2 e0 = f[1] - f[0], e1 = f[2] - f[1];
+  const float lenU = glm::length(e0), lenV = glm::length(e1);
+  if (lenU < 1e-4f || lenV < 1e-4f) return false;
+  // A rectangle: opposite edges cancel and adjacent edges are perpendicular.
+  if (glm::length(e0 + (f[3] - f[2])) > 1e-3f || glm::length(e1 + (f[0] - f[3])) > 1e-3f ||
+      std::fabs(glm::dot(e0, e1)) > 1e-3f * lenU * lenV) {
+    return false;
+  }
+  const glm::vec2 c = 0.25f * (f[0] + f[1] + f[2] + f[3]);
+  *center = glm::vec3(c.x, midY, c.y);
+  *half = glm::vec3(0.5f * lenU, halfY, 0.5f * lenV);
+  *axis = e0 / lenU;
+  return true;
+}
+
+// Fills the bevel boxes of the vertices appended for one obstacle:
+// `boxes` is the parallel per-vertex array handed to SetBevelBoxes, grown
+// (zero-filled) to the vertex count either way so the two stay aligned.
+void StampBevelBox(const tactics::Obstacle& obstacle, size_t firstVertex, size_t vertexCount,
+                   std::vector<LitTriangleMesh::BevelBox>* boxes) {
+  boxes->resize(vertexCount);
+  glm::vec3 center, half;
+  glm::vec2 axis;
+  if (!ObstacleBevelBox(obstacle, &center, &half, &axis)) return;
+  for (size_t v = firstVertex; v < vertexCount; ++v) {
+    (*boxes)[v].a = glm::vec4(center, axis.x);
+    (*boxes)[v].b = glm::vec4(half, axis.y);
+  }
+}
+
 // Every drawn obstacle (not nav-only cliff edges or street furniture, which
 // has its own batch) as one static mesh, grouped by obstacle index so the
 // camera-faded ones can be skipped: `drawn` with the recessed facade
@@ -2159,6 +2269,7 @@ void BuildObstacleMeshes(const tactics::Scene& scene,
                          LitTriangleMesh* drawn, LitTriangleMesh* caster) {
   LitVertices drawnVertices, casterVertices;
   std::vector<GLuint> drawnIndices, casterIndices;
+  std::vector<LitTriangleMesh::BevelBox> bevelBoxes;
   std::vector<int> groups;
   for (size_t i = 0; i < scene.obstacles.size(); ++i) {
     const tactics::Obstacle& obstacle = scene.obstacles[i];
@@ -2166,6 +2277,7 @@ void BuildObstacleMeshes(const tactics::Scene& scene,
     // Rubble is drawn dynamically (DrawDebris): chunks animate their fall
     // before coming to rest, so they stay out of the static mesh.
     if (obstacle.kind == tactics::ObstacleKind::Rubble) continue;
+    const size_t firstDrawnVertex = drawnVertices.size();
     if (obstacle.footprint.empty()) {
       AppendBox(obstacle.bounds, &drawnVertices, &drawnIndices);
       AppendBox(obstacle.bounds, &casterVertices, &casterIndices);
@@ -2175,9 +2287,13 @@ void BuildObstacleMeshes(const tactics::Scene& scene,
                          obstacleHoles == holes.end() ? nullptr : &obstacleHoles->second);
       AppendPolygonPrism(obstacle, &casterVertices, &casterIndices);
     }
+    StampBevelBox(obstacle, firstDrawnVertex, drawnVertices.size(), &bevelBoxes);
     groups.resize(drawnIndices.size() / 3, static_cast<int>(i));
   }
   drawn->SetChunkedMesh(drawnVertices, drawnIndices, kCullGridCells, &groups);
+  // SetChunkedMesh reorders only the indices, so the per-vertex bevel boxes
+  // stay aligned. The caster feeds depth-only passes and skips them.
+  drawn->SetBevelBoxes(bevelBoxes);
   caster->SetChunkedMesh(casterVertices, casterIndices, kCullGridCells);
 }
 
@@ -5229,6 +5345,13 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   // AO) only while rendering into the AO G-buffer; the see-through redraw
   // later flips uAmbientAlphaOut off, alpha being its fade opacity there.
   const LightingSettings& lighting = debug.lighting;
+  // Soft block-edge bevel (issue #448), in both the normal and the thermal
+  // paths: radius in world metres, constant whatever the block's scale.
+  // Radius 0 (or the flag off) keeps the legacy hard edges bit-exactly.
+  const bool bevel = lighting.bevel && lighting.bevelStrength > 0.0f;
+  litShader_.SetFloat("uBevelRadius",
+                      bevel ? std::clamp(lighting.bevelRadius, 0.0f, 0.25f) : 0.0f);
+  litShader_.SetFloat("uBevelStrength", bevel ? std::min(lighting.bevelStrength, 1.0f) : 0.0f);
   const bool softLighting = debug.thermal && lighting.hemisphere;
   litShader_.SetInt("uHemisphere", softLighting ? 1 : 0);
   if (softLighting) {
@@ -5833,6 +5956,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       batch.steps.clear();
       LitVertices vertices;
       std::vector<GLuint> indices;
+      std::vector<LitTriangleMesh::BevelBox> bevelBoxes;
       for (const Piece& p : pieces) {
         FadedBatch::Step step;
         step.material = static_cast<int>(p.material);
@@ -5847,6 +5971,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
           continue;
         }
         const size_t firstIndex = indices.size();
+        const size_t firstVertex = vertices.size();
         switch (p.type) {
           case PieceType::Chunks:
             for (size_t c = 0; c < debrisChunks_.size(); ++c) {
@@ -5862,12 +5987,15 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
             break;
           case PieceType::Plain:
             AppendPolygonPrism(plainPrisms[p.index], &vertices, &indices);
+            StampBevelBox(plainPrisms[p.index], firstVertex, vertices.size(), &bevelBoxes);
             break;
           case PieceType::Obstacle:
             AppendPolygonPrism(obstacles[p.index], &vertices, &indices);
+            StampBevelBox(obstacles[p.index], firstVertex, vertices.size(), &bevelBoxes);
             break;
           case PieceType::WallFaces:
             AppendWallLongFaces(obstacles[p.index], &vertices, &indices);
+            StampBevelBox(obstacles[p.index], firstVertex, vertices.size(), &bevelBoxes);
             break;
           case PieceType::Surface:
             AppendWalkSurface(walkSurfaces, p.index, &vertices, &indices);
@@ -5892,6 +6020,10 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
         batch.steps.push_back(step);
       }
       batch.mesh.SetMesh(vertices, indices);
+      // Zero-pad to the full vertex count (pieces appended after the last
+      // stamped one), so the arrays stay parallel; all-zero stays off.
+      if (!bevelBoxes.empty()) bevelBoxes.resize(vertices.size());
+      batch.mesh.SetBevelBoxes(bevelBoxes);
     };
     const int fadedPane = team == tactics::Team::Blue ? 0 : 1;
     FadedBatch& interiorBatch = fadedInterior_[fadedPane];
@@ -5997,8 +6129,12 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
           drawRun(batch, step);
         } else if (step.kind == FadedBatch::Step::Kind::Box) {
           const tactics::Obstacle& obstacle = obstacles[step.index];
+          // A camera-faded block keeps the soft edge bevel of its opaque
+          // drawing (issue #448); the generic attributes carry the box.
+          SetCubeBevel(obstacle.bounds.min, obstacle.bounds.max - obstacle.bounds.min);
           DrawBoxLit(litShader_, cubeMesh_, viewProj, lightSpaceMatrix_, obstacle.bounds.min,
                      obstacle.bounds.max - obstacle.bounds.min, step.color);
+          ClearCubeBevel();
         } else {
           // A tunnel roof: its drawn slab is the bore (the walk footprint
           // overhangs onto the solid tier), and the paving on it stands

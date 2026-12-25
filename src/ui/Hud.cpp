@@ -606,6 +606,15 @@ void DrawDebugPanel(bool& disableFov, bool& coverView, bool& disableShadows, boo
   ImGui::TableNextColumn();
   ImGui::TextDisabled("Visual");
   ImGui::Checkbox("Disable shadows", &disableShadows);
+  // Soft block-edge bevel (issue #448), in both the normal and the AO view;
+  // on by default via the AO quality presets. Off = legacy hard cube edges.
+  ImGui::Checkbox("Edge bevel", &lighting.bevel);
+  if (lighting.bevel) {
+    ImGui::SetNextItemWidth(130.0f);
+    ImGui::SliderFloat("Bevel radius", &lighting.bevelRadius, 0.0f, 0.25f, "%.2f m");
+    ImGui::SetNextItemWidth(130.0f);
+    ImGui::SliderFloat("Bevel strength", &lighting.bevelStrength, 0.0f, 1.0f, "%.2f");
+  }
   ImGui::Checkbox("AO", &thermal);
   if (thermal) {
     // Polarity toggle, like the white-hot/black-hot switch on a real FLIR.

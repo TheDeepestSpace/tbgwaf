@@ -223,6 +223,26 @@ void CheckRenderer() {
     Require(soft != legacy, "Soft lighting had no effect");
     Require(render() == soft, "Soft lighting render is not deterministic");
 
+    // Soft block-edge bevel (issue #448): on under the preset. Toggling it
+    // off -- or zeroing either slider -- must restore hard edges exactly;
+    // the radius slider keeps acting past the default.
+    Require(lighting.bevel, "Preset should turn the edge bevel on");
+    lighting.bevel = false;
+    const auto hardEdges = render();
+    Dump("bevel_off", hardEdges, width, height);
+    Require(hardEdges != soft, "Edge bevel had no effect");
+    Require(render() == hardEdges, "Hard-edge render is not deterministic");
+    lighting.bevel = true;
+    lighting.bevelRadius = 0.0f;
+    Require(render() == hardEdges, "Zero bevel radius must keep hard edges");
+    lighting.bevelRadius = 0.25f;
+    Require(render() != soft && render() != hardEdges, "Bevel radius slider had no effect");
+    lighting.bevelRadius = 0.06f;
+    lighting.bevelStrength = 0.0f;
+    Require(render() == hardEdges, "Zero bevel strength must keep hard edges");
+    lighting.bevelStrength = 1.0f;
+    Require(render() == soft, "Bevel sliders leaked state");
+
     lighting.aoAmbientOnly = 0.0f;
     Require(TotalRed(render()) < TotalRed(soft),
             "Whole-pixel AO should darken more than ambient-only AO");

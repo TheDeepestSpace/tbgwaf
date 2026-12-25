@@ -256,10 +256,11 @@ void LitTriangleMesh::Init() {
 }
 
 void LitTriangleMesh::Destroy() {
+  if (bevelVbo_) glDeleteBuffers(1, &bevelVbo_);
   if (ebo_) glDeleteBuffers(1, &ebo_);
   if (vbo_) glDeleteBuffers(1, &vbo_);
   if (vao_) glDeleteVertexArrays(1, &vao_);
-  vao_ = vbo_ = ebo_ = 0;
+  vao_ = vbo_ = ebo_ = bevelVbo_ = 0;
   indexCount_ = 0;
 }
 
@@ -270,12 +271,36 @@ void LitTriangleMesh::SetMesh(const std::vector<Vertex>& vertices,
   indexCount_ = static_cast<GLsizei>(indices.size());
   if (indexCount_ == 0) return;
   glBindVertexArray(vao_);
+  // New vertices invalidate any previously set bevel boxes; the attributes
+  // fall back to the zero generic value (no bevel) until SetBevelBoxes.
+  glDisableVertexAttribArray(2);
+  glDisableVertexAttribArray(3);
   glBindBuffer(GL_ARRAY_BUFFER, vbo_);
   glBufferData(GL_ARRAY_BUFFER, vertices.size() * sizeof(Vertex), vertices.data(),
                GL_STATIC_DRAW);
   glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo_);
   glBufferData(GL_ELEMENT_ARRAY_BUFFER, indices.size() * sizeof(GLuint), indices.data(),
                GL_STATIC_DRAW);
+  glBindVertexArray(0);
+}
+
+void LitTriangleMesh::SetBevelBoxes(const std::vector<BevelBox>& boxes) {
+  glBindVertexArray(vao_);
+  if (boxes.empty()) {
+    glDisableVertexAttribArray(2);
+    glDisableVertexAttribArray(3);
+    glBindVertexArray(0);
+    return;
+  }
+  if (!bevelVbo_) glGenBuffers(1, &bevelVbo_);
+  glBindBuffer(GL_ARRAY_BUFFER, bevelVbo_);
+  glBufferData(GL_ARRAY_BUFFER, boxes.size() * sizeof(BevelBox), boxes.data(), GL_STATIC_DRAW);
+  glEnableVertexAttribArray(2);
+  glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, sizeof(BevelBox),
+                        reinterpret_cast<void*>(offsetof(BevelBox, a)));
+  glEnableVertexAttribArray(3);
+  glVertexAttribPointer(3, 4, GL_FLOAT, GL_FALSE, sizeof(BevelBox),
+                        reinterpret_cast<void*>(offsetof(BevelBox, b)));
   glBindVertexArray(0);
 }
 

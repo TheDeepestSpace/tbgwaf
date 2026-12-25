@@ -261,6 +261,19 @@ to the backdrop, so the ghost stays in the same tonal range as the world
 behind it instead of reading as flat white patches that flip with the
 camera angle (PR #448 review).
 
+**Soft block edges (issue #448).** Building and obstacle blocks shade with a
+small edge bevel: within a constant world-space radius of a block edge the
+fragment normal turns toward the adjacent face, following a rounded-edge
+falloff, so edges catch light, shadow and AO softly instead of ending in
+hard cube seams (the geometry itself stays a hard prism -- silhouettes are
+unchanged). It applies in both the normal and the AO view; figures, spheres
+and torn fracture pieces are untouched. The debug panel's **Edge bevel**
+checkbox (on by default via the AO quality presets) carries a radius slider
+(default 0.06 m, up to 0.25 m) and a strength slider; off restores the
+legacy hard-edge output bit-exactly. The visual runner's `--bevel on|off`
+flag overrides it for before/after sweeps, and the `edge_bevel_corner`
+scenario pins a building-corner close-up of the default-on look.
+
 ### Flag objective (CTF part 1)
 
 A scene (or scenario YAML `flag:` block) can enable a neutral flag at the map

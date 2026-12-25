@@ -175,9 +175,14 @@ across such a gap onto a lower neighbouring roof) is the planner's call, taken w
 crossing is drawn as part of the green route. A drop takes 0.5 s and the
 other crossings take 1 s each, all inside the move range: any point in
 the range is reached by the end of the turn. A figure can be hit during a
-crossing and resumes firing only after landing. Routes use generated links
-shared with Jev. The server resolves them from the submitted waypoints and
-live geometry.
+crossing. A jumping or dropping figure fires its playbook reaction in
+mid-air (it cannot halt until it lands); a climbing or vaulting one has its
+hands full and resumes only after. A figure killed in mid-crossing falls
+from where it was hit, keeping its momentum. Drops, climbs and jumps are
+valid along whole stretches of roof edge: the take-off and landing slide
+along the edge to make the route shortest (window vaults are fixed). Routes
+use generated links shared with Jev. The server resolves them from the
+submitted waypoints and live geometry.
 
 Urban maps carry pre-built **ziplines** (0-2 per block, seed-deterministic,
 `MapGeneratorConfig::maxZiplinesPerBlock`): two-way cables between anchor

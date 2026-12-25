@@ -516,6 +516,7 @@ GameSnapshot GameLogic::ExportState() const {
     u.knockdownElapsed = unit.knockdownElapsed;
     u.knockdownImpacts = unit.knockdownImpacts;
     u.knockdownDrop = unit.knockdownDrop;
+    u.knockdownVelocity = unit.knockdownVelocity;
     u.walkPhase = unit.walkPhase;
     u.walkBlend = unit.walkBlend;
     u.climbBlend = unit.climbBlend;
@@ -811,8 +812,10 @@ bool GameLogic::LinksIntact(const Unit& unit, const std::vector<PathRide>& rides
     const auto& link = r.traversal.link;
     if (link.from == link.to) continue;  // Public pose only on a remote client.
     EnsureNavMeshFor(unit, link.from);
-    const auto& links = navMesh_.TraversalLinks();
-    if (std::find(links.begin(), links.end(), link) == links.end()) return false;
+    const auto& spans = navMesh_.TraversalSpans();
+    if (std::none_of(spans.begin(), spans.end(),
+                     [&](const TraversalSpan& span) { return span.Contains(link); }))
+      return false;
   }
   return true;
 }
@@ -1048,6 +1051,7 @@ bool GameLogic::ImportState(const GameSnapshot& snap) {
     unit->knockdownElapsed = u.knockdownElapsed;
     unit->knockdownImpacts = u.knockdownImpacts;
     unit->knockdownDrop = u.knockdownDrop;
+    unit->knockdownVelocity = u.knockdownVelocity;
     unit->walkPhase = u.walkPhase;
     unit->walkBlend = u.walkBlend;
     unit->climbBlend = u.climbBlend;
@@ -1259,6 +1263,11 @@ std::string SerializeSnapshot(const GameSnapshot& snap) {
     out << " traversal " << u.id;
     WriteTraversal(out, u.traversal);
   }
+  for (const auto& u : snap.units) {
+    const glm::vec3& v = u.knockdownVelocity;
+    if (v == glm::vec3(0.0f)) continue;
+    out << " momentum " << u.id << ' ' << v.x << ' ' << v.y << ' ' << v.z;
+  }
   return out.str();
 }
 
@@ -1438,12 +1447,18 @@ bool DeserializeSnapshot(const std::string& text, GameSnapshot* outSnap) {
       }
       if (!(in >> tag)) tag.clear();
     }
-    while (tag == "traversal") {
+    while (tag == "traversal" || tag == "momentum") {
       int id;
       if (!(in >> id)) return false;
       auto it = std::find_if(snap.units.begin(), snap.units.end(),
                              [id](const auto& u) { return u.id == id; });
-      if (it == snap.units.end() || !ReadTraversal(in, &it->traversal)) return false;
+      if (it == snap.units.end()) return false;
+      if (tag == "traversal") {
+        if (!ReadTraversal(in, &it->traversal)) return false;
+      } else if (!(in >> it->knockdownVelocity.x >> it->knockdownVelocity.y >>
+                   it->knockdownVelocity.z)) {
+        return false;
+      }
       if (!(in >> tag)) break;
     }
   }
@@ -1883,6 +1898,27 @@ bool GameLogic::CoverExposedToSightedEnemy(const Unit& unit, uint8_t poseKind) c
   return false;
 }
 
+namespace {
+
+void EaseTurn(Unit* unit, float dtSeconds) {
+  // Ease the drawn heading onto the sim facing (see Unit::turnLag) -- or,
+  // while a shot beat is up, onto the shot bearing, so a mover turns
+  // smoothly to fire and smoothly back to its direction of travel after.
+  constexpr float kTwoPi = 6.28318530717958647692f;
+  const bool aiming = unit->shootElapsed >= 0.0f && unit->shootElapsed < constants::kShootTurnHold;
+  const float goalLag =
+      aiming ? std::remainder(unit->facingYaw - unit->shootAimYaw, kTwoPi) : 0.0f;
+  if (unit->turnLag != goalLag) {
+    const float gap = std::remainder(unit->turnLag - goalLag, kTwoPi);
+    const float lag = std::fabs(gap);
+    const float step = std::max(constants::kTurnMinSpeed * dtSeconds,
+                                lag * std::min(1.0f, constants::kTurnLagRate * dtSeconds));
+    unit->turnLag = step >= lag ? goalLag : goalLag + std::copysign(lag - step, gap);
+  }
+}
+
+}  // namespace
+
 void GameLogic::UpdateUnrecorded(float dtSeconds) {
   // Knockdowns and the quick-draw beat are purely visual. A fall only runs
   // while a round executes (or once the match is over): if the round ends
@@ -1894,7 +1930,14 @@ void GameLogic::UpdateUnrecorded(float dtSeconds) {
   // the animation clocks below stop for a falling unit.
   for (Unit& unit : scene_.units) {
     const bool falling = !unit.alive && unit.knockdownElapsed >= 0.0f;
-    if (unit.traversal.Active() && unit.alive) continue;  // Pose follows the link clock.
+    if (unit.traversal.Active() && unit.alive) {
+      // The pose follows the link clock; only a mid-air shot runs its own.
+      if (unit.shootElapsed >= 0.0f) {
+        unit.shootElapsed += dtSeconds;
+        if (unit.shootElapsed >= constants::kShootAnimDuration) unit.shootElapsed = -1.0f;
+      }
+      continue;
+    }
     if (unit.alive) {
       unit.idleElapsed =
           std::fmod(unit.idleElapsed + dtSeconds, constants::kIdleAnimDuration);
@@ -1936,7 +1979,10 @@ void GameLogic::UpdateUnrecorded(float dtSeconds) {
   // target, so a fast-forwarded round leaves everyone at rest.
   for (Unit& unit : scene_.units) {
     if (!unit.alive && unit.knockdownElapsed >= 0.0f) continue;  // Pose frozen at the hit.
-    if (unit.traversal.Active()) continue;
+    if (unit.traversal.Active()) {
+      if (unit.alive) EaseTurn(&unit, dtSeconds);
+      continue;
+    }
     const float target =
         unit.alive && IsUnitMoving(unit.id) && !IsUnitRiding(unit.id) ? 1.0f : 0.0f;
     unit.walkBlend +=
@@ -1947,20 +1993,7 @@ void GameLogic::UpdateUnrecorded(float dtSeconds) {
     const float climbTarget = target > 0.0f && OnStairSurface(scene_, unit.position) ? 1.0f : 0.0f;
     unit.climbBlend +=
         (climbTarget - unit.climbBlend) * std::min(1.0f, constants::kWalkBlendRate * dtSeconds);
-    // Ease the drawn heading onto the sim facing (see Unit::turnLag) -- or,
-    // while a shot beat is up, onto the shot bearing, so a mover turns
-    // smoothly to fire and smoothly back to its direction of travel after.
-    constexpr float kTwoPi = 6.28318530717958647692f;
-    const bool aiming = unit.shootElapsed >= 0.0f && unit.shootElapsed < constants::kShootTurnHold;
-    const float goalLag =
-        aiming ? std::remainder(unit.facingYaw - unit.shootAimYaw, kTwoPi) : 0.0f;
-    if (unit.turnLag != goalLag) {
-      const float gap = std::remainder(unit.turnLag - goalLag, kTwoPi);
-      const float lag = std::fabs(gap);
-      const float step = std::max(constants::kTurnMinSpeed * dtSeconds,
-                                  lag * std::min(1.0f, constants::kTurnLagRate * dtSeconds));
-      unit.turnLag = step >= lag ? goalLag : goalLag + std::copysign(lag - step, gap);
-    }
+    EaseTurn(&unit, dtSeconds);
   }
 }
 
@@ -2023,7 +2056,7 @@ void GameLogic::AdvanceExecutingRound(float dtSeconds) {
           const glm::vec3 dir = link.to - link.from;
           mover->SetFacingYaw(std::atan2(dir.z, dir.x));
           mover->turnLag = mover->walkBlend = mover->coverBlend = 0.0f;
-          mover->shootElapsed = -1.0f;
+          if (mover->HandsOnLedge()) mover->shootElapsed = -1.0f;
         }
         const float cost = beat.Remaining() * mover->runSpeed;
         const float spent = std::min(remaining, cost);
@@ -3252,7 +3285,7 @@ float ShotConeAlpha(const ShotProfile& profile, float distance) {
 
 float GameLogic::ShotHitChance(const Unit& shooter, const Unit& target) const {
   const ShotProfile& profile = kDefaultShotProfile;  // Future: derive from shooter's role.
-  if (shooter.traversal.Active() || IsUnitRiding(shooter.id)) return 0.0f;
+  if (shooter.HandsOnLedge() || IsUnitRiding(shooter.id)) return 0.0f;
   const glm::vec3 eye = shooter.EyePosition();
   // Pose-aware: a crouched target is sighted (and range-judged) at its
   // crouched head, so cover tall enough to hide it blocks the lock too.
@@ -3303,6 +3336,24 @@ void GameLogic::PlayShootBeat(Unit& shooter, float aimYaw, float sinceShot) {
   shooter.shootAimYaw = aimYaw;
 }
 
+float SupportBelow(const Scene& scene, const glm::vec3& p) {
+  float support = scene.ground.HeightAt(p.x, p.z);
+  const float ceiling = p.y + 0.05f;
+  for (const WalkSurface& s : scene.walkSurfaces) {
+    if (s.dead || s.vertices.size() < 3 || !SurfaceContainsXZ(s, p.x, p.z)) continue;
+    const float y = SurfaceHeightAt(s, p.x, p.z);
+    if (y <= ceiling) support = std::max(support, y);
+  }
+  for (const Obstacle& o : scene.obstacles) {
+    const AABB& b = o.bounds;
+    if (o.dead || o.navOnly || b.max.y > ceiling || b.max.y <= support || p.x < b.min.x ||
+        p.x > b.max.x || p.z < b.min.z || p.z > b.max.z ||
+        !PointInConvexPolygon({p.x, p.z}, ObstacleFootprint(o))) continue;
+    support = b.max.y;
+  }
+  return support;
+}
+
 bool GameLogic::IsFalling(const Unit& unit) {
   return !unit.alive && unit.knockdownElapsed >= 0.0f &&
          unit.knockdownElapsed < constants::kKnockdownMaxSeconds;
@@ -3335,6 +3386,20 @@ void GameLogic::KnockDown(Unit& target, const glm::vec3& dir, bool blast) {
   target.knockdownImpacts.clear();
   // Shot on the cable: leave the ride and fall to the ground below it.
   target.knockdownDrop = 0.0f;
+  target.knockdownVelocity = glm::vec3(0.0f);
+  if (target.traversal.Active()) {
+    // Killed in mid-crossing: the body carries on from the arc with the
+    // speed it had, onto whatever is below. The rest of the route is off.
+    const TraversalLink& link = target.traversal.link;
+    const float phase = target.traversal.phase;
+    constexpr float kDt = 0.01f, kMaxMomentum = 8.0f;
+    const float a = std::max(0.0f, phase - kDt), b = std::min(1.0f, phase + kDt);
+    glm::vec3 v = (link.Position(b) - link.Position(a)) / ((b - a) * link.Seconds());
+    if (glm::length(v) > kMaxMomentum) v = glm::normalize(v) * kMaxMomentum;
+    target.knockdownVelocity = v;
+    target.knockdownDrop = std::max(0.0f, target.position.y - SupportBelow(scene_, target.position));
+    target.plan = PlannedAction{};
+  }
   if (target.rideTravel >= 0.0f) {
     target.knockdownDrop = std::max(
         0.0f, target.position.y - scene_.ground.HeightAt(target.position.x, target.position.z));
@@ -3752,7 +3817,7 @@ void GameLogic::ResolvePendingShots() {
   for (PendingShot& shot : pendingShots_) {
     if (shot.started) continue;
     Unit* shooter = FindUnit(shot.shooterId);
-    if (!shooter || !shooter->alive || shooter->traversal.Active()) continue;
+    if (!shooter || !shooter->alive || shooter->HandsOnLedge()) continue;
     if (!shot.hasAimPoint) {
       Unit* target = FindUnit(shot.targetId);
       if (!target || !target->alive) continue;
@@ -3807,7 +3872,7 @@ void GameLogic::ResolvePendingShots() {
   for (PendingShot& shot : pendingShots_) {
     if (!shot.started || shot.shotsFired >= shot.shots) continue;
     Unit* shooter = FindUnit(shot.shooterId);
-    if (!shooter || !shooter->alive || shooter->traversal.Active()) continue;
+    if (!shooter || !shooter->alive || shooter->HandsOnLedge()) continue;
     const float interval = StatsOf(shooter->weapon).shotIntervalSeconds;
     Burst burst;
     burst.shot = &shot;
@@ -3948,7 +4013,7 @@ void GameLogic::ApplyPlaybookReactions(bool roundStart) {
                        const Unit* shooter = FindUnit(shot.shooterId);
                        const Unit* target = FindUnit(shot.targetId);
                        const bool drop = !shooter || !target || !shooter->alive ||
-                                         shooter->traversal.Active() || !target->alive ||
+                                         shooter->HandsOnLedge() || !target->alive ||
                                          !CanUnitSee(*shooter, *target, sightObstacles_,
                                                      scene_.walkSurfaces, scene_.ground);
                        if (drop && shooter) {
@@ -3975,7 +4040,8 @@ void GameLogic::ApplyPlaybookReactions(bool roundStart) {
       });
     };
     // A rider is committed to the line: it neither reacts nor halts mid-air.
-    if (unit.traversal.Active() || IsUnitRiding(unit.id)) continue;
+    // A figure jumping or dropping fires from where it is, but cannot halt.
+    if (unit.HandsOnLedge() || IsUnitRiding(unit.id)) continue;
     const bool moving = isMidMove(unit.id);
     // Round start only seeds idle-vs-idle sightings; movement reacts per tick.
     if (roundStart && moving) continue;
@@ -4008,7 +4074,7 @@ void GameLogic::ApplyPlaybookReactions(bool roundStart) {
     if (!nearest) continue;
     const ReactionAction action = Playbook(unit.team).At(moving, canSeeMe);
     const bool shoot = ReactionShoots(action);
-    const bool stop = moving && ReactionStops(action);
+    const bool stop = moving && !unit.traversal.Active() && ReactionStops(action);
     if (shoot || stop) reactions.push_back(Reaction{&unit, nearest, shoot, stop});
   }
   for (const Reaction& r : reactions) {

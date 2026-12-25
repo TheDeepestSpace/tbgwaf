@@ -153,6 +153,9 @@ struct Unit {
   // How far above the ground the figure was when hit (a zipline rider hangs
   // on the cable); the ragdoll falls this far before it lands. 0 = on the ground.
   float knockdownDrop = 0.0f;
+  // Momentum a figure killed in mid-crossing carries into its fall (zero
+  // otherwise). The ragdoll launches with it on top of the shot impulse.
+  glm::vec3 knockdownVelocity{0.0f};
   // Visual-only walk cycle: phase in radians (advances with distance moved,
   // 2*pi per kWalkStrideLength) and a 0..1 blend of how much the walk pose
   // overrides the rest pose (eases toward 1 while a planned move is in
@@ -232,7 +235,16 @@ struct Unit {
   PlannedAction plan;  // This figure's plan for the current/upcoming round commit.
 
   // A frozen crossing finishes before the next editable action.
-  glm::vec3 PlanningPosition() const { return traversal.Active() ? traversal.link.to : position; }
+  glm::vec3 PlanningPosition() const {
+    return alive && traversal.Active() ? traversal.link.to : position;
+  }
+
+  // Climbing and vaulting take both hands: no shooting until the figure is
+  // over. Jumps and drops leave it free to fire in mid-air.
+  bool HandsOnLedge() const {
+    return traversal.link.kind == TraversalKind::Climb ||
+           traversal.link.kind == TraversalKind::Window;
+  }
 
   // How far this figure can move in one round's fixed execution window --
   // the length of one planned leg (longer routes are chained leg by leg, see

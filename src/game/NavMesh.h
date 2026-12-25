@@ -285,7 +285,9 @@ class NavMesh {
                          float speed, float budget);
   bool FindMovePath(glm::vec3 start, glm::vec3 goal, float budget,
                     std::vector<glm::vec3>* path, std::vector<PathRide>* rides) const;
+  // One representative crossing (mid-span) per entry of TraversalSpans().
   const std::vector<TraversalLink>& TraversalLinks() const { return links_; }
+  const std::vector<TraversalSpan>& TraversalSpans() const { return spans_; }
 
   // World-space Y of the ground at (x, z): the terrain height (0 when flat).
   float SurfaceY(const NavCell&, float x, float z) const { return ground_.HeightAt(x, z); }
@@ -378,10 +380,32 @@ class NavMesh {
     int surface = -1;
     std::vector<glm::vec3> path;
     std::vector<PathRide> rides;
+    int span = -1;   // Last crossing's span, and where along it `path` crosses.
+    float u = 0.0f;
+    int prev = -1;   // linkRoutes_ entry this one continues, or -1.
   };
+  // A place a crossing can put the figure down, and what getting there costs.
+  struct Landing {
+    glm::vec3 exit;
+    int surface;
+    float cost;
+  };
+  // Landings all along every reached span, cheapest first.
+  std::vector<Landing> LandingsWithin(float budget) const;
+  // The route through `route`'s spans to `goal`, take-offs slid to shorten
+  // it. `bound` is its straight-line cost, a lower bound on the result.
+  struct SlidRoute {
+    std::vector<const TraversalSpan*> spans;
+    std::vector<float> greedy, u;
+    float bound = 0.0f;
+  };
+  SlidRoute Slide(const LinkRoute& route, glm::vec3 goal) const;
+  bool WalkSlid(const SlidRoute& slid, glm::vec3 goal, float* cost,
+                std::vector<glm::vec3>* path, std::vector<PathRide>* rides) const;
   glm::vec3 routeOrigin_{0.0f};
   float routeSpeed_ = 0.0f;
   std::vector<TraversalLink> links_;
+  std::vector<TraversalSpan> spans_;
   std::vector<LinkRoute> linkRoutes_;
   std::vector<NavCell> cells_;
   std::vector<std::vector<int>> neighbors_;      // neighbors_[cellIndex] = adjacent cell indices.

@@ -315,6 +315,8 @@ void RemoteClient::ApplyState(const Json& state) {
         u.traversal.link.sill = u.position.y;
       }
     }
+    u.knockdownVelocity = glm::vec3(0.0f);
+    if (entry->Has("fall")) DecodeVec3((*entry)["fall"], &u.knockdownVelocity);
     u.facingYaw = static_cast<float>((*entry)["yaw"].AsNumber(u.facingYaw));
     // Own units only (the server keeps enemy supply fogged): a committed
     // throw's spent grenade shows up here after the round.
@@ -329,9 +331,10 @@ void RemoteClient::ApplyState(const Json& state) {
       // First seen already down (it fell while hidden): render it settled on
       // the ground, not mid-fall.
       u.knockdownElapsed = constants::kKnockdownMaxSeconds;
-      u.knockdownDrop =
-          std::max(0.0f, u.position.y -
-                             game_->GetScene().ground.HeightAt(u.position.x, u.position.z));
+      u.knockdownDrop = std::max(
+          0.0f, u.position.y - (u.traversal.Active()
+                                    ? tactics::SupportBelow(game_->GetScene(), u.position)
+                                    : game_->GetScene().ground.HeightAt(u.position.x, u.position.z)));
       u.rideTravel = -1.0f;
     }
     // A corpse keeps its frozen animation fields: the ragdoll replays from
@@ -384,6 +387,7 @@ RemoteClient::Playback RemoteClient::ParseRound(const Json& m) const {
       }
       if (a.size() >= 16) s.facingPitch = static_cast<float>(a[15].AsNumber());
       if (a.size() >= 18) s.traversal = TraversalPose(a[16], a[17]);
+      if (a.size() >= 21) s.momentum = glm::vec3(a[18].AsNumber(), a[19].AsNumber(), a[20].AsNumber());
       frame.units.push_back(s);
     }
     for (const Json& row : f["g"].AsArray()) {
@@ -525,8 +529,11 @@ void RemoteClient::PosePlayback(GameSnapshot* snapOut, const Playback& pb, float
       u.alive = false;
       u.knockdownElapsed = constants::kKnockdownMaxSeconds;
       u.knockdownAxis = glm::vec3(std::sin(yaw), 0.0f, -std::cos(yaw));
+      u.knockdownVelocity = sa->momentum;
       u.knockdownDrop = std::max(
-          0.0f, pos.y - game_->GetScene().ground.HeightAt(pos.x, pos.z));
+          0.0f, pos.y - (u.traversal.Active()
+                             ? tactics::SupportBelow(game_->GetScene(), pos)
+                             : game_->GetScene().ground.HeightAt(pos.x, pos.z)));
       u.rideTravel = -1.0f;
       continue;
     }
@@ -547,8 +554,11 @@ void RemoteClient::PosePlayback(GameSnapshot* snapOut, const Playback& pb, float
       u.knockdownAxis = glm::vec3(std::sin(yaw), 0.0f, -std::cos(yaw));
       // Killed above the ground (a zipline rider): the ragdoll falls the
       // whole way down, as GameLogic::KnockDown computes server-side.
+      u.knockdownVelocity = sa->momentum;
       u.knockdownDrop = std::max(
-          0.0f, pos.y - game_->GetScene().ground.HeightAt(pos.x, pos.z));
+          0.0f, pos.y - (u.traversal.Active()
+                             ? tactics::SupportBelow(game_->GetScene(), pos)
+                             : game_->GetScene().ground.HeightAt(pos.x, pos.z)));
       u.rideTravel = -1.0f;
     }
     if (!u.alive) {

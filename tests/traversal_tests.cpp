@@ -305,7 +305,8 @@ void TestCombatMidCrossing() {
   Unit& enemy = *game.FindUnit(1);
   enemy.position = {4, 4, 0};
   enemy.facingYaw = 3.14159265f;
-  CHECK(game.ShotHitChance(blue, enemy) == 0.0f);
+  // Airborne and facing along the jump: the gun is free.
+  CHECK(game.ShotHitChance(blue, enemy) > 0.0f);
   game.SetShotRollSource([] { return 0.0f; });
   CHECK(game.ResolveShot(enemy, blue));
   CHECK(!blue.alive);
@@ -348,6 +349,229 @@ void TestActionAfterLanding() {
   game.Update(0.5f);
   CHECK(!game.Tracers().empty());
   CHECK(glm::distance(game.FindUnit(0)->position, glm::vec3(2.02f, 4, 0)) < 0.001f);
+}
+
+// The take-off and landing of the only crossing in `game`'s plan for Blue.
+TraversalLink PlannedLink(GameLogic& game) {
+  const auto& rides = game.FindUnit(0)->plan.moveRides;
+  CHECK(rides.size() == 1);
+  return rides.size() == 1 ? rides[0].traversal.link : TraversalLink{};
+}
+
+// A wide roof of height `h` west of x = 0, and another beyond `gap` if > 0.
+Scene WideRoofs(glm::vec3 start, float h, float gap = 0.0f) {
+  Scene scene = Arena(start);
+  auto slab = [&](float x0, float x1) {
+    WalkSurface surface;
+    surface.vertices = {{x0, h, -8}, {x1, h, -8}, {x1, h, 8}, {x0, h, 8}};
+    scene.walkSurfaces.push_back(surface);
+    scene.obstacles.push_back(Obstacle{AABB{{x0, 0, -8}, {x1, h, 8}}});
+  };
+  slab(-12, 0);
+  if (gap > 0.0f) slab(gap, gap + 6);
+  return scene;
+}
+
+void TestStraightCrossings() {
+  struct Case {
+    TraversalKind kind;
+    glm::vec3 start, goal;
+    float h, gap;
+  };
+  // None of these z values is a multiple of any sampling step.
+  for (const Case& c : {Case{TraversalKind::Drop, {-3, 3, 0.37f}, {4, 0, 0.37f}, 3, 0},
+                        Case{TraversalKind::Climb, {4, 0, -2.21f}, {-3, 0.8f, -2.21f}, 0.8f, 0},
+                        Case{TraversalKind::Jump, {-3, 4, 3.13f}, {4, 4, 3.13f}, 4, 1.5f}}) {
+    GameLogic game(WideRoofs(c.start, c.h, c.gap));
+    CHECK(Plan(game, c.goal));
+    const TraversalLink link = PlannedLink(game);
+    CHECK(link.kind == c.kind);
+    CHECK(std::abs(link.from.z - c.start.z) < 0.02f);
+    CHECK(std::abs(link.to.z - c.start.z) < 0.02f);
+    for (const glm::vec3& p : game.FindUnit(0)->plan.movePath)
+      CHECK(std::abs(p.z - c.start.z) < 0.02f);
+  }
+}
+
+void TestObliqueCrossing() {
+  // The best take-off is where the straight line (less the two standing
+  // insets across the edge) meets the take-off line: mid-span, off-sample.
+  const glm::vec3 start(-6, 3, -5), goal(5, 0, 4);
+  GameLogic game(WideRoofs(start, 3));
+  CHECK(Plan(game, goal));
+  const TraversalLink link = PlannedLink(game);
+  const float across = link.to.x - link.from.x;
+  const float z = glm::mix(start.z, goal.z, (link.from.x - start.x) / (goal.x - across - start.x));
+  CHECK(std::abs(link.from.z - z) < 0.02f);
+  CHECK(std::abs(link.to.z - z) < 0.02f);
+  CHECK(link.from.z > -5.0f && link.from.z < 4.0f);
+  // Resolved identically by a second game, and survives serialisation.
+  GameLogic twin(WideRoofs(start, 3));
+  CHECK(Plan(twin, goal));
+  CHECK(twin.FindUnit(0)->plan.moveRides == game.FindUnit(0)->plan.moveRides);
+  CHECK(twin.FindUnit(0)->plan.movePath == game.FindUnit(0)->plan.movePath);
+  GameSnapshot copy;
+  CHECK(DeserializeSnapshot(SerializeSnapshot(game.ExportState()), &copy));
+  CHECK(copy.units.front().planRides == game.FindUnit(0)->plan.moveRides);
+  CHECK(copy.units.front().planPath == game.FindUnit(0)->plan.movePath);
+  // A change elsewhere must not invalidate a slid crossing.
+  GameLogic changed(WideRoofs(start, 3));
+  CHECK(Plan(changed, goal));
+  Commit(changed);
+  changed.Update(5.5f);
+  CHECK(glm::distance(changed.FindUnit(0)->position, goal) < 0.01f);
+}
+
+// Blue 4 units short of a 1.5 gap between two roofs; Red on the far one.
+Scene Ambush() {
+  Scene scene = Roofs(1.5f, 4);
+  scene.units[1].position = {5.5f, 4, 0};
+  scene.units[1].facingYaw = 3.14159265f;
+  return scene;
+}
+
+// Red in the alley below, seeing into the gap through a slot in a screen.
+Scene AlleyAmbush() {
+  Scene scene = Roofs(1.5f, 4);
+  scene.units[1].position = {0.75f, 0, 4};
+  scene.units[1].facingYaw = -1.57079633f;
+  scene.obstacles.push_back(Obstacle{AABB{{-10, 0, 1.98f}, {0.45f, 8, 2.02f}}});
+  scene.obstacles.push_back(Obstacle{AABB{{1.05f, 0, 1.98f}, {11.55f, 8, 2.02f}}});
+  return scene;
+}
+
+void TestKilledMidCrossing() {
+  for (const bool drop : {false, true}) {
+    Scene scene = drop ? WideRoofs({-3, 3, 0}, 3) : Ambush();
+    GameLogic game(scene);
+    CHECK(Plan(game, drop ? glm::vec3(4, 0, 0) : glm::vec3(3, 4, 0)));
+    const auto path = game.FindUnit(0)->plan.movePath;
+    const auto rides = game.FindUnit(0)->plan.moveRides;
+    Commit(game);
+    Unit& blue = *game.FindUnit(0);
+    while (!(blue.traversal.Active() && blue.traversal.phase > 0.55f))
+      game.Update(constants::kSimStepSeconds);
+    const glm::vec3 at = blue.position;
+    game.SetShotRollSource([] { return 0.0f; });
+    Unit& red = *game.FindUnit(1);
+    red.position = {5.5f, drop ? 0.0f : 4.0f, 0};
+    red.facingYaw = 3.14159265f;
+    CHECK(game.ResolveShot(red, blue));
+    CHECK(!blue.alive);
+    CHECK(blue.position == at);
+    CHECK(blue.knockdownVelocity.x > 0.5f);
+    CHECK(!drop || blue.knockdownVelocity.y < -1.0f);
+    // The street, four units down in the gap or below the lip.
+    CHECK(std::abs(blue.knockdownDrop - at.y) < 0.01f);
+    CHECK(blue.plan.type == PlannedActionType::None);
+    GameSnapshot snap;
+    CHECK(DeserializeSnapshot(SerializeSnapshot(game.ExportState()), &snap));
+    CHECK(snap.units.front().position == at);
+    CHECK(snap.units.front().knockdownVelocity == blue.knockdownVelocity);
+    CHECK(snap.units.front().traversal.phase == blue.traversal.phase);
+    for (int i = 0; i < 200; ++i) game.Update(constants::kSimStepSeconds);
+    CHECK(blue.position == at);
+  }
+}
+
+// Plays one round with Blue jumping on a server and mirrors it on a client
+// tick by tick: both must show the same figure, alive or falling.
+void TestServerAgreesMidAir() {
+  SquadPlaybook overwatch = SquadPlaybook::Passive();
+  overwatch.table[0][0] = overwatch.table[0][1] = ReactionAction::Shoot;
+  const Scene scene = AlleyAmbush();
+  server::GameSession session(scene);
+  net::Action playbook;
+  playbook.kind = net::ActionKind::Reaction;
+  playbook.playbook = SquadPlaybook::Passive();
+  CHECK(session.Apply(Team::Blue, playbook).ok);
+  playbook.playbook = overwatch;
+  CHECK(session.Apply(Team::Red, playbook).ok);
+  net::Action move;
+  move.kind = net::ActionKind::Move;
+  move.unit = 0;
+  move.waypoints = {{3, 4, 0}};
+  CHECK(session.Apply(Team::Blue, move).ok);
+  net::Action pass;
+  pass.kind = net::ActionKind::Pass;
+  pass.unit = 1;
+  CHECK(session.Apply(Team::Red, pass).ok);
+  const auto reports = session.RunRound();
+  GameLogic mirror(scene);
+  net::RemoteClient client(&mirror, "test", "", true);
+  client.OnMessage(R"({"t":"start","seed":1,"team":"spectator","map":"hills"})");
+  mirror.Reset(scene);
+  client.OnMessage(reports[2].Dump());
+  const Unit& there = *session.game().FindUnit(0);
+  const Unit& here = *mirror.FindUnit(0);
+  CHECK(!there.alive);
+  CHECK(there.position.y > 4.05f);
+  for (int i = 0; i < 60; ++i) client.Update(0.1f);
+  CHECK(!here.alive);
+  CHECK(glm::distance(here.position, there.position) < 0.001f);
+  CHECK(glm::distance(here.knockdownVelocity, there.knockdownVelocity) < 0.001f);
+  CHECK(std::abs(here.knockdownDrop - there.knockdownDrop) < 0.001f);
+  CHECK(std::abs(here.traversal.phase - there.traversal.phase) < 0.001f);
+}
+
+void TestFiresMidAir() {
+  // A wall on the far roof hides Red from the take-off side; only the top of
+  // the arc sees over it.
+  Scene scene = Ambush();
+  GameLogic clean(scene);
+  CHECK(Plan(clean, {3, 4, 0}));
+  GameLogic game(scene);
+  CHECK(Plan(game, {3, 4, 0}));
+  clean.SetPlaybook(Team::Blue, SquadPlaybook::Passive());
+  SquadPlaybook fire = SquadPlaybook::Passive();
+  fire.table[1][0] = fire.table[1][1] = ReactionAction::ShootStop;
+  for (GameLogic* g : {&clean, &game}) {
+    g->SetPlaybook(Team::Red, SquadPlaybook::Passive());
+    g->FindUnit(1)->plan.type = PlannedActionType::Pass;
+  }
+  game.SetShotRollSource([] { return 0.999f; });
+  clean.CommitRound();
+  game.SetPlaybook(Team::Blue, SquadPlaybook::Passive());
+  game.CommitRound();
+  const Unit& blue = *game.FindUnit(0);
+  // Walk up unarmed, then let the playbook loose once airborne.
+  while (!blue.traversal.Active()) {
+    clean.Update(constants::kSimStepSeconds);
+    game.Update(constants::kSimStepSeconds);
+  }
+  CHECK(game.Tracers().empty());
+  game.SetPlaybook(Team::Blue, fire);
+  clean.Update(constants::kSimStepSeconds);
+  game.Update(constants::kSimStepSeconds);
+  CHECK(!game.Tracers().empty());
+  if (game.Tracers().empty()) return;
+  const Tracer& shot = game.Tracers().front();
+  CHECK(blue.traversal.Active());
+  // Traced from the muzzle of the figure where it is, up on the arc.
+  Unit aimed = blue;
+  aimed.facingYaw = blue.shootAimYaw;
+  CHECK(glm::distance(shot.from, aimed.MuzzlePosition()) < 0.001f);
+  CHECK(shot.from.y > 4.05f + constants::kMuzzleHeight);
+  // The jump itself is untouched, and "stop" waits for the ground.
+  while (blue.traversal.Active()) {
+    CHECK(blue.position == clean.FindUnit(0)->position);
+    CHECK(blue.traversal.phase == clean.FindUnit(0)->traversal.phase);
+    clean.Update(constants::kSimStepSeconds);
+    game.Update(constants::kSimStepSeconds);
+  }
+  CHECK(blue.position == clean.FindUnit(0)->position);
+}
+
+void TestNoFireWhileClimbing() {
+  Scene scene = WideRoofs({2, 0, 0}, 0.8f);
+  scene.units[1].position = {-6, 0.8f, 0};
+  GameLogic game(scene);
+  CHECK(Plan(game, {-3, 0.8f, 0}));
+  Commit(game);
+  const Unit& blue = *game.FindUnit(0);
+  while (!blue.traversal.Active()) game.Update(constants::kSimStepSeconds);
+  CHECK(blue.traversal.link.kind == TraversalKind::Climb);
+  CHECK(game.ShotHitChance(blue, *game.FindUnit(1)) == 0.0f);
 }
 
 void TestServerAndJev() {
@@ -408,5 +632,11 @@ int main() {
   TestCarry();
   TestActionAfterLanding();
   TestServerAndJev();
+  TestStraightCrossings();
+  TestObliqueCrossing();
+  TestKilledMidCrossing();
+  TestServerAgreesMidAir();
+  TestFiresMidAir();
+  TestNoFireWhileClimbing();
   return g_failures ? 1 : 0;
 }

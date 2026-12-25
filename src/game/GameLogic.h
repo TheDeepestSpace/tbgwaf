@@ -171,6 +171,7 @@ struct GameSnapshot {
     float knockdownElapsed = -1.0f;
     std::vector<Unit::KnockdownImpact> knockdownImpacts;
     float knockdownDrop = 0.0f;
+    glm::vec3 knockdownVelocity{0.0f};
     // Figure animation state (see Unit): a follower mirrors these rather
     // than re-simulating, so its panes play the same walk/shoot beats.
     float walkPhase = 0.0f;
@@ -274,6 +275,10 @@ inline constexpr ShotProfile kDefaultShotProfile{constants::kShootHalfFovDegrees
 float ShotConeAlpha(const ShotProfile& profile, float distance);
 
 float ShotProfileHitChance(const ShotProfile& profile, float angleDegrees, float distance);
+
+// Height of whatever lies under p: the ground, a walk surface or an
+// obstacle top. Where a figure falling from p comes to rest.
+float SupportBelow(const Scene& scene, const glm::vec3& p);
 
 class GameLogic {
  public:

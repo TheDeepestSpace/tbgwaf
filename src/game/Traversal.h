@@ -25,6 +25,22 @@ struct TraversalLink {
   glm::vec3 Position(float phase) const;
 };
 
+// A contiguous stretch of roof edge over which one crossing stays valid.
+// Take-off and landing slide together: every u in [0, 1] is a crossing.
+// Window vaults are discrete (both ends coincide).
+struct TraversalSpan {
+  TraversalKind kind = TraversalKind::None;
+  glm::vec3 fromA{0.0f}, fromB{0.0f}, toA{0.0f}, toB{0.0f};
+  float sill = 0.0f;
+  TraversalLink At(float u) const {
+    return {kind, fromA + (fromB - fromA) * u, toA + (toB - toA) * u, sill};
+  }
+  // The u whose take-off is nearest p (XZ).
+  float Closest(glm::vec3 p) const;
+  // True if `link` is one of this span's crossings.
+  bool Contains(const TraversalLink& link) const;
+};
+
 // The phase, including a frozen partial beat, drives both rig and hit box.
 struct TraversalState {
   TraversalLink link;

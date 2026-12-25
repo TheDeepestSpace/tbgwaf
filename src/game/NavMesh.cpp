@@ -380,6 +380,7 @@ void NavMesh::Build(const std::vector<Obstacle>& allObstacles, const NavRegion& 
     }
   }
   links_.clear();
+  spans_.clear();
   linkRoutes_.clear();
   ground_ = ground ? *ground : HeightField{};
   // Only the walk surfaces touching the window: a windowed build covers what
@@ -722,20 +723,13 @@ ReachField NavMesh::ComputeReachField(const glm::vec3& start, float budget, floa
   if (startSurface < 0 && !IsWalkable(start.x, start.z)) return field;
 
   // Pre-price each landing reached within the budget once.
-  struct Landing {
-    const LinkRoute* route;
-    float cost;
-  };
   std::vector<Landing> groundLandings, surfaceLandings;
   float reach = budget;
   if (start == routeOrigin_) {
-    for (const LinkRoute& route : linkRoutes_) {
-      const float left = route.WalkOutBudget(budget);
-      if (left < 0.0f) continue;
-      auto& landings = route.surface < 0 ? groundLandings : surfaceLandings;
-      landings.push_back({&route, budget - left});
-      const glm::vec3 d = glm::abs(route.path.back() - start);
-      reach = std::max(reach, std::max(d.x, d.z) + left);
+    for (const Landing& landing : LandingsWithin(budget)) {
+      (landing.surface < 0 ? groundLandings : surfaceLandings).push_back(landing);
+      const glm::vec3 d = glm::abs(landing.exit - start);
+      reach = std::max(reach, std::max(d.x, d.z) + budget - landing.cost);
     }
   }
   // Align the grid so the source is exactly a node.
@@ -954,7 +948,7 @@ ReachField NavMesh::ComputeReachField(const glm::vec3& start, float budget, floa
     // Seed the same flood at reachable landings. These roots deliberately
     // have no grid parent, so a dodge can never smooth away a traversal.
     for (const Landing& landing : groundLandings) {
-      const glm::vec3 exit = landing.route->path.back();
+      const glm::vec3 exit = landing.exit;
       const int x = static_cast<int>(std::lround((exit.x - field.minX) / step));
       const int z = static_cast<int>(std::lround((exit.z - field.minZ) / step));
       if (x < 0 || z < 0 || x >= field.nx || z >= field.nz || !nodeWalkable(x, z)) continue;
@@ -1188,10 +1182,10 @@ ReachField NavMesh::ComputeReachField(const glm::vec3& start, float budget, floa
           }
         }
         for (const Landing& landing : surfaceLandings) {
-          const LinkRoute& route = *landing.route;
-          const float bound = landing.cost + glm::distance(route.path.back(), goal);
+          if (found && landing.cost >= distance) break;  // Cheapest first.
+          const float bound = landing.cost + glm::distance(landing.exit, goal);
           if (bound > budget || (found && bound >= distance)) continue;
-          if (!FindSurfacePath(route.surface, route.path.back(), surface, goal, &path)) continue;
+          if (!FindSurfacePath(landing.surface, landing.exit, surface, goal, &path)) continue;
           if (surfaceRouteBlocked(path, landing.cost)) continue;
           const float cost = landing.cost + pathLength(path);
           if (!found || cost < distance) distance = cost;

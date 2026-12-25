@@ -1058,9 +1058,11 @@ FigureParts BuildFigureBase(const Unit& unit, bool compactWeapon, RagdollPose* j
     coverPitch = glm::radians(34.0f * tuck + 14.0f * lead);
     coverDrop = 0.31f * tuck;
     bob = 0.0f;
-    bodyYaw = unit.facingYaw;
+    // Jumping and dropping leave the weapon free to fire in mid-air.
+    const float heading = unit.shootElapsed >= 0.0f ? unit.VisualYaw() : unit.facingYaw;
+    bodyYaw = heading;
     legYaw = 0.0f;
-    shot = {};
+    if (unit.HandsOnLedge()) shot = {};
   }
 
   const glm::mat4 hipFrame =

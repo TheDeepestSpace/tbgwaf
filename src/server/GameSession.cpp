@@ -152,6 +152,11 @@ std::array<Json, 3> GameSession::RunRound() {
         if (u.traversal.Active()) {
           row.Push(Num(static_cast<int>(u.traversal.link.kind)));
           row.Push(Num(u.traversal.phase));
+          if (!u.alive) {
+            row.Push(Num(u.knockdownVelocity.x));
+            row.Push(Num(u.knockdownVelocity.y));
+            row.Push(Num(u.knockdownVelocity.z));
+          }
         }
         list.Push(std::move(row));
       }
@@ -306,6 +311,7 @@ Json GameSession::StateBody(std::optional<Team> viewer) const {
         beat.Push(Num(l.sill));
       }
       j.Set("traversal", std::move(beat));
+      if (!u.alive) j.Set("fall", net::EncodeVec3(u.knockdownVelocity));
     }
     list.Push(std::move(j));
   }

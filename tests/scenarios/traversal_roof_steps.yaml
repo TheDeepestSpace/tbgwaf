@@ -54,16 +54,16 @@ script:
   - action: timeline_play
     seconds: 0.9
   - action: timeline_pause
-  - assert: {unit: 0, position: [0.48, 3.77, 1], tolerance: 0.15, comment: Mid-climb up the 0.7 step}
+  - assert: {unit: 0, position: [0.38, 3.88, 0], tolerance: 0.15, comment: Mid-climb up the 0.7 step}
   - action: timeline_seek
     tick: 1
   - action: timeline_play
     seconds: 0.97
   - action: timeline_pause
-  - assert: {unit: 0, position: [0.44, 3.81, 1], tolerance: 0.15, comment: Mid-drop down the 0.7 step}
+  - assert: {unit: 0, position: [0.52, 3.61, 0], tolerance: 0.15, comment: Mid-drop down the 0.7 step}
   - action: timeline_seek
     tick: 2
   - action: timeline_play
-    seconds: 0.92
+    seconds: 0.875
   - action: timeline_pause
-  - assert: {unit: 0, position: [6.52, 2.11, 1], tolerance: 0.15, comment: Falling down the 2.0 step}
+  - assert: {unit: 0, position: [6.52, 2.2, 0], tolerance: 0.15, comment: Falling down the 2.0 step}

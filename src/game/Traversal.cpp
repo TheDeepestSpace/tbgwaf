@@ -273,15 +273,37 @@ void NavMesh::GenerateLinks(const std::vector<Obstacle>& obstacles) {
           if (h < y + constants::kUnitHeight) below = std::max(below, h);
         }
         // Skip seams (including a stairwell's subdivisions). Jumping
-        // requires an actual gap immediately beyond the take-off edge.
+        // requires an actual gap immediately beyond the take-off edge --
+        // unless the level patch beyond is another building's roof, flush
+        // against this one: step over the party wall onto it. The walls
+        // under the lips are spanned like a drop's.
         const glm::vec2 probe = edgePoint + n * 0.01f;
         bool seam = false;
+        int flush = -1;
         for (int other : SurfaceCandidates(probe.x, probe.y)) {
           if (other == static_cast<int>(s) || !SurfaceContains(other, probe.x, probe.y)) continue;
           const float h = SurfaceHeightAt(walkSurfaces_[other], probe.x, probe.y);
-          if (std::abs(h - y) <= kLevel) seam = true;
+          if (std::abs(h - y) > kLevel) continue;
+          const int building = walkSurfaces_[other].building;
+          if (surface.building >= 0 && building >= 0 && building != surface.building) {
+            flush = other;
+          } else {
+            seam = true;
+          }
         }
         if (seam) continue;
+        if (flush >= 0) {
+          const int landing = levelAt(outside, SurfaceHeightAt(walkSurfaces_[flush], probe.x, probe.y));
+          if (landing < 0) continue;
+          const glm::vec3 far = At(outside, SurfaceHeightAt(walkSurfaces_[landing], outside.x, outside.y));
+          for (const TraversalLink& step : {TraversalLink{TraversalKind::Jump, high, far},
+                                            TraversalLink{TraversalKind::Jump, far, high}}) {
+            if (std::find(links_.begin(), links_.end(), step) == links_.end() &&
+                clear(step, nullptr, true))
+              links_.push_back(step);
+          }
+          continue;
+        }
         const float drop = y - below;
         if (drop > kLevel && drop <= kMaxDrop + kEpsilon) {
           const glm::vec3 low = At(outside, below);

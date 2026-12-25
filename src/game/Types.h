@@ -252,7 +252,9 @@ struct Building {
   // cap, its doorway at the high end of the climb; otherwise the hatch is
   // open to the sky. Empty roofSurfaces / roofStair == -1: no roof access
   // (single-storey buildings, solid buildings, MapGeneratorConfig::roofAccess
-  // off).
+  // off). Such a roof still carries one lone walk slab (tagged with the
+  // building, not listed here) reached only by jumping, climbing or dropping
+  // from a neighbouring roof.
   std::vector<int> roofSurfaces;
   int roofStair = -1;
   int roofStairEdge = -1;

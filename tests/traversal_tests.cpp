@@ -135,6 +135,28 @@ void TestSteppedRoofs() {
   CHECK(!Plan(roofed, {3, 1.3f, 0}));
 }
 
+void TestFlushRoofs() {
+  // Two buildings' roofs flush against each other over a party wall that
+  // tops out just under the walk: step over it, both ways.
+  Scene scene = Arena({-3, 4, 0});
+  Slab(scene, -22, 0, 4);
+  Slab(scene, 0, 6, 4);
+  scene.walkSurfaces[0].building = 0;
+  scene.walkSurfaces[1].building = 1;
+  for (Obstacle& o : scene.obstacles) o.bounds.max.y = 3.95f;
+  scene.obstacles.push_back(Obstacle{AABB{{-0.15f, 0, -1.5f}, {0.15f, 3.95f, 1.5f}}});
+  GameLogic there(scene);
+  CHECK(Plan(there, {3, 4, 0}));
+  CHECK(there.FindUnit(0)->plan.moveRides.size() == 1);
+  scene.units[0].position = {3, 4, 0};
+  GameLogic back(scene);
+  CHECK(Plan(back, {-3, 4, 0}));
+  // Pieces of one roof meeting at a seam are not stepped across.
+  scene.walkSurfaces[1].building = 0;
+  GameLogic seam(scene);
+  CHECK(!Plan(seam, {-3, 4, 0}));
+}
+
 void TestWindow() {
   auto scene = Arena({-2, 0, 0});
   // Full wall with a single sill and clear opening in the middle.
@@ -376,6 +398,7 @@ int main() {
   TestLimits();
   TestPiecedRoofs();
   TestSteppedRoofs();
+  TestFlushRoofs();
   TestWindow();
   TestMultipleLinks();
   TestWindowOnlyWhenFaster();

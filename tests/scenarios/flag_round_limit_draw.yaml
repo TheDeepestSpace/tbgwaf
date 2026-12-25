@@ -1,4 +1,5 @@
 name: flag_round_limit_draw
+tags: [game-modes, flag]
 description: >
   Round limit with nobody grabbing the flag: the match ends as a draw (GameOver, no winner)
   once the limit round has been played, with the round counter parked on the limit.

@@ -1,4 +1,5 @@
 name: occlusion_fade_building_interior
+tags: [visibility, occlusion-fade]
 description: >
   PR #304 review: a camera-faded enterable multi-storey building shows its
   innards. One Blue figure stands on the ground floor of a three-storey

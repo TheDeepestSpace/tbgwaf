@@ -1,4 +1,5 @@
 name: enemy_sighting_memory_trail
+tags: [visibility, enemy-sighting]
 description: >
   Showcases enemy ghosts: red starts in blue's FOV, then runs out of it. The wireframe trail and
   movement arrow of where blue saw red are shown as the turn ends and then fade out in the

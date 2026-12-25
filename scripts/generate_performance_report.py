@@ -166,7 +166,18 @@ def renderer_note(renderer: str) -> str:
             "absolute numbers.")
 
 
-def build_page(current: dict, runs: list[dict], title: str = "Performance suite") -> str:
+def baseline_note(baselines: list[dict]) -> str:
+    """Say which master runs the comparison columns come from."""
+    if not baselines:
+        return "No master baseline for this configuration yet."
+    latest = max(baselines, key=lambda item: item.get("metadata", {}).get("timestamp", ""))
+    meta = latest.get("metadata", {})
+    return (f"Master baseline: median of {len(baselines)} preserved master run(s); latest is commit "
+            f"<code>{html.escape(meta.get('commit', '')[:10])}</code> "
+            f"(run {html.escape(meta.get('run_id', ''))}, {html.escape(meta.get('timestamp', ''))}).")
+
+
+def build_page(current: dict, runs: list[dict], title: str = "Performance suite", hud_url: str = "") -> str:
     metadata = current.get("metadata", {})
     config = current.get("configuration", {})
     environment = current.get("environment", {})
@@ -207,10 +218,11 @@ tbody th,td:nth-child(1) {{ text-align: left; }} code {{ font-size: .9em; }}
 </head>
 <body>
 <h1>{html.escape(title)}</h1>
-<nav class="nav"><a href="../">Game</a><a href="../gallery/">Asset gallery</a><a href="{html.escape(current.get("_href") or "latest/results.json", quote=True)}">Raw JSON</a></nav>
+<nav class="nav"><a href="../">Game</a><a href="../gallery/">Asset gallery</a><a href="../scenarios/">Scenario review</a>{f'<a href="{html.escape(hud_url, quote=True)}">HUD test review</a>' if hud_url else ""}<a href="{html.escape(current.get("_href") or "latest/results.json", quote=True)}">Raw JSON</a></nav>
 <p>Observational software-rendering measurements for 10 pinned <code>urban-auto</code> maps. Values are medians;
 master ranges show the median from each preserved master run. Timing changes are reported, not gated.</p>
 <p class="note">{renderer_note(renderer)}</p>
+<p class="muted">{baseline_note(baselines)}</p>
 <div class="cards">{cards(current, baselines)}</div>
 <h2>Per-map measurements</h2>
 <div class="scroll"><table><thead><tr>{''.join(header_cells)}</tr><tr>{''.join(sub_cells)}</tr></thead>
@@ -246,6 +258,8 @@ def main() -> int:
     parser.add_argument("--current-url", default=None,
                         help="URL of the current run's JSON when it is not stored in the history dir")
     parser.add_argument("--title", default="Performance suite")
+    parser.add_argument("--hud-url", default="",
+                        help="URL of the PR's HUD test review page (nav link; omitted when empty)")
     args = parser.parse_args()
 
     current = load_result(args.current)
@@ -264,7 +278,7 @@ def main() -> int:
         runs.append(current)
 
     args.out.mkdir(parents=True, exist_ok=True)
-    (args.out / "index.html").write_text(build_page(current, runs, args.title))
+    (args.out / "index.html").write_text(build_page(current, runs, args.title, args.hud_url))
     print(f"wrote {args.out / 'index.html'} ({len(runs)} preserved runs, "
           f"{sum(is_master(run) for run in runs)} master baselines)")
     return 0

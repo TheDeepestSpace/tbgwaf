@@ -1,4 +1,5 @@
 name: grenade_blast_cover
+tags: [combat, grenade]
 description: >
   Grenade execution (issue #349): a committed throw flies, detonates at its fixed fuse within
   the round, and the blast kills the figure standing in the radius while sparing the one the

@@ -1,0 +1,37 @@
+name: grenade_series_through_window
+tags: [physics, destruction]
+description: >
+  Destruction series #6: a grenade thrown through a ground-floor window in the south wall
+  detonates inside the building.
+
+camera:
+  target: [0, 0]
+  zoom: -4
+
+map:
+  half_extent: 20
+  buildings:
+    # One fixed generated building for the whole series: seed 3, 10 x 10 m, two storeys
+    # (floor slab at y 2.7, roof at 5.4), a doorway in the +z wall, windows in every wall.
+    - {seed: 3, center: [0, 0], half_extent: [5, 5]}
+
+friendly_fire: false
+
+units:
+  - {id: 0, team: blue, position: [1, 0, -12], facing_degrees: 90}
+  - {id: 1, team: blue, position: [3, 0, -13], facing_degrees: 90}
+  - {id: 2, team: red, position: [-15, 0, 15], facing_degrees: 180}
+
+script:
+  - action: throw
+    actor: 0
+    at: [1, 0, -2]
+    comment: Through the window (x 0.5..1.6); lands inside.
+  - action: pass
+    actor: 1
+  - action: pass
+    actor: 2
+  - action: commit
+  - action: camera
+    yaw_degrees: -60
+    comment: Overview orbit of the damaged building.

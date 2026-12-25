@@ -1,4 +1,5 @@
 name: thermal_urban_white_hot
+tags: [visibility, thermal]
 description: >
   The same city and camera as thermal_urban_black_hot in white-hot. Not an
   inversion (issue #420, PR #421 review): a mid-gray city where roofs are

@@ -1,4 +1,5 @@
 name: see_through_building_full_prism
+tags: [visibility, see-through]
 description: >
   Issue #429: an enterable building with roof access has its roof slab
   emitted in pieces around the hatch (issue #160), so Building::obstacle

@@ -1,4 +1,5 @@
 name: move_and_climb_crate
+tags: [movement, move]
 description: >
   Regression coverage for climbing a crate over its ramp (issue #40), matching
   TestGameLogicMoveCanClimbOntoObstacle in tests/logic_tests.cpp: a move destination on top

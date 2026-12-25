@@ -3,6 +3,7 @@
 # and red1 walks on; compare playbook_moving_stop_halts_mid_walk.
 # Mirrors TestGameLogicPlaybookVisibilityColumns.
 name: playbook_moving_unseen_column
+tags: [combat, playbook]
 
 camera:
   target: [8, 3]

@@ -320,20 +320,40 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
   // the actual button a player would press. `ui::SetTouchHud` (set per
   // scenario from `input:`) picks the mouse or touch move-planning HUD.
   using PaneGames = std::array<const GameLogic*, ui::kPaneCount>;
+  // Kept across the pane render loop so the HUD's figure trackers draw
+  // from the same fog-of-war set the 3D pane was rendered with.
+  std::array<TeamVisibility, ui::kPaneCount> paneVisibility;
+  std::array<bool, ui::kPaneCount> paneFogActive{};
   auto drawHuds = [&](const PaneGames& games,
                       std::array<ui::HudLayout, ui::kPaneCount>* layouts) {
     // Thermal scenarios get the same sensor-green HUD as the live app.
-    if (renderDebug.thermal) ui::PushThermalHudStyle();
+    if (renderDebug.thermal) ui::PushThermalHudStyle(renderDebug.thermalBlackHot);
     for (int pane = 0; pane < ui::kPaneCount; ++pane) {
       const GameLogic& g = *games[pane];
-      const bool planning = g.Mode() != InputMode::Executing && g.Mode() != InputMode::GameOver;
+      const bool planning =
+          g.Mode() != InputMode::Executing && g.Mode() != InputMode::GameOver;
       (*layouts)[pane] = ui::HudLayout{};
+      // Figure state trackers on a pinned clock (time 0), so the pulse and
+      // marching dashes sit at a fixed phase in every golden.
+      ui::DrawFigureTrackers(g, PaneTeam(pane), planning,
+                             ui::ComputePaneRect(pane, kWindowWidth), kWindowHeight,
+                             cameras[pane], 0.0,
+                             paneFogActive[pane] ? &paneVisibility[pane] : nullptr);
       ui::DrawHud(g, PaneTeam(pane), planning, ui::ComputePaneRect(pane, kWindowWidth),
                   kWindowHeight, cameras[pane], &(*layouts)[pane]);
       if (timelineView && timelinePlayback) {
         ui::DrawTimeline(*timelineView, *timelinePlayback, PaneTeam(pane),
                          ui::ComputePaneRect(pane, kWindowWidth), kWindowHeight,
                          &(*layouts)[pane]);
+      }
+      // Squad profile cards panel (issue #425), opt-in per scenario so
+      // pre-panel goldens stay unchanged. Collapse and hover are pinned
+      // from the YAML: the headless runner has no real mouse.
+      if (scenario.squadPanel) {
+        ui::DrawSquadPanel(g, PaneTeam(pane), planning,
+                           ui::ComputePaneRect(pane, kWindowWidth), kWindowHeight,
+                           cameras[pane], scenario.squadPanelCollapsed,
+                           scenario.squadHoverUnit);
       }
     }
     if (renderDebug.thermal) ui::PopThermalHudStyle();
@@ -381,7 +401,8 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
       const bool matchOver = liveGame && liveGame->Mode() == InputMode::GameOver;
       const bool fogActive = game.Mode() != InputMode::GameOver && !matchOver;
       const Team team = PaneTeam(pane);
-      TeamVisibility visibility;
+      TeamVisibility& visibility = paneVisibility[pane];
+      paneFogActive[pane] = fogActive;
       if (fogActive) visibility = game.ComputeVisibility(team);
       gfx::PaneOverlays overlays = gfx::BuildPaneOverlays(game, team);
       // After the match both teams' FOV is shown to everyone (as in the app).

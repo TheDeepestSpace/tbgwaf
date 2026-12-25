@@ -1,4 +1,5 @@
 name: flag_carry_and_shoot
+tags: [game-modes, flag]
 description: >
   CTF part 1 (carry mode, win_on_grab off so play continues): blue0 runs through the flag
   and grabs it mid-move (turn 1: the reach/pickup dip), then carries it stowed on its back

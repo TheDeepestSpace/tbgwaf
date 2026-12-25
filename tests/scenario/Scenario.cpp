@@ -10,6 +10,8 @@
 
 #include "game/Geometry.h"
 #include "game/MapGenerator.h"
+#include "game/Support.h"
+#include "game/WorldChange.h"
 #include "net/SceneSpec.h"
 #include "game/GameLogic.h"
 #include "game/TurnTimeline.h"
@@ -332,6 +334,7 @@ ScenarioAssertion ParseAssertion(const YAML::Node& node) {
     assertion.flagVisibleTo =
         ParseTeam(node["flag_visible_to"].as<std::string>(), "assert.flag_visible_to");
   }
+  if (node["no_orphan_openings"]) assertion.noOrphanOpenings = node["no_orphan_openings"].as<bool>();
   if (node["solid_at"]) assertion.solidAt = ParseVec3(node["solid_at"], "assert.solid_at");
   if (node["solid"]) assertion.solid = node["solid"].as<bool>();
   if (assertion.solidAt.has_value() != assertion.solid.has_value()) {
@@ -341,6 +344,12 @@ ScenarioAssertion ParseAssertion(const YAML::Node& node) {
     assertion.debrisInsideCircle = node["debris_inside_circle"].as<bool>();
     if (!assertion.debrisInsideCircle) {
       throw std::runtime_error("assert.debris_inside_circle only takes 'true'");
+    }
+  }
+  if (node["no_floating"]) {
+    assertion.noFloating = node["no_floating"].as<bool>();
+    if (!assertion.noFloating) {
+      throw std::runtime_error("assert.no_floating only takes 'true'");
     }
   }
   if (node["winner"]) {
@@ -925,6 +934,56 @@ void CheckAssertionImpl(const GameLogic& game, const ScenarioAssertion& a, int s
     }
   }
 
+  if (a.noOrphanOpenings) {
+    const Scene& scene = game.GetScene();
+    const auto held = [&](const glm::vec2& a0, const glm::vec2& d, const std::vector<glm::vec2>& probes,
+                          float yLo, float yHi) {
+      for (const Obstacle& w : scene.obstacles) {
+        if (w.dead || w.navOnly || w.kind == ObstacleKind::Rubble) continue;
+        if (w.bounds.max.y - w.bounds.min.y < 0.6f) continue;
+        if (w.bounds.max.y < yLo || w.bounds.min.y > yHi) continue;
+        const std::vector<glm::vec2> fp = ObstacleFootprint(w);
+        if (fp.size() < 3) continue;
+        for (const glm::vec2& pr : probes) {
+          const glm::vec2 xz = a0 + d * pr.x;
+          if (pr.y < w.bounds.min.y || pr.y > w.bounds.max.y) continue;
+          if (xz.x >= w.bounds.min.x - 0.1f && xz.x <= w.bounds.max.x + 0.1f &&
+              xz.y >= w.bounds.min.z - 0.1f && xz.y <= w.bounds.max.z + 0.1f) return true;
+        }
+      }
+      return false;
+    };
+    int frames = 0, orphans = 0;
+    for (const FacadeOpening& f : scene.facadeOpenings) {
+      if (f.dead || f.kind == FacadeOpening::Kind::Breach) continue;
+      glm::vec2 e0, e1;
+      if (!FacadeOpeningEdge(scene, f, &e0, &e1)) continue;
+      ++frames;
+      const glm::vec2 d = glm::normalize(e1 - e0);
+      const float um = 0.5f * (f.u0 + f.u1), ym = 0.5f * (f.y0 + f.y1);
+      if (!held(e0, d, {{um, f.y0 - 0.12f}, {um, f.y1 + 0.12f}, {f.u0 - 0.12f, ym}, {f.u1 + 0.12f, ym}},
+                f.y0 - 0.35f, f.y1 + 0.35f)) {
+        ++orphans;
+      }
+    }
+    for (const MassingDetail& m : scene.massing) {
+      if (m.dead || m.kind != MassingDetail::Kind::Awning || m.footprint.size() < 4) continue;
+      const glm::vec2 b = m.footprint[1] - m.footprint[0];
+      const glm::vec2 out = m.footprint[3] - m.footprint[0];
+      if (glm::length(b) < 1e-4f || glm::length(out) < 1e-4f) continue;
+      ++frames;
+      const float len = glm::length(b), ym = 0.5f * (m.y0 + m.y1);
+      if (!held(m.footprint[0] - glm::normalize(out) * 0.1f, glm::normalize(b),
+                {{0.1f * len, ym}, {0.5f * len, ym}, {0.9f * len, ym}}, m.y0 - 0.35f, m.y1 + 0.35f)) {
+        ++orphans;
+      }
+    }
+    if (orphans > 0) {
+      Fail(std::to_string(orphans) + " of " + std::to_string(frames) +
+           " window/door frames or awnings hang on no standing wall");
+    }
+  }
+
   if (a.debrisInsideCircle) {
     const Scene& scene = game.GetScene();
     if (scene.mapRadius <= 0.0f) {
@@ -950,6 +1009,31 @@ void CheckAssertionImpl(const GameLogic& game, const ScenarioAssertion& a, int s
         if (!scene.litter[i].dead) check(scene.litter[i], "litter", i);
       }
       if (pieces == 0) Fail("'debris_inside_circle': no debris at all (did the blast reach?)");
+    }
+  }
+
+  if (a.noFloating) {
+    const Scene& scene = game.GetScene();
+    const std::vector<SupportCluster> clusters = SolveSupport(scene);
+    for (const SupportCluster& c : clusters) {
+      std::string what;
+      for (const int o : c.obstacles) what += " obstacle " + std::to_string(o);
+      for (const int s : c.surfaces) what += " surface " + std::to_string(s);
+      for (const int m : c.massing) what += " massing " + std::to_string(m);
+      Fail("'no_floating': building " + std::to_string(c.building) +
+           " still has an unsupported cluster of" + what);
+    }
+    for (size_t m = 0; m < scene.massing.size(); ++m) {
+      const MassingDetail& d = scene.massing[m];
+      if (d.dead || d.footprint.size() < 3 || d.building < 0) continue;
+      if (d.building < static_cast<int>(scene.buildings.size()) &&
+          scene.buildings[d.building].dead) {
+        continue;
+      }
+      if (!MassingHasFooting(scene, d)) {
+        Fail("'no_floating': massing " + std::to_string(m) + " (y " + std::to_string(d.y0) +
+             ".." + std::to_string(d.y1) + ") hangs with no live supporter under it");
+      }
     }
   }
 
@@ -993,6 +1077,10 @@ Scenario LoadScenarioFromFile(const std::string& path) {
   Scenario scenario;
   scenario.sourcePath = path;
   scenario.name = root["name"] ? root["name"].as<std::string>() : path;
+  if (const YAML::Node tags = root["tags"]) {
+    if (!tags.IsSequence()) throw std::runtime_error(path + ": 'tags' must be a list of strings");
+    for (const auto& tag : tags) scenario.tags.push_back(tag.as<std::string>());
+  }
   scenario.sceneSpec = ParseSceneSpec(root);
   std::string sceneError;
   if (!net::SceneFromSpec(scenario.sceneSpec, &scenario.scene, &sceneError)) {

@@ -1,4 +1,5 @@
 name: grenade_destroys_target_and_wall
+tags: [combat, grenade]
 description: >
   Grenades destroy (issue #349 + #350): a thrown grenade detonates with the same fracture plan the
   debug bomb applies. Red0 stands in the open right beside a thin wall; red1 hides behind that

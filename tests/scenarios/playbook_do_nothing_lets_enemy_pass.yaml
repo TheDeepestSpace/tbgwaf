@@ -1,4 +1,5 @@
 name: playbook_do_nothing_lets_enemy_pass
+tags: [combat, playbook]
 description: >
   Default playbook rule (do_nothing): identical layout to playbook_shoot_on_fov_entry, but
   blue0 has no standing reaction, so red1 walks out from behind the wall unharmed and

@@ -1,4 +1,5 @@
 name: flag_pass_through_grabs
+tags: [game-modes, flag]
 description: >
   CTF part 1: the grab triggers anywhere along a move's path, not only where it stops. Red
   runs straight through the flag's cell and ends well past it, but still wins.

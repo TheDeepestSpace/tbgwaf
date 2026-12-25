@@ -1,4 +1,5 @@
 name: playbook_stationary_shoots_idle_enemy
+tags: [combat, playbook]
 description: >
   Both sides have a stationary "shoot" playbook and both pass in plain view. Stationary
   watchers react to visible idle enemies by default, so the round opens with shots fired.

@@ -1,4 +1,5 @@
 name: move_frontier_stacked_floors
+tags: [movement, move]
 description: >
   Issue #292 follow-up: the movement frontier across stacked storeys. Blue
   stands on the first floor of the three-storey building from

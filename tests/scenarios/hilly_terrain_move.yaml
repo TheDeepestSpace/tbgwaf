@@ -7,6 +7,7 @@
 # declared explicitly (XZ only -- GameLogic snaps Y onto the terrain) to
 # keep the round to two figures.
 name: hilly_terrain_move
+tags: [movement, hilly-terrain]
 
 map:
   generate: {type: hilly, seed: 7}

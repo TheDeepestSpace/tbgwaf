@@ -4,6 +4,7 @@
 # whole flight, which exceeds the move budget for that spot), while the stair
 # head, reached by walking up the flight, is fine.
 name: city_terrain_cliff_blocked
+tags: [movement, city-terrain]
 map:
   generate:
     type: urban

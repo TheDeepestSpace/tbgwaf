@@ -1,4 +1,5 @@
 name: cover_firefight_target_lost
+tags: [cover, cover]
 description: >
   Issue #292 cover vs an ongoing firefight, lost-sight edge case: the figure
   walks along a tall wall to a cover tile the wall cannot defend (the enemy

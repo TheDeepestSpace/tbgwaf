@@ -1,4 +1,5 @@
 name: cover_firefight_protected_takes_cover
+tags: [cover, cover]
 description: >
   Issue #292 cover vs an ongoing firefight, protected case: a figure walks
   along a low barrier to a cover tile while trading sight with an enemy on

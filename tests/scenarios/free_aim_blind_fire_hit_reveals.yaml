@@ -1,4 +1,5 @@
 name: free_aim_blind_fire_hit_reveals
+tags: [combat, free-aim]
 description: >
   Issue #129 blind fire: red1 hides behind crouch-height cover, so blue can never *see* it
   (eye-to-ground LOS is blocked no matter which way blue faces) -- but a free-aim shot at

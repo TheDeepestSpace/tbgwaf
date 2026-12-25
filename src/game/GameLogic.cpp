@@ -1469,57 +1469,67 @@ const Unit* GameLogic::FindUnit(int id) const {
   return nullptr;
 }
 
-bool GameLogic::PathOverlapsFigure(const Unit& mover, const std::vector<glm::vec3>& path,
-                                   const std::vector<PathRide>& rides) const {
-  if (!overlapCheckEnabled_) return false;
-  for (const Unit& other : scene_.units) {
-    if (other.id == mover.id || !other.alive) continue;
-    // A teammate with no plan yet is expected to move off; it is checked
-    // when it is planned (and again by CanCommitRound).
-    if (other.team == mover.team && other.plan.type == PlannedActionType::None) continue;
-    // A figure with a planned move walks it this round; anything else stands.
-    const bool walking = other.plan.type == PlannedActionType::Move && other.plan.movePath.size() >= 2;
-    const std::vector<glm::vec3> standing{other.position};
-    if (PathsOverlap(path, rides, mover.runSpeed, walking ? other.plan.movePath : standing,
-                     walking ? other.plan.moveRides : std::vector<PathRide>{}, other.runSpeed)) {
-      return true;
-    }
+const std::vector<glm::vec3>* GameLogic::OtherLegAt(const Unit& mover, const Unit& other,
+                                                    size_t roundsAhead,
+                                                    std::vector<glm::vec3>* standing,
+                                                    const std::vector<PathRide>** rides) const {
+  static const std::vector<PathRide> kNoRides;
+  *rides = &kNoRides;
+  if (other.id == mover.id || !other.alive) return nullptr;
+  // A teammate with no plan yet is expected to move off; it is checked
+  // when it is planned (and again by CanCommitRound).
+  if (other.team == mover.team && other.plan.type == PlannedActionType::None) return nullptr;
+  const PlannedAction& plan = other.plan;
+  // A figure with a planned move walks it this round (and its queued legs
+  // in the following ones); anything else stands.
+  const bool moves = plan.type == PlannedActionType::Move && plan.movePath.size() >= 2;
+  if (moves && roundsAhead == 0) {
+    *rides = &plan.moveRides;
+    return &plan.movePath;
   }
-  return false;
+  if (moves && roundsAhead <= plan.queuedLegs.size() && plan.queuedLegs[roundsAhead - 1].size() >= 2) {
+    if (roundsAhead - 1 < plan.queuedLegRides.size()) *rides = &plan.queuedLegRides[roundsAhead - 1];
+    return &plan.queuedLegs[roundsAhead - 1];
+  }
+  if (!moves) {
+    standing->assign(1, other.position);
+  } else if (roundsAhead <= plan.queuedLegs.size()) {
+    // A degenerate queued leg: stand where it is.
+    standing->assign(1, plan.queuedLegs[roundsAhead - 1].empty()
+                            ? other.position
+                            : plan.queuedLegs[roundsAhead - 1].back());
+  } else {
+    standing->assign(1, plan.queuedLegs.empty() ? plan.movePath.back() : plan.queuedLegs.back().back());
+  }
+  return standing;
 }
 
-bool GameLogic::FutureLegOverlapsFigure(const Unit& mover, const std::vector<glm::vec3>& path,
-                                        const std::vector<PathRide>& rides,
-                                        size_t roundsAhead) const {
-  if (!overlapCheckEnabled_ || roundsAhead == 0) return false;
-  static const std::vector<PathRide> kNoRides;
+bool GameLogic::LegOverlapsFigure(const Unit& mover, const std::vector<glm::vec3>& path,
+                                  const std::vector<PathRide>& rides, size_t roundsAhead) const {
+  if (!overlapCheckEnabled_) return false;
+  std::vector<glm::vec3> standing;
   for (const Unit& other : scene_.units) {
-    if (other.id == mover.id || !other.alive) continue;
-    if (other.team == mover.team && other.plan.type == PlannedActionType::None) continue;
-    const PlannedAction& plan = other.plan;
-    const bool moves = plan.type == PlannedActionType::Move && plan.movePath.size() >= 2;
-    const std::vector<glm::vec3>* leg = nullptr;
-    const std::vector<PathRide>* legRides = &kNoRides;
-    std::vector<glm::vec3> standing{other.position};
-    if (moves) {
-      if (roundsAhead <= plan.queuedLegs.size()) {
-        leg = &plan.queuedLegs[roundsAhead - 1];
-        if (roundsAhead - 1 < plan.queuedLegRides.size()) legRides = &plan.queuedLegRides[roundsAhead - 1];
-      } else {
-        standing = {plan.queuedLegs.empty() ? plan.movePath.back() : plan.queuedLegs.back().back()};
-      }
-    }
-    if (!leg || leg->size() < 2) {
-      leg = &standing;
-      legRides = &kNoRides;
-    }
+    const std::vector<PathRide>* legRides = nullptr;
+    const std::vector<glm::vec3>* leg = OtherLegAt(mover, other, roundsAhead, &standing, &legRides);
+    if (!leg) continue;
     if (PathsOverlap(path, rides, mover.runSpeed, *leg, *legRides, other.runSpeed)) return true;
   }
   return false;
 }
 
+bool GameLogic::PathOverlapsFigure(const Unit& mover, const std::vector<glm::vec3>& path,
+                                   const std::vector<PathRide>& rides) const {
+  return LegOverlapsFigure(mover, path, rides, 0);
+}
+
+bool GameLogic::FutureLegOverlapsFigure(const Unit& mover, const std::vector<glm::vec3>& path,
+                                        const std::vector<PathRide>& rides,
+                                        size_t roundsAhead) const {
+  return roundsAhead > 0 && LegOverlapsFigure(mover, path, rides, roundsAhead);
+}
+
 MovingBlockers GameLogic::BuildMovingBlockers(const Unit& mover, const glm::vec3& origin,
-                                              float distanceOffset) const {
+                                              float distanceOffset, size_t roundsAhead) const {
   MovingBlockers blockers;
   blockers.dt = kOverlapStep;
   blockers.speed = mover.runSpeed;
@@ -1528,17 +1538,16 @@ MovingBlockers GameLogic::BuildMovingBlockers(const Unit& mover, const glm::vec3
   blockers.height = constants::kUnitHeight;
   if (!overlapCheckEnabled_) return blockers;
   const int samples = static_cast<int>(std::ceil(constants::kRoundDuration / kOverlapStep)) + 1;
+  std::vector<glm::vec3> standing;
   for (const Unit& other : scene_.units) {
-    if (other.id == mover.id || !other.alive) continue;
-    if (other.team == mover.team && other.plan.type == PlannedActionType::None) continue;
-    if (FiguresClose(origin, other.position)) continue;  // Already overlapping at t = 0.
-    const bool walking =
-        other.plan.type == PlannedActionType::Move && other.plan.movePath.size() >= 2;
-    std::vector<glm::vec3> trajectory(samples, other.position);
-    if (walking) {
+    const std::vector<PathRide>* rides = nullptr;
+    const std::vector<glm::vec3>* leg = OtherLegAt(mover, other, roundsAhead, &standing, &rides);
+    if (!leg) continue;
+    if (FiguresClose(origin, leg->front())) continue;  // Already overlapping at t = 0.
+    std::vector<glm::vec3> trajectory(samples, leg->front());
+    if (leg->size() >= 2) {
       for (int i = 0; i < samples; ++i) {
-        trajectory[i] = PathPositionAt(other.plan.movePath, other.plan.moveRides,
-                                       other.runSpeed, i * kOverlapStep);
+        trajectory[i] = PathPositionAt(*leg, *rides, other.runSpeed, i * kOverlapStep);
       }
     }
     blockers.trajectories.push_back(std::move(trajectory));
@@ -1669,20 +1678,15 @@ void GameLogic::ClickGround(const glm::vec3& point, Team byTeam) {
   std::vector<PathRide> rides;
   // The round executes over a fixed window, so each click (leg) can only
   // reach as far as the figure can run in one round (a zipline ride costs
-  // ZiplineRideCost of that, not its length).
-  if (!PlanLeg(*mover, MoveChainEnd(), point, &path, &rides)) return;
-  // Only the first leg runs this round; chained legs run in later rounds.
-  // A first-leg path that would meet another figure is re-routed around the
-  // other figures' planned movements in space and time; only a click with no
-  // such route (e.g. onto a spot a figure will occupy) is ignored.
-  if (!chaining && PathOverlapsFigure(*mover, path, rides)) {
-    if (!rides.empty() || !PlanDodgeLeg(*mover, point, &path)) return;
-  }
-
-  // A chained leg is walked in a later round; the same no-overlap rule holds
-  // for it against the other figures' plans at that round.
-  if (chaining &&
-      FutureLegOverlapsFigure(*mover, path, rides, mover->plan.queuedLegs.size() + 1)) {
+  // ZiplineRideCost of that, not its length); FitLegAroundFigures plans
+  // it with PlanLeg first. Only the first leg runs this round; chained legs run in later rounds,
+  // each against the other figures' plans for its own round. A leg that
+  // would meet another figure is re-routed around their planned movements
+  // in space and time (issue #267/#431); one with no such route is ignored
+  // -- the move frontier already carves out what cannot be reached, so a
+  // click inside the shown boundary always lands.
+  if (FitLegAroundFigures(*mover, point, NextLegRoundsAhead(), &path, &rides) ==
+      LegFit::Blocked) {
     return;
   }
 
@@ -2379,18 +2383,19 @@ void GameLogic::HoverGround(const glm::vec3& point, Team byTeam) {
   movePreviewValid_ = false;
   if (mode_ != InputMode::AwaitingMoveDestination) return;
   if (!mover || mover->team != byTeam) return;
-  movePreviewValid_ = PlanLeg(*mover, MoveChainEnd(), point, &movePreviewPath_, &movePreviewRides_);
-  const bool chaining = mover->plan.type == PlannedActionType::Move && !mover->plan.movePath.empty();
-  if (movePreviewValid_ && !chaining &&
-      PathOverlapsFigure(*mover, movePreviewPath_, movePreviewRides_)) {
-    // Preview the same re-route a click would take; blocked only when none exists.
-    std::vector<glm::vec3> dodge;
-    if (movePreviewRides_.empty() && PlanDodgeLeg(*mover, point, &dodge)) {
-      movePreviewPath_ = std::move(dodge);
-    } else {
-      movePreviewValid_ = false;
-      movePreviewBlocked_ = true;
-    }
+  // Preview exactly what a click would plan: the plain leg or its re-route.
+  switch (FitLegAroundFigures(*mover, point, NextLegRoundsAhead(), &movePreviewPath_,
+                              &movePreviewRides_)) {
+    case LegFit::Clear:
+    case LegFit::Dodged:
+      movePreviewValid_ = true;
+      break;
+    case LegFit::Blocked:
+      // Blocked by a figure only when a plain leg exists at all.
+      movePreviewBlocked_ = !movePreviewPath_.empty();
+      movePreviewPath_.clear();
+      movePreviewRides_.clear();
+      break;
   }
   hoverKeyUnit_ = mover->id;
   hoverKeyFrom_ = MoveChainEnd();
@@ -2508,10 +2513,10 @@ void GameLogic::ClearQueuedLegs(std::optional<int> unitId) {
 }
 
 // Frontier of where the next leg can reach: built around the chain end.
-// For the first leg (the one that walks this round) it is computed against
-// the other figures' planned movements, so the displayed boundary already
-// accounts for where everyone else will be and when (issue #267); chained
-// legs run in later rounds and get the plain field.
+// It is computed against the other figures' planned movements for the round
+// the leg runs in, so the displayed boundary already accounts for where
+// everyone else will be and when (issue #267; chained legs, which run in
+// later rounds, see the others at that round's planned legs, issue #431).
 void GameLogic::RefreshMoveFrontier() {
   moveFrontier_ = ReachField();
   moveCover_ = CoverMap();
@@ -2522,12 +2527,10 @@ void GameLogic::RefreshMoveFrontier() {
   if (const Unit* mover = FindUnit(selectedUnitId_.value_or(-1))) {
     const glm::vec3 origin = MoveChainEnd();
     EnsureNavMeshFor(*mover, origin);
-    const bool firstLeg =
-        mover->plan.type != PlannedActionType::Move || mover->plan.movePath.empty();
-    const MovingBlockers blockers = BuildMovingBlockers(*mover, origin, 0.0f);
+    const MovingBlockers blockers =
+        BuildMovingBlockers(*mover, origin, 0.0f, NextLegRoundsAhead());
     moveFrontier_ = navMesh_.ComputeReachField(
-        origin, mover->MoveBudget(), 0.25f,
-        firstLeg && !blockers.trajectories.empty() ? &blockers : nullptr);
+        origin, mover->MoveBudget(), 0.25f, !blockers.trajectories.empty() ? &blockers : nullptr);
     FillLevelEdgeDistances(scene_, &moveFrontier_);
     moveFrontier_.revision = ++frontierRevision_;
     moveCover_ = ComputeCoverMap(sightObstacles_, moveFrontier_);
@@ -2569,6 +2572,11 @@ void GameLogic::BuildZiplineFrontiers(const Unit& mover, const glm::vec3& origin
   EnsureNavMeshFor(mover, origin);
   const float budget = mover.MoveBudget();
   const float half = scene_.mapHalfExtent;
+  const size_t roundsAhead =
+      mover.plan.type == PlannedActionType::Move && !mover.plan.movePath.empty()
+          ? mover.plan.queuedLegs.size() + 1
+          : 0;
+  const MovingBlockers baseBlockers = BuildMovingBlockers(mover, origin, 0.0f, roundsAhead);
   for (size_t i = 0; i < scene_.ziplines.size(); ++i) {
     const Zipline& line = scene_.ziplines[i];
     if (line.dead) continue;  // Came down with its roof (ZiplineRemoved).
@@ -2585,6 +2593,36 @@ void GameLogic::BuildZiplineFrontiers(const Unit& mover, const glm::vec3& origin
       const float walkCost = PathLength(walk);
       const float remaining = budget - walkCost - rideCost;
       if (remaining < 0.0f) continue;
+
+      // The walk to the entry and the ride itself must clear the other
+      // figures' plans in time (a ride is never re-routed or cut), or every
+      // destination of this frontier would be refused; then it is not
+      // offered at all. Same fixed-step sweep as PathsOverlap, stopped when
+      // the mover steps off the line (what follows depends on the click and
+      // is validated by the exit field's carving and the planning sweep).
+      if (!baseBlockers.trajectories.empty()) {
+        std::vector<glm::vec3> prefix = walk;
+        prefix.back() = entry;
+        prefix.push_back(exit);
+        const std::vector<PathRide> prefixRides{
+            PathRide{static_cast<int>(prefix.size()) - 2, static_cast<int>(i)}};
+        const int lastStep = static_cast<int>(
+            std::ceil((walkCost + rideCost) / std::max(mover.runSpeed, 1e-3f) / kOverlapStep));
+        bool entryBlocked = false;
+        for (int k = 1; k <= lastStep && !entryBlocked; ++k) {
+          const glm::vec3 p =
+              PathPositionAt(prefix, prefixRides, mover.runSpeed, k * kOverlapStep);
+          for (const auto& trajectory : baseBlockers.trajectories) {
+            if (trajectory.empty()) continue;
+            const size_t at = std::min(static_cast<size_t>(k), trajectory.size() - 1);
+            if (FiguresClose(p, trajectory[at])) {
+              entryBlocked = true;
+              break;
+            }
+          }
+        }
+        if (entryBlocked) continue;
+      }
 
       // Window the onward mesh around the exit, as EnsureNavMeshFor does.
       const float reach = remaining + 2.0f * constants::kAgentRadius;
@@ -2604,13 +2642,11 @@ void GameLogic::BuildZiplineFrontiers(const Unit& mover, const glm::vec3& origin
       frontier.rideCost = rideCost;
       // The onward walk starts walkCost + rideCost into the mover's budget;
       // the field dodges the other figures' plans from that offset (the
-      // entry walk itself is still validated by PathOverlapsFigure).
-      const bool firstLeg =
-          mover.plan.type != PlannedActionType::Move || mover.plan.movePath.empty();
-      const MovingBlockers blockers = BuildMovingBlockers(mover, origin, walkCost + rideCost);
+      // whole leg is still validated by the planning sweep on click).
+      MovingBlockers blockers = baseBlockers;
+      blockers.distanceOffset = walkCost + rideCost;
       frontier.field = mesh.ComputeReachField(
-          exit, remaining, 0.25f,
-          firstLeg && !blockers.trajectories.empty() ? &blockers : nullptr);
+          exit, remaining, 0.25f, !blockers.trajectories.empty() ? &blockers : nullptr);
       FillLevelEdgeDistances(scene_, &frontier.field);
       frontier.field.revision = ++frontierRevision_;
       ziplineFrontiers_.push_back(std::move(frontier));
@@ -2648,42 +2684,113 @@ bool GameLogic::PlanLeg(const Unit& mover, const glm::vec3& from, const glm::vec
   return std::isfinite(bestCost);
 }
 
-// Issue #267: time-aware re-route for a first-leg walk. The move frontier is
-// computed against the other figures' planned trajectories, so its parent
+size_t GameLogic::NextLegRoundsAhead() const {
+  const Unit* mover = FindUnit(selectedUnitId_.value_or(-1));
+  if (!mover || mover->plan.type != PlannedActionType::Move || mover->plan.movePath.empty()) {
+    return 0;
+  }
+  return mover->plan.queuedLegs.size() + 1;
+}
+
+GameLogic::LegFit GameLogic::FitLegAroundFigures(const Unit& mover, const glm::vec3& goal,
+                                                 size_t roundsAhead,
+                                                 std::vector<glm::vec3>* path,
+                                                 std::vector<PathRide>* rides) {
+  // On Blocked `path` keeps the plain leg when one exists (callers tell
+  // "blocked by a figure" from "unreachable" by it).
+  if (!PlanLeg(mover, MoveChainEnd(), goal, path, rides)) return LegFit::Blocked;
+  if (!LegOverlapsFigure(mover, *path, *rides, roundsAhead)) return LegFit::Clear;
+  // Ziplines are not re-routed (a ride can't stop or swerve half-way).
+  if (!rides->empty()) return LegFit::Blocked;
+  std::vector<glm::vec3> dodge;
+  if (PlanDodgeLeg(mover, goal, *path, &dodge, roundsAhead)) {
+    *path = std::move(dodge);
+    return LegFit::Dodged;
+  }
+  return LegFit::Blocked;
+}
+
+// Issue #267: time-aware re-route for a walk (this round's leg, or a chained
+// one `roundsAhead` rounds out, issue #431). The move frontier is computed
+// against the other figures' planned trajectories for that round, so its parent
 // grid encodes, per ground node, a route that dodges them with the right
 // timing (the mover walks at run speed from t = 0; it cannot wait). Extract
-// the route to the node nearest `goal`, pull it taut as far as static
+// the route to the node nearest the goal, pull it taut as far as static
 // obstacles and the timing allow, and accept the first candidate the
-// authoritative sweep (PathOverlapsFigure) and budget admit.
+// authoritative sweep (LegOverlapsFigure) and budget admit.
+//
+// The grid only routes the ground. For a goal on a walk surface (an upper
+// floor, a deck) the dodge re-routes the stretch of `plainLeg` up to the
+// foot where it leaves the ground and keeps the climb from there, so a
+// figure crossing the mover's approach to a stair no longer voids every
+// destination above it; the sweep then judges the whole leg with the
+// climb's shifted timing.
 bool GameLogic::PlanDodgeLeg(const Unit& mover, const glm::vec3& goal,
-                             std::vector<glm::vec3>* outPath) {
+                             const std::vector<glm::vec3>& plainLeg,
+                             std::vector<glm::vec3>* outPath, size_t roundsAhead) {
   outPath->clear();
   const ReachField& f = moveFrontier_;
   // Only a field computed against moving blockers encodes dodge timing.
   if (f.nx == 0 || f.parent.empty() || f.endpointBlocked.empty()) return false;
   const glm::vec3 origin = MoveChainEnd();
 
-  // Snap the click to the nearest reachable ground node (grid routes only;
-  // elevated walk-surface cells carry no parent chain). Kept barely above
-  // the grid's half-diagonal so a click inside a carved-out cell is
-  // rejected rather than quietly displaced outside it.
+  // Split the plain leg where it first leaves the ground. Everything from
+  // that foot on (the climb) is kept as planned; the dodge replaces only
+  // the ground approach.
+  std::vector<glm::vec3> climbTail;
+  glm::vec3 target = goal;
+  size_t lift = plainLeg.size();
+  for (size_t i = 0; i < plainLeg.size(); ++i) {
+    // Ground waypoints sample the terrain height exactly, so anything
+    // meaningfully above it is on a walk surface -- even a low stoop.
+    if (plainLeg[i].y - scene_.ground.HeightAt(plainLeg[i].x, plainLeg[i].z) > 0.1f) {
+      lift = i;
+      break;
+    }
+  }
+  if (lift == 0) return false;  // Starts off the ground: nothing the grid routes.
+  const bool climb = lift < plainLeg.size();
+  if (climb) {
+    target = plainLeg[lift - 1];
+    climbTail.assign(plainLeg.begin() + lift - 1, plainLeg.end());
+  }
+  const glm::vec2 targetXZ(target.x, target.z);
+
+  // Route over the pure ground pass (the elevated/roof passes overwrite
+  // grid cells they price cheaper, cutting parent chains mid-route; the
+  // snapshot keeps the timed ground chain to and through such cells).
+  const std::vector<float>& groundDist = f.groundDist.empty() ? f.dist : f.groundDist;
+  const std::vector<int>& groundParent = f.groundParent.empty() ? f.parent : f.groundParent;
+
+  // Snap the goal (or the climb's foot) to the nearest routed ground node.
+  // Kept barely above the grid's half-diagonal so a click is not quietly
+  // displaced far from its cell; a destination whose stand is blocked still
+  // falls to the authoritative sweep in accept(). A foot is only passed
+  // through, not stood on, so it snaps wider (kReachFootSnap, the window
+  // the reach field also prices entries by) -- but the hop from the
+  // snapped node onto the foot must be statically clear.
   constexpr float kSnap = 0.35f;
-  const int gx = static_cast<int>(std::lround((goal.x - f.minX) / f.step));
-  const int gz = static_cast<int>(std::lround((goal.z - f.minZ) / f.step));
-  const int r = static_cast<int>(std::ceil(kSnap / f.step));
+  const float snap = climb ? kReachFootSnap : kSnap;
+  const int gx = static_cast<int>(std::lround((target.x - f.minX) / f.step));
+  const int gz = static_cast<int>(std::lround((target.z - f.minZ) / f.step));
+  const int r = static_cast<int>(std::ceil(snap / f.step));
   int best = -1;
-  float bestD = kSnap;
+  float bestD = snap;
   for (int iz = gz - r; iz <= gz + r; ++iz) {
     for (int ix = gx - r; ix <= gx + r; ++ix) {
-      if (!f.Reached(ix, iz)) continue;
+      if (ix < 0 || iz < 0 || ix >= f.nx || iz >= f.nz) continue;
       const int idx = iz * f.nx + ix;
-      if (f.parent[idx] < 0 && f.dist[idx] > 0.0f) continue;
+      if (groundDist[idx] > f.budget) continue;
+      if (groundParent[idx] < 0 && groundDist[idx] > 0.0f) continue;
       const glm::vec3 node = f.Node(ix, iz);
-      const float d = glm::length(glm::vec2(node.x - goal.x, node.z - goal.z));
-      if (d < bestD) {
-        bestD = d;
-        best = idx;
+      const float d = glm::length(glm::vec2(node.x - target.x, node.z - target.z));
+      if (d >= bestD) continue;
+      if (climb && d > 1e-3f &&
+          !navMesh_.GroundSegmentTraversable(glm::vec2(node.x, node.z), targetXZ)) {
+        continue;
       }
+      bestD = d;
+      best = idx;
     }
   }
   if (best < 0) return false;
@@ -2691,9 +2798,10 @@ bool GameLogic::PlanDodgeLeg(const Unit& mover, const glm::vec3& goal,
   // Walk the parent chain back to the source, in flat space for the lift below.
   std::vector<glm::vec2> lattice;
   bool reachedSource = false;
-  for (int node = best, guard = f.nx * f.nz; node >= 0 && guard-- > 0; node = f.parent[node]) {
+  for (int node = best, guard = f.nx * f.nz; node >= 0 && guard-- > 0;
+       node = groundParent[node]) {
     lattice.emplace_back(f.minX + (node % f.nx) * f.step, f.minZ + (node / f.nx) * f.step);
-    if (f.dist[node] <= 0.0f) {
+    if (groundDist[node] <= 0.0f) {
       reachedSource = true;
       break;
     }
@@ -2701,19 +2809,89 @@ bool GameLogic::PlanDodgeLeg(const Unit& mover, const glm::vec3& goal,
   if (!reachedSource) return false;
   std::reverse(lattice.begin(), lattice.end());
   lattice.front() = glm::vec2(origin.x, origin.z);  // The source node, minus grid rounding.
-  const glm::vec2 goalXZ(goal.x, goal.z);
-  const bool goalAppendable =
-      bestD > 1e-3f && navMesh_.GroundSegmentTraversable(lattice.back(), goalXZ);
+  const bool targetAppendable =
+      bestD > 1e-3f && navMesh_.GroundSegmentTraversable(lattice.back(), targetXZ);
 
-  // Pull taut (shortcuts past static obstacles only), lift onto the terrain,
-  // then let the sweep judge the changed timing. Failing that, retry with
+  const float budget = mover.MoveBudget();
+  const auto accept = [&](std::vector<glm::vec3> path) {
+    navMesh_.LiftGroundPathOntoTerrain(&path);
+    if (climb) {
+      // Continue with the plain leg's climb; its first point is the foot
+      // (skipped when the ground route already ends there).
+      const glm::vec2 back(path.back().x, path.back().z);
+      const size_t from = glm::distance(back, glm::vec2(climbTail.front().x,
+                                                        climbTail.front().z)) < 1e-3f
+                              ? 1
+                              : 0;
+      path.insert(path.end(), climbTail.begin() + from, climbTail.end());
+    }
+    float length = 0.0f;
+    for (size_t k = 0; k + 1 < path.size(); ++k) length += glm::distance(path[k], path[k + 1]);
+    if (length > budget + 1e-3f || LegOverlapsFigure(mover, path, {}, roundsAhead)) return false;
+    *outPath = std::move(path);
+    return true;
+  };
+
+  // Issue #431: the lattice route is an 8-connected staircase, and pulling
+  // it taut past static obstacles alone changes its timing, so the sweep
+  // used to reject the long shortcuts and fall back to short ones -- a
+  // jagged, zig-zagging path that also jumped about between nearby hovers.
+  // Instead pull it taut one segment at a time, each shortcut checked
+  // against the blockers' positions over exactly the time the mover would
+  // walk it (and the final one against them for the rest of the round, as
+  // it stands there -- unless a climb continues past it): the result bends
+  // only where a blocker or obstacle forces it.
+  const MovingBlockers blockers = BuildMovingBlockers(mover, origin, 0.0f, roundsAhead);
+  const float radius = blockers.radius;
+  const float speed = std::max(blockers.speed, 1e-3f);
+  const auto segmentClear = [&](glm::vec2 a, glm::vec2 b, float t0, bool stand) {
+    const float t1 = t0 + glm::distance(a, b) / speed;
+    for (const auto& trajectory : blockers.trajectories) {
+      if (trajectory.empty()) continue;
+      const int last = static_cast<int>(trajectory.size()) - 1;
+      const int k0 = std::min(last, static_cast<int>(std::floor(t0 / blockers.dt)));
+      const int k1 = stand ? last : std::min(last, static_cast<int>(std::ceil(t1 / blockers.dt)));
+      for (int k = k0; k <= k1; ++k) {
+        const float t = std::clamp(k * blockers.dt, t0, t1);
+        const glm::vec2 p = t1 > t0 ? glm::mix(a, b, (t - t0) / (t1 - t0)) : a;
+        const glm::vec2 q(trajectory[k].x, trajectory[k].z);
+        if (glm::distance(p, q) < radius) return false;
+      }
+    }
+    return true;
+  };
+  const auto timedPull = [&](bool includeTarget) {
+    std::vector<glm::vec2> points = lattice;
+    if (includeTarget && targetAppendable) points.push_back(targetXZ);
+    std::vector<glm::vec3> path{glm::vec3(points.front().x, 0.0f, points.front().y)};
+    float t = 0.0f;
+    size_t i = 0;
+    while (i + 1 < points.size()) {
+      size_t j = points.size() - 1;
+      for (; j > i; --j) {
+        if (j > i + 1 && !navMesh_.GroundSegmentTraversable(points[i], points[j])) continue;
+        if (segmentClear(points[i], points[j], t, j + 1 == points.size() && !climb)) break;
+      }
+      if (j == i) return false;  // Shifted timing left no way on.
+      path.emplace_back(points[j].x, 0.0f, points[j].y);
+      t += glm::distance(points[i], points[j]) / speed;
+      i = j;
+    }
+    return accept(std::move(path));
+  };
+  for (const bool includeTarget : {true, false}) {
+    if (timedPull(includeTarget)) return true;
+    if (!targetAppendable) break;
+  }
+
+  // Fallback: pull taut (shortcuts past static obstacles only), lift onto
+  // the terrain, then let the sweep judge the changed timing. Failing that, retry with
   // ever shorter shortcuts down to the raw lattice route, whose timing the
   // field already validated up to sampling error; failing even that (e.g.
   // the exact goal hop busts the budget), retry ending at the snapped node.
-  const float budget = mover.MoveBudget();
-  const auto tryCandidate = [&](size_t lookahead, bool includeGoal) {
+  const auto tryCandidate = [&](size_t lookahead, bool includeTarget) {
     std::vector<glm::vec2> points = lattice;
-    if (includeGoal && goalAppendable) points.push_back(goalXZ);
+    if (includeTarget && targetAppendable) points.push_back(targetXZ);
     std::vector<glm::vec3> path{glm::vec3(points.front().x, 0.0f, points.front().y)};
     size_t i = 0;
     while (i + 1 < points.size()) {
@@ -2722,18 +2900,13 @@ bool GameLogic::PlanDodgeLeg(const Unit& mover, const glm::vec3& goal,
       path.emplace_back(points[j].x, 0.0f, points[j].y);
       i = j;
     }
-    navMesh_.LiftGroundPathOntoTerrain(&path);
-    float length = 0.0f;
-    for (size_t k = 0; k + 1 < path.size(); ++k) length += glm::distance(path[k], path[k + 1]);
-    if (length > budget + 1e-3f || PathOverlapsFigure(mover, path, {})) return false;
-    *outPath = std::move(path);
-    return true;
+    return accept(std::move(path));
   };
-  for (const bool includeGoal : {true, false}) {
+  for (const bool includeTarget : {true, false}) {
     for (const size_t lookahead : {size_t{48}, size_t{12}, size_t{4}, size_t{1}}) {
-      if (tryCandidate(lookahead, includeGoal)) return true;
+      if (tryCandidate(lookahead, includeTarget)) return true;
     }
-    if (!goalAppendable) break;  // The two passes were identical.
+    if (!targetAppendable) break;  // The two passes were identical.
   }
   outPath->clear();
   return false;

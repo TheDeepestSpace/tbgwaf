@@ -9,3 +9,7 @@ visual_out/
 map_visual_out/
 
 __pycache__/
+
+# beta-tester-l1 job output (tactics_beta_play --out, docs/beta-tester.md).
+beta-out/
+beta-out.log

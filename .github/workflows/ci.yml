@@ -80,6 +80,11 @@ jobs:
       - name: Check every test is covered by exactly one shard
         run: python3 scripts/ci_matrix.py check build
 
+      - name: Test review/performance page generators
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          python3 -B tests/scripts/test_master_baseline_overlay.py
+
       - id: matrix
         run: echo "matrix=$(python3 scripts/ci_matrix.py matrix build)" >> "$GITHUB_OUTPUT"
 
@@ -154,18 +159,61 @@ jobs:
       - name: Build
         run: cmake --build build
 
-      # map_generator/urban_terrain/jev_planner/server run in the test-shard jobs.
+      # map_generator/urban_terrain/jev_planner/server run in the test-shard jobs,
+      # visual in the visual-shard jobs.
       - name: Test
-        run: ctest --test-dir build --output-on-failure -j"$(nproc)" -E '^(map_generator|urban_terrain|jev_planner|server)_tests$'
+        run: ctest --test-dir build --output-on-failure -j"$(nproc)" -E '^(map_generator|urban_terrain|jev_planner|server|visual)_tests$'
 
       - name: Upload visual test output
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: visual_out
-          path: |
-            build/visual_out
-            build/map_visual_out
+          path: build/map_visual_out
+
+  # The golden-screenshot suite (ctest's visual_tests) takes over an hour on one
+  # runner, so its scenarios are dealt round-robin across several.
+  visual-shard:
+    needs: select_ci_image
+    if: ${{ !cancelled() && needs.select_ci_image.result == 'success' }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    name: visual_tests ${{ matrix.shard }}/4
+    container:
+      image: ${{ needs.select_ci_image.outputs.image-tag }}
+      options: --user root
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build
+        run: |
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --target tactics_visual_tests
+
+      - name: Run shard
+        env:
+          SHARD: ${{ matrix.shard }}
+          SHARD_COUNT: ${{ strategy.job-total }}
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          SDL_VIDEODRIVER: x11
+        run: |
+          ls tests/scenarios/*.yaml | awk -v n="$SHARD_COUNT" -v i="$SHARD" 'NR % n == i' |
+            xargs -x xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24" \
+              build/tactics_visual_tests --out-dir build/visual_out
+
+      - name: Upload visual test output
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: visual_out_${{ matrix.shard }}
+          path: build/visual_out
 
   # Server-only build: proves the SDL2/EGL/GLESv2 dev packages aren't
   # needed for the headless targets (runs from a scratch build dir).
@@ -193,7 +241,7 @@ jobs:
   # protection must not name individual shard jobs.
   ci-gate:
     if: always()
-    needs: [browser-and-adapter-tests, select_ci_image, plan-shards, test-shard, build-and-test, headless-build-and-test]
+    needs: [browser-and-adapter-tests, select_ci_image, plan-shards, test-shard, build-and-test, visual-shard, headless-build-and-test]
     runs-on: ubuntu-latest
     steps:
       - name: Require all jobs to succeed

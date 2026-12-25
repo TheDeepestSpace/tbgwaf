@@ -64,6 +64,9 @@ struct ScenarioAction {
   // BeginMove opens move planning (select + Move) and deliberately stops
   // there, leaving the movement frontier up for the visual runner's
   // post-action capture; no destination is clicked and no plan is recorded.
+  // With `waypoints`, those legs are placed first (same input flow as a
+  // Move) and planning still stays open, so the capture shows the
+  // mid-plan HUD (Done/Commit buttons) a player must use to finish.
   // Bomb (issue #350) is the debug-bomb flow: place it at `destination`
   // (field `bombRadius`), then either detonate immediately or -- with
   // `bombAt` set -- arm it to go off that many seconds into the next
@@ -242,6 +245,14 @@ struct Scenario {
   bool thermal = false;
   bool thermalBlackHot = true;
   bool npr = false;
+  // `input: mouse` (default) | `touch` (issue #394): which move-planning
+  // flow the script drives, and which HUD the visual runner draws.
+  //   mouse: a click on the ground places each leg, the figure's "Done"
+  //     button finishes the plan.
+  //   touch: the auto-placed marker is dragged to each leg end and sealed
+  //     with the "Commit" button above the timeline; "Done" next to it
+  //     finishes the plan.
+  bool touchInput = false;
 };
 
 // Throws std::runtime_error with a descriptive message on malformed YAML.
@@ -292,6 +303,10 @@ struct PlaybackHooks {
   // would be clicking is actually visible); do not mutate it. `button` is
   // the button's on-screen label.
   std::function<void(const GameLogic&, Team team, const char* button)> onMenuClick;
+
+  // Move-planning input flow (see Scenario::touchInput). RunScenario sets it
+  // from the scenario; ExecuteAction callers pass it themselves.
+  bool touchInput = false;
 
   // Fired holdFramesAfterAction times (min 1) for each Move step, right after
   // ChooseMove() while the game is in AwaitingMoveDestination, so a capture

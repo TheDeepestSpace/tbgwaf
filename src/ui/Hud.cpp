@@ -249,7 +249,7 @@ HudActions DrawHud(const GameLogic& game, Team team, bool planning, const PaneRe
       case InputMode::AwaitingMoveDestination:
         ImGui::TextWrapped(g_touchHud
             ? "Tap or drag the marker within reach, then press Commit to place this round's leg; the marker then moves on so you can chain the next leg. Done finishes."
-            : "Click ground within reach to plan this round's leg; each further click adds a leg for the next round. Enter to finish, Esc to cancel.");
+            : "Click ground within reach to plan this round's leg; each further click adds a leg for the next round. Enter or Done to finish, Esc to cancel.");
         break;
       case InputMode::AwaitingShootTarget:
         ImGui::TextWrapped(
@@ -301,6 +301,7 @@ HudActions DrawHud(const GameLogic& game, Team team, bool planning, const PaneRe
       const Unit* selected = game.FindUnit(*selectedId);
       if (selected && selected->team == team &&
           (game.Mode() == InputMode::ActionMenu ||
+           game.Mode() == InputMode::AwaitingMoveDestination ||
            game.Mode() == InputMode::AwaitingShootTarget ||
            game.Mode() == InputMode::AwaitingThrowTarget)) {
         const glm::vec2 pos = WorldToWindow(selected->position + glm::vec3(0.0f, 1.9f, 0.0f),
@@ -328,6 +329,13 @@ HudActions DrawHud(const GameLogic& game, Team team, bool planning, const PaneRe
           if (Button("Throw")) actions.throwGrenade = true;
           ImGui::EndDisabled();
         } else {
+          // Move planning: mouse keeps the classic Done (Enter) beside
+          // Cancel -- a click places a leg but nothing else finishes the
+          // plan. Touch gets Done in the Commit panel below instead.
+          if (game.Mode() == InputMode::AwaitingMoveDestination && !g_touchHud) {
+            if (Button("Done")) actions.done = true;
+            ImGui::SameLine();
+          }
           // Free-aim: a placed "+" gets its confirm button (the touch flow's
           // tap-to-place -> confirm) -- no hover reliance.
           if (game.Mode() == InputMode::AwaitingShootTarget &&
@@ -353,8 +361,9 @@ HudActions DrawHud(const GameLogic& game, Team team, bool planning, const PaneRe
   }
 
   // Move planning, touch only (issue #394): a mouse click places the leg
-  // directly, so no buttons. On touch, taps/drags only move the marker; the
-  // Commit (and Done) buttons sit mid-screen just above the timeline strip.
+  // directly (Done/Cancel stay in the figure's action panel above). On
+  // touch, taps/drags only move the marker; the Commit (and Done) buttons
+  // sit mid-screen just above the timeline strip.
   if (planning && g_touchHud && game.Mode() == InputMode::AwaitingMoveDestination) {
     const auto selectedId = game.SelectedUnitId();
     const Unit* selected = selectedId ? game.FindUnit(*selectedId) : nullptr;

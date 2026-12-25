@@ -315,6 +315,50 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
   };
   std::array<PaneProfile, ui::kPaneCount> profiles;
 
+  // Each team's pane gets its own HUD, as in its own browser tab. Button
+  // positions are collected per pane so a menu-click marker can land on
+  // the actual button a player would press. `ui::SetTouchHud` (set per
+  // scenario from `input:`) picks the mouse or touch move-planning HUD.
+  using PaneGames = std::array<const GameLogic*, ui::kPaneCount>;
+  auto drawHuds = [&](const PaneGames& games,
+                      std::array<ui::HudLayout, ui::kPaneCount>* layouts) {
+    // Thermal scenarios get the same sensor-green HUD as the live app.
+    if (renderDebug.thermal) ui::PushThermalHudStyle();
+    for (int pane = 0; pane < ui::kPaneCount; ++pane) {
+      const GameLogic& g = *games[pane];
+      const bool planning = g.Mode() != InputMode::Executing && g.Mode() != InputMode::GameOver;
+      (*layouts)[pane] = ui::HudLayout{};
+      ui::DrawHud(g, PaneTeam(pane), planning, ui::ComputePaneRect(pane, kWindowWidth),
+                  kWindowHeight, cameras[pane], &(*layouts)[pane]);
+      if (timelineView && timelinePlayback) {
+        ui::DrawTimeline(*timelineView, *timelinePlayback, PaneTeam(pane),
+                         ui::ComputePaneRect(pane, kWindowWidth), kWindowHeight,
+                         &(*layouts)[pane]);
+      }
+    }
+    if (renderDebug.thermal) ui::PopThermalHudStyle();
+  };
+  // Every scripted HUD press (Move/Done/Commit/Cancel/...) must hit a button
+  // the HUD actually draws for that team in that state -- screenshot and
+  // video runs alike. Otherwise a flow with no on-screen way forward (e.g.
+  // move planning with no Done button, PR #394) would pass silently, since
+  // the script drives GameLogic directly.
+  std::vector<std::string> missingButtons;
+  auto requireButton = [&](const PaneGames& games, Team team, const char* button) {
+    std::array<ui::HudLayout, ui::kPaneCount> layouts;
+    // Same settle frames as renderPanes (auto-resize windows).
+    for (int frame = 0; frame < 4; ++frame) {
+      ImGui_ImplOpenGL3_NewFrame();
+      ImGui::NewFrame();
+      drawHuds(games, &layouts);
+      ImGui::EndFrame();
+    }
+    if (!layouts[team == Team::Blue ? 0 : 1].FindButton(button)) {
+      missingButtons.push_back(std::string("HUD button \"") + button + "\" is not on " +
+                               TeamName(team) + "'s screen when the script presses it");
+    }
+  };
+
   // Optional cursor marker: `progress` runs 0 -> 1 as the ring closes in.
   // Either a world-space click (figure/ground, projected through the pane's
   // camera) or, when `button` is set, a press of the named HUD button at
@@ -330,7 +374,6 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
   // (ui::DrawHud), then the click marker on the acting team's pane.
   // Each pane draws its own GameLogic: the same one in the in-process runner,
   // each team's own RemoteClient mirror in --server mode.
-  using PaneGames = std::array<const GameLogic*, ui::kPaneCount>;
   auto renderPanes = [&](const PaneGames& games, const ClickMarker* marker = nullptr) {
     for (int pane = 0; pane < 2; ++pane) {
       const GameLogic& game = *games[pane];
@@ -365,28 +408,8 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
     ImGuiIO& io = ImGui::GetIO();
     io.DisplaySize = ImVec2(static_cast<float>(kWindowWidth), static_cast<float>(kWindowHeight));
     io.DeltaTime = 1.0f / kVideoFps;
-    // Each team's pane gets its own HUD, as in its own browser tab. Button
-    // positions are collected per pane so a menu-click marker can land on
-    // the actual button a player would press.
     std::array<ui::HudLayout, ui::kPaneCount> layouts;
-    auto drawHud = [&]() {
-      // Thermal scenarios get the same sensor-green HUD as the live app.
-      if (renderDebug.thermal) ui::PushThermalHudStyle();
-      for (int pane = 0; pane < ui::kPaneCount; ++pane) {
-        const GameLogic& g = *games[pane];
-        const bool planning =
-            g.Mode() != InputMode::Executing && g.Mode() != InputMode::GameOver;
-        layouts[pane] = ui::HudLayout{};
-        ui::DrawHud(g, PaneTeam(pane), planning, ui::ComputePaneRect(pane, kWindowWidth),
-                    kWindowHeight, cameras[pane], &layouts[pane]);
-        if (timelineView && timelinePlayback) {
-          ui::DrawTimeline(*timelineView, *timelinePlayback, PaneTeam(pane),
-                           ui::ComputePaneRect(pane, kWindowWidth), kWindowHeight,
-                           &layouts[pane]);
-        }
-      }
-      if (renderDebug.thermal) ui::PopThermalHudStyle();
-    };
+    auto drawHud = [&]() { drawHuds(games, &layouts); };
     // Auto-resize windows need a couple of frames to settle on their content
     // size (and stay hidden meanwhile), as they would in the live app; run
     // throw-away frames first so every capture is fully laid out.
@@ -506,6 +529,7 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
     // the menu is visible in the pre-press state, so the marker closes in on
     // the actual button before the choice takes effect.
     hooks.onMenuClick = [&](const GameLogic& game, Team team, const char* button) {
+      requireButton({&game, &game}, team, button);
       for (int i = 0; i < kClickFrames; ++i) {
         ClickMarker marker;
         marker.team = team;
@@ -513,6 +537,11 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
         marker.button = button;
         writeVideoFrame(game, &marker);
       }
+    };
+  }
+  if (!hooks.onMenuClick) {
+    hooks.onMenuClick = [&](const GameLogic& game, Team team, const char* button) {
+      requireButton({&game, &game}, team, button);
     };
   }
   if (options.video && videoOk) {
@@ -682,6 +711,7 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
         }
       };
       serverHooks.onMenuClick = [&](const GameLogic&, Team team, const char* button) {
+        requireButton({&rig.Blue().game, &rig.Red().game}, team, button);
         for (int i = 0; i < kClickFrames; ++i) {
           ClickMarker marker;
           marker.team = team;
@@ -691,6 +721,12 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
         }
       };
     }
+    if (!serverHooks.onMenuClick) {
+      serverHooks.onMenuClick = [&](const GameLogic&, Team team, const char* button) {
+        requireButton({&rig.Blue().game, &rig.Red().game}, team, button);
+      };
+    }
+    serverHooks.touchInput = scenario.touchInput;
     int completed = 0;
     auto finishAction = [&] {
       if (!options.video || !videoOk) return;
@@ -765,8 +801,10 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
     return result;
   };
 
-  const auto result =
-      net ? runThroughServer() : tactics::scenario::RunScenario(scenario, hooks);
+  ui::SetTouchHud(scenario.touchInput);
+  auto result = net ? runThroughServer() : tactics::scenario::RunScenario(scenario, hooks);
+  ui::SetTouchHud(false);
+  for (const std::string& msg : missingButtons) result.failures.push_back(msg);
 
   if (options.profile) {
     for (int pane = 0; pane < ui::kPaneCount; ++pane) {

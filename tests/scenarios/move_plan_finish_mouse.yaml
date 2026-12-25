@@ -1,0 +1,44 @@
+name: move_plan_finish_mouse
+description: >
+  Desktop (mouse) move planning, PR #394: a click on the ground places each
+  leg, and the figure's action panel keeps Done + Cancel throughout. turn_01
+  pins the mid-plan HUD after one leg (Done must be visible -- without it a
+  mouse player has no on-screen way to finish); the move step then clicks
+  the destination and presses Done.
+
+input: mouse
+
+camera:
+  target: [0, 0]
+  zoom: 4
+
+map:
+  obstacles:
+    - {center: [0, 0], half_extent: [0.5, 4], height: 3}
+
+units:
+  - {id: 0, team: blue, position: [-4, 0, 4], facing_degrees: 0}
+  - {id: 1, team: red, position: [10, 0, -6], facing_degrees: 180}
+
+script:
+  - action: begin_move
+    actor: 0
+    waypoints:
+      - [-4, 0, -2]
+    comment: One leg placed, planning still open -- the HUD must offer a way to finish.
+  - action: cancel
+    actor: 0
+  - action: move
+    actor: 0
+    waypoints:
+      - [-4, 0, -2]
+    destination: [2, 0, -5]
+    comment: Full flow -- click a waypoint, click the destination, press Done.
+  - action: pass
+    actor: 1
+  - action: commit
+  - assert: {unit: 0, position: [-4, 0, -2], tolerance: 0.1}
+  - action: pass
+    actor: 1
+  - action: commit
+  - assert: {unit: 0, position: [2, 0, -5], tolerance: 0.1}

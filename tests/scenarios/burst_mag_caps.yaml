@@ -1,4 +1,5 @@
 name: burst_mag_caps
+tags: [combat, burst]
 description: >
   Multi-shot bursts (issue #138), each weapon at its cap: one shooting action may fire up
   to min(magazine, round window / fire interval) shots -- AR 30, sniper 5, Deagle 8. Since

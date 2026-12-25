@@ -1,4 +1,5 @@
 name: move_ray_skips_unreachable_floors
+tags: [movement, move]
 description: >
   Frontier-aware move selection: Blue's figure stands on the ground floor of
   the multi-storey building from stairs_only_way_up_building (seed 7), and

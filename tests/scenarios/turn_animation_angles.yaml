@@ -1,4 +1,5 @@
 name: turn_animation_angles
+tags: [other]
 description: >
   Turn animation (issue #237). Four blue figures start facing 45/90/135/180
   degrees away from their move direction (+X) and pivot at turn start; blue4

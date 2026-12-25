@@ -1,4 +1,5 @@
 name: occlusion_fade_figure_behind_building
+tags: [visibility, occlusion-fade]
 description: >
   Issue #136 camera-occlusion see-through, custom-map case: a tall building
   stands between Blue's pane camera and its own figure, so the building is

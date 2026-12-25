@@ -1,20 +1,12 @@
 name: Deploy Jev adapter
 
+# Manual only. Secrets come from the `production` Environment (restricted to
+# master), so a dispatch from any other branch is rejected. The deploy token
+# is scoped to the one app below, which must already exist
+# (docs/deploy-secrets.md).
+
 on:
-  # TEMP: deploy on every push to this branch while iterating; remove before merge (retrigger)
-  push:
-    branches: [jev-prototype-165]
-    paths:
-      - server/jev-adapter/**
-      - .github/workflows/jev-adapter-deploy.yml
   workflow_dispatch:
-    inputs:
-      app:
-        description: Fly.io app name
-        default: tbgwaf-jev-adapter
-      org:
-        description: Fly.io org slug (used only when the app must be created)
-        default: tbgwaf
 
 permissions:
   contents: read
@@ -27,26 +19,24 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    environment:
+      name: production
+      url: https://tbgwaf-jev-adapter.fly.dev
     env:
-      FLY_API_TOKEN: ${{ secrets.TBGWAF_FLYIO_TBGWAF_ORG_TOKEN }}
+      FLY_APP: tbgwaf-jev-adapter
+      # The old org token is a migration fallback; empty once that secret is deleted.
+      FLY_API_TOKEN: ${{ secrets.TBGWAF_FLYIO_JEV_ADAPTER_DEPLOY_TOKEN || secrets.TBGWAF_FLYIO_TBGWAF_ORG_TOKEN }}
       TBGWAF_JEV_API_KEY: ${{ secrets.TBGWAF_JEV_API_KEY }}
-      FLY_APP: ${{ inputs.app || 'tbgwaf-jev-adapter' }}
-      FLY_ORG: ${{ inputs.org || 'tbgwaf' }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Require secrets
         run: |
-          [ -n "$FLY_API_TOKEN" ] || { echo "::error::TBGWAF_FLYIO_TBGWAF_ORG_TOKEN is not available"; exit 1; }
-          [ -n "$TBGWAF_JEV_API_KEY" ] || { echo "::error::TBGWAF_JEV_API_KEY is not available"; exit 1; }
+          [ -n "$FLY_API_TOKEN" ] || { echo "::error::TBGWAF_FLYIO_JEV_ADAPTER_DEPLOY_TOKEN is not available (production Environment secret)"; exit 1; }
+          [ -n "$TBGWAF_JEV_API_KEY" ] || { echo "::error::TBGWAF_JEV_API_KEY is not available (production Environment secret)"; exit 1; }
 
-      - uses: superfly/flyctl-actions/setup-flyctl@master
-
-      - name: Create app if missing
-        working-directory: server/jev-adapter
-        run: |
-          flyctl apps list --json | grep -q "\"Name\": *\"$FLY_APP\"" || flyctl apps create "$FLY_APP" --org "$FLY_ORG"
+      - uses: superfly/flyctl-actions/setup-flyctl@ed8efb33836e8b2096c7fd3ba1c8afe303ebbff1 # 1.6
 
       - name: Set runtime secret
         working-directory: server/jev-adapter

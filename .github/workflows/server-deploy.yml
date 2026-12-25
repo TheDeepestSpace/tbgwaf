@@ -4,6 +4,15 @@ name: Deploy game server (Fly.io)
 # (tbgwaf-server). Apps scale to zero, so idle ones cost ~nothing, and each PR
 # runs its own server build (protocol changes can't clash with other PRs).
 # Cleanup: PR closed -> destroy here; nightly -> server-janitor.yml.
+#
+# Credentials are split so PR-head code never sees production ones
+# (docs/deploy-secrets.md):
+#   - production: app-scoped deploy token + Jev key, both secrets of the
+#     `production` Environment (restricted to master).
+#   - previews: token for a separate Fly org that holds only PR apps, plus an
+#     optional preview-only Jev key. Repository secrets.
+# TBGWAF_FLYIO_TBGWAF_ORG_TOKEN is a migration fallback only; it resolves to
+# empty once the owner deletes that secret.
 
 on:
   push:
@@ -24,18 +33,56 @@ concurrency:
   group: server-deploy-${{ github.event.pull_request.number || 'master' }}
   cancel-in-progress: false
 
-env:
-  FLY_API_TOKEN: ${{ secrets.TBGWAF_FLYIO_TBGWAF_ORG_TOKEN }}
-  FLY_ORG: tbgwaf
-  TBGWAF_JEV_API_KEY: ${{ secrets.TBGWAF_JEV_API_KEY }}
-  FLY_APP: ${{ github.event_name == 'pull_request' && format('tbgwaf-server-pr-{0}', github.event.pull_request.number) || 'tbgwaf-server' }}
-
 jobs:
-  deploy:
-    # Forked PRs get no secrets; previews are limited to same-repo branches.
-    if: github.event_name != 'pull_request' || (github.event.action != 'closed' && github.event.pull_request.head.repo.full_name == github.repository)
+  deploy-production:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # The Environment's branch rule (master only) is what keeps these secrets
+    # away from other refs: a dispatch from another branch is rejected.
+    environment:
+      name: production
+      url: https://tbgwaf-server.fly.dev
+    env:
+      FLY_APP: tbgwaf-server
+      FLY_API_TOKEN: ${{ secrets.TBGWAF_FLYIO_SERVER_DEPLOY_TOKEN || secrets.TBGWAF_FLYIO_TBGWAF_ORG_TOKEN }}
+      TBGWAF_JEV_API_KEY: ${{ secrets.TBGWAF_JEV_API_KEY }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Require secrets
+        run: '[ -n "$FLY_API_TOKEN" ] || { echo "::error::TBGWAF_FLYIO_SERVER_DEPLOY_TOKEN is not available (production Environment secret)"; exit 1; }'
+
+      - uses: superfly/flyctl-actions/setup-flyctl@ed8efb33836e8b2096c7fd3ba1c8afe303ebbff1 # 1.6
+
+      # No "create app if missing": the deploy token is scoped to this one
+      # existing app and cannot create apps.
+
+      # Server-side Jev (Blue vs Jev / Jev vs Jev): the image runs the Jev
+      # adapter as a loopback sidecar when this key is set. Optional: without
+      # it the Jev modes report "Jev is not configured on this server".
+      - name: Stage Jev API key
+        if: env.TBGWAF_JEV_API_KEY != ''
+        run: flyctl secrets set --stage --app "$FLY_APP" TBGWAF_JEV_API_KEY="$TBGWAF_JEV_API_KEY"
+
+      - name: Deploy
+        run: |
+          flyctl deploy --remote-only --app "$FLY_APP" --config server/fly.toml --dockerfile server/Dockerfile .
+          echo "Server URL: wss://$FLY_APP.fly.dev (open the page with ?server=wss://$FLY_APP.fly.dev)" >> "$GITHUB_STEP_SUMMARY"
+
+  deploy-preview:
+    # Forked PRs and Dependabot PRs get no secrets; previews are limited to
+    # other same-repo branches.
+    if: github.event_name == 'pull_request' && github.event.action != 'closed' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      FLY_APP: tbgwaf-server-pr-${{ github.event.pull_request.number }}
+      FLY_ORG: ${{ vars.TBGWAF_FLYIO_PREVIEW_ORG || 'tbgwaf' }}
+      FLY_API_TOKEN: ${{ secrets.TBGWAF_FLYIO_PREVIEW_ORG_TOKEN || secrets.TBGWAF_FLYIO_TBGWAF_ORG_TOKEN }}
+      # Never the production key: this job runs the PR head's workflow and image.
+      TBGWAF_JEV_API_KEY: ${{ secrets.TBGWAF_JEV_PREVIEW_API_KEY }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -48,21 +95,20 @@ jobs:
 
       - name: Require secrets
         if: steps.has_server.outputs.present == 'true'
-        run: '[ -n "$FLY_API_TOKEN" ] || { echo "::error::TBGWAF_FLYIO_TBGWAF_ORG_TOKEN is not available"; exit 1; }'
+        run: '[ -n "$FLY_API_TOKEN" ] || { echo "::error::TBGWAF_FLYIO_PREVIEW_ORG_TOKEN is not available"; exit 1; }'
 
-      - uses: superfly/flyctl-actions/setup-flyctl@master
+      - uses: superfly/flyctl-actions/setup-flyctl@ed8efb33836e8b2096c7fd3ba1c8afe303ebbff1 # 1.6
         if: steps.has_server.outputs.present == 'true'
 
+      # PR apps are created on demand, which an app-scoped token cannot do;
+      # hence an org token, confined to the previews-only org.
       - name: Create app if missing
         if: steps.has_server.outputs.present == 'true'
         run: |
           flyctl apps list --org "$FLY_ORG" --json | jq -e --arg a "$FLY_APP" 'any(.[]; .Name == $a)' > /dev/null \
             || flyctl apps create "$FLY_APP" --org "$FLY_ORG"
 
-      # Server-side Jev (Blue vs Jev / Jev vs Jev): the image runs the Jev
-      # adapter as a loopback sidecar when this key is set. Optional: without
-      # it the Jev modes report "Jev is not configured on this server".
-      - name: Stage Jev API key
+      - name: Stage preview Jev API key
         if: steps.has_server.outputs.present == 'true' && env.TBGWAF_JEV_API_KEY != ''
         run: flyctl secrets set --stage --app "$FLY_APP" TBGWAF_JEV_API_KEY="$TBGWAF_JEV_API_KEY"
 
@@ -72,16 +118,20 @@ jobs:
           flyctl deploy --remote-only --app "$FLY_APP" --config server/fly.toml --dockerfile server/Dockerfile .
           echo "Server URL: wss://$FLY_APP.fly.dev (open the page with ?server=wss://$FLY_APP.fly.dev)" >> "$GITHUB_STEP_SUMMARY"
 
-  cleanup:
-    if: github.event_name == 'pull_request' && github.event.action == 'closed' && github.event.pull_request.head.repo.full_name == github.repository
+  cleanup-preview:
+    if: github.event_name == 'pull_request' && github.event.action == 'closed' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    env:
+      FLY_APP: tbgwaf-server-pr-${{ github.event.pull_request.number }}
+      FLY_ORG: ${{ vars.TBGWAF_FLYIO_PREVIEW_ORG || 'tbgwaf' }}
+      FLY_API_TOKEN: ${{ secrets.TBGWAF_FLYIO_PREVIEW_ORG_TOKEN || secrets.TBGWAF_FLYIO_TBGWAF_ORG_TOKEN }}
     steps:
-      - uses: superfly/flyctl-actions/setup-flyctl@master
+      - uses: superfly/flyctl-actions/setup-flyctl@ed8efb33836e8b2096c7fd3ba1c8afe303ebbff1 # 1.6
 
       - name: Destroy PR app
         run: |
-          [ -n "$FLY_API_TOKEN" ] || { echo "::error::TBGWAF_FLYIO_TBGWAF_ORG_TOKEN is not available"; exit 1; }
+          [ -n "$FLY_API_TOKEN" ] || { echo "::error::TBGWAF_FLYIO_PREVIEW_ORG_TOKEN is not available"; exit 1; }
           if flyctl apps list --org "$FLY_ORG" --json | jq -e --arg a "$FLY_APP" 'any(.[]; .Name == $a)' > /dev/null; then
             flyctl apps destroy "$FLY_APP" --yes
           else

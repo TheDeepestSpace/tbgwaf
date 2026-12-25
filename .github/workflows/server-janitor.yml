@@ -2,6 +2,8 @@ name: Server janitor (Fly.io)
 
 # Safety net for server-deploy.yml's close-time cleanup (missed events, failed
 # runs): destroy every tbgwaf-server-pr-<N> app whose PR is no longer open.
+# Uses the previews-org token only; it cannot reach production apps once
+# previews live in their own Fly org (docs/deploy-secrets.md).
 
 on:
   schedule:
@@ -25,16 +27,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
-      FLY_API_TOKEN: ${{ secrets.TBGWAF_FLYIO_TBGWAF_ORG_TOKEN }}
+      FLY_ORG: ${{ vars.TBGWAF_FLYIO_PREVIEW_ORG || 'tbgwaf' }}
+      # The old org token is a migration fallback; empty once that secret is deleted.
+      FLY_API_TOKEN: ${{ secrets.TBGWAF_FLYIO_PREVIEW_ORG_TOKEN || secrets.TBGWAF_FLYIO_TBGWAF_ORG_TOKEN }}
       GH_TOKEN: ${{ github.token }}
       DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
     steps:
-      - uses: superfly/flyctl-actions/setup-flyctl@master
+      - uses: superfly/flyctl-actions/setup-flyctl@ed8efb33836e8b2096c7fd3ba1c8afe303ebbff1 # 1.6
 
       - name: Destroy apps of closed/merged PRs
         run: |
-          [ -n "$FLY_API_TOKEN" ] || { echo "::error::TBGWAF_FLYIO_TBGWAF_ORG_TOKEN is not available"; exit 1; }
-          apps=$(flyctl apps list --org tbgwaf --json | jq -r '.[].Name | select(test("^tbgwaf-server-pr-[0-9]+$"))')
+          [ -n "$FLY_API_TOKEN" ] || { echo "::error::TBGWAF_FLYIO_PREVIEW_ORG_TOKEN is not available"; exit 1; }
+          apps=$(flyctl apps list --org "$FLY_ORG" --json | jq -r '.[].Name | select(test("^tbgwaf-server-pr-[0-9]+$"))')
           for app in $apps; do
             pr="${app##*-}"
             state=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${pr}" --jq .state 2>/dev/null || echo unknown)

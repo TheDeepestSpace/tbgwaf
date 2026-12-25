@@ -79,7 +79,7 @@ and Jev vs Jev run **on the server**, not in the browser:
   Jev matches are capped by `TBGWAF_JEV_MAX_ROOMS` (default 4); the adapter's own rate and
   daily limits still apply, so a public server cannot burn the Jev budget unboundedly.
 - The `server/Dockerfile` image bundles the adapter and starts it on `127.0.0.1:8787` when
-  the `TBGWAF_JEV_API_KEY` secret is set (the deploy workflow stages it; `entrypoint.sh`),
+  the `TBGWAF_JEV_API_KEY` secret is set (the deploy workflow stages it, from the preview-only key on PR apps; `entrypoint.sh`),
   so Fly's server calls Jev directly and the key never leaves it. To use a separate adapter
   instead, set `TBGWAF_JEV_ADAPTER_URL` (`http://` only: the adapter terminates TLS to
   Jev). Without either, the Jev modes answer "Jev is not configured on this server".
@@ -152,9 +152,11 @@ deployments; a public static browser must not embed that token. Origin checks
 are not authentication, so retain the hard request budget and place the
 adapter behind a platform access gateway if the preview should be private.
 
-`.github/workflows/jev-adapter-deploy.yml` (manual `workflow_dispatch`) deploys the
-adapter using the `TBGWAF_FLYIO_TBGWAF_ORG_TOKEN` and `TBGWAF_JEV_API_KEY` Actions
-secrets; it creates the app if missing.
+`.github/workflows/jev-adapter-deploy.yml` (manual `workflow_dispatch`, master only)
+deploys the adapter to the existing `tbgwaf-jev-adapter` app using the
+`TBGWAF_FLYIO_JEV_ADAPTER_DEPLOY_TOKEN` and `TBGWAF_JEV_API_KEY` secrets of the
+`production` Environment. The token is scoped to that app, so the workflow no longer
+creates it. See [deploy-secrets.md](deploy-secrets.md).
 
 The example Fly service auto-stops at zero machines. No hosted adapter is
 deployed by this repository: deployment still requires the app owner's Fly.io
@@ -165,9 +167,11 @@ the fallback is always labelled as not live Jev.
 ## Actions smoke
 
 `.github/workflows/jev-live-smoke.yml` reads the repository Actions secret
-`TBGWAF_JEV_API_KEY` only inside a same-repository Actions run. It performs
+`TBGWAF_JEV_PREVIEW_API_KEY` (a preview-only key, never the production one: the job
+runs the PR head's script) only inside a same-repository Actions run. It performs
 exactly one upstream Choice request with retries disabled and reports
-`api_requests=1`. Fork PRs do not receive the secret. The dispatcher or local
+`api_requests=1`. Fork and Dependabot PRs do not receive the secret; on a PR
+without the secret the smoke is skipped with a warning. The dispatcher or local
 development environment is never expected to have it.
 
 Squad roles (issue #367): living figures are ranked by distance to the flag

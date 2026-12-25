@@ -1,5 +1,5 @@
 name: grenade_series_stacked_next_turn
-tags: [destruction]
+tags: [physics, destruction]
 description: >
   Destruction series #3: one grenade at the south wall, then a second at the same spot next turn.
   The second blast hits the already damaged wall (stacked damage); goldens per turn.

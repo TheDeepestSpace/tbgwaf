@@ -1,4 +1,5 @@
 name: see_through_camera_enter_building
+tags: [visibility, see-through]
 description: >
   PR #436 review: a camera-faded roof-access building as a figure walks in,
   climbs to the roof and the camera then orbits round. The camera looks at

@@ -1,4 +1,5 @@
 name: multi_target_crossing_single_turn
+tags: [movement, move]
 description: >
   Single-turn planning with several figures whose straight walks all cross the middle at
   the same moment (blue0 north-south, blue1 west-east, red2 diagonal), plus blue3 standing

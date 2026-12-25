@@ -1,4 +1,5 @@
 name: playbook_shoot_nearest_first
+tags: [combat, playbook]
 description: >
   One red shooter with two blue opponents in its field of view, the far one listed first
   (lower id). The shooter's reaction burst targets the closest visible opponent, then moves

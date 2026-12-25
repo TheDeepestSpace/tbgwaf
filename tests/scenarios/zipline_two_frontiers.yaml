@@ -1,4 +1,5 @@
 name: zipline_two_frontiers
+tags: [movement, zipline]
 description: >
   Issue #166: two lines affordable from one spot. begin_move leaves the
   frontier up with a cyan region per line; every highlighted cable must sit

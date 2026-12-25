@@ -1,4 +1,5 @@
 name: grenade_off_raised_platform
+tags: [combat, grenade]
 description: >
   Grenade from a raised platform: blue stands on a 3-high platform and lobs a grenade down at
   a red figure on the ground. The flight starts from the platform height, so it reaches the

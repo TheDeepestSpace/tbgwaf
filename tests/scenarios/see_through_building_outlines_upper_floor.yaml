@@ -1,4 +1,5 @@
 name: see_through_building_outlines_upper_floor
+tags: [visibility, see-through]
 description: >
   PR #304 review: outlines on a camera-faded enterable building whose
   occupant is upstairs. Same building and camera as

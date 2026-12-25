@@ -1,4 +1,5 @@
 name: free_aim_overwatch_facing
+tags: [combat, free-aim]
 description: >
   Issue #129 facing-after-shot feeding overwatch: round 1's free-aim shot (at an empty
   point due north) turns blue0 from south to north, which immediately changes what it can

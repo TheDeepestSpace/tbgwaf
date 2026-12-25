@@ -324,7 +324,7 @@ function init(sc) {
       const l = fmtL(i / 4);
       if (l) { c.fillStyle = l[1]; c.fillText(l[0], 2, ly); }
       const r = fmtR && fmtR(i / 4);
-      if (r) { c.fillStyle = r[1]; c.textAlign = "right"; c.fillText(r[0], w - 2, ly); c.textAlign = "left"; }
+      if (r) { c.fillStyle = r[1]; c.fillText(r[0], w - padR + 4, ly); }
     }
     ((timing.actions) || []).forEach(a => {
       const x = Math.round(X(a.time)) + 0.5;
@@ -943,6 +943,20 @@ def list_scenario_paths(ref: str, repo_root: Path) -> list[str]:
     return [p for p in out.splitlines() if p.endswith((".yaml", ".yml"))]
 
 
+def extract_poster(video: Path, dest: Path) -> bool:
+    """Writes the video's first frame as a small JPEG (<=480px wide) for
+    <video poster>. Returns False if ffmpeg is missing/fails (page then just
+    falls back to preload="metadata")."""
+    try:
+        proc = subprocess.run(
+            ["ffmpeg", "-loglevel", "error", "-y", "-i", str(video), "-frames:v", "1",
+             "-vf", "scale='min(480,iw)':-2", "-q:v", "5", str(dest)],
+            capture_output=True)
+    except OSError:
+        return False
+    return proc.returncode == 0 and dest.is_file()
+
+
 def record_videos(paths: list[str], runner: Path, repo_root: Path, media_dir: Path,
                   server: Path | None = None) -> dict:
     """Runs the visual runner with --video for each scenario; returns
@@ -963,6 +977,7 @@ def record_videos(paths: list[str], runner: Path, repo_root: Path, media_dir: Pa
             detail = "" if ok else (proc.stderr.strip() or proc.stdout.strip())
             src = Path(tmp) / stem
             have_video = False
+            posters: list[str] = []
             if src.is_dir():
                 dest = media_dir / stem
                 dest.mkdir(parents=True, exist_ok=True)
@@ -970,12 +985,14 @@ def record_videos(paths: list[str], runner: Path, repo_root: Path, media_dir: Pa
                     video = src / f"{team}.webm"
                     if video.is_file():
                         shutil.copy2(video, dest / f"{team}.webm")
+                        if extract_poster(video, dest / f"{team}.jpg"):
+                            posters.append(team)
                         have_video = True
                 timing = src / "timing.json"
                 if have_video and timing.is_file():
                     shutil.copy2(timing, dest / "timing.json")
             results[path] = {"stem": stem, "ok": ok, "have_video": have_video,
-                             "detail": detail}
+                             "posters": posters, "detail": detail}
             status = "ok" if ok else "FAILED"
             print(f"[scenario-review] {path}: {status}", file=sys.stderr)
             if detail:
@@ -1052,9 +1069,11 @@ def scenario_entry(path: str, info: dict | None,
         lines.append('<div class="panes">')
         if info["have_video"]:
             for team in ("blue", "red"):
+                poster = (f' poster="media/{stem}/{team}.jpg"'
+                          if team in info.get("posters", ()) else "")
                 lines.append(
                     f'<figure class="pane {team}"><figcaption>{team.capitalize()} view'
-                    f'</figcaption><video muted playsinline preload="metadata" '
+                    f'</figcaption><video muted playsinline preload="metadata"{poster} '
                     f'src="media/{stem}/{team}.webm"></video></figure>')
         if breakdown:
             lines.append('<figure class="pane breakdown"><figcaption>Script'

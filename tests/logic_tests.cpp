@@ -3234,6 +3234,50 @@ void TestTurnTimelineRecordsTicksAndReplays() {
   CHECK(!playback.Active());
 }
 
+void TestTurnTimelineHalfSpeed() {
+  GameLogic game(TwoUnitTimelineScene());
+  MakePassive(game);
+  TurnTimeline timeline;
+  timeline.Reset(game);
+  PlayTimelineRound(game, timeline, glm::vec3(0.0f, 0.0f, 0.0f));
+
+  TimelinePlayback full;
+  TimelinePlayback half;
+  CHECK(!half.HalfSpeed());  // Default off.
+  CHECK(half.Speed() == 1.0f);
+  half.SetHalfSpeed(true);
+  CHECK(half.Speed() == 0.5f);
+
+  CHECK(full.SeekTick(timeline, game, 0));
+  CHECK(half.SeekTick(timeline, game, 0));
+  full.Play(timeline, game);
+  half.Play(timeline, game);
+  // Half speed at 2 s shows what 1x shows at 1 s.
+  full.Update(timeline, 1.0f);
+  half.Update(timeline, 2.0f);
+  CHECK(full.FrameIndex() == half.FrameIndex());
+  CHECK(glm::distance(full.Game().FindUnit(0)->position, half.Game().FindUnit(0)->position) <
+        1e-4f);
+  // Same pace in small steps (the app's frame loop).
+  TimelinePlayback stepped;
+  stepped.SetHalfSpeed(true);
+  CHECK(stepped.SeekTick(timeline, game, 0));
+  stepped.Play(timeline, game);
+  for (int i = 0; i < 120; ++i) stepped.Update(timeline, 1.0f / 60.0f);
+  CHECK(stepped.FrameIndex() == half.FrameIndex());
+
+  // Toggling persists across seeks and Reset(), and reaches the same final state.
+  half.Reset();
+  CHECK(half.HalfSpeed());
+  CHECK(half.SeekTick(timeline, game, 0));
+  half.Play(timeline, game);
+  half.Update(timeline, 100.0f);
+  CHECK(half.AtLiveEnd(timeline));
+  CHECK(glm::distance(half.Game().FindUnit(0)->position, glm::vec3(0.0f)) < 1e-3f);
+  half.ToggleHalfSpeed();
+  CHECK(!half.HalfSpeed());
+}
+
 void TestTurnTimelineReplayGhostLifetimes() {
   GameLogic game(TwoUnitTimelineScene());
   MakePassive(game);
@@ -7237,6 +7281,7 @@ int main() {
   TestImportStateOfNewGameClearsFollowerSightings();
   TestFollowerBuildsSightingsWithoutPhysicsUpdate();
   TestTurnTimelineRecordsTicksAndReplays();
+  TestTurnTimelineHalfSpeed();
   TestTurnTimelineReplayGhostLifetimes();
   TestTurnTimelineResetsOnNewMatch();
   TestZiplineExtendsReachBeyondWalking();

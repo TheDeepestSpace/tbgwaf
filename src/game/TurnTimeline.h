@@ -105,8 +105,19 @@ class TurnTimeline {
 
 class TimelinePlayback {
  public:
-  // Recorded frames play back against wall-clock time scaled by this factor.
+  // Recorded frames play back against wall-clock time scaled by the replay
+  // speed: normal (1x) or the half-speed toggle (0.5x). Purely a playback
+  // rate; the recorded history and final state are identical either way.
   static constexpr float kReplaySpeed = 1.0f;
+  static constexpr float kHalfReplaySpeed = 0.5f;
+
+  // Half-speed toggle. Off by default; persists across seeks, Reset() and
+  // new turns for the session (it is a view preference, not replay state).
+  bool HalfSpeed() const { return halfSpeed_; }
+  void SetHalfSpeed(bool half) { halfSpeed_ = half; }
+  void ToggleHalfSpeed() { halfSpeed_ = !halfSpeed_; }
+  // Current playback-rate multiplier.
+  float Speed() const { return halfSpeed_ ? kHalfReplaySpeed : kReplaySpeed; }
 
   // True while the replay view (not the live game) should be rendered.
   bool Active() const { return active_; }
@@ -140,7 +151,7 @@ class TimelinePlayback {
     if (playing_) settling_ = false;
   }
 
-  // Advances playback by dtSeconds * kReplaySpeed, importing successive
+  // Advances playback by dtSeconds * Speed(), importing successive
   // recorded frames; pauses (stays on the replay view) at the live end.
   void Update(const TurnTimeline& timeline, float dtSeconds);
 
@@ -168,6 +179,7 @@ class TimelinePlayback {
   bool playing_ = false;
   // Paused at the live end with ghosts/bullets still fading out.
   bool settling_ = false;
+  bool halfSpeed_ = false;
   size_t frame_ = 0;
   float time_ = 0.0f;
 };

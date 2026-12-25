@@ -10,7 +10,7 @@ from the start or from any completed round ("turn" = one WEGO round).
   turn is the same width; frames sit proportionally within their turn). A draggable handle moves freely along it (any recorded frame, not
   just boundaries) but **magnetizes** to a circle within ~14 px.
 - **Play / Pause** replays forward from wherever the handle is
-  (`TimelinePlayback::kReplaySpeed`, currently 1x) and pauses at the live
+  (`TimelinePlayback::kReplaySpeed` = 1x, or 0.5x via the half-speed toggle: HUD "0.5x" button / `H` key, default off, persists for the session) and pauses at the live
   end. Disabled while live (nothing ahead to play).
 - **Live** is a lock-style toggle, shown pushed in while the live game is
   showing (handle parked at the right end). Dragging the handle to the right
@@ -69,7 +69,7 @@ moves, shot lines and plan rings are stripped from the replay instance.
 
 - `tests/logic_tests.cpp`: `TestTurnTimelineRecordsTicksAndReplays`,
   `TestTurnTimelineResetsOnNewMatch`.
-- Scenario steps `timeline_seek` / `timeline_play` / `timeline_pause` and
+- Scenario steps `timeline_seek` / `timeline_play` / `timeline_pause` (`timeline_play` takes optional `speed: 1|0.5`) and
   the `timeline_ticks` assertion drive the same controller from YAML; while
   a replay is active, assertions check the replayed state.
   `tests/scenarios/timeline_scrub_replay.yaml` covers replay from start /

@@ -152,6 +152,12 @@ ScenarioAction ParseAction(const YAML::Node& node) {
   if (kind == "timeline_play") {
     action.kind = ScenarioAction::Kind::TimelinePlay;
     if (node["seconds"]) action.playSeconds = node["seconds"].as<float>();
+    if (node["speed"]) {
+      action.playSpeed = node["speed"].as<float>();
+      if (action.playSpeed != 1.0f && action.playSpeed != TimelinePlayback::kHalfReplaySpeed) {
+        throw std::runtime_error("timeline_play speed must be 1 or 0.5");
+      }
+    }
     return action;
   }
   if (kind == "wait") {
@@ -464,6 +470,8 @@ bool ExecuteActionImpl(GameLogic& game, const Scene& scene, const ScenarioAction
   if (action.kind == ScenarioAction::Kind::TimelinePlay) {
     playback.Play(timeline, game);
     if (!playback.Active()) return Fail("timeline_play: nothing recorded to play");
+    // Optional speed sets the (persistent) half-speed toggle; omitted keeps it.
+    if (action.playSpeed) playback.SetHalfSpeed(*action.playSpeed < 1.0f);
     // Advance the replay the way the app's frame loop would, emitting
     // frames so video mode captures the replay in motion.
     const float step = hooks.tickSeconds > 0.0f ? hooks.tickSeconds : 0.05f;

@@ -399,6 +399,17 @@ TimelineActions DrawTimeline(const tactics::TurnTimeline& timeline,
   if (Button(playback.Playing() ? "Pause" : "Play")) actions.togglePlay = true;
   ImGui::EndDisabled();
 
+  // Half-speed toggle: pushed in while 0.5x is on (visible while playing).
+  // Usable any time so the choice can be set before pressing Play.
+  ImGui::SameLine();
+  const bool half = playback.HalfSpeed();
+  if (half) {
+    ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+  }
+  if (Button("0.5x")) actions.toggleSpeed = true;
+  if (half) ImGui::PopStyleColor(2);
+
   // Track: a line with a circle per turn boundary and a draggable handle.
   // Turns get equal widths (see below); the handle sits at the
   // right end while live.

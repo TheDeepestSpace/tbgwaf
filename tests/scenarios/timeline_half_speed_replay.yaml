@@ -1,0 +1,42 @@
+name: timeline_half_speed_replay
+tags: [game-modes, timeline]
+description: >
+  Half-speed replay toggle: the same recorded turn replayed at 0.5x for 2 s lands where
+  the 1x replay is after 1 s (positions match at the same game time), and the final state
+  is identical once playback reaches the live end.
+
+map:
+  obstacles: []
+
+units:
+  - {id: 0, team: blue, position: [-8, 0, 0], facing_degrees: 0}
+  - {id: 1, team: red, position: [8, 0, 0], facing_degrees: 180}
+
+script:
+  - action: move
+    actor: 0
+    destination: [0, 0, 0]
+  - action: pass
+    actor: 1
+  - action: commit
+  - assert: {round: 2, timeline_ticks: 2}
+
+  - action: timeline_seek
+    tick: 0
+  - action: timeline_play
+    seconds: 1.0
+    speed: 1
+  - assert: {unit: 0, position: [-4, 0, 0], tolerance: 0.5}
+
+  - action: timeline_seek
+    tick: 0
+  - action: timeline_play
+    seconds: 2.0
+    speed: 0.5
+    comment: 2 s at 0.5x equals game time 1 s, same place as the 1x replay above.
+  - assert: {unit: 0, position: [-4, 0, 0], tolerance: 0.5}
+
+  - action: timeline_play
+    seconds: 20
+  - assert: {round: 2}
+  - assert: {unit: 0, position: [0, 0, 0], tolerance: 0.05}

@@ -355,6 +355,10 @@ goldens under `tests/goldens/` with a pixelmatch-style tolerance
 (per-channel threshold + max differing-pixel fraction, so driver/AA noise
 doesn't fail the build but object-sized changes do).
 
+CI runs this suite split across the `visual-test-shard` matrix jobs
+(`tactics_visual_tests --shard i/N`); the `visual_tests` ctest target still
+runs every scenario.
+
 When a visual change is *intentional*, regenerate and commit the goldens:
 
 ```sh

@@ -105,6 +105,10 @@ struct Options {
   int pixelThreshold = 25;       // Max per-channel delta still considered "same".
   double maxDiffFraction = 0.002;  // Max fraction of differing pixels still passing.
   std::vector<fs::path> scenarios;
+  // --shard i/N: run every N-th scenario, starting at the i-th (CI splits
+  // the suite this way).
+  int shardIndex = 0;
+  int shardCount = 1;
 };
 
 // One ffmpeg process fed raw RGB frames over a pipe, encoding a browser-
@@ -879,7 +883,15 @@ bool ParseArgs(int argc, char** argv, Options* options) {
       }
       return argv[++i];
     };
-    if (arg == "--goldens-dir") {
+    if (arg == "--shard") {
+      const char* v = NextValue("--shard");
+      if (!v) return false;
+      if (std::sscanf(v, "%d/%d", &options->shardIndex, &options->shardCount) != 2 ||
+          options->shardIndex < 0 || options->shardIndex >= options->shardCount) {
+        std::fprintf(stderr, "bad --shard (want i/N, 0 <= i < N)\n");
+        return false;
+      }
+    } else if (arg == "--goldens-dir") {
       const char* v = NextValue("--goldens-dir");
       if (!v) return false;
       options->goldensDir = v;
@@ -912,7 +924,7 @@ bool ParseArgs(int argc, char** argv, Options* options) {
     } else if (arg == "--help" || arg == "-h") {
       std::printf(
           "usage: tactics_visual_tests [--update-baselines] [--skip-goldens] [--video]\n"
-          "         [--server tbgwaf_server_testctl]\n"
+          "         [--server tbgwaf_server_testctl] [--shard i/N]\n"
           "         [--fov-shadow-map] [--profile]\n"
           "         [--goldens-dir DIR] [--out-dir DIR] [--pixel-threshold N]\n"
           "         [--max-diff-fraction F] [scenario.yaml ...]\n"
@@ -943,6 +955,11 @@ bool ParseArgs(int argc, char** argv, Options* options) {
     }
     std::sort(options->scenarios.begin(), options->scenarios.end());
   }
+  std::vector<fs::path> shard;
+  for (size_t i = options->shardIndex; i < options->scenarios.size(); i += options->shardCount) {
+    shard.push_back(options->scenarios[i]);
+  }
+  options->scenarios = std::move(shard);
   if (options->scenarios.empty()) {
     std::fprintf(stderr, "no scenario YAML files to run\n");
     return false;

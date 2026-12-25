@@ -901,8 +901,7 @@ std::vector<WorldChange> PlanExplosion(const Scene& scene, const BombSpec& bomb)
     const Obstacle& o = scene.obstacles[i];
     int building = o.building;
     for (int b = 0; building < 0 && b < static_cast<int>(scene.buildings.size()); ++b) {
-      if (scene.buildings[b].obstacle == static_cast<int>(i) ||
-          scene.buildings[b].upperObstacle == static_cast<int>(i)) {
+      if (scene.buildings[b].obstacle == static_cast<int>(i)) {
         building = b;
       }
     }

@@ -3013,6 +3013,9 @@ bool FootprintSpan(const glm::vec3& eye, const glm::vec2& dir, const AABB& box, 
 bool FootprintSpan(const glm::vec3& eye, const glm::vec2& dir,
                    const tactics::Obstacle& obstacle, float* outEnter, float* outExit) {
   const std::vector<glm::vec2> polygon = tactics::ObstacleFootprint(obstacle);
+  // A destroyed obstacle has no footprint; with no edges to clip against the
+  // ray would otherwise "cross" it from 0 to infinity and shadow everything.
+  if (obstacle.dead || polygon.size() < 3) return false;
   float enter = 0.0f;
   float exit = std::numeric_limits<float>::max();
   const float orientation = tactics::PolygonSignedArea(polygon) >= 0.0f ? 1.0f : -1.0f;

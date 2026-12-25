@@ -1,4 +1,5 @@
 name: cover_peek_left
+tags: [cover, cover]
 description: >
   Tactical peek left (issue #291, reworked in PR #371). Blue 0 is tucked behind the open
   corner of a tall wall (a tactical cover tile), back to the wall as a figure in cover

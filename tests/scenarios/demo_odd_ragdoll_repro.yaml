@@ -1,4 +1,5 @@
 name: demo_odd_ragdoll_repro
+tags: [other]
 description: >
   Issue #240 demo scene "Odd ragdoll behavior repro" (issue #239), pinned from the registry
   (map.demo_scene) so the scenario exercises exactly what the Demo Scenes screen hands the

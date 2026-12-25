@@ -1,4 +1,5 @@
 name: zipline_shared_line
+tags: [movement, zipline]
 description: >
   Issue #166: one rider at a time. Two Blue figures plan the same line in
   the same round; the second waits at the anchor until the first has landed.

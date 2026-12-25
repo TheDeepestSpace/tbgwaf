@@ -1,4 +1,5 @@
 name: zipline_opposing_teams_opposite_directions
+tags: [movement, zipline]
 description: >
   Issue #166: Blue rides east while Red, starting at the far anchor, wants to
   ride west on the same line. Both reach their anchors at the same moment; the

@@ -1,4 +1,5 @@
 name: move_final_facing
+tags: [movement, move]
 description: >
   Showcases choosing a move's final facing: the wireframe ghost defaults to the direction of
   travel, can be re-aimed any time before the round is committed (final_facing_degrees,

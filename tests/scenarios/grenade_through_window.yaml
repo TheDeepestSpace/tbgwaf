@@ -1,4 +1,5 @@
 name: grenade_through_window
+tags: [combat, grenade]
 description: >
   Grenade through a window: blue stands inside a building and lobs a grenade out through a
   window opening (sill below, lintel above, solid wall either side) at a red figure outside.

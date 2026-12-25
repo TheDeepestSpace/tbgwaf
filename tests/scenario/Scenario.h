@@ -219,6 +219,12 @@ struct ScenarioAssertion {
   std::optional<glm::vec3> solidAt;
   std::optional<bool> solid;
   bool debrisInsideCircle = false;
+  // `no_floating: true`: once everything settles, the structural solve finds
+  // nothing left to bring down (SolveSupport returns no cluster) and no live
+  // massing detail hangs in the air with its whole footing gone. Guards
+  // against a collapse leaving pieces the support model says should fall
+  // (issue #445: the top of a tower floating above its own rubble).
+  bool noFloating = false;
   // `no_orphan_openings: true` (issue #437): every live window/door frame and
   // awning has standing wall material against it -- nothing hangs in air.
   bool noOrphanOpenings = false;
@@ -231,6 +237,9 @@ struct ScenarioStep {
 
 struct Scenario {
   std::string name;
+  // Optional `tags: [destruction, collapse]`: free-form labels the scenario
+  // review page groups by. Not interpreted by the runners.
+  std::vector<std::string> tags;
   std::string sourcePath;
   Scene scene;
   net::Json sceneSpec;  // Declarative form of `scene` (see net/SceneSpec.h).

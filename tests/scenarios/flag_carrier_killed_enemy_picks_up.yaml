@@ -1,4 +1,5 @@
 name: flag_carrier_killed_enemy_picks_up
+tags: [game-modes, flag]
 description: >
   CTF part 1 (carry mode): the carrier is shot dead, so the flag drops at the spot where it
   fell (turn 2, with its drop settle). An enemy figure that later passes through that spot

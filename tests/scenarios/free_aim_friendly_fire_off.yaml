@@ -1,4 +1,5 @@
 name: free_aim_friendly_fire_off
+tags: [combat, free-aim]
 description: >
   Issue #129 friendly fire, flag off: with the single config flag disabled, teammates are
   transparent to the ballistic trace -- the identical shot flies through blue1 untouched

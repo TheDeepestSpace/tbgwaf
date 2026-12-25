@@ -1,4 +1,5 @@
 name: figure_overlap_reroute
+tags: [movement, figure-overlap]
 description: >
   Showcases issue #267 (figures may not overlap while walking). Blue0 and red1 plan head-on
   walks along nearly the same lane, passing each other; instead of rejecting the click, planning

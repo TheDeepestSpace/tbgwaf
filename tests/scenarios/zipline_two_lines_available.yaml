@@ -1,4 +1,5 @@
 name: zipline_two_lines_available
+tags: [movement, zipline]
 description: >
   Issue #166: two lines are within reach of the same spot. Each Blue figure's
   destination is only reachable via one of them (budget 20; walking is 38+),

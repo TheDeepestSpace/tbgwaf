@@ -1,4 +1,5 @@
 name: cover_peek_over_low_cover
+tags: [cover, cover]
 description: >
   Peek over low cover (issue #291, PR #371). Blue 0 crouches behind a chest-high wall,
   back to it, and Red 1 waits on the far side facing the wall -- the crouch hides Blue

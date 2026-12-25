@@ -1,4 +1,5 @@
 name: bomb_debris_knocks_out_figure
+tags: [combat, bomb, physics, destruction]
 description: >
   Destruction I (issue #350): a blast's chunks are lethal. Red0 stands just outside the north
   face of a building. A bomb armed at the face brings the wall down and the chunks thrown out of

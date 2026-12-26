@@ -26,6 +26,7 @@ transitions:
   - {from: map_select, event: select_urban, to: gameplay}
   - {from: map_select, event: select_urban_x4, to: gameplay}
   - {from: map_select, event: select_hills, to: gameplay}
+  - {from: map_select, event: select_oil_rig, to: gameplay}
   - {from: map_select, event: back, to: game_mode}
   - {from: builder, event: open_builder_scene, to: builder_edit}
   - {from: builder, event: exit_builder, to: game_mode}

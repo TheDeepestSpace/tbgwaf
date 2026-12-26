@@ -323,10 +323,10 @@ EM_JS(int, tbgwaf_ai_paused, (), { return Module.tbgwafAIPaused ? 1 : 0; });
 EM_JS(int, tbgwaf_ai_fallback, (), { return Module.tbgwafAIFallback ? 1 : 0; });
 EM_JS(int, tbgwaf_auto_commit, (), { return Module.tbgwafAutoCommit ? 1 : 0; });
 EM_JS(int, tbgwaf_auto_enter, (), { return Module.tbgwafAutoEnter ? 1 : 0; });
-// Splash-page match setup: map id (0 none, 1 urban, 2 urban x4, 3 hills) and
+// Splash-page match setup: map id (0 none, 1 urban, 2 urban x4, 3 hills, 4 oil rig) and
 // seed (-1 none).
 EM_JS(int, tbgwaf_map_choice, (), {
-  const ids = {"urban": 1, "urban-x4": 2, "hills": 3};
+  const ids = {"urban": 1, "urban-x4": 2, "hills": 3, "oil-rig": 4};
   return ids[Module.tbgwafMap] || 0;
 });
 EM_JS(double, tbgwaf_map_seed, (), {
@@ -840,10 +840,12 @@ int main() {
   // Splash pick (the same ids the Map Select screen maps to below).
   if (const int choice = tbgwaf_map_choice(); choice == 1) mapType = "urban-auto-x1";
   else if (choice == 3) mapType = "hilly";
+  else if (choice == 4) mapType = "oil-rig";
 #endif
   if (const char* mapEnv = std::getenv("TBGWAF_MAP")) mapType = mapEnv;
   auto makeBaseMap = [](uint32_t mapSeed, const std::string& mapType) {
     if (mapType == "hilly") return tactics::GenerateHillyMap(mapSeed);
+    if (mapType == "oil-rig") return tactics::GenerateOilRigMap(mapSeed);
     tactics::MapGeneratorConfig config;
     // The regular menu entry keeps the original 4x4 city. Urban x4 uses
     // the 8x8 generator default: twice each dimension, four times the area.
@@ -893,8 +895,16 @@ int main() {
     return scene;
   };
   GameLogic game(makeMap());
-  // Start zoomed out far enough that the whole map is in view.
-  for (auto& camera : cameras) camera.FitToExtent(game.GetScene().mapHalfExtent);
+  // Orbit the deployment deck on water maps so zooming in does not go
+  // through the platform to sea level.
+  const auto fitMap = [&]() {
+    const auto& scene = game.GetScene();
+    for (auto& camera : cameras) {
+      camera.target.y = scene.water && !scene.units.empty() ? scene.units.front().position.y : 0.f;
+      camera.FitToExtent(scene.mapHalfExtent);
+    }
+  };
+  fitMap();
 
   // Turn timeline (issue #143): this client's locally recorded match history
   // plus the view-only replay controller. One shared pair serves both panes
@@ -1026,7 +1036,8 @@ int main() {
           const int choice = tbgwaf_map_choice();
           const double s = tbgwaf_map_seed();
           remote->SetMatchSetup(choice == 1 ? "urban" : choice == 2 ? "urban-x4"
-                                                    : choice == 3 ? "hills" : "",
+                                                    : choice == 3 ? "hills"
+                                                    : choice == 4 ? "oil-rig" : "",
                                 s >= 0 ? std::optional<uint32_t>(static_cast<uint32_t>(s))
                                        : std::nullopt,
                                 tbgwaf_default_ctf() != 0);
@@ -1444,7 +1455,7 @@ int main() {
       builderStatus = loaded;
       for (auto& camera : cameras) FitCameraToBuilderScene(&camera, loadedScene);
     } else {
-      for (auto& camera : cameras) camera.FitToExtent(game.GetScene().mapHalfExtent);
+      fitMap();
     }
     screen = tbgwaf_flow::State::Gameplay;
   }
@@ -1565,7 +1576,7 @@ int main() {
         lastAutoCommittedRound = -1;
         timeline.Reset(game);
         for (auto& playback : timelinePlayback) playback.Reset();
-        for (auto& camera : cameras) camera.FitToExtent(game.GetScene().mapHalfExtent);
+        fitMap();
       }
       // A room picked in the menu that the server refused (unknown / full):
       // back to the Room screen with the reason.
@@ -2003,7 +2014,8 @@ int main() {
                                        : tbgwaf_flow::Event::SelectRegular;
             break;
           case tbgwaf_flow::State::MapSelect:
-            flowEvent = tbgwaf_flow::Event::SelectUrban;
+            flowEvent = mapType == "oil-rig" ? tbgwaf_flow::Event::SelectOilRig
+                                              : tbgwaf_flow::Event::SelectUrban;
 #ifdef __EMSCRIPTEN__
             if (const int choice = tbgwaf_map_choice(); choice == 2) {
               flowEvent = tbgwaf_flow::Event::SelectUrbanX4;
@@ -2064,15 +2076,17 @@ int main() {
         if (flowEvent && !remoteMode &&
             (*flowEvent == tbgwaf_flow::Event::SelectUrban ||
              *flowEvent == tbgwaf_flow::Event::SelectUrbanX4 ||
-             *flowEvent == tbgwaf_flow::Event::SelectHills)) {
+             *flowEvent == tbgwaf_flow::Event::SelectHills ||
+             *flowEvent == tbgwaf_flow::Event::SelectOilRig)) {
           // Both urban entries use the seed-driven random overpass mode.
           if (*flowEvent == tbgwaf_flow::Event::SelectHills) mapType = "hilly";
+          else if (*flowEvent == tbgwaf_flow::Event::SelectOilRig) mapType = "oil-rig";
           else if (*flowEvent == tbgwaf_flow::Event::SelectUrbanX4) mapType = "urban-auto";
           else mapType = "urban-auto-x1";
           game.Reset(makeMap());
           timeline.Reset(game);
           for (auto& playback : timelinePlayback) playback.Reset();
-          for (auto& camera : cameras) camera.FitToExtent(game.GetScene().mapHalfExtent);
+          fitMap();
         }
         if (flowEvent) screen = tbgwaf_flow::Next(screen, *flowEvent);
         lastFrameTicks = SDL_GetTicks();

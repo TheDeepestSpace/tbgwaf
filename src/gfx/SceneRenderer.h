@@ -224,6 +224,22 @@ class SceneRenderer {
                   int y, int width, int height, const PaneOverlays& overlays = {},
                   GLuint targetFramebuffer = 0, const RenderDebugOptions& debug = {});
 
+  // The camera see-through pass's result from the last RenderPane for
+  // `team`'s pane (tests, issue #461), empty before the first pass:
+  //  - FadedBuildings: per Scene::buildings entry, faded as a whole.
+  //  - PlainFadedBuildings: faded as a plain translucent shell (enterable,
+  //    but nothing the pane must show is inside, so no interior is drawn).
+  //  - FadedSurfaces: per Scene::walkSurfaces entry, drawn see-through.
+  const std::vector<char>& FadedBuildings(tactics::Team team) const {
+    return fadeCache_[team == tactics::Team::Blue ? 0 : 1].fadeBuilding;
+  }
+  const std::vector<char>& PlainFadedBuildings(tactics::Team team) const {
+    return plainBuilding_[team == tactics::Team::Blue ? 0 : 1];
+  }
+  const std::vector<char>& FadedSurfaces(tactics::Team team) const {
+    return fadeCache_[team == tactics::Team::Blue ? 0 : 1].fadeSurface;
+  }
+
  private:
   Shader unlitShader_;
   Shader litShader_;
@@ -278,6 +294,7 @@ class SceneRenderer {
     bool anyFaded = false;
   };
   FadeCache fadeCache_[2];
+  std::vector<char> plainBuilding_[2];  // Last pass's plain-shell buildings, per pane.
   // The see-through pass's translucent geometry (issue #400): every faded
   // wall piece, slab and massing detail merged into one mesh, drawn as a few
   // index ranges ("steps", one per run of pieces sharing shader state, in
@@ -430,6 +447,9 @@ class SceneRenderer {
   // batched into one static mesh for the shadow and lit passes; the
   // per-surface path remains only for the camera-fade re-draw.
   LitTriangleMesh deckMesh_;
+  std::array<LitTriangleMesh, static_cast<size_t>(tactics::Beam::Paint::Count)> beamMeshes_;
+  std::vector<tactics::Beam> beamKey_;
+  unsigned long long beamOwnersKey_ = 0;
   unsigned long long deckKey_ = 0;
   LitTriangleMesh obstacleMesh_;        // Drawn prisms, recessed openings cut out.
   LitTriangleMesh obstacleCasterMesh_;  // The same, solid, for the shadow map.

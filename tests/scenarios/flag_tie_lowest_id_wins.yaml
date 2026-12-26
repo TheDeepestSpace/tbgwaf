@@ -1,4 +1,5 @@
 name: flag_tie_lowest_id_wins
+tags: [game-modes, flag]
 description: >
   CTF part 1 tiebreak: when figures of both teams touch the flag in the same round, the
   earliest arrival (distance walked / run speed) grabs it. Here red1 and blue0 are equally

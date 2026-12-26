@@ -194,6 +194,12 @@ struct ScenarioAssertion {
   std::optional<glm::vec3> solidAt;
   std::optional<bool> solid;
   bool debrisInsideCircle = false;
+  // `no_floating: true`: once everything settles, the structural solve finds
+  // nothing left to bring down (SolveSupport returns no cluster) and no live
+  // massing detail hangs in the air with its whole footing gone. Guards
+  // against a collapse leaving pieces the support model says should fall
+  // (issue #445: the top of a tower floating above its own rubble).
+  bool noFloating = false;
   // `no_orphan_openings: true` (issue #437): every live window/door frame and
   // awning has standing wall material against it -- nothing hangs in air.
   bool noOrphanOpenings = false;
@@ -206,6 +212,9 @@ struct ScenarioStep {
 
 struct Scenario {
   std::string name;
+  // Optional `tags: [destruction, collapse]`: free-form labels the scenario
+  // review page groups by. Not interpreted by the runners.
+  std::vector<std::string> tags;
   std::string sourcePath;
   Scene scene;
   net::Json sceneSpec;  // Declarative form of `scene` (see net/SceneSpec.h).
@@ -239,12 +248,23 @@ struct Scenario {
   //   npr: false (default) | true -- screen-space ink outlines on top of the
   //     AO view (RenderDebugOptions::npr), including the see-through pass's
   //     outlines of faded buildings and their window edges.
+  //   squad_panel: false (default) | true -- draw each pane's squad profile
+  //     cards panel (issue #425). Off by default so pre-panel goldens stay
+  //     unchanged (the decorative-trees treatment).
+  //   squad_panel_collapsed: false (default) | true -- pin the panel
+  //     collapsed (the mobile space-saver state).
+  //   squad_hover_unit: <id> -- pin that own-team figure's card hovered, so
+  //     goldens show the tracker box around the figure (the headless
+  //     runner has no real mouse).
   enum class FovOverlay { Cpu, ShadowMap };
   FovOverlay fovOverlay = FovOverlay::Cpu;
   float fovProbeHeight = 0.0f;
   bool thermal = false;
   bool thermalBlackHot = true;
   bool npr = false;
+  bool squadPanel = false;
+  bool squadPanelCollapsed = false;
+  std::optional<int> squadHoverUnit;
 };
 
 // Throws std::runtime_error with a descriptive message on malformed YAML.

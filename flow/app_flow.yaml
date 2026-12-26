@@ -37,6 +37,7 @@ transitions:
   - {from: map_select, event: select_urban, to: opponent}
   - {from: map_select, event: select_urban_x4, to: opponent}
   - {from: map_select, event: select_hills, to: opponent}
+  - {from: map_select, event: select_oil_rig, to: opponent}
   - {from: map_select, event: back, to: game_mode}
   - {from: opponent, event: start_local, to: gameplay}
   - {from: opponent, event: select_online, to: room}

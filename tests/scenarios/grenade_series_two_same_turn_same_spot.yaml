@@ -1,0 +1,39 @@
+name: grenade_series_two_same_turn_same_spot
+tags: [physics, destruction]
+description: >
+  Destruction series #2: two grenades thrown in the same turn at the same spot on the south wall.
+  Both detonate at the same place; compare the breach against the single-grenade scenario.
+
+camera:
+  target: [0, 0]
+  zoom: -4
+
+map:
+  half_extent: 20
+  buildings:
+    # One fixed generated building for the whole series: seed 3, 10 x 10 m, two storeys
+    # (floor slab at y 2.7, roof at 5.4), a doorway in the +z wall, windows in every wall.
+    - {seed: 3, center: [0, 0], half_extent: [5, 5]}
+
+friendly_fire: false
+
+units:
+  - {id: 0, team: blue, position: [-1, 0, -13], facing_degrees: 90}
+  - {id: 1, team: blue, position: [1, 0, -13], facing_degrees: 90}
+  - {id: 2, team: red, position: [-15, 0, 15], facing_degrees: 180}
+
+script:
+  - action: throw
+    actor: 0
+    at: [0, 0, -6.5]
+  - action: throw
+    actor: 1
+    at: [0, 0, -6.5]
+  - action: pass
+    actor: 2
+  - action: commit
+  - assert: {unit: 0, alive: true, grenades: 1}
+  - assert: {unit: 1, alive: true, grenades: 1}
+  - action: camera
+    yaw_degrees: -60
+    comment: Overview orbit of the damaged building.

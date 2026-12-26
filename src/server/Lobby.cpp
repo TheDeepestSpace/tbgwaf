@@ -39,7 +39,7 @@ Json Typed(const char* type) {
 // Optional client-chosen match setup on a bot-room join (splash map + seed).
 std::string MapKindOf(const Json& message) {
   const std::string kind = message["map"].IsString() ? message["map"].AsString() : "";
-  return kind == "urban" || kind == "urban-x4" || kind == "hills" ? kind : "";
+  return kind == "urban" || kind == "urban-x4" || kind == "hills" || kind == "oil-rig" ? kind : "";
 }
 bool CtfOf(const Json& message) { return message["ctf"].IsBool() && message["ctf"].AsBool(); }
 std::optional<uint32_t> SeedOf(const Json& message) {

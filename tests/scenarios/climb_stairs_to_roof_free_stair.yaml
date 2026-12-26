@@ -1,4 +1,5 @@
 name: climb_stairs_to_roof_free_stair
+tags: [movement, climb]
 description: >
   Issue #160: companion to climb_stairs_to_roof covering the other roof
   stair variant. This three-storey building (seed 1) could not fit

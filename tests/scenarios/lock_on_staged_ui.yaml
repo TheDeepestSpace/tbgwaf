@@ -1,4 +1,5 @@
 name: lock_on_staged_ui
+tags: [combat, lock-on]
 description: >
   Lock-on staging UI (issue #140): clicking an enemy figure while aiming does NOT commit
   the shot -- it stages the lock, turning the aim cone onto the figure so the cone's base

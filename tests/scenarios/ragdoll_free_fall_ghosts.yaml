@@ -1,4 +1,5 @@
 name: ragdoll_free_fall_ghosts
+tags: [physics, ragdoll]
 description: >
   Issue #217 ragdoll: a figure walking along the top of a wall is seen by blue, which leaves a
   trail of wireframe ghosts. Blue shoots it at t=1 s and the round ends 0.1 s later, so the

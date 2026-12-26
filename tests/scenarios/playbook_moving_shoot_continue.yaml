@@ -1,6 +1,7 @@
 # Moving + shoot->continue: red1 fires at the watcher as it spots it, then still completes its walk.
 # Mirrors TestGameLogicPlaybookMovingRows / TestGameLogicPlaybookEveryCheckbox.
 name: playbook_moving_shoot_continue
+tags: [combat, playbook]
 
 camera:
   target: [8, 3]

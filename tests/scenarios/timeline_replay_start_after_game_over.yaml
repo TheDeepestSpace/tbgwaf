@@ -1,4 +1,5 @@
 name: timeline_replay_start_after_game_over
+tags: [game-modes, timeline]
 description: >
   Turn timeline (issue #284): after the game is over, scrubbing the replay back to the Start
   tick shows every figure at its opening position -- including the opponent, whom the viewing

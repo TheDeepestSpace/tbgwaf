@@ -1,4 +1,5 @@
 name: timeline_new_game
+tags: [game-modes, timeline]
 description: >
   Turn timeline (issue #143): a new game truncates the recorded history. One round is
   played and replayed from its Start tick, then `new_game` restarts the match the way

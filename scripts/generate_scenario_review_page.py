@@ -36,6 +36,7 @@ the script records everything and builds the page in one process.
 import argparse
 import html
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -43,6 +44,40 @@ import tempfile
 from pathlib import Path
 
 SCENARIO_DIR = "tests/scenarios"
+
+# Tabs, in page order: (category tag, title). Every scenario
+# YAML must carry at least one of these tags (explicit `tags: [...]`, never
+# derived from the name); "other" is the catch-all tab.
+CATEGORIES = [
+    ("combat", "Combat"),
+    ("movement", "Movement"),
+    ("cover", "Cover"),
+    ("visibility", "Visibility"),
+    ("game-modes", "Game modes"),
+    ("physics", "Physics & destruction"),
+    ("other", "Other"),
+]
+CATEGORY_TAGS = [c for c, _ in CATEGORIES]
+_TAGS_RE = re.compile(r"^tags:\s*\[([^\]]*)\]\s*(?:#.*)?$", re.MULTILINE)
+
+
+def read_tags(text: str) -> list[str]:
+    """Explicit top-level `tags: [a, b]` flow list of a scenario YAML."""
+    m = _TAGS_RE.search(text)
+    if not m:
+        return []
+    return [t.strip().strip("'\"") for t in m.group(1).split(",") if t.strip()]
+
+
+def load_tags(paths: list[str], repo_root: Path) -> dict[str, list[str]]:
+    return {p: read_tags((repo_root / p).read_text()) for p in paths}
+
+
+def check_tags(tags: dict[str, list[str]]) -> list[str]:
+    """Returns error strings for scenarios lacking a category tag."""
+    return [f"{p}: needs a `tags:` list with at least one category tag "
+            f"({', '.join(CATEGORY_TAGS)})"
+            for p, t in sorted(tags.items()) if not set(t) & set(CATEGORY_TAGS)]
 
 PAGE_TEMPLATE = """<!DOCTYPE html>
 <html lang="en">
@@ -68,6 +103,9 @@ PAGE_TEMPLATE = """<!DOCTYPE html>
                        background: #1a1d22; border: 1px solid #3a3f47; }}
   .frametimes canvas.mem {{ height: 110px; border-top: none; }}
   .frametimes canvas[hidden] {{ display: none; }}
+  .baseline-info {{ color: #b8c0cc; border-left: 3px solid #e05a5a; padding: 0.3rem 0.7rem;
+                   background: #1a1d22; }}
+  .baseline-note {{ margin: 0.3rem 0 0; font-size: 0.85rem; }}
   video {{ width: 100%; background: #000; border: 1px solid #3a3f47; }}
   .note {{ color: #d0a24a; }}
   .empty {{ color: #8a919c; font-style: italic; }}
@@ -90,6 +128,27 @@ PAGE_TEMPLATE = """<!DOCTYPE html>
   .step .u {{ font-weight: bold; }}
   .step .u.blue {{ color: #6d9eeb; }}
   .step .u.red {{ color: #e06666; }}
+  .tabs {{ display: flex; flex-wrap: wrap; gap: 0.2rem; margin-top: 1.2rem;
+          border-bottom: 1px solid #3a3f47; }}
+  .tab {{ background: none; color: #8a919c; border: 1px solid transparent; border-bottom: none;
+         border-radius: 6px 6px 0 0; padding: 0.5rem 0.8rem; margin-bottom: -1px;
+         cursor: pointer; font: inherit; }}
+  .tab[aria-selected="true"] {{ background: #14161a; color: #e8e8e8; border-color: #3a3f47;
+                               border-bottom: 1px solid #14161a; font-weight: bold; }}
+  .badge {{ background: #d0a24a; color: #14161a; border-radius: 10px; font-size: 0.75rem;
+           padding: 0.1rem 0.55rem; margin-left: 0.4rem; vertical-align: middle; }}
+  [role="tabpanel"] h2 {{ font-size: 1.05rem; margin: 1.2rem 0 0; border-bottom: 1px dashed #3a3f47; }}
+  .filters {{ margin: 1rem 0; display: flex; flex-wrap: wrap; gap: 0.4rem;
+             align-items: center; }}
+  .filters input[type="search"] {{ background: #1a1d22; color: #e8e8e8; padding: 0.3rem 0.6rem;
+                                  border: 1px solid #3a3f47; border-radius: 4px; margin-right: 0.6rem; }}
+  .chip {{ background: #262b33; color: #e8e8e8; border: 1px solid #3a3f47; border-radius: 12px;
+          padding: 0.15rem 0.7rem; cursor: pointer; font-size: 0.82rem; }}
+  .chip[aria-pressed="true"] {{ background: #2c3a55; border-color: #4a6da8; }}
+  .scenario .tags {{ margin-left: 0.5rem; }}
+  .scenario .tag {{ color: #8a919c; font-size: 0.75rem; border: 1px solid #3a3f47;
+                   border-radius: 8px; padding: 0 0.4rem; margin-right: 0.25rem; }}
+  [hidden] {{ display: none !important; }}
   .transport {{ display: flex; align-items: center; gap: 0.7rem; margin-top: 0.6rem; }}
   .transport button {{ background: #262b33; color: #e8e8e8; border: 1px solid #3a3f47;
                       border-radius: 4px; width: 2.6rem; height: 1.8rem;
@@ -100,20 +159,31 @@ PAGE_TEMPLATE = """<!DOCTYPE html>
 </head>
 <body data-baseline-url="{baseline_url}">
 <h1>Gameplay scenario review</h1>
-<p class="nav"><a href="../gallery/">Asset gallery &rarr;</a> ·
-<a href="{performance_url}">Performance suite &rarr;</a></p>
-<p>Scenarios under <code>{scenario_dir}</code>, classified against this PR from
-git metadata on the YAML files. Every scenario present at the PR's head —
-new, modified, and unchanged — gets a video: the full scripted scenario as
-rendered for that team's fog-of-war pane, the PR's version (no base-branch
-comparison). Both panes play in lockstep from the shared transport below
-them; click a script step to jump both videos to it. Deleted scenarios are
-listed by name only.</p>
+<p class="nav"><a href="{game_url}">&larr; Game</a> ·
+<a href="../gallery/">Asset gallery &rarr;</a> ·
+<a href="{performance_url}">Performance suite &rarr;</a>{hud_link}</p>
+{intro}
+<p id="baseline-info" class="baseline-info" hidden></p>
+{filters}
 {sections}
 {page_js}
 </body>
 </html>
 """
+
+PR_INTRO = """<p>Scenarios under <code>{scenario_dir}</code>, classified against this PR from
+git metadata on the YAML files. Every scenario present at the PR's head —
+new, modified, and unchanged — gets a video: the full scripted scenario as
+rendered for that team's fog-of-war pane, the PR's version (no base-branch
+comparison). Both panes play in lockstep from the shared transport below
+them; click a script step to jump both videos to it. Deleted scenarios are
+listed by name only.</p>"""
+
+MASTER_INTRO = """<p>Scenarios under <code>{scenario_dir}</code> as of master (the current
+baseline, so nothing is classified as changed). Every scenario gets a video: the
+full scripted scenario as rendered for that team's fog-of-war pane. Both panes
+play in lockstep from the shared transport below them; click a script step to
+jump both videos to it.</p>"""
 
 # Plain string (not .format-ed), so the braces need no escaping. The blue
 # video is the master clock: the red pane is re-pinned to it on every
@@ -147,17 +217,25 @@ function init(sc) {
     .then(r => (r.ok ? r.json() : null))
     .then(t => { timing = t; update(); })
     .catch(() => {});
-  // Optional master-baseline timing (same shape; only `fps` and `frames`
-  // are used), drawn as the red line. Absent/404 => PR line only.
+  // Optional master baseline: the same scenario's timing.json from the latest
+  // master run, published under <baseline-url>/media/<stem>/ (same shape; only
+  // `fps` and `frames` are used). Drawn as the red (dashed for memory) series on
+  // the same plots and axes. 404/absent => PR series only plus a
+  // "no master baseline" note. Which master commit/run it came from is shown
+  // once per page (#baseline-info, from <baseline-url>/baseline.json).
   let baseline = null;
+  const baseNote = sc.querySelector(".baseline-note");
   const baseUrl = sc.closest("[data-baseline-url]");
-  if (baseUrl && baseUrl.dataset.baselineUrl) {
-    fetch(baseUrl.dataset.baselineUrl + "/" + sc.dataset.stem + ".json")
+  const baseDir = baseUrl && baseUrl.dataset.baselineUrl;
+  if (baseDir) {
+    fetch(baseDir + "/media/" + sc.dataset.stem + "/timing.json")
       .then(r => (r.ok ? r.json() : null))
+      .catch(() => null)
       .then(b => {
-        if (b && b.fps && b.frames && b.frames.length) { baseline = b; update(); }
-      })
-      .catch(() => {});
+        if (b && b.fps && b.frames && b.frames.length) baseline = b;
+        else if (baseNote) { baseNote.textContent = "No master baseline for this scenario."; baseNote.hidden = false; }
+        update();
+      });
   }
   const playAll = () => { vids.forEach(v => v.play()); btn.textContent = "❚❚"; };
   const pauseAll = () => { vids.forEach(v => v.pause()); btn.textContent = "▶"; };
@@ -199,8 +277,10 @@ function init(sc) {
   // playhead on both. Plain canvas, no libraries.
   const memChart = sc.querySelector(".frametimes canvas.mem");
   const charts = [chart, memChart].filter(Boolean);
+  // Shared axis range: the PR and master series are scaled together.
   const seriesMax = key => {
-    const v = timing.frames.filter(f => f[key] != null).map(f => f[key]);
+    const v = timing.frames.concat(baseline ? baseline.frames : [])
+      .filter(f => f[key] != null).map(f => f[key]);
     return v.length ? Math.max(1, ...v) * 1.1 : 0;
   };
   function chartDims() {
@@ -284,6 +364,7 @@ function init(sc) {
     if (started) c.stroke();
   }
   const CLIENT = "#5aa0e0", SERVER = "#c678dd", GREY = "#8a919c";
+  const M_CLIENT = "#e05a5a", M_SERVER = "#e0a05a";  // master overlay (dashed)
   function drawChart(t) {
     const d = chartDims();
     if (!d) return;
@@ -302,12 +383,19 @@ function init(sc) {
     const mib = (max, col) => max ? (f => [(max * f).toFixed(0) + "M", col]) : null;
     drawPlot(memChart, d, t, mib(d.clientMax, CLIENT) || (() => null),
              mib(d.serverMax, SERVER), (c, X, ph) => {
-      if (d.clientMax)
-        polyline(c, X, v => ph - (v / d.clientMax) * ph, timing.frames, timing.fps, "client_mib", CLIENT);
-      if (d.serverMax)
-        polyline(c, X, v => ph - (v / d.serverMax) * ph, timing.frames, timing.fps, "server_mib", SERVER);
-    }, [...(d.serverMax ? [["server MiB (right)", SERVER]] : []),
-        ...(d.clientMax ? [["client MiB (left)", CLIENT]] : [])]);
+      const Yc = v => ph - (v / d.clientMax) * ph, Ys = v => ph - (v / d.serverMax) * ph;
+      if (baseline) {
+        c.setLineDash([5, 3]);
+        if (d.clientMax) polyline(c, X, Yc, baseline.frames, baseline.fps, "client_mib", M_CLIENT);
+        if (d.serverMax) polyline(c, X, Ys, baseline.frames, baseline.fps, "server_mib", M_SERVER);
+        c.setLineDash([]);
+      }
+      if (d.clientMax) polyline(c, X, Yc, timing.frames, timing.fps, "client_mib", CLIENT);
+      if (d.serverMax) polyline(c, X, Ys, timing.frames, timing.fps, "server_mib", SERVER);
+    }, [...(d.serverMax ? [["PR server MiB (right)", SERVER]] : []),
+        ...(d.clientMax ? [["PR client MiB (left)", CLIENT]] : []),
+        ...(baseline && d.serverMax ? [["master server", M_SERVER]] : []),
+        ...(baseline && d.clientMax ? [["master client", M_CLIENT]] : [])]);
   }
   charts.forEach(cv => cv.addEventListener("click", e => {
     const d = chartDims();
@@ -331,7 +419,91 @@ function init(sc) {
     seekAll(prev ? prev.time : 0);
   }));
 }
+const baseDir = document.body.dataset.baselineUrl;
+const info = document.getElementById("baseline-info");
+if (baseDir && info) {
+  fetch(baseDir + "/baseline.json")
+    .then(r => (r.ok ? r.json() : null))
+    .catch(() => null)
+    .then(b => {
+      info.hidden = false;
+      if (!b || !b.commit) { info.textContent = "No master baseline published yet."; return; }
+      info.textContent = "Master baseline (red): scenario recording at commit " +
+        b.commit.slice(0, 10) + (b.run_id ? ", run " + b.run_id : "") +
+        (b.timestamp ? ", " + b.timestamp : "") + ". ";
+      if (b.run_url) {
+        const a = document.createElement("a");
+        a.href = b.run_url; a.textContent = "workflow run"; info.appendChild(a);
+      }
+    });
+}
 document.querySelectorAll(".scenario.has-video").forEach(init);
+
+// Category tabs, plus tag chips (multi-select, any-of) and name search.
+// Filtering hides non-matching scenarios, empty groups and empty tabs.
+const chips = Array.from(document.querySelectorAll(".chip"));
+const search = document.getElementById("scenario-search");
+const tabs = Array.from(document.querySelectorAll(".tab"));
+const panelOf = t => document.getElementById(t.getAttribute("aria-controls"));
+const noMatch = document.getElementById("no-match");
+// The tab the reader last picked; a filter can move off it only temporarily.
+let picked = tabs.find(t => t.getAttribute("aria-selected") === "true");
+function show(active) {
+  tabs.forEach(t => {
+    const on = t === active, panel = panelOf(t);
+    t.setAttribute("aria-selected", on ? "true" : "false");
+    t.tabIndex = on ? 0 : -1;
+    panel.hidden = !on;
+    if (!on) panel.querySelectorAll("video").forEach(v => v.pause());
+  });
+  // Charts can't size themselves while hidden: redraw the revealed ones.
+  window.dispatchEvent(new Event("resize"));
+}
+function applyFilter() {
+  const want = chips.filter(c => c.getAttribute("aria-pressed") === "true")
+                    .map(c => c.dataset.tag);
+  const q = search.value.trim().toLowerCase();
+  tabs.forEach(t => {
+    let total = 0;
+    panelOf(t).querySelectorAll(".group").forEach(g => {
+      let n = 0;
+      g.querySelectorAll(".scenario").forEach(sc => {
+        const tags = sc.dataset.tags.split(" ");
+        const ok = (!want.length || want.some(x => tags.includes(x))) &&
+                   (!q || sc.dataset.name.includes(q));
+        sc.hidden = !ok;
+        if (!ok) sc.querySelectorAll("video").forEach(v => v.pause());
+        if (ok) n++;
+      });
+      g.hidden = n === 0;
+      const c = g.querySelector(".count");
+      if (c) c.textContent = "(" + n + ")";
+      total += n;
+    });
+    t.hidden = total === 0;
+    t.querySelector(".count").textContent = "(" + total + ")";
+  });
+  const visible = tabs.filter(t => !t.hidden);
+  if (noMatch) noMatch.hidden = visible.length > 0;
+  show(visible.includes(picked) ? picked : visible[0]);
+}
+tabs.forEach(t => {
+  t.addEventListener("click", () => { picked = t; show(t); });
+  t.addEventListener("keydown", e => {
+    const step = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+    if (!step) return;
+    const visible = tabs.filter(x => !x.hidden);
+    picked = visible[(visible.indexOf(t) + step + visible.length) % visible.length];
+    show(picked);
+    picked.focus();
+    e.preventDefault();
+  });
+});
+chips.forEach(c => c.addEventListener("click", () => {
+  c.setAttribute("aria-pressed", c.getAttribute("aria-pressed") === "true" ? "false" : "true");
+  applyFilter();
+}));
+if (search) search.addEventListener("input", applyFilter);
 })();
 </script>"""
 
@@ -811,6 +983,25 @@ def record_videos(paths: list[str], runner: Path, repo_root: Path, media_dir: Pa
     return results
 
 
+def write_baseline_meta(out: Path, head: str, repo_root: Path) -> None:
+    """Record which master commit/run these scenario timings came from; PR pages
+    fetch it (baseline.json) to say what they are compared against."""
+    import datetime
+    import os
+    commit = subprocess.run(["git", "rev-parse", head], cwd=repo_root,
+                            capture_output=True, text=True, check=True).stdout.strip()
+    run_id = os.environ.get("GITHUB_RUN_ID", "")
+    repo = os.environ.get("GITHUB_REPOSITORY", "")
+    server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
+    meta = {
+        "commit": commit,
+        "run_id": run_id,
+        "run_url": f"{server}/{repo}/actions/runs/{run_id}" if run_id and repo else "",
+        "timestamp": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+    (out / "baseline.json").write_text(json.dumps(meta, indent=2) + "\n")
+
+
 def parse_shard(text: str) -> tuple[int, int]:
     try:
         i, n = (int(x) for x in text.split("/"))
@@ -834,7 +1025,8 @@ def plan_shards(count: int, target_per_shard: int, max_shards: int) -> int:
 
 
 def scenario_entry(path: str, info: dict | None,
-                   breakdown: tuple[str, str] | None = None) -> str:
+                   breakdown: tuple[str, str] | None = None,
+                   tags: list[str] | None = None) -> str:
     description, breakdown = breakdown or ("", "")
     name = html.escape(Path(path).stem)
     if info is None:  # Deleted: nothing to render.
@@ -842,8 +1034,13 @@ def scenario_entry(path: str, info: dict | None,
                 f'<div class="path">{html.escape(path)}</div></div>')
     stem = html.escape(info["stem"])
     classes = "scenario has-video" if info["have_video"] else "scenario"
-    lines = [f'<div class="{classes}" data-stem="{stem}"><h3>{name}</h3>'
-             f'<div class="path">{html.escape(path)}</div>']
+    tag_list = tags or []
+    tag_html = "".join(f'<span class="tag">{html.escape(t)}</span>' for t in tag_list)
+    lines = [f'<div class="{classes}" data-stem="{stem}" '
+             f'data-name="{html.escape(name.lower(), quote=True)}" '
+             f'data-tags="{html.escape(" ".join(tag_list), quote=True)}"><h3>{name}</h3>'
+             f'<div class="path">{html.escape(path)}'
+             f'<span class="tags">{tag_html}</span></div>']
     if description:
         lines.append(f'<p class="description">{html.escape(description)}</p>')
     if not info["ok"]:
@@ -875,7 +1072,8 @@ def scenario_entry(path: str, info: dict | None,
             'with action markers"></canvas>'
             '<canvas class="mem" hidden role="img" aria-label="Resident memory in MiB over '
             'video time: client process in blue on the left axis, server process in purple '
-            'on the right axis, with action markers"></canvas></div>')
+            'on the right axis, with action markers (master overlaid dashed in red/orange)"></canvas>'
+            '<p class="note baseline-note" hidden></p></div>')
     else:
         lines.append('<p class="note">⚠ No video could be recorded.</p>')
     lines.append("</div>")
@@ -883,8 +1081,13 @@ def scenario_entry(path: str, info: dict | None,
 
 
 def build_section(title: str, paths: list[str], results: dict | None,
-                  breakdowns: dict[str, tuple[str, str] | None] | None = None) -> str:
-    body = [f'<h2>{html.escape(title)} <span class="count">({len(paths)})</span></h2>']
+                  breakdowns: dict[str, tuple[str, str] | None] | None = None,
+                  tags: dict[str, list[str]] | None = None,
+                  hide_empty: bool = False) -> str:
+    if hide_empty and not paths:
+        return ""
+    body = [f'<div class="group"><h2>{html.escape(title)} '
+            f'<span class="count">({len(paths)})</span></h2>']
     if not paths:
         body.append('<p class="empty">None.</p>')
     for path in sorted(paths):
@@ -892,14 +1095,77 @@ def build_section(title: str, paths: list[str], results: dict | None,
             body.append(scenario_entry(path, None))
         else:
             body.append(scenario_entry(path, results.get(path),
-                                       (breakdowns or {}).get(path)))
+                                       (breakdowns or {}).get(path),
+                                       (tags or {}).get(path)))
+    body.append("</div>")
     return "\n".join(body)
+
+
+def category_of(tags: list[str]) -> str:
+    """First category (in page order) among a scenario's tags."""
+    return next(c for c in CATEGORY_TAGS if c in tags)
+
+
+def build_tabs(changes: dict[str, list[str]], results: dict,
+               breakdowns: dict, tags: dict[str, list[str]],
+               unchanged_label: str = "Unchanged") -> str:
+    """One tab per category (a scenario with several category tags lives in
+    the first, in page order); inside, new/modified/unchanged groups. The
+    first tab holding new or modified scenarios starts selected."""
+    cats = []
+    for cat, title in CATEGORIES:
+        groups = [[p for p in changes[kind] if category_of(tags[p]) == cat]
+                  for kind in ("A", "M", "U")]
+        if any(groups):
+            cats.append((cat, title, groups))
+    if not cats:
+        return ""
+    selected = next((c for c, _, (a, m, _u) in cats if a or m), cats[0][0])
+    buttons, panels = [], []
+    for cat, title, (a, m, u) in cats:
+        on = cat == selected
+        changed = len(a) + len(m)
+        badge = f'<span class="badge">{changed} changed</span>' if changed else ""
+        buttons.append(
+            f'<button class="tab" type="button" role="tab" id="tab-{cat}" '
+            f'aria-controls="panel-{cat}" aria-selected="{"true" if on else "false"}" '
+            f'tabindex="{0 if on else -1}">{html.escape(title)} '
+            f'<span class="count">({len(a) + len(m) + len(u)})</span>{badge}</button>')
+        panels.append(f'<div role="tabpanel" id="panel-{cat}" '
+                      f'aria-labelledby="tab-{cat}"{"" if on else " hidden"}>')
+        for label, group in (("New", a), ("Modified", m), (unchanged_label, u)):
+            panels.append(build_section(f"{label} scenarios", group, results,
+                                        breakdowns, tags, hide_empty=True))
+        panels.append("</div>")
+    return "\n".join([
+        '<div class="tabs" role="tablist" aria-label="Scenario category">',
+        *buttons, "</div>",
+        '<p class="empty" id="no-match" hidden>No scenarios match the filter.</p>',
+        *panels])
+
+
+def build_filters(tags: dict[str, list[str]]) -> str:
+    counts: dict[str, int] = {}
+    for t in tags.values():
+        for x in set(t):
+            counts[x] = counts.get(x, 0) + 1
+    order = CATEGORY_TAGS + sorted(t for t in counts if t not in CATEGORY_TAGS)
+    chips = "".join(
+        f'<button class="chip" type="button" aria-pressed="false" '
+        f'data-tag="{html.escape(t, quote=True)}">{html.escape(t)} ({counts[t]})</button>'
+        for t in order if t in counts)
+    return ('<div class="filters"><input type="search" id="scenario-search" '
+            'placeholder="Search scenario name" aria-label="Search scenario name">'
+            f'{chips}</div>')
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--base", required=True, help="Base ref/sha of the PR")
-    parser.add_argument("--head", required=True, help="Head ref/sha of the PR")
+    parser.add_argument("--base", help="Base ref/sha of the PR (not with --master)")
+    parser.add_argument("--head", help="Head ref/sha of the PR (default HEAD with --master)")
+    parser.add_argument("--master", action="store_true",
+                        help="Publish the master baseline page: no base/head diff, "
+                             "every scenario at --head (default HEAD) is 'unchanged'")
     parser.add_argument("--runner", type=Path,
                         help="Path to the built tactics_visual_tests binary "
                              "(required unless --collect)")
@@ -921,23 +1187,49 @@ def main() -> int:
                         help="Output directory for index.html + media/")
     parser.add_argument("--server", type=Path, default=None,
                         help="tbgwaf_server_testctl binary: film through a real server")
+    parser.add_argument("--check-tags", action="store_true",
+                        help="Only verify every scenario YAML has a category tag")
     parser.add_argument("--repo-root", type=Path, default=Path.cwd())
     parser.add_argument("--baseline-url", default="",
-                        help="URL (relative to the page) of a directory holding "
-                             "<scenario>.json master timing baselines; enables the "
-                             "red baseline line in the frame-time graph")
+                        help="URL (relative to the page) of the published master "
+                             "scenario page (holds media/<scenario>/timing.json and "
+                             "baseline.json); overlays master's frame time and memory "
+                             "on the PR's charts")
     parser.add_argument("--performance-url", default="../../../performance/",
                         help="URL of the published Performance suite report")
+    parser.add_argument("--hud-url", default="",
+                        help="URL of the PR's HUD test review page (omitted from the "
+                             "nav when empty, e.g. on master)")
     args = parser.parse_args()
-    if not args.plan and args.out is None:
+    if args.master:
+        args.head = args.head or "HEAD"
+        if args.base:
+            parser.error("--base cannot be combined with --master")
+    elif not (args.base and args.head):
+        parser.error("--base and --head are required unless --master")
+    if not args.plan and not args.check_tags and args.out is None:
         parser.error("--out is required unless --plan")
-    if not args.plan and not args.collect and args.runner is None:
+    if (not args.plan and not args.check_tags and not args.collect
+            and args.runner is None):
         parser.error("--runner is required unless --collect")
 
-    changes = classify_changes(args.base, args.head, args.repo_root)
+    if args.master:
+        changes = {"A": [], "M": [], "D": []}
+    else:
+        changes = classify_changes(args.base, args.head, args.repo_root)
     all_paths = list_scenario_paths(args.head, args.repo_root)
     changed_paths = set(changes["A"]) | set(changes["M"])
     changes["U"] = [p for p in all_paths if p not in changed_paths]
+
+    tags = load_tags(all_paths, args.repo_root)
+    errors = check_tags(tags)
+    if errors:
+        print("[scenario-review] missing category tags:\n  " + "\n  ".join(errors),
+              file=sys.stderr)
+        return 1
+    if args.check_tags:
+        print(f"[scenario-review] {len(tags)} scenarios tagged OK", file=sys.stderr)
+        return 0
 
     if args.plan:
         n = plan_shards(len(changes["A"] + changes["M"] + changes["U"]),
@@ -971,21 +1263,29 @@ def main() -> int:
                                 media_dir, server)
     breakdowns = build_breakdowns(renderable, args.repo_root)
 
-    if not any(changes.values()):
+    if args.master:
+        sections = build_tabs(changes, results, breakdowns, tags, unchanged_label="All")
+    elif not any(changes.values()):
         sections = '<p class="empty">This PR does not touch any gameplay scenarios.</p>'
     else:
         sections = "\n".join([
-            build_section("New scenarios", changes["A"], results, breakdowns),
-            build_section("Modified scenarios", changes["M"], results, breakdowns),
-            build_section("Unchanged scenarios", changes["U"], results, breakdowns),
+            build_tabs(changes, results, breakdowns, tags),
             build_section("Deleted scenarios", changes["D"], None),
         ])
 
+    if args.master:
+        write_baseline_meta(args.out, args.head, args.repo_root)
     (args.out / "index.html").write_text(
-        PAGE_TEMPLATE.format(scenario_dir=SCENARIO_DIR, sections=sections,
+        PAGE_TEMPLATE.format(intro=(MASTER_INTRO if args.master else PR_INTRO)
+                             .format(scenario_dir=SCENARIO_DIR),
+                             game_url="../",
+                             sections=sections,
+                             filters=build_filters(tags) if any(changes.values()) else "",
                              page_js=PAGE_JS,
                              baseline_url=html.escape(args.baseline_url, quote=True),
-                             performance_url=html.escape(args.performance_url, quote=True)))
+                             performance_url=html.escape(args.performance_url, quote=True),
+                             hud_link=(f' · <a href="{html.escape(args.hud_url, quote=True)}">'
+                                       'HUD test review &rarr;</a>' if args.hud_url else "")))
     print(f"[scenario-review] wrote {args.out / 'index.html'} "
           f"({len(changes['A'])} new, {len(changes['M'])} modified, "
           f"{len(changes['U'])} unchanged, {len(changes['D'])} deleted)", file=sys.stderr)

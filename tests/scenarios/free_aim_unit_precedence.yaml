@@ -1,4 +1,5 @@
 name: free_aim_unit_precedence
+tags: [combat, free-aim]
 description: >
   Issue #129 aim-point rule: a visible enemy figure under the cursor beats the surface
   behind it -- the same camera ray that would land on the ground at red1's feet locks on

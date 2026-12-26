@@ -1,4 +1,5 @@
 name: flag_walk_onto_wins
+tags: [game-modes, flag]
 description: >
   CTF part 1: with the neutral flag enabled (default spot: map center) the first figure to
   step onto it grabs it for free and its team wins at once -- no elimination needed.

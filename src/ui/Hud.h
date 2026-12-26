@@ -111,6 +111,102 @@ HudActions DrawHud(const tactics::GameLogic& game, tactics::Team team, bool plan
                    HudLayout* layout = nullptr, float* roundPanelBottom = nullptr,
                    const NetHudInfo* net = nullptr);
 
+// Figure state symbology (replaces the old 3D ground rings): a 2D
+// drone-tracker box over each own figure, sized from its projected
+// screen-space extent (floored so far figures still read), all green and
+// told apart by shape / brightness / motion:
+//   Pending   -- needs orders: dim corner brackets only, slow pulse.
+//   Selected  -- bright brackets + marching dashed outline.
+//   Confirmed -- plan set: solid steady full frame, plus a small tag off
+//                the box's top-right corner with the planned order's glyph.
+// The squad cards' frames mirror the same three states.
+enum class FigureTrackerState { Pending, Selected, Confirmed };
+
+// One figure's tracker into the background draw list (over the 3D scene,
+// under HUD windows), clipped to the pane. `animate` drives the pulse and
+// the marching dashes from `time` (seconds); off, both hold still.
+void DrawFigureTracker(const tactics::Unit& unit, FigureTrackerState state, bool animate,
+                       double time, const PaneRect& rect, int windowHeight,
+                       const gfx::OrbitCamera& camera);
+
+// Trackers for `team`'s living figures in its own pane, plus a Pending box
+// over every seen living enemy figure (`visibility` is the pane team's
+// fog-of-war set; null means fog is off and every enemy is seen). The
+// Selected/Confirmed symbology only shows while `planning`; otherwise
+// (round executing / replay showing) every box -- own and enemy -- is the
+// static Pending style.
+void DrawFigureTrackers(const tactics::GameLogic& game, tactics::Team team, bool planning,
+                        const PaneRect& rect, int windowHeight, const gfx::OrbitCamera& camera,
+                        double time, const tactics::TeamVisibility* visibility = nullptr);
+
+// Squad profile cards panel (issue #425): one press on a card this frame,
+// reported back for the caller to apply (like HudActions). `Focus` is a
+// click/tap on the card body: focus+orbit the camera on the figure (the
+// double-click-on-figure treatment) and select it for planning; it is the
+// only kind still live for a dead figure (focus its corpse) or while a
+// round executes / a replay is showing. The other kinds mirror the floating
+// action menu's buttons for the card's figure.
+struct SquadCardAction {
+  enum class Kind { Focus, Move, Shoot, Throw, Peek, Pass };
+  int unitId = -1;
+  Kind kind = Kind::Focus;
+  int peekSide = 0;  // Peek only: 0 left / 1 right / kPeekOver.
+};
+
+struct SquadPanelActions {
+  std::optional<SquadCardAction> card;
+};
+
+// Where the squad panel actually drew this frame, in window pixels, for
+// callers that aim real input at it (the HUD input tests). `body` is the
+// card's focus/tap area (above the order row), `order` each order button.
+struct SquadPanelLayout {
+  struct OrderButton {
+    SquadCardAction::Kind kind = SquadCardAction::Kind::Focus;
+    int peekSide = 0;
+    glm::vec2 min{0.0f}, max{0.0f};
+  };
+  struct Card {
+    int unitId = -1;
+    glm::vec2 min{0.0f}, max{0.0f};  // Card body (tap-to-focus area).
+    std::vector<OrderButton> orders;  // Empty while the row is greyed out.
+  };
+  std::vector<Card> cards;
+  bool collapsed = false;
+};
+
+// Draws `team`'s squad panel (issue #425) bottom-left in `rect`, above the
+// turn-timeline strip: a titled, collapsible window (like the Round panel)
+// tagged with the phase -- PLANNING / LIVE / STANDBY / ENDED -- holding one
+// fixed-size profile card per own-squad figure (dead included, greyed and
+// struck through): HP bar on top, a full-body wireframe portrait (standing,
+// arms at sides; gfx::BuildFigureRestPose), squad number top-left,
+// weapon glyph bottom-right, and a bottom row of order icons (Move / Shoot /
+// Throw / Peek L, over, R / Pass, on two rows) -- the same glyphs as the
+// floating action menu. Cards carry no Done / Fire / Cancel: while the
+// selected figure awaits a move destination or shoot target its card keeps
+// that row, greyed out, and confirming / cancelling stay in the in-world
+// flow (floating action menu, placed-target confirm button, keys).
+// Hovering a card puts a drone-style tracker box (square corner brackets +
+// track label) on its figure (own figures are never fogged). The order row
+// is live only while `planning`; otherwise (round executing / replay /
+// commit locked, or a dead figure) it is shown greyed out -- the real-time
+// HUD is the same cards at the same size; card clicks (focus) and hover
+// stay live. Const w.r.t. the game: presses are
+// reported back via SquadPanelActions.
+// `time` (seconds) animates the card frames' pending pulse / selected
+// marching dashes (FigureTrackerState).
+// `forceCollapsed` / `forceHoverUnit` pin the collapse state and a card's
+// hover for the headless visual runner, which has no real mouse; interactive
+// callers leave them unset. `layout`, when given, is filled with where the
+// cards and their order buttons were drawn this frame (SquadPanelLayout).
+SquadPanelActions DrawSquadPanel(const tactics::GameLogic& game, tactics::Team team,
+                                 bool planning, const PaneRect& rect, int windowHeight,
+                                 const gfx::OrbitCamera& camera,
+                                 std::optional<bool> forceCollapsed = std::nullopt,
+                                 std::optional<int> forceHoverUnit = std::nullopt,
+                                 double time = 0.0, SquadPanelLayout* layout = nullptr);
+
 // Button presses on the turn-timeline strip (issue #143); like HudActions,
 // reported back for the caller to apply to its TimelinePlayback.
 struct TimelineActions {
@@ -204,8 +300,10 @@ void DrawRotationDome(gfx::OrbitCamera& camera, const PaneRect& rect, float wind
 
 // Thermal view (issue #177): restyles every HUD window drawn in between to
 // the monochrome green symbology of real thermal footage, pane team label
-// included. Push before the frame's HUD windows, pop after.
-void PushThermalHudStyle();
+// included. Push before the frame's HUD windows, pop after. `blackHot` (the
+// light-mode, pale scene) switches symbology drawn over the 3D view, like the
+// figure trackers, to the dark overlay greens.
+void PushThermalHudStyle(bool blackHot = false);
 void PopThermalHudStyle();
 
 }  // namespace ui

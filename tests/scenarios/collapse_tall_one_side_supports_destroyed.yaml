@@ -1,5 +1,5 @@
 name: collapse_tall_one_side_supports_destroyed
-tags: [collapse, destruction, physics]
+tags: [physics, collapse, destruction]
 description: >
   Tall-building collapse (one side): the bomb is armed against the west wall only, so just that
   side's supports are destroyed. Captures before, mid-collapse and settled states.

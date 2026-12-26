@@ -170,7 +170,7 @@
     <div id="layout">
       <div id="sidebar">
         <h1>Asset gallery <a href="../">&larr; game</a></h1>
-        <p style="margin:0 0 8px;font-size:12px"><a href="../scenarios/" style="color:#8ab4ff;text-decoration:none">Scenario review &rarr;</a> · <a id="performanceLink" href="../performance/" style="color:#8ab4ff;text-decoration:none">Performance &rarr;</a></p>
+        <p style="margin:0 0 8px;font-size:12px"><a href="../scenarios/" style="color:#8ab4ff;text-decoration:none">Scenario review &rarr;</a> · <a id="performanceLink" href="../performance/" style="color:#8ab4ff;text-decoration:none">Performance &rarr;</a><span id="hudLink" hidden> · <a href="../hud/" style="color:#8ab4ff;text-decoration:none">HUD tests &rarr;</a></span></p>
         <div id="items"></div>
       </div>
       <div id="main">
@@ -202,6 +202,8 @@
       // performance history is shared at the production Pages root.
       if (location.pathname.indexOf("/pr-preview/") !== -1) {
         document.getElementById("performanceLink").href = "../../../performance/";
+        // The HUD test review page is per-PR only (pr-preview.yml publish_hud).
+        document.getElementById("hudLink").hidden = false;
       }
     </script>
     <script src="map_seeds.js"></script>
@@ -290,12 +292,11 @@
             fig.appendChild(img);
             fig.appendChild(cap);
             if (m) {
-              // "city_random_x4_seed_6805" is an 8x8 map; every other
-              // seed golden is the 4x4 city.
+              var kind = /^oil_rig_/.test(m[1]) ? "oil-rig" : m[1] === "hilly" ? "hills"
+                         : /_x4$/.test(m[1]) ? "urban-x4" : "urban";
               fig.title = "Click to view in 3D";
               fig.onclick = function () {
-                openSeedModal(m[1].replace(/_/g, " ") + " seed " + m[2], Number(m[2]),
-                              /_x4$/.test(m[1]));
+                openSeedModal(m[1].replace(/_/g, " ") + " seed " + m[2], Number(m[2]), kind);
               };
             }
             grid.appendChild(fig);
@@ -351,11 +352,11 @@
           mod.ccall("gallery_map_close", null, [], []);
           viewportEl.insertBefore(canvasEl, viewportEl.firstChild);
         }
-        function openSeedModal(title, seed, x4) {
+        function openSeedModal(title, seed, kind) {
           document.getElementById("seedModalTitle").innerText = title;
           seedBox.insertBefore(canvasEl, seedBox.firstChild);
           seedModal.classList.add("open");
-          mod.ccall("gallery_map_open", null, ["number", "number"], [seed, x4 ? 1 : 0]);
+          mod.ccall("gallery_map_open", null, ["number", "string"], [seed, kind]);
         }
 
         function showMapSeeds() {

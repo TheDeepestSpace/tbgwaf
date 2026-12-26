@@ -30,7 +30,7 @@ script:
   - action: wait
     seconds: 1.5
     comment: Let Blue's crouch pose settle
-  - assert: {unit: 0, cover_pose: crouch, comment: Crouched behind the low wall, back to it}
+  - assert: {unit: 0, cover_pose: crouch, comment: "Crouched behind the low wall, back to it"}
   - assert: {unit: 1, visible_to: blue, visible: false, comment: Blue faces away; Red is out of view}
   - action: peek
     description: No cover in the open; the peek is refused and nothing is planned.

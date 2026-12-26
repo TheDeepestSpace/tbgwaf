@@ -25,7 +25,10 @@
 // is given.
 //
 // See tests/scenarios/*.yaml for the file format by example, and
-// tests/scenario_tests.cpp for how these are run in CI.
+// tests/scenario_tests.cpp for how these are run in CI. CI also requires
+// every scenario to render a review-page Script breakdown: check locally with
+// `python3 scripts/generate_scenario_review_page.py --check-breakdowns`
+// (quote flow-mapping strings containing ", ").
 
 #include <functional>
 #include <optional>

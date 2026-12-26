@@ -40,6 +40,9 @@ import sys
 from pathlib import Path
 
 STATE_FILE = "beta-findings.json"
+# The L1 agent's section of the shared page, owned by scripts/beta/beta_route.py.
+L1_BEGIN = "<!-- beta-l1:begin -->"
+L1_END = "<!-- beta-l1:end -->"
 LABEL = "beta-tester"
 MAX_RUNS_KEPT = 30  # ~2 months at one run every 2 days.
 # Fuzzer-infrastructure failures (the harness, not the game): shown on the
@@ -280,6 +283,10 @@ PAGE = """<!doctype html>
   .status.fixed {{ background: #1f5a33; }}
   video {{ width: 49%; background: #000; }}
   .muted {{ color: #8a919c; }}
+  .pill {{ display: inline-block; padding: 0 .5rem; border-radius: 1rem; font-size: 12px; }}
+  .crash {{ background: #7a2b2b; }}
+  .triage {{ background: #6b5a1e; }}
+  .pill.known {{ background: #3a404a; }}
 </style></head>
 <body>
 <h1>Beta tester</h1>
@@ -294,6 +301,7 @@ minimal scenario YAML and filmed. New findings are filed as
 {summary}
 <h2>Runs</h2>
 {runs}
+{l1}
 </body></html>
 """
 
@@ -302,7 +310,16 @@ def esc(x):
     return html.escape(str(x if x is not None else ""), quote=True)
 
 
-def render_page(state, repo):
+def l1_section(page):
+    """The L1 block of a published page (empty markers if it has none)."""
+    start = page.find(L1_BEGIN)
+    end = page.find(L1_END, start)
+    if start < 0 or end < 0:
+        return f"{L1_BEGIN}\n{L1_END}"
+    return page[start:end + len(L1_END)]
+
+
+def render_page(state, repo, previous=""):
     rows = []
     order = {"new": 0, "regressed": 0, "known": 1, "fixed": 2}
     for rec in sorted(state["findings"].values(),
@@ -355,7 +372,8 @@ def render_page(state, repo):
             + (f"<br>No longer reproduces (fixed): {fixed}" if fixed else "")
             + ("".join(items) if items else '<p class="muted">No findings.</p>') + "</div>")
     return PAGE.format(repo=esc(repo), summary=summary,
-                       runs="".join(runs) if runs else "<p>No runs yet.</p>")
+                       runs="".join(runs) if runs else "<p>No runs yet.</p>",
+                       l1=l1_section(previous))
 
 
 # --------------------------------------------------------------------------
@@ -487,7 +505,9 @@ def cmd_publish(args):
         if d.is_dir() and d.name not in keep:
             shutil.rmtree(d)
     (site / STATE_FILE).write_text(json.dumps(state, indent=1, sort_keys=True))
-    (site / "index.html").write_text(render_page(state, args.repo))
+    index = site / "index.html"  # still the previous page at this point
+    previous = index.read_text() if index.is_file() else ""
+    index.write_text(render_page(state, args.repo, previous))
     print(f"published run {run_id}: {len(run_entry['findings'])} finding(s), "
           f"{len(run_entry['fixed'])} fixed, {len(actions)} issue action(s)")
 

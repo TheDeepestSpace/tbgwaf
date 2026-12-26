@@ -78,6 +78,7 @@ set(GAME_LOGIC_SOURCES
   src/game/Collapse.cpp
   src/game/Geometry.cpp
   src/game/MapGenerator.cpp
+  src/game/OilRig.cpp
   src/game/NavMesh.cpp
   src/game/Cover.cpp
   src/game/Raycast.cpp
@@ -272,6 +273,10 @@ else()
   target_link_libraries(tactics_map_generator_tests PRIVATE tactics_logic)
   add_test(NAME map_generator_tests COMMAND tactics_map_generator_tests)
 
+  add_executable(tactics_oil_rig_tests tests/oil_rig_tests.cpp)
+  target_link_libraries(tactics_oil_rig_tests PRIVATE tactics_logic)
+  add_test(NAME oil_rig_tests COMMAND tactics_oil_rig_tests)
+
   add_executable(tactics_urban_terrain_tests tests/urban_terrain_tests.cpp)
   target_link_libraries(tactics_urban_terrain_tests PRIVATE tactics_logic)
   add_test(NAME urban_terrain_tests COMMAND tactics_urban_terrain_tests)
@@ -339,13 +344,13 @@ else()
 
   # Beta tester L0 (issue #458): helpers of the no-LLM game fuzzer (built
   # with the server below) and their unit tests.
-  add_library(tactics_beta STATIC tests/beta/Fuzzer.cpp)
-  target_include_directories(tactics_beta PUBLIC src tests)
-  target_link_libraries(tactics_beta PUBLIC tactics_scenario)
+  add_library(tactics_beta_fuzz STATIC tests/beta/Fuzzer.cpp)
+  target_include_directories(tactics_beta_fuzz PUBLIC src tests)
+  target_link_libraries(tactics_beta_fuzz PUBLIC tactics_scenario)
 
   add_executable(tactics_beta_fuzzer_tests tests/beta_fuzzer_tests.cpp)
   target_include_directories(tactics_beta_fuzzer_tests PRIVATE src tests)
-  target_link_libraries(tactics_beta_fuzzer_tests PRIVATE tactics_beta)
+  target_link_libraries(tactics_beta_fuzzer_tests PRIVATE tactics_beta_fuzz)
   add_test(NAME beta_fuzzer_tests COMMAND tactics_beta_fuzzer_tests)
 
   add_executable(tactics_net_tests tests/net_tests.cpp)
@@ -384,13 +389,29 @@ else()
       WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
     )
 
+    # Beta tester L1 (issue #459): structured play API (MCP) over the test
+    # server for an LLM agent; see docs/beta-tester.md.
+    add_library(tactics_beta STATIC tests/beta/BetaPlay.cpp tests/net/WsClient.cpp)
+    target_include_directories(tactics_beta PUBLIC src tests tests/net tests/beta)
+    target_link_libraries(tactics_beta PUBLIC tactics_scenario tactics_server_lib)
+    add_executable(tactics_beta_play tests/beta/beta_play_main.cpp)
+    target_link_libraries(tactics_beta_play PRIVATE tactics_beta)
+    add_dependencies(tactics_beta_play tbgwaf_server_testctl)
+    add_executable(tactics_beta_play_tests tests/beta_play_tests.cpp)
+    target_link_libraries(tactics_beta_play_tests PRIVATE tactics_beta)
+    add_dependencies(tactics_beta_play_tests tbgwaf_server_testctl)
+    add_test(
+      NAME beta_play_tests
+      COMMAND tactics_beta_play_tests $<TARGET_FILE:tbgwaf_server_testctl> ${CMAKE_BINARY_DIR}/beta_play_tests_out
+    )
+
     # Beta tester L0 (issue #458): the scheduled no-LLM game fuzzer, run by
     # .github/workflows/beta-tester.yml (not ctest). -rdynamic exports the
     # game's symbols so crash backtraces -- and so finding signatures -- name
     # functions instead of raw offsets.
     add_executable(tactics_beta_fuzzer tests/beta/beta_fuzzer_main.cpp tests/net/WsClient.cpp)
     target_include_directories(tactics_beta_fuzzer PRIVATE src tests tests/net)
-    target_link_libraries(tactics_beta_fuzzer PRIVATE tactics_beta tactics_server_lib)
+    target_link_libraries(tactics_beta_fuzzer PRIVATE tactics_beta_fuzz tactics_server_lib)
     target_link_options(tactics_beta_fuzzer PRIVATE -rdynamic)
     add_dependencies(tactics_beta_fuzzer tbgwaf_server_testctl)
 
@@ -461,7 +482,7 @@ else()
       PkgConfig::GLESV2
     )
 
-    add_executable(tactics_app src/main.cpp)
+    add_executable(tactics_app src/main.cpp src/tools/HudTestDriver.cpp)
     target_include_directories(tactics_app PRIVATE src ${FLOW_GEN_DIR})
     add_dependencies(tactics_app app_flow_gen)
     target_link_libraries(tactics_app PRIVATE
@@ -476,6 +497,19 @@ else()
       glm::glm
     )
 
+
+    # HUD unit tests (PR #426): tracker/card symbology and squad panel
+    # layout against a real ImGui context, headless (no GL). Registered as
+    # ctest hud_tests; its own suite with the hud_input_* app-driver tests
+    # below (CI runs them in a dedicated job via `ctest -R '^hud_'`).
+    add_executable(tactics_hud_tests tests/hud_tests.cpp)
+    target_include_directories(tactics_hud_tests PRIVATE src tests)
+    target_link_libraries(tactics_hud_tests PRIVATE
+      tactics_ui
+      tactics_gfx
+      imgui
+      glm::glm
+    )
 
     # Visual scenario runner (issue #14 stages 2+3): PNG golden capture/diff
     # and per-team scenario videos. stb supplies single-header PNG read/write;
@@ -589,6 +623,20 @@ else()
         TIMEOUT 120
         ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;SDL_VIDEODRIVER=x11"
       )
+      # Issue #461: see-through occluder set for a roof-standing figure in
+      # move mode (loads tests/scenarios, so it runs from the source dir).
+      add_executable(tactics_see_through_roof_tests tests/visual/see_through_roof_tests.cpp)
+      target_link_libraries(tactics_see_through_roof_tests PRIVATE tactics_gfx tactics_scenario
+                                                                PkgConfig::SDL2 PkgConfig::EGL)
+      add_test(
+        NAME see_through_roof_tests
+        COMMAND ${XVFB_RUN_EXECUTABLE} --auto-servernum $<TARGET_FILE:tactics_see_through_roof_tests>
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+      )
+      set_tests_properties(see_through_roof_tests PROPERTIES
+        TIMEOUT 300
+        ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;SDL_VIDEODRIVER=x11"
+      )
       # Golden-screenshot regression run (no --video: ffmpeg isn't needed for
       # the ctest pass, only for the PR review page built in CI).
       add_test(
@@ -648,6 +696,31 @@ else()
       TIMEOUT 300
       ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;SDL_VIDEODRIVER=x11;TBGWAF_SMOKE_TEST=1"
     )
+    # HUD input tests (PR #426): the real app frame loop driven by real SDL
+    # input -- mouse taps, and mobile-style touch taps (finger events plus
+    # the emulated touch-mouse events a mobile browser's SDL port
+    # synthesizes) -- aimed at where the HUD drew the squad cards and
+    # figures, alternating between them, with selection asserts and a
+    # frames-keep-advancing freeze watchdog (src/tools/HudTestDriver.cpp).
+    # Their own suite with ctest hud_tests (unit); CI runs `ctest -R '^hud_'`
+    # in a dedicated job, and the other jobs exclude them.
+    add_test(NAME hud_tests COMMAND tactics_hud_tests)
+    set_tests_properties(hud_tests PROPERTIES TIMEOUT 600)
+    if(XVFB_RUN_EXECUTABLE)
+      foreach(hud_script mouse touch)
+        add_test(
+          NAME hud_input_${hud_script}
+          COMMAND ${XVFB_RUN_EXECUTABLE} --auto-servernum --server-args=-screen\ 0\ 1280x1024x24
+                  $<TARGET_FILE:tactics_app>
+        )
+        # Single pane (Blue only) and HUD-only render: the taps exercise the
+        # HUD and the camera projection, not the 3D scene.
+        set_tests_properties(hud_input_${hud_script} PROPERTIES
+          TIMEOUT 180
+          ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;SDL_VIDEODRIVER=x11;TBGWAF_HUD_TEST=${hud_script};TBGWAF_MAP_SEED=7;TBGWAF_SINGLE_PANE=1;TBGWAF_HUD_ONLY=1"
+        )
+      endforeach()
+    endif()
     # Builder smoke: the app walks Splash -> Game Mode -> Builder (rendering
     # the card thumbnails) -> the editor -> a hotseat game on its hardcoded
     # smoke scene, plays a scripted round, records the session and writes the

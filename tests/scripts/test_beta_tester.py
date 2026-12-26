@@ -156,6 +156,13 @@ class MergeTest(unittest.TestCase):
             self.assertEqual(list(state["findings"]), ["crash-1"])
             self.assertIn("blue.webm", (tmp / "site" / "index.html").read_text())
 
+    def test_publish_page_keeps_the_l1_section(self):
+        block = f"{bt.L1_BEGIN}\n<section>L1 {{run}}</section>\n{bt.L1_END}"
+        page = bt.render_page(bt.empty_state(), "o/r", f"<body>old{block}</body>")
+        self.assertIn(block, page)
+        self.assertNotIn("old", page)
+        self.assertIn(bt.L1_BEGIN, bt.render_page(bt.empty_state(), "o/r"))
+
 
 if __name__ == "__main__":
     unittest.main()

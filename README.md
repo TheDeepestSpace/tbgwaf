@@ -56,6 +56,15 @@ two or three in all; they run parallel to it, so they never cross its deck,
 and each always ramps through the levels it meets. Press **N** in-game to toggle a debug
 overlay of the navmesh's walkable-cell boundaries.
 
+Choose **Oil Rig** in Map Select, use `?map=oil-rig&seed=7` on the web,
+or set `TBGWAF_MAP=oil-rig` for native play. Scenarios use
+`map.generate: {type: oil-rig, seed: 7}`. Both squads start on the process
+deck. Take the stairs down to the pumps and boat landing or up to the
+drill floor, cabins, control room and helideck. The seed varies cargo,
+machinery, windows and cabin layouts. Deck edges stop movement and the
+sea is impassable. Losing the floor under a figure is fatal, even when
+another deck breaks the fall.
+
 Every arterial city has **terrain levels** (issue #155): 1–3 map-spanning
 raised levels, drawn per seed. Each level is a straight step across the whole
 map, roughly across the artery: everything on one side rises 1–5 figure
@@ -442,6 +451,16 @@ flowchart LR
   CI --> SM
 ```
 
+### Beta tester (L1 agent)
+
+`tactics_beta_play` (`tests/beta/`) is a structured play API: an MCP server
+over the test-control server with the tools `new_game`, `get_state`,
+`list_candidates`, `act`, `commit_turn` and `get_events`. The scheduled
+`beta-tester-l1` job uses it to let an LLM agent play both teams and probe
+exploits. Desyncs against an in-process oracle, crashes and hangs are
+detected and filed automatically. Gameplay findings go to the beta page for
+triage. See [docs/beta-tester.md](docs/beta-tester.md).
+
 ### Weapons & the asset/animation gallery
 
 Figures carry one of three procedural blocky weapons (issue #126), assigned
@@ -622,6 +641,7 @@ flowchart TD
     game_mode -->|back| splash
     map_select -->|select_urban| gameplay
     map_select -->|select_hills| gameplay
+    map_select -->|select_oil_rig| gameplay
     map_select -->|back| game_mode
     builder -->|open_builder_scene| builder_edit
     builder -->|exit_builder| game_mode
@@ -659,6 +679,22 @@ flowchart TD
 - **Right-click drag** to orbit the camera; **scroll** to zoom. Either side
   can freely look around its own viewport at any time.
 - **Esc** cancels the current action/selection.
+- The action menu over the selected figure and the squad cards use icons
+  (name on hover): four-way arrows = Move, reticle = Shoot, eye beside a
+  wall = Peek L / Peek R / Peek over, no-entry sign = Pass, check = Done,
+  closed reticle = Fire, cross = Cancel.
+- The **squad panel** (bottom-left, issue #425) shows a fixed-size profile
+  card per figure of your own squad: HP bar on top, a wireframe bust
+  rendered from the figure's own model, the squad number top-left, a weapon
+  glyph bottom-right and a row of order icons (Move / Shoot / Peek / Pass)
+  along the bottom. Its title tags the phase (`PLANNING` / `LIVE` /
+  `STANDBY`). The order row is live only while planning; while a round
+  executes or a replay is showing (and on dead figures' cards) it stays
+  visible but greyed out, so cards never change size. Clicking a card focuses the camera on the figure (the
+  double-click treatment) and selects it for planning; hovering a card puts
+  a tracker box on the figure. Dead figures' cards grey out, but clicking
+  one still focuses the corpse. The title bar collapses the panel (handy on
+  small/touch screens). Jev-driven squads and spectators get no panel.
 
 Rounds are simultaneous (WEGO): both teams plan every living figure
 concurrently -- each viewport only accepts clicks for its own squad -- and a

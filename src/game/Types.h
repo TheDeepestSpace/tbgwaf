@@ -229,6 +229,11 @@ struct Building {
   std::vector<int> stairSurfaces;
   int stairEdge = -1;
   float stairU0 = 0.0f, stairU1 = 0.0f;
+  // Renderer hints from the facade pass. The courtyard edge must face
+  // open ground even when it has no rear door. -1 leaves the wall bare.
+  int frontageEdge = -1;
+  int courtyardEdge = -1;
+  uint32_t exteriorSeed = 0;
   // Very large multi-storey buildings get further straight stairs, each on
   // its own interior wall far from the others (one flight per storey gap,
   // bottom-up, like `stairSurfaces`), so vertical traversal is not chokepointed.

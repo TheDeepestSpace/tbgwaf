@@ -24,6 +24,7 @@
 #include "game/GameLogic.h"
 #include "game/MapGenerator.h"
 #include "game/Visibility.h"
+#include "gallery/BuildingShowcase.h"
 #include "gfx/Camera.h"
 #include "gfx/SceneRenderer.h"
 
@@ -56,6 +57,7 @@ struct Options {
   fs::path goldensDir = "tests/map_goldens";
   fs::path outDir = "map_visual_out";
   bool updateBaselines = false;
+  std::string only;  // --only SUBSTR: run just the cases whose name contains it.
 };
 
 }  // namespace
@@ -70,10 +72,12 @@ int main(int argc, char** argv) {
       options.goldensDir = argv[++i];
     } else if (arg == "--out-dir" && i + 1 < argc) {
       options.outDir = argv[++i];
+    } else if (arg == "--only" && i + 1 < argc) {
+      options.only = argv[++i];
     } else {
       std::fprintf(stderr,
                    "usage: tactics_map_visual_tests [--update-baselines] [--goldens-dir DIR] "
-                   "[--out-dir DIR]\n");
+                   "[--out-dir DIR] [--only SUBSTR]\n");
       return 1;
     }
   }
@@ -130,9 +134,22 @@ int main(int argc, char** argv) {
     float frontierBudget = 0.0f;
     bool thermal = false;
     bool distantCity = false;  // Issues #397/#398: draw Scene::distantCity.
+    bool whiteHot = false;
     bool npr = false;
   };
   std::vector<MapCase> cases;
+  // Whole-city overviews (issue #398 and on): the playable circle inside its
+  // distant city, as a match shows it, instead of a square island of blocks
+  // floating in the void.
+  const auto city = [&](std::string name, uint32_t seed, const tactics::MapGeneratorConfig& config,
+                        float zoom, float pitch = 0.0f, float yaw = 0.0f) {
+    MapCase shot{std::move(name), tactics::GenerateUrbanMap(seed, config), zoom,
+                 /*showNavMesh=*/false, pitch, yaw};
+    shot.scene.distantCity =
+        tactics::BuildDistantCity(seed, config, 5.4f * shot.scene.mapHalfExtent);
+    shot.distantCity = true;
+    cases.push_back(std::move(shot));
+  };
   // Overpass presence is seed-driven by default (issue #130); every golden
   // here pins an explicit presence (and layout) so it tests one variant.
   tactics::MapGeneratorConfig gradeConfig = tactics::OldSizeConfig();
@@ -140,23 +157,33 @@ int main(int argc, char** argv) {
   // Terrain is seed-driven too; the flat-city goldens pin it off (terrain has its own).
   gradeConfig.features.terrain.mode = tactics::FeatureMode::Off;
   for (const uint32_t seed : kCitySeeds) {
-    cases.push_back({"city_seed_" + std::to_string(seed),
-                     tactics::GenerateUrbanMap(seed, gradeConfig), kCityCameraZoom,
-                     /*showNavMesh=*/false});
+    city("city_seed_" + std::to_string(seed), seed, gradeConfig, kCityCameraZoom);
   }
+  // Street-level detail (#423). The same flat seed already in the suite,
+  // close enough to see the mixed-use shop, balconies and rear stairs.
+  const auto exterior = [&](const char* name, glm::vec3 target, float zoom, float pitch,
+                            float yaw, bool thermal, bool whiteHot) {
+    MapCase shot{name, cases.front().scene, zoom, false, pitch, yaw};
+    shot.cameraTarget = target;
+    shot.thermal = thermal;
+    shot.whiteHot = whiteHot;
+    cases.push_back(std::move(shot));
+  };
+  exterior("city_rooftops_seed_7", {34.7f, 11, 26.4f}, 7, -0.44f, -0.5f, false, false);
+  exterior("city_shopfront_seed_7", {-9.3f, 4.0f, -24.6f}, -5, -0.81f, -0.23f, false, false);
+  exterior("city_balconies_black_hot_seed_7", {19.8f, 6, 38.9f}, -1, -0.68f, 3.62f, true, false);
+  exterior("city_escape_white_hot_seed_7", {-42.4f, 15, -13.6f}, -6, -0.45f, 2.1f, true, true);
   tactics::MapGeneratorConfig terrainConfig = gradeConfig;
   terrainConfig.features.terrain.mode = tactics::FeatureMode::On;
   for (const uint32_t seed : kCitySeeds) {
-    cases.push_back({"city_terrain_seed_" + std::to_string(seed),
-                     tactics::GenerateUrbanMap(seed, terrainConfig), 180.0f,
-                     /*showNavMesh=*/false, /*pitchOffset=*/-0.4f, /*yawOffset=*/-1.0f});
+    city("city_terrain_seed_" + std::to_string(seed), seed, terrainConfig, 180.0f,
+         /*pitch=*/-0.4f, /*yaw=*/-1.0f);
   }
   // Default seed 7 is the reported combination of terrain, an elevated
   // artery and stairs. Keep its complete geometry pinned together.
   tactics::MapGeneratorConfig terrainAutoConfig = tactics::OldSizeConfig();
-  cases.push_back({"city_terrain_auto_seed_7",
-                   tactics::GenerateUrbanMap(7, terrainAutoConfig), 180.0f,
-                   /*showNavMesh=*/false, /*pitchOffset=*/-0.4f, /*yawOffset=*/-1.0f});
+  city("city_terrain_auto_seed_7", 7, terrainAutoConfig, 180.0f, /*pitch=*/-0.4f,
+       /*yaw=*/-1.0f);
   // Distant-city continuation (issues #397/#398): the same seed-7 city with
   // its off-map backdrop drawn, pulled back so the golden pins the seam --
   // streets, blocks, terrain tiers and the overpass must read as one city
@@ -204,9 +231,8 @@ int main(int argc, char** argv) {
   tactics::MapGeneratorConfig terrainElevatedConfig = terrainConfig;
   terrainElevatedConfig.arteryCount = 2;
   terrainElevatedConfig.elevatedHighway = tactics::OverpassMode::On;
-  cases.push_back({"city_terrain_elevated_seed_16",
-                   tactics::GenerateUrbanMap(16, terrainElevatedConfig), 180.0f,
-                   /*showNavMesh=*/false, /*pitchOffset=*/-0.4f, /*yawOffset=*/-1.0f});
+  city("city_terrain_elevated_seed_16", 16, terrainElevatedConfig, 180.0f, /*pitch=*/-0.4f,
+       /*yaw=*/-1.0f);
   // Roads tunnelled through a raised level (issue #156): the artery (seed
   // 72) and a local street (seed 31) hold their grade through the band as a
   // two-portal bore under the restored terrain roof, which the streets above
@@ -325,8 +351,7 @@ int main(int argc, char** argv) {
   }
   tactics::MapGeneratorConfig mergeConfig = gradeConfig;
   mergeConfig.arteryCount = 2;
-  cases.push_back({"city_merge_seed_42", tactics::GenerateUrbanMap(42, mergeConfig),
-                   kCityCameraZoom, /*showNavMesh=*/false});
+  city("city_merge_seed_42", 42, mergeConfig, kCityCameraZoom);
   tactics::MapGeneratorConfig mergeConfigAuto = tactics::OldSizeConfig();  // Seed-driven overpass presence and layout.
   mergeConfigAuto.arteryCount = 2;
   mergeConfigAuto.features.terrain.mode = tactics::FeatureMode::Off;  // Overpass vs terrain: roadmap 4.4.
@@ -336,8 +361,7 @@ int main(int argc, char** argv) {
   elevatedConfig.branchEnd = tactics::BranchEnd::Ramp;
   // Framed low and from the side so the deck, both ramps, the on-ramp fork
   // and the pier bents beneath all read clearly.
-  cases.push_back({"city_elevated_seed_7", tactics::GenerateUrbanMap(7, elevatedConfig),
-                   180.0f, /*showNavMesh=*/false, /*pitchOffset=*/-0.55f, /*yawOffset=*/-1.6f});
+  city("city_elevated_seed_7", 7, elevatedConfig, 180.0f, /*pitch=*/-0.55f, /*yaw=*/-1.6f);
   // The overpass layouts (issue #130) come from seeds whose default (Auto)
   // draw naturally yields them: nothing is forced. Same framing as above;
   // elevated ends are cut off flush at the map edge and the branch ramps
@@ -350,8 +374,7 @@ int main(int argc, char** argv) {
       {"city_overpass_branch_off_map_seed_26", 26},
   };
   for (const auto& [name, seed] : kNaturalOverpasses) {
-    cases.push_back({name, tactics::GenerateUrbanMap(seed, mergeConfigAuto), 180.0f,
-                     /*showNavMesh=*/false, /*pitchOffset=*/-0.55f, /*yawOffset=*/-1.6f});
+    city(name, seed, mergeConfigAuto, 180.0f, /*pitch=*/-0.55f, /*yaw=*/-1.6f);
   }
   // A wide city shot hides a rail detouring away from the inner fork.
   // Raised terrain narrows the twin deck here: the join must use the real
@@ -395,11 +418,9 @@ int main(int argc, char** argv) {
   for (size_t i = 0; i < kRandomCitySeeds.size(); ++i) {
     const uint32_t seed = kRandomCitySeeds[i];
     const bool x4 = i % 2 == 0;
-    cases.push_back({std::string(x4 ? "city_random_x4_seed_" : "city_random_seed_") +
-                         std::to_string(seed),
-                     tactics::GenerateUrbanMap(seed, x4 ? x4Config : terrainAutoConfig),
-                     x4 ? 260.0f : 180.0f,
-                     /*showNavMesh=*/false, /*pitchOffset=*/x4 ? 0.6f : -0.4f, /*yawOffset=*/-1.0f});
+    city(std::string(x4 ? "city_random_x4_seed_" : "city_random_seed_") + std::to_string(seed),
+         seed, x4 ? x4Config : terrainAutoConfig, x4 ? 260.0f : 180.0f,
+         /*pitch=*/x4 ? 0.6f : -0.4f, /*yaw=*/-1.0f);
   }
   // Building archetypes and massing (issue #151): one close-framed golden
   // per forced block character, so each archetype mix (and its parapets,
@@ -418,6 +439,23 @@ int main(int argc, char** argv) {
                        /*showNavMesh=*/false, /*pitchOffset=*/-0.45f, /*yawOffset=*/-0.9f};
     archetypes.cameraTarget = glm::vec3(-20.0f, 0.0f, 10.0f);
     cases.push_back(std::move(archetypes));
+  }
+  // One golden per building kind (the gallery's "Buildings" items): the
+  // building cut out of its city on its own, three-quarter front view.
+  for (int k = 0; k < tactics::kBuildingKindCount; ++k) {
+    const auto kind = static_cast<tactics::BuildingKind>(k);
+    gallery::BuildingShowcase show = gallery::MakeBuildingShowcase(kind);
+    if (show.building < 0) {
+      std::fprintf(stderr, "No %s building to showcase\n", tactics::BuildingKindName(kind));
+      return 1;
+    }
+    MapCase building{std::string("building_") + gallery::BuildingShowcaseSlug(kind),
+                     std::move(show.scene), show.viewDistance - 18.0f, /*showNavMesh=*/false,
+                     /*pitchOffset=*/-0.55f, /*yawOffset=*/0.0f};
+    // OrbitCamera starts at yaw -0.9; turn it to the front, 35 degrees off.
+    building.yawOffset = show.frontYaw + 0.6f + 0.9f;
+    building.cameraTarget = show.focus;
+    cases.push_back(std::move(building));
   }
   for (const uint32_t seed : kHillySeeds) {
     cases.push_back({"hilly_seed_" + std::to_string(seed), tactics::GenerateHillyMap(seed),
@@ -443,6 +481,7 @@ int main(int argc, char** argv) {
   int failures = 0;
   for (MapCase& mapCase : cases) {
     const std::string& name = mapCase.name;
+    if (name.find(options.only) == std::string::npos) continue;
     const fs::path goldenPath = options.goldensDir / (name + ".png");
 
     gfx::OrbitCamera camera;
@@ -458,6 +497,7 @@ int main(int argc, char** argv) {
     gfx::PaneOverlays overlays;
     gfx::RenderDebugOptions debug;
     debug.thermal = mapCase.thermal;
+    debug.thermalBlackHot = !mapCase.whiteHot;
     debug.npr = mapCase.npr;
     if (debug.npr) debug.nprSettings = gfx::DefaultAppNprSettings();
     debug.distantCity = mapCase.distantCity;

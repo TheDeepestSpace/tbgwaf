@@ -290,6 +290,7 @@ std::optional<Event> DrawMenu(State state, int windowWidth, int windowHeight,
     if (Button(kButtonUrban, button)) fired = Event::SelectUrban;
     if (Button(kButtonUrbanX4, button)) fired = Event::SelectUrbanX4;
     if (Button(kButtonHills, button)) fired = Event::SelectHills;
+    if (Button(kButtonOilRig, button)) fired = Event::SelectOilRig;
     ImGui::Spacing();
     if (Button(kButtonBack, ImVec2(100.0f, 0.0f))) fired = Event::Back;
     ImGui::End();

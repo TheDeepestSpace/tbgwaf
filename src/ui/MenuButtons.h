@@ -30,6 +30,7 @@ inline constexpr const char* kButtonPlayAi = "Play vs AI";
 inline constexpr const char* kButtonUrban = "Urban";
 inline constexpr const char* kButtonUrbanX4 = "Urban x4";
 inline constexpr const char* kButtonHills = "Hills";
+inline constexpr const char* kButtonOilRig = "Oil Rig";
 inline constexpr const char* kButtonLocal = "Local";
 inline constexpr const char* kButtonJoin = "Join";
 
@@ -43,6 +44,7 @@ inline constexpr MenuButton kMenuButtons[] = {
     {tbgwaf_flow::State::MapSelect, kButtonUrban, tbgwaf_flow::Event::SelectUrban},
     {tbgwaf_flow::State::MapSelect, kButtonUrbanX4, tbgwaf_flow::Event::SelectUrbanX4},
     {tbgwaf_flow::State::MapSelect, kButtonHills, tbgwaf_flow::Event::SelectHills},
+    {tbgwaf_flow::State::MapSelect, kButtonOilRig, tbgwaf_flow::Event::SelectOilRig},
     {tbgwaf_flow::State::MapSelect, kButtonBack, tbgwaf_flow::Event::Back},
     {tbgwaf_flow::State::Opponent, kButtonLocal, tbgwaf_flow::Event::StartLocal},
     {tbgwaf_flow::State::Opponent, kButtonOnline, tbgwaf_flow::Event::SelectOnline},

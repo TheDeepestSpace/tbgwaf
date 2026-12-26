@@ -84,7 +84,7 @@ struct MenuLayout {
 // Game plus, when `onlineAvailable` (a game server is configured), My games.
 // Game Mode offers Regular / CTF /
 // Builder; Map Select then picks the map (seed box bound to `*mapSeed`, digits
-// only, plus Random; Urban, Urban x4, Hills); Opponent follows: Local, Online
+// only, plus Random; Urban, Urban x4, Hills, Oil Rig); Opponent follows: Local, Online
 // (SelectOnline -> Room) or Play vs AI (CreateAiRoom: Blue against Jev). The
 // Room screen has New room (CreateRoom: the server issues a code), a code box
 // + Join (JoinRoom, `room->code` filled) and Back. Builder lists

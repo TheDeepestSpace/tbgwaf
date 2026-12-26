@@ -1,0 +1,29 @@
+name: oil_rig_stairs
+description: >
+  Take the outside stairs from the process deck into the cabin corridor.
+  The stacked flights and roofs above the mover should fade in Blue’s view.
+
+map:
+  generate: {type: oil-rig, seed: 7}
+units:
+  - {id: 0, team: blue, position: [-24, 11, -2.5], facing_degrees: 0}
+  - {id: 1, team: red, position: [33, 11, 5], facing_degrees: 180}
+
+camera:
+  target: [-20, -11]
+  zoom: -48
+  yaw_degrees: 132
+  pitch_degrees: 12
+render:
+  npr: true
+  fov_overlay: shadow_map
+
+script:
+  - action: move
+    actor: 0
+    destination: [-16, 15, -7]
+  - action: pass
+    actor: 1
+  - action: commit
+  - assert: {unit: 0, position: [-16, 15, -7], tolerance: 0.1}
+  - assert: {round: 2}

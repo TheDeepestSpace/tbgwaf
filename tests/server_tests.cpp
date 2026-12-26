@@ -693,15 +693,18 @@ void TestBotModesNeedAdapter() {
 
 // The splash's map and seed pick the bot room's match instead of a random city.
 void TestBotRoomHonoursMapAndSeed() {
-  BotWire w(FirstOptionPoster);
-  w.Send(1, R"({"t":"join","room":"m","mode":"player-v-ai","map":"hills","seed":4242})");
-  bool sawStart = false;
-  for (const auto& m : w.Drain(1)) {
-    if (m["t"].AsString() != "start") continue;
-    sawStart = true;
-    CHECK(m["seed"].AsNumber() == 4242 && m["map"].AsString() == "hills");
+  for (const std::string kind : {"hills", "oil-rig"}) {
+    BotWire w(FirstOptionPoster);
+    w.Send(1, R"({"t":"join","room":"m","mode":"player-v-ai","map":")" + kind +
+                  R"(","seed":4242})");
+    bool sawStart = false;
+    for (const auto& m : w.Drain(1)) {
+      if (m["t"].AsString() != "start") continue;
+      sawStart = true;
+      CHECK(m["seed"].AsNumber() == 4242 && m["map"].AsString() == kind);
+    }
+    CHECK(sawStart);
   }
-  CHECK(sawStart);
 }
 
 // Capture the Flag on the splash reaches the Jev room: the flag is in play and start says so.

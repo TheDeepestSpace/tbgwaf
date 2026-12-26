@@ -31,16 +31,30 @@ Recording can be sharded across CI jobs: `--shard i/N` records only the i-th
 writes --out/shard-<i>.json instead of the page; `--collect` then builds the
 page from the merged shard outputs (no runner needed). Without either flag
 the script records everything and builds the page in one process.
+
+Reuse of master's recordings (issue #474): `--plan` can additionally decide,
+per unchanged scenario, to reuse the video master already published instead
+of re-recording it, and writes the full decision to `--plan-out plan.json`;
+`--shard`/`--collect` then take `--plan-file plan.json` instead of redoing
+the git classification (so shard jobs need no git history at all). Reuse is
+deny-by-default: it is considered only when every file that differs between
+the master commit the published videos were recorded at and the PR head is
+on the explicit known-safe list below (REUSE_SAFE_*), and a random sample of
+the reused scenarios is still re-rendered and compared against master's
+videos as an audit. The published master page carries a manifest.json
+(written by --master) naming that commit and each scenario's outcome.
 """
 
 import argparse
 import html
 import json
+import random
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.request
 from pathlib import Path
 
 SCENARIO_DIR = "tests/scenarios"
@@ -108,6 +122,8 @@ PAGE_TEMPLATE = """<!DOCTYPE html>
   .baseline-note {{ margin: 0.3rem 0 0; font-size: 0.85rem; }}
   video {{ width: 100%; background: #000; border: 1px solid #3a3f47; }}
   .note {{ color: #d0a24a; }}
+  .note.reuse {{ color: #8a919c; }}
+  .note.reuse a {{ color: #b8c0cc; }}
   .empty {{ color: #8a919c; font-style: italic; }}
   .pane.breakdown {{ flex: 0 1 360px; min-width: 280px; }}
   .pane.breakdown figcaption {{ color: #b8c0cc; }}
@@ -213,7 +229,10 @@ function init(sc) {
   // the client (runner) and server processes sampled at that frame, drawn in
   // a separate memory chart below the frame-time chart when present.
   let timing = null;
-  fetch("media/" + sc.dataset.stem + "/timing.json")
+  // Reused scenarios (issue #474) carry data-media pointing at master's
+  // published media directory; everything else reads its own recording.
+  const mediaDir = sc.dataset.media || "media/" + sc.dataset.stem;
+  fetch(mediaDir + "/timing.json")
     .then(r => (r.ok ? r.json() : null))
     .then(t => { timing = t; update(); })
     .catch(() => {});
@@ -227,7 +246,9 @@ function init(sc) {
   const baseNote = sc.querySelector(".baseline-note");
   const baseUrl = sc.closest("[data-baseline-url]");
   const baseDir = baseUrl && baseUrl.dataset.baselineUrl;
-  if (baseDir) {
+  // A reused scenario's own series *is* master's; overlaying it again would
+  // just draw the same line twice.
+  if (baseDir && !sc.dataset.media) {
     fetch(baseDir + "/media/" + sc.dataset.stem + "/timing.json")
       .then(r => (r.ok ? r.json() : null))
       .catch(() => null)
@@ -943,6 +964,165 @@ def list_scenario_paths(ref: str, repo_root: Path) -> list[str]:
     return [p for p in out.splitlines() if p.endswith((".yaml", ".yml"))]
 
 
+# --- Reuse of master's published recordings (issue #474). ---
+#
+# THE safe list: reuse of master's videos is allowed only when every file
+# that differs between the master commit the videos were recorded at and the
+# PR head is matched here (scenario YAMLs under tests/scenarios/ are handled
+# per-scenario instead: a changed scenario is simply re-recorded). Anything
+# not listed — all of src/, server/, web/, scripts/, CMakeLists.txt, the
+# Dockerfile (it pins the renderer/encoder toolchain), assets — forces a
+# full re-render, because it could change what is drawn (HUD/UI layout,
+# fonts, strings, colours, lighting, post-processing, particles, camera,
+# animation, timing, encoding). When in doubt, do NOT add a path here: the
+# only cost of leaving something off is re-rendering.
+REUSE_SAFE_PREFIXES = (
+    "docs/",              # prose + screenshots, never rendered by the game
+    "tests/goldens/",     # golden PNGs: outputs of the runner, not inputs
+    "tests/map_goldens/",
+    "tests/performance/",  # perf-suite seeds/config; separate pipeline
+    "tests/beta/",        # beta-tester harness; not part of recording
+    "tests/scripts/",     # python unit tests of the page generators
+    ".github/",           # CI wiring, except the recording pipeline below
+)
+REUSE_SAFE_SUFFIXES = (".md",)
+# Files inside the safe prefixes that still force a re-render: these define
+# the recording pipeline itself.
+REUSE_UNSAFE_PATHS = {
+    ".github/workflows/pr-preview.yml",
+    ".github/workflows/scenarios-master.yml",
+}
+
+# Audit tolerance: with the pinned encoder settings, re-encoding identical
+# frames is byte-identical after decode (PSNR inf), while even a few pixels
+# of real change measured ~38 dB; 45 dB splits those with margin. If the CI
+# image's ffmpeg/mesa ever drift between master's recording and the PR's,
+# audits start failing loudly — the safe direction (forces re-rendering /
+# fixing the safe list, never silently stale videos).
+AUDIT_MIN_PSNR_DB = 45.0
+
+
+def reuse_safe(path: str) -> bool:
+    """True when a changed file provably cannot affect recorded pixels."""
+    if path in REUSE_UNSAFE_PATHS:
+        return False
+    return path.startswith(REUSE_SAFE_PREFIXES) or path.endswith(REUSE_SAFE_SUFFIXES)
+
+
+def commit_exists(ref: str, repo_root: Path) -> bool:
+    return subprocess.run(["git", "cat-file", "-e", f"{ref}^{{commit}}"],
+                          cwd=repo_root, capture_output=True).returncode == 0
+
+
+def changed_files(a: str, b: str, repo_root: Path) -> list[str]:
+    """Paths whose content differs between commits a and b (two-dot: the
+    actual tree difference, not a merge-base diff)."""
+    out = subprocess.run(["git", "diff", "--name-only", "--no-renames", a, b],
+                         cwd=repo_root, check=True, capture_output=True, text=True).stdout
+    return [line for line in out.splitlines() if line]
+
+
+def plan_reuse(unchanged: list[str], manifest: dict, head: str, repo_root: Path,
+               audit_sample: int) -> tuple[list[str], list[str], list[str]]:
+    """Decides which of the PR's unchanged scenarios can reuse master's
+    published videos. Returns (reused, audit, blockers): `audit` is a
+    deterministic (seeded on the head sha) random sample of `reused` that
+    shards re-record anyway and compare against master. Non-empty `blockers`
+    (unsafe changed files, or an unusable manifest) means nothing is reused —
+    deny by default."""
+    commit = manifest.get("commit") or ""
+    if not commit or not commit_exists(commit, repo_root):
+        return [], [], [f"master manifest commit {commit[:10] or '(missing)'} not available locally"]
+    diff = changed_files(commit, head, repo_root)
+    unsafe = sorted(f for f in diff
+                    if not f.startswith(SCENARIO_DIR + "/") and not reuse_safe(f))
+    if unsafe:
+        return [], [], unsafe
+    diffset = set(diff)
+    entries = manifest.get("scenarios") or {}
+    reused = sorted(
+        p for p in unchanged
+        if p not in diffset  # identical content at the master commit and the head
+        and (entries.get(p) or {}).get("ok")
+        and (entries.get(p) or {}).get("have_video"))
+    audit = sorted(random.Random(head).sample(reused, min(audit_sample, len(reused))))
+    return reused, audit, []
+
+
+def video_frame_count(path: Path) -> int:
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0",
+         "-show_entries", "stream=nb_read_frames",
+         "-of", "default=nokey=1:noprint_wrappers=1", str(path)],
+        check=True, capture_output=True, text=True).stdout.strip()
+    return int(out)
+
+
+def compare_videos(master: Path, fresh: Path) -> str:
+    """Returns "" when the two videos are perceptually identical (same frame
+    count, min per-frame PSNR >= AUDIT_MIN_PSNR_DB), else a problem string."""
+    try:
+        count_master, count_fresh = video_frame_count(master), video_frame_count(fresh)
+    except (subprocess.CalledProcessError, ValueError) as e:
+        return f"could not count frames ({e})"
+    if count_master != count_fresh:
+        return f"frame count differs (master {count_master}, this PR {count_fresh})"
+    proc = subprocess.run(
+        ["ffmpeg", "-loglevel", "info", "-i", str(master), "-i", str(fresh),
+         "-lavfi", "psnr", "-f", "null", "-"], capture_output=True, text=True)
+    match = re.search(r"PSNR.*\bmin:(inf|[0-9.]+)", proc.stderr)
+    if proc.returncode != 0 or not match:
+        return "could not compute PSNR: " + proc.stderr.strip()[-200:]
+    if match.group(1) != "inf" and float(match.group(1)) < AUDIT_MIN_PSNR_DB:
+        return (f"frames differ (min per-frame PSNR {match.group(1)} dB < "
+                f"{AUDIT_MIN_PSNR_DB} dB floor)")
+    return ""
+
+
+def audit_reused_scenarios(paths: list[str], reuse: dict, runner: Path, repo_root: Path,
+                           out: Path, server: Path | None) -> dict:
+    """Re-records `paths` into out/audit/ and compares each team's video
+    against master's published one. Returns {path: {"ok", "detail"}}; on
+    success the fresh recording is deleted (the page links master's), on
+    failure it is kept next to the downloaded master video as evidence."""
+    audit_dir = out / "audit"
+    results = record_videos(paths, runner, repo_root, audit_dir, server)
+    audits = {}
+    for path in paths:
+        info = results[path]
+        stem = info["stem"]
+        if not info["ok"] or not info["have_video"]:
+            audits[path] = {"ok": False,
+                            "detail": "audit re-recording failed: " + info["detail"][:500]}
+            continue
+        problems = []
+        for team in ("blue", "red"):
+            fresh = audit_dir / stem / f"{team}.webm"
+            master = audit_dir / stem / f"{team}.master.webm"
+            url = f"{reuse['media_url']}/{stem}/{team}.webm"
+            try:
+                urllib.request.urlretrieve(url, master)
+            except OSError as e:
+                problems.append(f"{team}: could not fetch master video {url} ({e})")
+                continue
+            problem = compare_videos(master, fresh)
+            if problem:
+                problems.append(f"{team}: {problem}")
+        if problems:
+            audits[path] = {"ok": False, "detail": "; ".join(problems)}
+        else:
+            audits[path] = {"ok": True, "detail": ""}
+            shutil.rmtree(audit_dir / stem, ignore_errors=True)
+        status = "ok" if audits[path]["ok"] else "MISMATCH"
+        print(f"[scenario-review] audit {path}: {status}", file=sys.stderr)
+    return audits
+
+
+def sanitized_stem(path: str) -> str:
+    """Mirror of the runner's SanitizedStem: media directories are keyed by it."""
+    return re.sub(r"[^A-Za-z0-9_-]", "_", Path(path).stem)
+
+
 def record_videos(paths: list[str], runner: Path, repo_root: Path, media_dir: Path,
                   server: Path | None = None) -> dict:
     """Runs the visual runner with --video for each scenario; returns
@@ -953,7 +1133,7 @@ def record_videos(paths: list[str], runner: Path, repo_root: Path, media_dir: Pa
     server_args = ["--server", str(server)] if server else []
     results = {}
     for path in paths:
-        stem = Path(path).stem
+        stem = sanitized_stem(path)
         with tempfile.TemporaryDirectory() as tmp:
             proc = subprocess.run(
                 [str(runner), "--video", "--skip-goldens", *server_args, "--out-dir", tmp, path],
@@ -1002,6 +1182,21 @@ def write_baseline_meta(out: Path, head: str, repo_root: Path) -> None:
     (out / "baseline.json").write_text(json.dumps(meta, indent=2) + "\n")
 
 
+def write_reuse_manifest(out: Path, head: str, repo_root: Path, results: dict) -> None:
+    """Master runs publish manifest.json next to the page: the commit the
+    videos were recorded at plus each scenario's outcome, so PR plans know
+    which videos exist and what they can be compared against (issue #474)."""
+    commit = subprocess.run(["git", "rev-parse", head], cwd=repo_root,
+                            capture_output=True, text=True, check=True).stdout.strip()
+    manifest = {
+        "commit": commit,
+        "scenarios": {path: {"stem": info["stem"], "ok": info["ok"],
+                             "have_video": info["have_video"]}
+                      for path, info in sorted(results.items())},
+    }
+    (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+
+
 def parse_shard(text: str) -> tuple[int, int]:
     try:
         i, n = (int(x) for x in text.split("/"))
@@ -1026,23 +1221,35 @@ def plan_shards(count: int, target_per_shard: int, max_shards: int) -> int:
 
 def scenario_entry(path: str, info: dict | None,
                    breakdown: tuple[str, str] | None = None,
-                   tags: list[str] | None = None) -> str:
+                   tags: list[str] | None = None,
+                   reuse: dict | None = None) -> str:
     description, breakdown = breakdown or ("", "")
     name = html.escape(Path(path).stem)
     if info is None:  # Deleted: nothing to render.
         return (f'<div class="scenario"><h3>{name}</h3>'
                 f'<div class="path">{html.escape(path)}</div></div>')
     stem = html.escape(info["stem"])
+    # Reused scenarios (issue #474) embed master's published videos instead of
+    # a fresh recording; data-media points the page JS at the same directory
+    # for timing.json.
+    reused = bool(info.get("reused")) and bool(reuse and reuse.get("baseline_url"))
+    media = f'{reuse["baseline_url"]}/media/{stem}' if reused else f"media/{stem}"
+    media_attr = f' data-media="{html.escape(media, quote=True)}"' if reused else ""
     classes = "scenario has-video" if info["have_video"] else "scenario"
     tag_list = tags or []
     tag_html = "".join(f'<span class="tag">{html.escape(t)}</span>' for t in tag_list)
-    lines = [f'<div class="{classes}" data-stem="{stem}" '
+    lines = [f'<div class="{classes}" data-stem="{stem}"{media_attr} '
              f'data-name="{html.escape(name.lower(), quote=True)}" '
              f'data-tags="{html.escape(" ".join(tag_list), quote=True)}"><h3>{name}</h3>'
              f'<div class="path">{html.escape(path)}'
              f'<span class="tags">{tag_html}</span></div>']
     if description:
         lines.append(f'<p class="description">{html.escape(description)}</p>')
+    if reused:
+        link = html.escape(reuse["baseline_url"] + "/", quote=True)
+        sha = html.escape(str(reuse.get("commit", ""))[:7])
+        lines.append(f'<p class="note reuse">♻ Unchanged — video reused from '
+                     f'<a href="{link}">master</a> @ {sha} (not re-rendered for this PR).</p>')
     if not info["ok"]:
         note = "scenario script failed during visual playback"
         if info["have_video"]:
@@ -1055,7 +1262,7 @@ def scenario_entry(path: str, info: dict | None,
                 lines.append(
                     f'<figure class="pane {team}"><figcaption>{team.capitalize()} view'
                     f'</figcaption><video muted playsinline preload="metadata" '
-                    f'src="media/{stem}/{team}.webm"></video></figure>')
+                    f'src="{html.escape(media, quote=True)}/{team}.webm"></video></figure>')
         if breakdown:
             lines.append('<figure class="pane breakdown"><figcaption>Script'
                          f'</figcaption>{breakdown}</figure>')
@@ -1083,7 +1290,8 @@ def scenario_entry(path: str, info: dict | None,
 def build_section(title: str, paths: list[str], results: dict | None,
                   breakdowns: dict[str, tuple[str, str] | None] | None = None,
                   tags: dict[str, list[str]] | None = None,
-                  hide_empty: bool = False) -> str:
+                  hide_empty: bool = False,
+                  reuse: dict | None = None) -> str:
     if hide_empty and not paths:
         return ""
     body = [f'<div class="group"><h2>{html.escape(title)} '
@@ -1096,7 +1304,7 @@ def build_section(title: str, paths: list[str], results: dict | None,
         else:
             body.append(scenario_entry(path, results.get(path),
                                        (breakdowns or {}).get(path),
-                                       (tags or {}).get(path)))
+                                       (tags or {}).get(path), reuse))
     body.append("</div>")
     return "\n".join(body)
 
@@ -1108,7 +1316,8 @@ def category_of(tags: list[str]) -> str:
 
 def build_tabs(changes: dict[str, list[str]], results: dict,
                breakdowns: dict, tags: dict[str, list[str]],
-               unchanged_label: str = "Unchanged") -> str:
+               unchanged_label: str = "Unchanged",
+               reuse: dict | None = None) -> str:
     """One tab per category (a scenario with several category tags lives in
     the first, in page order); inside, new/modified/unchanged groups. The
     first tab holding new or modified scenarios starts selected."""
@@ -1135,7 +1344,8 @@ def build_tabs(changes: dict[str, list[str]], results: dict,
                       f'aria-labelledby="tab-{cat}"{"" if on else " hidden"}>')
         for label, group in (("New", a), ("Modified", m), (unchanged_label, u)):
             panels.append(build_section(f"{label} scenarios", group, results,
-                                        breakdowns, tags, hide_empty=True))
+                                        breakdowns, tags, hide_empty=True,
+                                        reuse=reuse))
         panels.append("</div>")
     return "\n".join([
         '<div class="tabs" role="tablist" aria-label="Scenario category">',
@@ -1179,6 +1389,27 @@ def main() -> int:
     mode.add_argument("--collect", action="store_true",
                       help="Build the page from shard-*.json + media/ already "
                            "present in --out; fails if a shard is missing")
+    parser.add_argument("--plan-out", type=Path,
+                        help="--plan: also write the full plan (classification, "
+                             "record/reuse/audit sets) as JSON for --plan-file")
+    parser.add_argument("--plan-file", type=Path,
+                        help="--shard/--collect: take the classification and the "
+                             "record/reuse/audit sets from a --plan-out file "
+                             "instead of git (shard jobs then need no history)")
+    parser.add_argument("--reuse-manifest", type=Path,
+                        help="--plan: master's published manifest.json; enables "
+                             "reusing master's videos for unchanged scenarios "
+                             "when the whole diff against its commit is on the "
+                             "known-safe list (issue #474)")
+    parser.add_argument("--reuse-url",
+                        help="--plan: absolute URL of the published master "
+                             "scenario page (required with --reuse-manifest; "
+                             "audits download master's videos from <url>/media)")
+    parser.add_argument("--no-reuse", action="store_true",
+                        help="--plan: record everything (force a full re-render)")
+    parser.add_argument("--audit-sample", type=int, default=2,
+                        help="--plan: how many reused scenarios to re-record "
+                             "anyway and compare against master's videos")
     parser.add_argument("--target-per-shard", type=int, default=3,
                         help="--plan: scenarios per shard to aim for")
     parser.add_argument("--max-shards", type=int, default=18,
@@ -1201,25 +1432,36 @@ def main() -> int:
                         help="URL of the PR's HUD test review page (omitted from the "
                              "nav when empty, e.g. on master)")
     args = parser.parse_args()
+    plan_doc = json.loads(args.plan_file.read_text()) if args.plan_file else None
     if args.master:
         args.head = args.head or "HEAD"
         if args.base:
             parser.error("--base cannot be combined with --master")
+    elif plan_doc:
+        args.base, args.head = plan_doc["base"], plan_doc["head"]
     elif not (args.base and args.head):
-        parser.error("--base and --head are required unless --master")
+        parser.error("--base and --head are required unless --master or --plan-file")
+    if args.reuse_manifest and not args.reuse_url:
+        parser.error("--reuse-manifest requires --reuse-url")
     if not args.plan and not args.check_tags and args.out is None:
         parser.error("--out is required unless --plan")
     if (not args.plan and not args.check_tags and not args.collect
             and args.runner is None):
         parser.error("--runner is required unless --collect")
 
-    if args.master:
-        changes = {"A": [], "M": [], "D": []}
+    if plan_doc:
+        # The plan job already classified against git; shard/collect jobs run
+        # on shallow checkouts and take everything from the plan file.
+        changes = plan_doc["changes"]
+        all_paths = changes["A"] + changes["M"] + changes["U"]
     else:
-        changes = classify_changes(args.base, args.head, args.repo_root)
-    all_paths = list_scenario_paths(args.head, args.repo_root)
-    changed_paths = set(changes["A"]) | set(changes["M"])
-    changes["U"] = [p for p in all_paths if p not in changed_paths]
+        if args.master:
+            changes = {"A": [], "M": [], "D": []}
+        else:
+            changes = classify_changes(args.base, args.head, args.repo_root)
+        all_paths = list_scenario_paths(args.head, args.repo_root)
+        changed_paths = set(changes["A"]) | set(changes["M"])
+        changes["U"] = [p for p in all_paths if p not in changed_paths]
 
     tags = load_tags(all_paths, args.repo_root)
     errors = check_tags(tags)
@@ -1232,36 +1474,91 @@ def main() -> int:
         return 0
 
     if args.plan:
-        n = plan_shards(len(changes["A"] + changes["M"] + changes["U"]),
+        renderable = changes["A"] + changes["M"] + changes["U"]
+        reused, audit, reuse_meta = [], [], None
+        if args.reuse_manifest and not args.no_reuse:
+            manifest = json.loads(args.reuse_manifest.read_text())
+            reused, audit, blockers = plan_reuse(changes["U"], manifest, args.head,
+                                                 args.repo_root, args.audit_sample)
+            if blockers:
+                shown = ", ".join(blockers[:10]) + (" …" if len(blockers) > 10 else "")
+                print(f"[scenario-review] reuse disabled (not on the safe list, "
+                      f"or no usable baseline): {shown}", file=sys.stderr)
+            if reused:
+                reuse_meta = {"commit": manifest["commit"],
+                              "media_url": args.reuse_url.rstrip("/") + "/media"}
+                print(f"[scenario-review] reusing {len(reused)} unchanged scenario "
+                      f"video(s) from master @ {manifest['commit'][:10]} "
+                      f"(auditing {len(audit)})", file=sys.stderr)
+        reused_set = set(reused)
+        record = [p for p in renderable if p not in reused_set]
+        n = plan_shards(len(record) + len(audit),
                         args.target_per_shard, args.max_shards)
-        print(json.dumps({"count": n, "shard": list(range(n))}))
+        if args.plan_out:
+            args.plan_out.write_text(json.dumps(
+                {"base": args.base, "head": args.head, "changes": changes,
+                 "record": record, "audit": audit, "reused": reused,
+                 "reuse": reuse_meta, "shards": n}, indent=2) + "\n")
+        print(json.dumps({"count": n, "shard": list(range(n)),
+                          "recorded": len(record) + len(audit),
+                          "reused": len(reused)}))
         return 0
 
     args.out.mkdir(parents=True, exist_ok=True)
     media_dir = args.out / "media"
 
     renderable = changes["A"] + changes["M"] + changes["U"]
+    reused = plan_doc["reused"] if plan_doc else []
+    reuse_meta = (plan_doc or {}).get("reuse")
     server = args.server.resolve() if args.server else None
+    audits: dict = {}
     if args.collect:
         results = {}
         for f in sorted(args.out.glob("shard-*.json")):
-            results.update(json.loads(f.read_text()))
-        missing = [p for p in renderable if p not in results]
+            shard = json.loads(f.read_text())
+            results.update(shard["results"] if "results" in shard else shard)
+            audits.update(shard.get("audit") or {})
+        expected = plan_doc["record"] if plan_doc else renderable
+        missing = [p for p in expected if p not in results]
         if missing:
             print(f"[scenario-review] no shard results for: {missing}", file=sys.stderr)
             return 1
+        # Reused scenarios were not recorded: the page embeds master's videos.
+        for p in reused:
+            results[p] = {"stem": sanitized_stem(p), "ok": True, "have_video": True,
+                          "detail": "", "reused": True}
     elif args.shard:
         index, count = args.shard
-        results = record_videos(shard_slice(renderable, index, count),
-                                args.runner.resolve(), args.repo_root, media_dir, server)
-        (args.out / f"shard-{index}.json").write_text(json.dumps(results))
-        print(f"[scenario-review] shard {index}/{count}: {len(results)} scenarios",
-              file=sys.stderr)
+        if plan_doc:
+            audit_set = set(plan_doc["audit"])
+            tasks = shard_slice(plan_doc["record"] + plan_doc["audit"], index, count)
+            to_record = [p for p in tasks if p not in audit_set]
+            to_audit = [p for p in tasks if p in audit_set]
+        else:
+            to_record = shard_slice(renderable, index, count)
+            to_audit = []
+        results = record_videos(to_record, args.runner.resolve(), args.repo_root,
+                                media_dir, server)
+        shard_audits = (audit_reused_scenarios(to_audit, plan_doc["reuse"],
+                                               args.runner.resolve(), args.repo_root,
+                                               args.out, server)
+                        if to_audit else {})
+        (args.out / f"shard-{index}.json").write_text(
+            json.dumps({"results": results, "audit": shard_audits}))
+        print(f"[scenario-review] shard {index}/{count}: {len(results)} scenarios, "
+              f"{len(shard_audits)} audit(s)", file=sys.stderr)
+        for path, a in shard_audits.items():
+            if not a["ok"]:
+                print(f"::error::reuse audit mismatch for {path}: {a['detail']}")
         return 0
     else:
         results = record_videos(renderable, args.runner.resolve(), args.repo_root,
                                 media_dir, server)
     breakdowns = build_breakdowns(renderable, args.repo_root)
+
+    page_reuse = None
+    if reused and reuse_meta:
+        page_reuse = {"baseline_url": args.baseline_url, "commit": reuse_meta["commit"]}
 
     if args.master:
         sections = build_tabs(changes, results, breakdowns, tags, unchanged_label="All")
@@ -1269,12 +1566,42 @@ def main() -> int:
         sections = '<p class="empty">This PR does not touch any gameplay scenarios.</p>'
     else:
         sections = "\n".join([
-            build_tabs(changes, results, breakdowns, tags),
+            build_tabs(changes, results, breakdowns, tags, reuse=page_reuse),
             build_section("Deleted scenarios", changes["D"], None),
         ])
 
+    notes = []
+    failed_audits = {p: a["detail"] for p, a in sorted(audits.items()) if not a["ok"]}
+    if failed_audits:
+        what = "; ".join(f"{html.escape(p)}: {html.escape(d)}"
+                         for p, d in failed_audits.items())
+        notes.append('<p class="note">⚠ Reuse audit failed — a re-rendered sample did '
+                     'not match master\'s published video, so the reused videos on '
+                     'this page may be stale. Fix the safe list '
+                     '(scripts/generate_scenario_review_page.py) or apply the '
+                     '<code>preview-full-rerender</code> label and re-run the '
+                     f'workflow to force a full re-render. Details: {what}</p>')
+    if page_reuse:
+        link = html.escape(args.baseline_url + "/", quote=True)
+        sha = html.escape(page_reuse["commit"][:7])
+        audited = len(plan_doc["audit"]) if plan_doc else 0
+        audit_note = (f", {audited} of them re-rendered and verified against master"
+                      if audited else "")
+        notes.append(f'<p class="note reuse">♻ {len(reused)} unchanged scenario(s) '
+                     f'reuse the videos recorded on <a href="{link}">master</a> @ '
+                     f'{sha}{audit_note}; '
+                     f'{len(plan_doc["record"]) if plan_doc else 0} scenario(s) were '
+                     're-recorded for this PR.</p>')
+    sections = "\n".join(notes + [sections])
+
+    if args.collect and plan_doc:
+        (args.out / "reuse-summary.json").write_text(json.dumps(
+            {"recorded": len(plan_doc["record"]), "reused": len(reused),
+             "audited": len(plan_doc["audit"]), "audit_failures": failed_audits,
+             "commit": (reuse_meta or {}).get("commit", "")}, indent=2) + "\n")
     if args.master:
         write_baseline_meta(args.out, args.head, args.repo_root)
+        write_reuse_manifest(args.out, args.head, args.repo_root, results)
     (args.out / "index.html").write_text(
         PAGE_TEMPLATE.format(intro=(MASTER_INTRO if args.master else PR_INTRO)
                              .format(scenario_dir=SCENARIO_DIR),
@@ -1288,7 +1615,14 @@ def main() -> int:
                                        'HUD test review &rarr;</a>' if args.hud_url else "")))
     print(f"[scenario-review] wrote {args.out / 'index.html'} "
           f"({len(changes['A'])} new, {len(changes['M'])} modified, "
-          f"{len(changes['U'])} unchanged, {len(changes['D'])} deleted)", file=sys.stderr)
+          f"{len(changes['U'])} unchanged ({len(reused)} reused from master), "
+          f"{len(changes['D'])} deleted)", file=sys.stderr)
+    if failed_audits:
+        # Distinct exit code: the page (with its warning banner) was written
+        # and can still be published, but the job must end up red.
+        for path, detail in failed_audits.items():
+            print(f"::error::reuse audit mismatch for {path}: {detail}")
+        return 4
     # Video failures are surfaced on the page itself; the page build only
     # fails if git classification failed (raised above).
     return 0

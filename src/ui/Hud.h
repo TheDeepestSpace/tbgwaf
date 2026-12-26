@@ -213,6 +213,7 @@ struct TimelineActions {
   std::optional<int> seekTick;  // Unused by the HUD (scenarios seek by tick).
   std::optional<size_t> seekFrame;  // Handle dragged here: show that frame.
   bool togglePlay = false;      // Play/Pause pressed.
+  bool toggleSpeed = false;     // Half-speed (0.5x) toggle pressed.
   bool live = false;            // Back to live (Live pressed / handle at right end).
 };
 

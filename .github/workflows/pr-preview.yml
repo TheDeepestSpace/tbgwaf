@@ -88,7 +88,14 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # Sizes the shard matrix from the scenario count (0 shards = skip recording).
+  # Sizes the shard matrix from the count of scenarios that actually need
+  # recording (0 shards = skip recording entirely). Unchanged scenarios whose
+  # videos cannot differ from master's published ones (issue #474: the whole
+  # diff against master's recorded commit is on the script's known-safe list)
+  # are reused instead of re-recorded; the full decision is passed to the
+  # shard and publish jobs as the scenario-plan artifact, so those jobs need
+  # no git history. Apply the `preview-full-rerender` label and re-run the
+  # workflow to force recording everything.
   plan_shards:
     if: github.event.pull_request.head.repo.full_name == github.repository && github.event.action != 'closed'
     runs-on: ubuntu-latest
@@ -99,25 +106,60 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # Full history: the base...head classification and the reuse
+          # decision (diff against master's recorded commit) run here, once,
+          # instead of in every shard.
           fetch-depth: 0
 
       - name: Plan shards
         id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          repo="${GITHUB_REPOSITORY#*/}"
+          master_url="https://${owner}.github.io/${repo}/scenarios"
+          reuse_args=()
+          # Live label check (not the event snapshot), so applying the label
+          # and re-running the workflow is enough to force a full re-render.
+          if gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/labels" --jq '.[].name' \
+              | grep -qx 'preview-full-rerender'; then
+            echo "full re-render forced by the preview-full-rerender label"
+          elif curl -fsS "${master_url}/manifest.json" -o /tmp/manifest.json; then
+            reuse_args=(--reuse-manifest /tmp/manifest.json --reuse-url "$master_url")
+          else
+            echo "no master manifest published yet; recording everything"
+          fi
           matrix="$(python3 scripts/generate_scenario_review_page.py \
             --base ${{ github.event.pull_request.base.sha }} \
             --head ${{ github.event.pull_request.head.sha }} \
             --plan \
+            --plan-out plan.json \
             --target-per-shard "$SCENARIO_TARGET_PER_SHARD" \
-            --max-shards "$SCENARIO_MAX_SHARDS")"
+            --max-shards "$SCENARIO_MAX_SHARDS" \
+            "${reuse_args[@]}")"
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
           echo "count=$(jq -r .count <<<"$matrix")" >> "$GITHUB_OUTPUT"
           echo "$matrix"
+          jq -r '"Scenario recording plan: \(.recorded) to record across \(.count) shard(s), \(.reused) reused from master."' \
+            <<<"$matrix" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload plan
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: scenario-plan
+          path: plan.json
+          if-no-files-found: error
+          retention-days: 1
 
   scenario_shard:
     needs: [build_runner, plan_shards]
     if: needs.plan_shards.outputs.count != '0'
     runs-on: ubuntu-latest
+    # Backstop only: a stalled recording already fails fast inside the runner
+    # (issue #474); this stops a shard that somehow still wedges.
+    timeout-minutes: 120
     container:
       image: ghcr.io/thedeepestspace/tbgwaf-dev:pr-${{ github.event.pull_request.number }}
       options: --user root
@@ -133,20 +175,22 @@ jobs:
         # From plan_shards; strategy.job-total below is the shard count.
         shard: ${{ fromJSON(needs.plan_shards.outputs.matrix).shard }}
     steps:
+      # Shallow: the classification travels in the scenario-plan artifact, so
+      # shards don't pay the ~5 min full-history fetch (issue #474).
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # Full history for the base...head classification.
-          fetch-depth: 0
-
-      - name: Trust workspace for git
-        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
       - name: Download runner
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: visual-runner
           path: build
+
+      - name: Download plan
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: scenario-plan
+          path: plan
 
       - name: Record shard
         env:
@@ -156,8 +200,7 @@ jobs:
           chmod +x build/tactics_visual_tests build/tbgwaf_server_testctl
           xvfb-run --auto-servernum --server-args='-screen 0 1280x1024x24' \
             python3 scripts/generate_scenario_review_page.py \
-              --base ${{ github.event.pull_request.base.sha }} \
-              --head ${{ github.event.pull_request.head.sha }} \
+              --plan-file plan/plan.json \
               --runner build/tactics_visual_tests \
               --server build/tbgwaf_server_testctl \
               --out scenarios-out \
@@ -189,13 +232,10 @@ jobs:
       run:
         shell: bash
     steps:
+      # Shallow: this job only builds the WASM app and deploys it; the
+      # scenario classification lives in plan_shards/publish_scenarios now.
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # Full history: the scenario review page classifies scenarios as
-          # new/modified/deleted via `git diff <base>...<head>`, which needs
-          # the merge base to be present locally.
-          fetch-depth: 0
 
       - name: Trust workspace for git
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
@@ -285,19 +325,15 @@ jobs:
       run:
         shell: bash
     steps:
+      # Shallow: this job never diffs history (it fetches gh-pages itself,
+      # depth 1, for the master baselines).
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # Full history: the scenario review page classifies scenarios as
-          # new/modified/deleted via `git diff <base>...<head>`, which needs
-          # the merge base to be present locally.
-          fetch-depth: 0
 
       - name: Trust workspace for git
         # Container runs as root but the workspace is owned by the runner user;
-        # without this `git diff` falls back to --no-index and exits 129.
+        # without this git operations on the workspace fail.
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-
 
       - name: Configure (native)
         run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -464,14 +500,9 @@ jobs:
       run:
         shell: bash
     steps:
+      # Shallow: the classification comes from the scenario-plan artifact.
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # The review page classifies scenarios via `git diff <base>...<head>`.
-          fetch-depth: 0
-
-      - name: Trust workspace for git
-        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
       - name: Download scenario shards
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -480,22 +511,71 @@ jobs:
           path: site/scenarios
           merge-multiple: true
 
+      - name: Download plan
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: scenario-plan
+          path: plan
+
+      # Exit code 4 = a reuse audit mismatched: the page (with its warning
+      # banner) is still published below, then the job is failed loudly.
       - name: Generate scenario review page
+        id: page
         run: |
+          code=0
           python3 scripts/generate_scenario_review_page.py \
-            --base ${{ github.event.pull_request.base.sha }} \
-            --head ${{ github.event.pull_request.head.sha }} \
+            --plan-file plan/plan.json \
             --out site/scenarios \
             --collect \
             --baseline-url ../../../scenarios \
             --performance-url ../../../performance/ \
-            --hud-url ../hud/
+            --hud-url ../hud/ || code=$?
+          if [ "$code" -ne 0 ] && [ "$code" -ne 4 ]; then exit "$code"; fi
+          echo "audit-failed=$([ "$code" -eq 4 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
           rm -f site/scenarios/shard-*.json
 
       - name: Publish into the PR preview
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: scripts/publish_to_preview.sh "pr-preview/pr-${PR_NUMBER}" site
+
+      # One idempotent line in the shared review comment (same pattern as the
+      # HUD link below): how much recording this push actually did.
+      - name: Report reuse counts on the PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          summary=site/scenarios/reuse-summary.json
+          [ -f "$summary" ] || exit 0
+          marker='<!-- gameplay-scenario-review -->'
+          line_tag='<!-- scenario-reuse-line -->'
+          recorded=$(jq -r .recorded "$summary")
+          reused=$(jq -r .reused "$summary")
+          audited=$(jq -r .audited "$summary")
+          failures=$(jq -r '.audit_failures | length' "$summary")
+          sha=$(jq -r '.commit[:7]' "$summary")
+          line="♻ Scenario videos: ${recorded} re-recorded, ${reused} reused from master"
+          if [ "$reused" -gt 0 ]; then
+            line="$line @ \`${sha}\` (${audited} audited"
+            [ "$failures" -gt 0 ] && line="$line, ${failures} MISMATCHED — see the page banner"
+            line="$line)"
+          fi
+          line="$line. ${line_tag}"
+          comments="repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments"
+          existing=$(gh api "$comments" --paginate \
+            --jq ".[] | select(.body | startswith(\"${marker}\")) | .id" | head -n1)
+          [ -z "$existing" ] && exit 0
+          current="$(gh api "repos/${GITHUB_REPOSITORY}/issues/comments/${existing}" --jq .body)"
+          body="$(printf '%s\n' "$current" | grep -vF "$line_tag")"
+          body="$(printf '%s\n\n%s' "$body" "$line")"
+          gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${existing}" -f body="$body" > /dev/null
+
+      - name: Fail on reuse audit mismatch
+        if: steps.page.outputs.audit-failed == 'true'
+        run: |
+          echo "::error::A reuse audit mismatched: reused videos may be stale. Fix the safe list in scripts/generate_scenario_review_page.py, or apply the preview-full-rerender label and re-run the workflow."
+          exit 1
 
   publish_performance:
     needs: [preview, performance]

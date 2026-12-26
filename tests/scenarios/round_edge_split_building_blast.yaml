@@ -1,4 +1,5 @@
 name: round_edge_split_building_blast
+tags: [physics, round-edge]
 description: >
   Issue #398: destruction stops at the playable circle. A miniature round map (r = 12) where the
   circle cuts one generated building in two: the part inside is a real enterable building (its

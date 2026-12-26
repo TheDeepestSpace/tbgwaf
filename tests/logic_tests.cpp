@@ -761,10 +761,13 @@ void MakePassive(GameLogic& game) {
 
 // Issue #267: planned walks must not make figures overlap. Where a route
 // around the other figures' planned movements exists, planning re-routes
-// onto it; only destinations with no valid route are rejected.
+// onto it; a destination with no valid route is rejected outright -- the
+// move frontier carves such spots out, so nothing inside the shown
+// boundary is ever refused and no "blocked" stretch is ever drawn.
 void TestMovePlansRejectFigureOverlap() {
-  // A destination another figure stops on stays rejected outright: wherever
-  // the mover routes, both would stand there once the round ends.
+  // A destination another figure stops on stays rejected: wherever the
+  // mover routes, both would stand there once the round ends. The frontier
+  // does not cover it either (endpointBlocked).
   {
     GameLogic game(LegacyScene());
     MakePassive(game);
@@ -776,6 +779,8 @@ void TestMovePlansRejectFigureOverlap() {
 
     game.ClickUnit(4, Team::Red);
     game.ChooseMove();
+    const tactics::ReachField* frontier = game.MoveFrontier();
+    CHECK(frontier && !frontier->CoversPoint(glm::vec3(0.0f), 0.5f));
     game.HoverGround(glm::vec3(0.0f, 0.0f, 0.0f), Team::Red);
     CHECK(!game.MovePreviewValid());
     CHECK(game.MovePreviewBlockedByFigure());
@@ -788,8 +793,9 @@ void TestMovePlansRejectFigureOverlap() {
     CHECK(game.FindUnit(4)->plan.type == PlannedActionType::Move);
     CHECK(!game.HasPlanOverlap());
   }
-  // A figure standing still: destinations beside it stay rejected, while a
-  // destination past it now plans a detour around it instead of failing.
+  // A figure standing still: a spot too close beside it is rejected (and
+  // carved from the frontier), while a destination past it plans a detour
+  // around it instead.
   {
     GameLogic game(LegacyScene());
     MakePassive(game);
@@ -797,7 +803,12 @@ void TestMovePlansRejectFigureOverlap() {
     game.ChoosePass();
     game.ClickUnit(1, Team::Blue);  // At (-8, 0).
     game.ChooseMove();
-    game.ClickGround(glm::vec3(-8.0f, 0.0f, 3.5f), Team::Blue);  // 0.5 from the stander.
+    const tactics::ReachField* frontier = game.MoveFrontier();
+    CHECK(frontier && !frontier->CoversPoint(glm::vec3(-8.0f, 0.0f, 3.5f), 0.5f));
+    game.HoverGround(glm::vec3(-8.0f, 0.0f, 3.5f), Team::Blue);  // 0.5 from the stander.
+    CHECK(!game.MovePreviewValid());
+    CHECK(game.MovePreviewBlockedByFigure());
+    game.ClickGround(glm::vec3(-8.0f, 0.0f, 3.5f), Team::Blue);
     CHECK(game.FindUnit(1)->plan.type == PlannedActionType::None);
     game.HoverGround(glm::vec3(-8.0f, 0.0f, 6.0f), Team::Blue);
     CHECK(game.MovePreviewValid());  // Preview already shows the detour.
@@ -1121,18 +1132,253 @@ void TestFutureLegOverlapRejected() {
 
   // Red4 chains a first leg clear of everything, then a second leg onto P:
   // fine on round 1 (Blue1 is not there yet when Red4 starts), but on round 2
-  // Red4 would end on top of the standing Blue1, so that leg is rejected.
+  // Red4 would end on top of the standing Blue1, so that leg is rejected --
+  // and the chained leg's frontier, computed against round 2's plans,
+  // doesn't cover P in the first place.
   game.ClickUnit(4, Team::Red);
   game.ChooseMove();
   const glm::vec3 first(4.0f, 0.0f, 0.0f);
   game.ClickGround(first, Team::Red);
   CHECK(game.FindUnit(4)->plan.type == PlannedActionType::Move);
+  const tactics::ReachField* frontier = game.MoveFrontier();
+  CHECK(frontier && !frontier->CoversPoint(P, 0.5f));
+  game.HoverGround(P, Team::Red);
+  CHECK(!game.MovePreviewValid());
+  CHECK(game.MovePreviewBlockedByFigure());
   game.ClickGround(P, Team::Red);
   CHECK(game.FindUnit(4)->plan.queuedLegs.empty());
   game.ClickGround(glm::vec3(4.0f, 0.0f, 3.0f), Team::Red);
   CHECK(game.FindUnit(4)->plan.queuedLegs.size() == 1);
   game.FinishMovePlan();
   CHECK(!game.HasPlanOverlap());
+}
+
+// Issue #431: a chained leg that would meet another figure's later leg in
+// time is routed around it, exactly as this round's legs are, and the move
+// frontier for that leg is carved by where the others will be then.
+void TestFutureLegDodgesPlannedFigure() {
+  GameLogic game(LegacyScene());
+  MakePassive(game);
+  // Blue1 (-8, 0): round 1 to (-4, 0), round 2 across the middle lane to (4, 0).
+  game.ClickUnit(1, Team::Blue);
+  game.ChooseMove();
+  game.ClickGround(glm::vec3(-4.0f, 0.0f, 0.0f), Team::Blue);
+  game.ClickGround(glm::vec3(4.0f, 0.0f, 0.0f), Team::Blue);
+  game.FinishMovePlan();
+  CHECK(game.FindUnit(1)->plan.queuedLegs.size() == 1);
+
+  // Red4 (8, 0): round 1 to (6, 0), round 2 head-on down the same lane.
+  game.ClickUnit(4, Team::Red);
+  game.ChooseMove();
+  game.ClickGround(glm::vec3(6.0f, 0.0f, 0.0f), Team::Red);
+  const glm::vec3 goal(-2.0f, 0.0f, 0.0f);
+  const Unit* red = game.FindUnit(4);
+  std::vector<glm::vec3> straight{glm::vec3(6.0f, 0.0f, 0.0f), goal};
+  CHECK(game.FutureLegOverlapsFigure(*red, straight, {}, 1));  // Head-on collision.
+  game.HoverGround(goal, Team::Red);
+  CHECK(game.MovePreviewValid());
+  CHECK(!game.MovePreviewBlockedByFigure());
+  game.ClickGround(goal, Team::Red);
+  CHECK(red->plan.queuedLegs.size() == 1);
+  if (red->plan.queuedLegs.size() == 1) {
+    const auto& leg = red->plan.queuedLegs[0];
+    CHECK(glm::distance(leg.back(), goal) < 0.4f);
+    CHECK(leg.size() > 2);  // Bends around Blue1 rather than running straight at it.
+    CHECK(!game.FutureLegOverlapsFigure(*red, leg, {}, 1));
+  }
+  game.FinishMovePlan();
+  CHECK(!game.HasPlanOverlap());
+}
+
+// Issue #431: a dodge route around another figure's planned walk is smooth:
+// no lattice staircase, no hook at the goal, few corners -- across a sweep
+// of nearby destinations (a hovering cursor), not just one lucky click.
+void TestDodgeRouteIsSmooth() {
+  tactics::Scene scene;
+  const auto add = [&](int id, Team team, glm::vec3 p) {
+    tactics::Unit u;
+    u.id = id;
+    u.team = team;
+    u.position = p;
+    scene.units.push_back(u);
+  };
+  add(0, Team::Blue, glm::vec3(-5.0f, 0.0f, -0.4f));
+  add(1, Team::Red, glm::vec3(5.0f, 0.0f, 0.4f));
+  add(2, Team::Blue, glm::vec3(-9.0f, 0.0f, 8.0f));
+  add(3, Team::Red, glm::vec3(9.0f, 0.0f, 8.0f));
+  int dodged = 0;
+  for (const float gz : {0.0f, 0.4f, 0.8f}) {
+    for (const float gx : {2.0f, 3.0f, 4.0f, 5.0f}) {
+      GameLogic game(scene);
+      MakePassive(game);
+      game.ClickUnit(1, Team::Red);  // Walks head-on down blue0's lane.
+      game.ChooseMove();
+      game.ClickGround(glm::vec3(-3.0f, 0.0f, 0.4f), Team::Red);
+      game.FinishMovePlan();
+      game.ClickUnit(0, Team::Blue);
+      game.ChooseMove();
+      const glm::vec3 goal(gx, 0.0f, gz);
+      game.ClickGround(goal, Team::Blue);
+      const Unit* blue = game.FindUnit(0);
+      CHECK(blue->plan.type == PlannedActionType::Move);
+      const auto& path = blue->plan.movePath;
+      if (path.size() < 2) continue;
+      CHECK(!game.HasPlanOverlap());
+      CHECK(glm::distance(path.back(), goal) < 0.4f);
+      if (path.size() > 2) ++dodged;
+      // Few, real corners: every waypoint turns the path, and short hooks
+      // (lattice steps, the snapped-node-to-goal jog) are gone.
+      CHECK(path.size() <= 4);
+      for (size_t i = 1; i + 1 < path.size(); ++i) {
+        const glm::vec3 a = path[i] - path[i - 1];
+        const glm::vec3 b = path[i + 1] - path[i];
+        CHECK(glm::length(a) > 0.3f && glm::length(b) > 0.3f);
+        CHECK(glm::dot(glm::normalize(a), glm::normalize(b)) < 0.9999f);
+      }
+    }
+  }
+  CHECK(dodged >= 8);  // The sweep really exercised the dodge.
+}
+
+// A deck at y = 3 over x in [0, 6], reached over a ramp whose ground foot is
+// at (-6, 0); the approach to the ramp runs along z ~ 0 in the open.
+Scene DeckScene() {
+  Scene scene;
+  WalkSurface deck;
+  deck.vertices = {{0.0f, 3.0f, -3.0f}, {6.0f, 3.0f, -3.0f}, {6.0f, 3.0f, 3.0f},
+                   {0.0f, 3.0f, 3.0f}};
+  deck.neighbors = {1};
+  WalkSurface ramp;
+  ramp.vertices = {{-6.0f, 0.0f, -1.0f}, {-6.0f, 0.0f, 1.0f}, {0.0f, 3.0f, 1.0f},
+                   {0.0f, 3.0f, -1.0f}};
+  ramp.neighbors = {0};
+  ramp.connectsToGround = true;
+  scene.walkSurfaces = {deck, ramp};
+  Unit blue;
+  blue.id = 0;
+  blue.team = Team::Blue;
+  blue.position = glm::vec3(-12.0f, 0.0f, -0.4f);
+  scene.units.push_back(blue);
+  Unit red;
+  red.id = 1;
+  red.team = Team::Red;
+  red.position = glm::vec3(-6.8f, 0.0f, -0.4f);  // Clear of the ramp's shadow.
+  scene.units.push_back(red);
+  return scene;
+}
+
+// The review rule behind the issue #431 rework: a destination the move
+// frontier shows is never then refused for a figure being in the way -- in
+// particular a destination up a stair/ramp whose ground approach another
+// figure's walk crosses in time. The leg dodges on the ground and keeps the
+// climb; nothing is cut short and nothing is drawn "blocked".
+void TestElevatedLegDodgesBlockedApproach() {
+  GameLogic game(DeckScene());
+  MakePassive(game);
+  // Red walks head-on down Blue's approach lane to the ramp.
+  game.ClickUnit(1, Team::Red);
+  game.ChooseMove();
+  game.ClickGround(glm::vec3(-14.0f, 0.0f, -0.4f), Team::Red);
+  game.FinishMovePlan();
+  CHECK(game.FindUnit(1)->plan.type == PlannedActionType::Move);
+
+  game.ClickUnit(0, Team::Blue);
+  game.ChooseMove();
+  const Unit* blue = game.FindUnit(0);
+  // The straight approach really is contested...
+  const std::vector<glm::vec3> straight{blue->position, glm::vec3(-6.0f, 0.0f, -0.4f)};
+  CHECK(game.PathOverlapsFigure(*blue, straight, {}));
+  // ...yet the deck stays in the frontier, and a destination on it plans.
+  const glm::vec3 goal(3.0f, 3.0f, 0.0f);
+  const tactics::ReachField* frontier = game.MoveFrontier();
+  CHECK(frontier && frontier->CoversPoint(goal, 0.5f));
+  game.HoverGround(goal, Team::Blue);
+  CHECK(game.MovePreviewValid());
+  CHECK(!game.MovePreviewBlockedByFigure());
+  game.ClickGround(goal, Team::Blue);
+  CHECK(blue->plan.type == PlannedActionType::Move);
+  CHECK(!blue->plan.movePath.empty() &&
+        glm::distance(blue->plan.movePath.back(), goal) < 0.5f);
+  CHECK(!game.HasPlanOverlap());
+}
+
+// The flip side: when every route onto the ramp is blocked for the whole
+// round (a figure standing on its foot), the deck is not shown reachable in
+// the first place, and a click there is rejected -- display and planner
+// agree, so the player never sees an offered spot refused.
+void TestFrontierCarvesSealedRampFoot() {
+  Scene scene = DeckScene();
+  scene.units[1].position = glm::vec3(-6.5f, 0.0f, 0.0f);  // Standing on the foot.
+  GameLogic game(scene);
+  MakePassive(game);
+  game.ClickUnit(0, Team::Blue);
+  game.ChooseMove();
+  const glm::vec3 goal(3.0f, 3.0f, 0.0f);
+  const tactics::ReachField* frontier = game.MoveFrontier();
+  CHECK(frontier && !frontier->CoversPoint(goal, 0.5f));
+  game.HoverGround(goal, Team::Blue);
+  CHECK(!game.MovePreviewValid());
+  CHECK(game.MovePreviewBlockedByFigure());
+  game.ClickGround(goal, Team::Blue);
+  CHECK(game.FindUnit(0)->plan.type == PlannedActionType::None);
+}
+
+// Property behind both: every sample the move frontier covers -- ground,
+// ramp and deck cells, stacked layers included -- is accepted by the
+// planner (Clear or Dodged). The boundary the player sees is exactly the
+// set of destinations a click will take.
+void TestFrontierOnlyOffersPlannableDestinations() {
+  const auto sweep = [](GameLogic& game, Team team) {
+    const tactics::ReachField* f = game.MoveFrontier();
+    CHECK(f != nullptr);
+    if (!f) return;
+    int covered = 0, refused = 0;
+    const auto probe = [&](const glm::vec3& p) {
+      ++covered;
+      game.HoverGround(p, team);
+      if (!game.MovePreviewValid()) {
+        ++refused;
+        std::printf("frontier offers (%.2f, %.2f, %.2f) but the planner refuses it\n", p.x, p.y,
+                    p.z);
+      }
+    };
+    for (int iz = 0; iz < f->nz; iz += 2) {
+      for (int ix = 0; ix < f->nx; ix += 2) {
+        if (f->Reached(ix, iz)) probe(f->Node(ix, iz));
+      }
+    }
+    for (const tactics::ReachField::StackedSample& s : f->stacked) {
+      if (s.endpointBlocked || (s.node % f->nx) % 2 || (s.node / f->nx) % 2) continue;
+      probe(glm::vec3(f->minX + (s.node % f->nx) * f->step, s.surfaceY,
+                      f->minZ + (s.node / f->nx) * f->step));
+    }
+    CHECK(covered > 100);  // The sweep saw a real frontier.
+    CHECK(refused == 0);
+  };
+  {
+    // Open ground, a head-on walker and a stander by the lane.
+    GameLogic game(LegacyScene());
+    MakePassive(game);
+    game.ClickUnit(4, Team::Red);
+    game.ChooseMove();
+    game.ClickGround(glm::vec3(-6.0f, 0.0f, 0.4f), Team::Red);
+    game.FinishMovePlan();
+    game.ClickUnit(1, Team::Blue);
+    game.ChooseMove();
+    sweep(game, Team::Blue);
+  }
+  {
+    // The deck scene: a walker crossing the ramp approach.
+    GameLogic game(DeckScene());
+    MakePassive(game);
+    game.ClickUnit(1, Team::Red);
+    game.ChooseMove();
+    game.ClickGround(glm::vec3(-14.0f, 0.0f, -0.4f), Team::Red);
+    game.FinishMovePlan();
+    game.ClickUnit(0, Team::Blue);
+    game.ChooseMove();
+    sweep(game, Team::Blue);
+  }
 }
 
 void TestManualReplanClearsQueuedLegs() {
@@ -6203,6 +6449,55 @@ void TestSupportSolveDetachesExpectedCluster() {
   CHECK(!Contains(cluster.obstacles, tb.walls[1][3]));
 }
 
+// Two slender corner stubs are no footing (issue #445): with the ground
+// floor blown out except a small stub at each end of one edge, the upper
+// storey must not span between them -- the stubs' group falls short of
+// kMinBearingArea, so they feed no hull and everything above comes down.
+// (With full walls in their place -- the opposite-walls case above -- the
+// same span legitimately holds.)
+void TestSupportSlenderStubsCarryNothing() {
+  Scene scene;
+  scene.mapHalfExtent = 20.0f;
+  const TestBuilding tb = AppendTestBuilding(&scene, {0.0f, 0.0f}, 3.0f, 2);
+  AddFarUnits(&scene);
+
+  // Blow out every ground wall, then stand a 0.5 m-wide full-height stub at
+  // each end of edge 0 (y = 0..3, like fracture remnants at the corners).
+  WorldChange gone;
+  gone.kind = WorldChangeKind::ObstacleRemoved;
+  for (const int e : {0, 1, 2, 3}) {
+    gone.target = tb.walls[0][e];
+    CHECK(ApplyWorldChange(&scene, gone));
+  }
+  const auto addStub = [&](float x0, float x1) {
+    Obstacle stub;
+    stub.kind = ObstacleKind::Wall;
+    stub.building = tb.building;
+    stub.footprint = {{x0, -3.0f}, {x1, -3.0f}, {x1, -2.7f}, {x0, -2.7f}};
+    stub.bounds.min = glm::vec3(x0, 0.0f, -3.0f);
+    stub.bounds.max = glm::vec3(x1, 3.0f, -2.7f);
+    scene.obstacles.push_back(std::move(stub));
+  };
+  addStub(-3.0f, -2.5f);
+  addStub(2.5f, 3.0f);
+
+  const std::vector<SupportCluster> clusters = SolveSupport(scene);
+  CHECK(clusters.size() == 1);
+  if (clusters.size() != 1) return;
+  // The whole upper storey detaches: 4 upper walls, ceiling, roof, floor.
+  const SupportCluster& cluster = clusters[0];
+  CHECK(cluster.obstacles.size() == 6);
+  for (const int e : {0, 1, 2, 3}) CHECK(Contains(cluster.obstacles, tb.walls[1][e]));
+  CHECK(Contains(cluster.obstacles, tb.ceilings[0]));
+  CHECK(Contains(cluster.obstacles, tb.roof));
+  CHECK(cluster.surfaces == std::vector<int>{tb.floorSurfaces[0]});
+  // The anchored stubs themselves keep standing.
+  const int stubA = static_cast<int>(scene.obstacles.size()) - 2;
+  const int stubB = static_cast<int>(scene.obstacles.size()) - 1;
+  CHECK(!Contains(cluster.obstacles, stubA));
+  CHECK(!Contains(cluster.obstacles, stubB));
+}
+
 // An undamaged building never sheds anything: every generated building of a
 // whole city map -- on flat lots and at the lip of terrain slopes alike --
 // solves to no unsupported cluster.
@@ -6657,6 +6952,54 @@ void TestCollapseDropsOrphanedFramesAsBars() {
   CHECK(collapses > 0);  // The probe does bring something down.
 }
 
+// Regression (#437): after a destruction plan, no live window/door frame may
+// hang on nothing -- every surviving frame has standing wall material within
+// reach of its rectangle (a pillar's bounding box or a floor slab beside it
+// does not count).
+void TestNoFloatingFramesAfterDestruction() {
+  int frames = 0;
+  for (uint32_t seed = 0; seed < 16; ++seed) {
+    Scene scene;
+    scene.mapHalfExtent = 30.0f;
+    AddFlatGround(&scene);
+    GeneratedBuildingSpec spec;
+    spec.seed = seed;
+    spec.hx = spec.hz = 5.0f;
+    CHECK(AppendGeneratedBuilding(&scene, spec));
+    AddFarUnits(&scene);
+    BombSpec bomb;
+    bomb.position = glm::vec3(static_cast<float>(seed % 3) - 1.0f, 1.5f + 1.5f * static_cast<float>(seed % 4), 3.0f * static_cast<float>((seed / 4) % 3) - 3.0f);
+    bomb.radius = 3.5f + static_cast<float>(seed % 3);
+    bomb.seed = ExplosionSeed(9u + seed, 1, 0);
+    Scene s = scene;
+    for (const WorldChange& c : PlanDestruction(scene, bomb)) CHECK(ApplyWorldChange(&s, c));
+    for (const FacadeOpening& f : s.facadeOpenings) {
+      if (f.dead || f.kind == FacadeOpening::Kind::Breach) continue;
+      glm::vec2 a, b;
+      if (!FacadeOpeningEdge(s, f, &a, &b)) continue;
+      ++frames;
+      const glm::vec2 d = glm::normalize(b - a);
+      const float um = 0.5f * (f.u0 + f.u1), ym = 0.5f * (f.y0 + f.y1);
+      const glm::vec2 probes[4] = {{um, f.y0 - 0.12f}, {um, f.y1 + 0.12f},
+                                   {f.u0 - 0.12f, ym}, {f.u1 + 0.12f, ym}};
+      bool held = false;
+      for (const Obstacle& w : s.obstacles) {
+        if (w.dead || w.navOnly || w.kind == ObstacleKind::Rubble) continue;
+        if (w.bounds.max.y - w.bounds.min.y < 0.6f) continue;
+        const std::vector<glm::vec2> fp = ObstacleFootprint(w);
+        for (const glm::vec2& pr : probes) {
+          const glm::vec2 xz = a + d * pr.x;
+          held |= pr.y >= w.bounds.min.y - 0.01f && pr.y <= w.bounds.max.y + 0.01f &&
+                  xz.x >= w.bounds.min.x - 0.1f && xz.x <= w.bounds.max.x + 0.1f &&
+                  xz.y >= w.bounds.min.z - 0.1f && xz.y <= w.bounds.max.z + 0.1f;
+        }
+      }
+      CHECK(held);
+    }
+  }
+  CHECK(frames > 0);
+}
+
 // Debris left lying on a storey that later comes down falls with it: a
 // litter chunk and a solid rubble chunk resting on the roof, out of the
 // blast's own reach, are picked up by the collapse (LitterRemoved /
@@ -6842,6 +7185,11 @@ int main() {
   TestClickChainsLegsAcrossRounds();
   TestManualReplanClearsQueuedLegs();
   TestFutureLegOverlapRejected();
+  TestFutureLegDodgesPlannedFigure();
+  TestDodgeRouteIsSmooth();
+  TestElevatedLegDodgesBlockedApproach();
+  TestFrontierCarvesSealedRampFoot();
+  TestFrontierOnlyOffersPlannableDestinations();
   TestQueuedLegsSnapshotRoundTrip();
   TestPendingShotFiresWhenTargetWalksIntoView();
   TestDefaultSceneSquadsStartHidden();
@@ -6963,6 +7311,7 @@ int main() {
   TestFigureBesideBlastKeepsMoves();
   TestMassingCutKeepsSlopedTop();
   TestSupportSolveDetachesExpectedCluster();
+  TestSupportSlenderStubsCarryNothing();
   TestSupportSolveHoldsIntactCity();
   TestCollapseShattersIntactPanels();
   TestCollapseKillsFigureOnUpperFloor();
@@ -6973,6 +7322,7 @@ int main() {
   TestDestructionNeverPicksUpDebrisInFlight();
   TestCollapseFollowOnsWaitForRoundClock();
   TestCollapseDropsOrphanedFramesAsBars();
+  TestNoFloatingFramesAfterDestruction();
   TestCollapsePicksUpRestingDebris();
   TestZiplineRemovedChangeAndCodec();
   TestLitterRemovedChangeAndCodec();

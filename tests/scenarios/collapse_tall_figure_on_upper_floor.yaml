@@ -1,0 +1,51 @@
+name: collapse_tall_figure_on_upper_floor
+tags: [physics, collapse, destruction]
+description: >
+  Tall-building collapse with a figure on an upper floor: red0 stands on the third storey
+  (y 5.4) when the ground-floor supports are blown out. The floors fall with it.
+
+camera:
+  target: [0, 0]
+  zoom: 2
+
+map:
+  half_extent: 22
+  buildings:
+    # Tall (5-storey, 13.5 m) generated residential block, seed 2, 10 x 10 m.
+    - {seed: 2, center: [0, 0], half_extent: [5, 5]}
+
+friendly_fire: false
+
+units:
+  - {id: 0, team: blue, position: [-17, 0, -17], facing_degrees: 90}
+  - {id: 1, team: blue, position: [-17, 0, -14], facing_degrees: 90}
+  - {id: 2, team: red, position: [3, 5.4, 3], facing_degrees: 180}
+
+script:
+  - action: pass
+    actor: 0
+  - action: pass
+    actor: 1
+  - action: pass
+    actor: 2
+  - action: bomb
+    position: [0, 1.2, 0]
+    radius: 9
+    at: 1.0
+    comment: Armed in the middle of the ground floor.
+  - action: commit
+  - assert: {unit: 2, alive: false, comment: The falling floors killed the figure}
+  - assert: {winner: blue}
+  - assert: {no_floating: true, comment: Nothing structural is left hanging once the collapse settles.}
+  - action: timeline_play
+    seconds: 1.2
+    comment: Just after the blast.
+  - action: timeline_play
+    seconds: 1.5
+    comment: Mid-collapse.
+  - action: timeline_play
+    seconds: 2.0
+    comment: Late collapse.
+  - action: camera
+    yaw_degrees: -60
+    comment: Overview orbit of the damaged building.

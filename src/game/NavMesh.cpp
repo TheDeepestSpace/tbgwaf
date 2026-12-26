@@ -15,6 +15,7 @@ namespace tactics {
 namespace {
 
 constexpr float kEps = 1e-4f;
+glm::vec3 SurfaceTransition(const WalkSurface& a, const WalkSurface& b);
 
 // Climb-top cells are inset from the obstacle's own footprint so an agent
 // standing on top doesn't have its center placed right at (or past) the
@@ -234,13 +235,13 @@ constexpr float kStepOver = constants::kStepOverHeight;
 // such a piece to that part of its footprint -- so a breach is a doorway
 // exactly where the torn edges leave room -- or to nothing (`out->footprint`
 // empty) when the silhouette stays clear of the band. False for plain prisms.
-bool NarrowToWalkBand(const Obstacle& obstacle, const HeightField& heights, Obstacle* out) {
+bool NarrowToWalkBand(const Obstacle& obstacle, const HeightField& heights, Obstacle* out,
+                      float ground = 0.0f) {
   if (obstacle.profile.size() < 3 || obstacle.footprint.size() != 4) return false;
   const std::vector<glm::vec2>& f = obstacle.footprint;
   const glm::vec2 along = f[1] - f[0];
   const float len = glm::length(along);
   if (len < 1e-5f) return false;
-  float ground = 0.0f;
   if (!heights.Empty()) {
     ground = heights.HeightAt(f[0].x, f[0].y);
     for (const glm::vec2& v : f) ground = std::max(ground, heights.HeightAt(v.x, v.y));
@@ -282,6 +283,47 @@ bool NarrowToWalkBand(const Obstacle& obstacle, const HeightField& heights, Obst
     out->bounds.max.z = std::max(out->bounds.max.z, v.y);
   }
   return true;
+}
+
+void AddDeckBlockers(WalkSurface& surface, NavRegion bounds, const std::vector<Obstacle>& obstacles,
+                     const std::vector<WalkSurface>& surfaces) {
+  static const HeightField kFlat;
+  // Project only solids crossing the body band on this deck. Include
+  // newly fractured jambs and settled debris, never the deck below.
+  const float y = surface.vertices.front().y;
+  for (const Obstacle& o : obstacles) {
+    const AABB& b = o.bounds;
+    if (o.dead || b.max.y <= y + kStepOver || b.min.y >= y + constants::kUnitHeight ||
+        b.max.x < bounds.xMin || b.min.x > bounds.xMax || b.max.z < bounds.zMin ||
+        b.min.z > bounds.zMax) continue;
+    Obstacle narrowed;
+    auto poly = NarrowToWalkBand(o, kFlat, &narrowed, y) ? narrowed.footprint
+                                                        : ObstacleFootprint(o);
+    if (!o.rubble.outline.empty()) {
+      poly = RubbleBandFootprint(o, y + kStepOver, y + constants::kUnitHeight);
+    }
+    if (poly.size() >= 3) surface.blockers.push_back(std::move(poly));
+  }
+  // A stair consumes headroom until the treads clear a standing
+  // figure. Derive this from the live flight so removing it frees the deck.
+  for (int n : surface.neighbors) {
+    if (n < 0 || static_cast<size_t>(n) >= surfaces.size()) continue;
+    const auto& flight = surfaces[n];
+    if (!flight.stair || flight.vertices.size() != 4) continue;
+    std::vector<glm::vec2> band;
+    for (size_t k = 0; k < 4; ++k) {
+      auto a = flight.vertices[k], b = flight.vertices[(k + 1) % 4];
+      if (b.y < a.y) std::swap(a, b);
+      if (std::fabs(a.y - y) > 0.01f || b.y < y + constants::kMinDeckHeadroom) continue;
+      for (float h : {0.45f, constants::kMinDeckHeadroom}) {
+        const auto p = glm::mix(a, b, h / (b.y - a.y));
+        band.emplace_back(p.x, p.z);
+      }
+    }
+    if (band.size() == 4 && SurfaceContainsXZ(surface, band[0].x, band[0].y)) {
+      surface.blockers.push_back(ConvexHull2D(band));
+    }
+  }
 }
 
 }  // namespace
@@ -405,6 +447,9 @@ void NavMesh::Build(const std::vector<Obstacle>& allObstacles, const NavRegion& 
       }
       remap[i] = static_cast<int>(walkSurfaces_.size());
       walkSurfaces_.push_back(surface);
+      if (surface.furnished) {
+        AddDeckBlockers(walkSurfaces_.back(), {xMin, xMax, zMin, zMax}, allObstacles, *walkSurfaces);
+      }
     }
     for (WalkSurface& surface : walkSurfaces_) {
       std::vector<int> kept;
@@ -576,9 +621,16 @@ void NavMesh::BuildSurfaceCaches(float agentRadius) {
       // Reduced padding: roof furniture and parapets are knee-to-waist-high
       // scenery a figure may brush, and a half pad on top of the parapet's own
       // thickness left a wide blank band between the wall and the reach.
-      std::vector<glm::vec2> padded =
-          ExpandConvexPolygon(blocker, std::min(agentRadius, constants::kNavWallPad));
-      if (!padded.empty()) surfaceBlockers_[i].push_back(std::move(padded));
+      const float pad = walkSurfaces_[i].furnished ? agentRadius
+                                                   : std::min(agentRadius, constants::kNavWallPad);
+      auto padded = ExpandConvexPolygon(blocker, pad);
+      if (padded.empty()) continue;
+      glm::vec2 lo = padded.front(), hi = lo;
+      for (const auto& p : padded) {
+        lo = glm::min(lo, p);
+        hi = glm::max(hi, p);
+      }
+      surfaceBlockers_[i].push_back({std::move(padded), lo, hi});
     }
   }
   surfaceFootprints_.assign(n, {});
@@ -674,8 +726,9 @@ bool NavMesh::SurfaceContains(int surface, float x, float z) const {
 }
 
 bool NavMesh::SurfaceBlocked(int surface, float x, float z) const {
-  for (const auto& polygon : surfaceBlockers_[surface]) {
-    if (PointInConvexPolygon({x, z}, polygon)) return true;
+  for (const auto& b : surfaceBlockers_[surface]) {
+    if (b.Overlaps({x - kEps, z - kEps}, {x + kEps, z + kEps}) &&
+        PointInConvexPolygon({x, z}, b.polygon)) return true;
   }
   return false;
 }
@@ -975,19 +1028,69 @@ ReachField NavMesh::ComputeReachField(const glm::vec3& start, float budget, floa
     }
   }
 
+  // Routing snapshot for the dodge planner: the elevated and roof passes
+  // below overwrite grid cells they price cheaper, cutting the ground
+  // parent chains mid-route.
+  if (blockers) {
+    field.groundDist = field.dist;
+    field.groundParent = field.parent;
+  }
+
   std::vector<float> entryCost(walkSurfaces_.size(), inf);
   std::vector<glm::vec3> entryPoint(walkSurfaces_.size());
   if (startSurface < 0) {
+    // With moving blockers, the walk to a surface's ground entry must obey
+    // their timing too, or a floor would show reachable while every route to
+    // its stairs is blocked at the time the mover needs them. The ground
+    // grid above is already blocker-aware, so the foot is priced off its
+    // reached nodes (within kReachFootSnap, the same window the planner's
+    // dodge snaps a climb's foot to, so what prices in also routes); a foot
+    // with walkable nodes around it but none reached is unreachable in
+    // time. Only a foot the grid cannot see at all (e.g. wedged between
+    // padded outlines narrower than the lattice) falls back to the
+    // blocker-blind exact path. Returns the cost, inf when blocked, or a
+    // negative sentinel for "no verdict, use the exact path".
+    const auto timedGroundCost = [&](const glm::vec3& foot) -> float {
+      if (!blockers) return -1.0f;
+      const int gx = static_cast<int>(std::lround((foot.x - field.minX) / step));
+      const int gz = static_cast<int>(std::lround((foot.z - field.minZ) / step));
+      const int r = static_cast<int>(std::ceil(kReachFootSnap / step));
+      float best = inf;
+      bool sawWalkable = false;
+      for (int iz = gz - r; iz <= gz + r; ++iz) {
+        for (int ix = gx - r; ix <= gx + r; ++ix) {
+          if (ix < 0 || iz < 0 || ix >= field.nx || iz >= field.nz) continue;
+          const float x = field.minX + ix * step;
+          const float z = field.minZ + iz * step;
+          if (std::hypot(x - foot.x, z - foot.z) > kReachFootSnap) continue;
+          if (!IsWalkable(x, z)) continue;
+          sawWalkable = true;
+          const float d = field.dist[iz * field.nx + ix];
+          if (d > budget) continue;
+          best = std::min(best, d + std::hypot(x - foot.x, z - foot.z));
+        }
+      }
+      // Routing crosses the foot point itself, so it must also be passable
+      // when the mover gets there (a figure parked on it seals the entry
+      // even when the ground beside stays reachable).
+      if (std::isfinite(best)) return blockedAt(foot, best) ? inf : best;
+      return sawWalkable ? inf : -1.0f;
+    };
     for (size_t entry = 0; entry < walkSurfaces_.size(); ++entry) {
       for (const glm::vec3& connection : GroundConnectionPoints(static_cast<int>(entry))) {
         glm::vec3 groundConnection = connection;
         groundConnection.y = ground_.HeightAt(connection.x, connection.z);
-        std::vector<glm::vec3> path;
-        if (!FindGroundPath(start, groundConnection, &path)) continue;
-        float length = glm::distance(groundConnection, connection);
-        for (size_t i = 0; i + 1 < path.size(); ++i) {
-          length += glm::distance(path[i], path[i + 1]);
+        float length = timedGroundCost(groundConnection);
+        if (std::isinf(length)) continue;  // Blocked in time; this foot is out.
+        if (length < 0.0f) {
+          std::vector<glm::vec3> path;
+          if (!FindGroundPath(start, groundConnection, &path)) continue;
+          length = 0.0f;
+          for (size_t i = 0; i + 1 < path.size(); ++i) {
+            length += glm::distance(path[i], path[i + 1]);
+          }
         }
+        length += glm::distance(groundConnection, connection);
         if (length < entryCost[entry]) {
           entryCost[entry] = length;
           entryPoint[entry] = connection;
@@ -1008,13 +1111,12 @@ ReachField NavMesh::ComputeReachField(const glm::vec3& start, float budget, floa
   // Blockers standing on walk surfaces (parapets, roof furniture) bound the
   // reach up there the way padded obstacles do on the ground.
   for (size_t s = 0; s < surfaceBlockers_.size() && s < walkSurfaces_.size(); ++s) {
-    for (const std::vector<glm::vec2>& polygon : surfaceBlockers_[s]) {
+    for (const auto& b : surfaceBlockers_[s]) {
+      const auto& polygon = b.polygon;
       if (polygon.size() < 3) continue;
-      glm::vec2 lo = polygon[0], hi = polygon[0];
+      const auto lo = b.lo, hi = b.hi;
       float yMin = inf, yMax = -inf;
       for (const glm::vec2& v : polygon) {
-        lo = glm::min(lo, v);
-        hi = glm::max(hi, v);
         const float y = SurfaceHeightAt(walkSurfaces_[s], v.x, v.y);
         yMin = std::min(yMin, y);
         yMax = std::max(yMax, y);
@@ -1024,8 +1126,8 @@ ReachField NavMesh::ComputeReachField(const glm::vec3& start, float budget, floa
         continue;
       }
       pushWallSegs(polygon,
-                   std::max(0.0f, std::min(constants::kAgentRadius, constants::kNavWallPad) -
-                                      kFaceGap),
+                   std::max(0.0f, (walkSurfaces_[s].furnished ? constants::kAgentRadius
+                                                               : constants::kNavWallPad) - kFaceGap),
                    /*ground=*/false, yMin, yMax);
     }
   }
@@ -1039,7 +1141,36 @@ ReachField NavMesh::ComputeReachField(const glm::vec3& start, float budget, floa
     float y = 0.0f;
     char elevated = 1;
   };
+  // Route-through gate for the elevated pass (blockers only): the walk
+  // along a surface route must clear the moving figures at the times the
+  // mover passes -- a figure parked beside a stair's bottom seals every
+  // cell priced over it, exactly as the planner's authoritative sweep
+  // will. `offset` is the distance already walked before the route starts
+  // (the ground entry walk).
+  const auto surfaceRouteBlocked = [&](const std::vector<glm::vec3>& path, float offset) {
+    if (!blockers) return false;
+    float walked = offset;
+    for (size_t i = 0; i + 1 < path.size(); ++i) {
+      const glm::vec3 a = path[i], b = path[i + 1];
+      const float len = glm::distance(a, b);
+      const int steps = std::max(1, static_cast<int>(std::ceil(len / (0.5f * step))));
+      for (int k = 1; k <= steps; ++k) {
+        const float t = static_cast<float>(k) / steps;
+        if (blockedAt(glm::mix(a, b, t), walked + len * t)) return true;
+      }
+      walked += len;
+    }
+    return false;
+  };
   std::vector<LayerCand> layerCands;
+  // A furnished deck and the flights meeting it have a fixed entry point
+  // from the source. Price that approach only once per field, not per pixel.
+  struct Approach {
+    glm::vec3 entry;
+    float cost = -1.0f;
+    CornerTree corners;
+  };
+  std::vector<Approach> approaches;
   for (int iz = 0; iz < field.nz; ++iz) {
     for (int ix = 0; ix < field.nx; ++ix) {
       const int idx = iz * field.nx + ix;
@@ -1048,14 +1179,40 @@ ReachField NavMesh::ComputeReachField(const glm::vec3& start, float budget, floa
       const float groundDist = field.dist[idx];
       layerCands.clear();
       for (int surface : SurfaceCandidates(x, z)) {
-        if (!SurfaceContains(surface, x, z) || SurfaceBlocked(surface, x, z)) continue;
+        if (!SurfaceContains(surface, x, z)) continue;
+        // On furnished decks the path test checks the goal against blockers
+        // after the distance bound has ruled out unreachable decks.
+        if (!walkSurfaces_[surface].furnished && SurfaceBlocked(surface, x, z)) continue;
         glm::vec3 goal(x, SurfaceHeightAt(walkSurfaces_[surface], x, z), z);
         std::vector<glm::vec3> path;
         bool found = false;
         float distance = 0.0f;
         if (startSurface >= 0) {
-          found = FindSurfacePath(startSurface, start, surface, goal, &path);
-          if (found) distance = pathLength(path);
+          const int prev = surfaceParent_[startSurface][surface];
+          if (surface != startSurface && prev < 0) continue;
+          const auto& patch = walkSurfaces_[surface];
+          if (patch.furnished || (patch.stair && prev >= 0 && walkSurfaces_[prev].furnished)) {
+            if (approaches.empty()) approaches.resize(walkSurfaces_.size());
+            Approach& via = approaches[surface];
+            if (via.cost < 0) {
+              via.entry = prev < 0 ? start : SurfaceTransition(walkSurfaces_[prev], patch);
+              via.cost = prev < 0 ? 0.0f : inf;
+              if (prev >= 0 && glm::distance(start, via.entry) <= budget &&
+                  FindSurfacePath(startSurface, start, prev, via.entry, &path) &&
+                  !surfaceRouteBlocked(path, 0.0f)) {
+                via.cost = pathLength(path);
+              }
+            }
+            if (via.cost + glm::distance(via.entry, goal) > budget) continue;
+            via.corners.budget = budget - via.cost;
+            found = FindBlockedSurfacePath(surface, via.entry, goal, &path, &via.corners) &&
+                    !surfaceRouteBlocked(path, via.cost);
+            if (found) distance = via.cost + pathLength(path);
+          } else {
+            found = FindSurfacePath(startSurface, start, surface, goal, &path) &&
+                    !surfaceRouteBlocked(path, 0.0f);
+            if (found) distance = pathLength(path);
+          }
         } else {
           // Cheapest ground entry overall, not the first that connects: the
           // deck and its ramps form one connected graph, so the first foot
@@ -1077,6 +1234,7 @@ ReachField NavMesh::ComputeReachField(const glm::vec3& start, float budget, floa
             if (!FindSurfacePath(static_cast<int>(entry), connection, surface, goal, &path)) {
               continue;
             }
+            if (surfaceRouteBlocked(path, entryCost[entry])) continue;
             const float total = entryCost[entry] + pathLength(path);
             if (!found || total < distance) distance = total;
             found = true;
@@ -1160,6 +1318,12 @@ ReachField NavMesh::ComputeReachField(const glm::vec3& start, float budget, floa
           const float nd = d + std::hypot(to.x - from.x, to.z - from.z);
           const int jdx = jz * field.nx + jx;
           if (nd > budget || nd >= rd[jdx]) continue;
+          if (blockers &&
+              (blockedAt(glm::vec3(to.x, roofY, to.z), nd) ||
+               blockedAt(glm::vec3(0.5f * (from.x + to.x), roofY, 0.5f * (from.z + to.z)),
+                         0.5f * (d + nd)))) {
+            continue;
+          }
           rd[jdx] = nd;
           open.push({nd, jdx});
         }
@@ -1191,28 +1355,38 @@ ReachField NavMesh::ComputeReachField(const glm::vec3& start, float budget, floa
       }
       trajBounds.push_back(b);
     }
+    const auto standBlocked = [&](const glm::vec3& p, float dist) {
+      const float arrival = (blockers->distanceOffset + dist) / blockers->speed;
+      const size_t from = static_cast<size_t>(std::max(0L, std::lround(arrival / blockers->dt)));
+      for (size_t k = 0; k < blockers->trajectories.size(); ++k) {
+        const auto& traj = blockers->trajectories[k];
+        if (traj.empty()) continue;
+        const glm::vec4& b = trajBounds[k];
+        if (p.x < b.x || p.z < b.y || p.x > b.z || p.z > b.w) continue;
+        for (size_t i = std::min(from, traj.size() - 1); i < traj.size(); ++i) {
+          if (glm::length(glm::vec2(p.x - traj[i].x, p.z - traj[i].z)) < blockers->radius &&
+              std::fabs(p.y - traj[i].y) < blockers->height) {
+            return true;
+          }
+        }
+      }
+      return false;
+    };
     for (int iz = 0; iz < field.nz; ++iz) {
       for (int ix = 0; ix < field.nx; ++ix) {
         const int idx = iz * field.nx + ix;
         if (field.dist[idx] > budget) continue;
         const glm::vec3 p(field.minX + ix * step, field.surfaceY[idx], field.minZ + iz * step);
-        const float arrival = (blockers->distanceOffset + field.dist[idx]) / blockers->speed;
-        const size_t from = static_cast<size_t>(
-            std::max(0L, std::lround(arrival / blockers->dt)));
-        for (size_t k = 0; k < blockers->trajectories.size() && !field.endpointBlocked[idx]; ++k) {
-          const auto& traj = blockers->trajectories[k];
-          if (traj.empty()) continue;
-          const glm::vec4& b = trajBounds[k];
-          if (p.x < b.x || p.z < b.y || p.x > b.z || p.z > b.w) continue;
-          for (size_t i = std::min(from, traj.size() - 1); i < traj.size(); ++i) {
-            if (glm::length(glm::vec2(p.x - traj[i].x, p.z - traj[i].z)) < blockers->radius &&
-                std::fabs(p.y - traj[i].y) < blockers->height) {
-              field.endpointBlocked[idx] = 1;
-              break;
-            }
-          }
-        }
+        if (standBlocked(p, field.dist[idx])) field.endpointBlocked[idx] = 1;
       }
+    }
+    // Stacked layers (an upper floor over a priced ground cell) get the same
+    // carve, so the frontier never offers a spot another figure's plan
+    // still occupies when the mover would stop there.
+    for (ReachField::StackedSample& s : field.stacked) {
+      const glm::vec3 p(field.minX + (s.node % field.nx) * step, s.surfaceY,
+                        field.minZ + (s.node / field.nx) * step);
+      if (standBlocked(p, s.dist)) s.endpointBlocked = 1;
     }
   }
   return field;
@@ -1368,6 +1542,25 @@ namespace {
 // a vertex contained by both (a ramp ending inside a wider deck), else the
 // midpoint of the centers. Height is the mean of both planes there.
 glm::vec3 SurfaceTransition(const WalkSurface& a, const WalkSurface& b) {
+  // A narrow landing can meet the middle of a wide slab with no shared
+  // corners. Use the common edge at the same height in either direction,
+  // even when both ends of the flight lie over the lower floor in XZ.
+  if (a.furnished || b.furnished) {
+    glm::vec3 sum(0.0f);
+    int count = 0;
+    const auto collect = [&](const WalkSurface& s, const WalkSurface& other) {
+      for (const auto& v : s.vertices) {
+        if (SurfaceContainsXZ(other, v.x, v.z) &&
+            std::fabs(v.y - SurfaceHeightAt(other, v.x, v.z)) < 0.01f) {
+          sum += v;
+          ++count;
+        }
+      }
+    };
+    collect(a, b);
+    collect(b, a);
+    if (count) return sum / static_cast<float>(count);
+  }
   glm::vec3 transition(0.0f);
   int count = 0;
   for (const glm::vec3& av : a.vertices) {
@@ -1431,10 +1624,11 @@ bool NavMesh::FindSurfacePath(int startSurface, glm::vec3 start, int goalSurface
   // A patch with blockers (a roof with walls standing on it) is crossed by
   // visibility-graph search, so cut the route there: the patch is walked
   // from where the route enters it to where it leaves, the rest as usual.
-  // Only terrain roofs: deck rails and building parapets never cut a route
+  // Terrain roofs and furnished decks only: ordinary parapets never cut a route
   // across several patches (their seam crossings sit on the rail line).
   const auto cutsRoute = [&](int surface) {
-    return walkSurfaces_[surface].terrain && !surfaceBlockers_[surface].empty();
+    return (walkSurfaces_[surface].terrain || walkSurfaces_[surface].furnished) &&
+           !surfaceBlockers_[surface].empty();
   };
   bool blocked = false;
   for (int surface : route) blocked |= cutsRoute(surface);
@@ -1599,7 +1793,7 @@ bool NavMesh::FindRoutePath(const std::vector<int>& route, glm::vec3 start, glm:
 // graph over their corners). A start inside a padded blocker (a landing next
 // to a parapet) may leave it; a goal inside one is refused.
 bool NavMesh::FindBlockedSurfacePath(int surface, glm::vec3 start, glm::vec3 goal,
-                                     std::vector<glm::vec3>* outPath) const {
+                                     std::vector<glm::vec3>* outPath, CornerTree* cache) const {
   const WalkSurface& patch = walkSurfaces_[surface];
   const auto& blockers = surfaceBlockers_[surface];
   const glm::vec2 s(start.x, start.z), g(goal.x, goal.z);
@@ -1608,14 +1802,9 @@ bool NavMesh::FindBlockedSurfacePath(int surface, glm::vec3 start, glm::vec3 goa
   const auto crossesBlocker = [&](glm::vec2 from, glm::vec2 to, bool skipStartInside) {
     const glm::vec2 lo = glm::min(from, to), hi = glm::max(from, to);
     for (const auto& blocker : blockers) {
-      glm::vec2 bl = blocker.front(), bh = blocker.front();
-      for (const glm::vec2& p : blocker) {
-        bl = glm::min(bl, p);
-        bh = glm::max(bh, p);
-      }
-      if (bh.x < lo.x || bl.x > hi.x || bh.y < lo.y || bl.y > hi.y) continue;
-      if (skipStartInside && PointInConvexPolygon(s, blocker)) continue;
-      if (SegmentEntersConvexPolygon(from, to, blocker)) return true;
+      if (!blocker.Overlaps(lo, hi)) continue;
+      if (skipStartInside && PointInConvexPolygon(s, blocker.polygon)) continue;
+      if (SegmentEntersConvexPolygon(from, to, blocker.polygon)) return true;
     }
     return false;
   };
@@ -1625,59 +1814,58 @@ bool NavMesh::FindBlockedSurfacePath(int surface, glm::vec3 start, glm::vec3 goa
     outPath->emplace_back(g.x, SurfaceHeightAt(patch, g.x, g.y), g.y);
     return true;
   }
-  std::vector<glm::vec2> nodes = {s, g};
-  for (const auto& polygon : blockers) {
-    // Way-nodes sit a nudge outside their blocker: a corner on the boundary
-    // itself would read as blocked, and a leg running exactly along an edge
-    // is numerically unsafe against the strict-interior segment test.
-    for (const glm::vec2& p : ExpandConvexPolygon(polygon, 1e-3f)) {
-      if (SurfaceContains(surface, p.x, p.y) && !SurfaceBlocked(surface, p.x, p.y)) {
-        nodes.push_back(p);
-      }
-    }
-  }
-  std::vector<glm::vec2> blo(blockers.size()), bhi(blockers.size());
-  for (size_t i = 0; i < blockers.size(); ++i) {
-    blo[i] = bhi[i] = blockers[i].front();
-    for (const glm::vec2& p : blockers[i]) {
-      blo[i] = glm::min(blo[i], p);
-      bhi[i] = glm::max(bhi[i], p);
-    }
-  }
-  std::vector<char> startInside(blockers.size(), 0);
-  for (size_t i = 0; i < blockers.size(); ++i) {
-    startInside[i] = PointInConvexPolygon(s, blockers[i]);
-  }
-  const auto clear = [&](size_t from, size_t to) {
-    const glm::vec2 lo = glm::min(nodes[from], nodes[to]), hi = glm::max(nodes[from], nodes[to]);
-    for (size_t i = 0; i < blockers.size(); ++i) {
-      if (from == 0 && startInside[i]) continue;
-      if (bhi[i].x < lo.x || blo[i].x > hi.x || bhi[i].y < lo.y || blo[i].y > hi.y) continue;
-      if (SegmentEntersConvexPolygon(nodes[from], nodes[to], blockers[i])) return false;
-    }
-    return true;
-  };
-  const size_t n = nodes.size();
+  CornerTree local;
+  auto& [limit, nodes, distance, parent] = cache ? *cache : local;
   const float inf = std::numeric_limits<float>::infinity();
-  std::vector<float> distance(n, inf);
-  std::vector<int> parent(n, -1);
-  std::vector<char> closed(n, 0);
-  distance[0] = 0.0f;
-  for (;;) {
-    int current = -1;
-    for (size_t i = 0; i < n; ++i) {
-      if (!closed[i] && distance[i] < inf && (current < 0 || distance[i] < distance[current])) {
-        current = static_cast<int>(i);
+  if (nodes.empty()) {
+    nodes = {s, g};
+    for (const auto& blocker : blockers) {
+      const auto& polygon = blocker.polygon;
+      // Way-nodes sit a nudge outside their blocker: a corner on the boundary
+      // itself would read as blocked, and a leg running exactly along an edge
+      // is numerically unsafe against the strict-interior segment test.
+      for (const glm::vec2& p : ExpandConvexPolygon(polygon, 1e-3f)) {
+        if ((!cache || glm::distance(s, p) <= limit) &&
+            SurfaceContains(surface, p.x, p.y) && !SurfaceBlocked(surface, p.x, p.y)) {
+          nodes.push_back(p);
+        }
       }
     }
-    if (current < 0 || current == 1) break;
-    closed[current] = 1;
-    for (size_t next = 1; next < n; ++next) {
-      if (closed[next] || !clear(current, next)) continue;
-      const float candidate = distance[current] + glm::distance(nodes[current], nodes[next]);
-      if (candidate < distance[next]) {
-        distance[next] = candidate;
-        parent[next] = current;
+    const size_t n = nodes.size();
+    distance.assign(n, inf);
+    parent.assign(n, -1);
+    std::vector<char> closed(n, 0);
+    distance[0] = 0.0f;
+    for (;;) {
+      int current = -1;
+      for (size_t i = 0; i < n; ++i) {
+        if (!closed[i] && distance[i] < inf && (current < 0 || distance[i] < distance[current])) {
+          current = static_cast<int>(i);
+        }
+      }
+      if (current < 0 || current == 1) break;
+      closed[current] = 1;
+      for (size_t next = 1; next < n; ++next) {
+        if (closed[next] || (cache && next == 1)) continue;
+        const float candidate = distance[current] + glm::distance(nodes[current], nodes[next]);
+        if (candidate < distance[next] && (!cache || candidate <= limit) &&
+            !crossesBlocker(nodes[current], nodes[next], current == 0)) {
+          distance[next] = candidate;
+          parent[next] = current;
+        }
+      }
+    }
+  }
+  if (cache) {
+    // Slot 1 is the varying goal. The other slots form a shortest-path
+    // tree from the fixed source and cannot depend on this destination.
+    nodes[1] = g;
+    distance[1] = inf;
+    for (size_t i = 2; i < nodes.size(); ++i) {
+      const float d = distance[i] + glm::distance(nodes[i], g);
+      if (d <= limit && d < distance[1] && !crossesBlocker(nodes[i], g, false)) {
+        distance[1] = d;
+        parent[1] = static_cast<int>(i);
       }
     }
   }
@@ -2319,7 +2507,9 @@ std::vector<ReachField> SplitReachSheets(const ReachField& field) {
         if (field.Reached(ix, iz)) ++count[iz * nx + ix];
       }
     }
-    for (const ReachField::StackedSample& s : field.stacked) ++count[s.node];
+    for (const ReachField::StackedSample& s : field.stacked) {
+      if (!s.endpointBlocked) ++count[s.node];
+    }
     for (size_t i = 0; i < total; ++i) start[i + 1] = start[i] + count[i];
     samples.resize(start[total]);
     std::vector<int> cursor(start.begin(), start.end() - 1);
@@ -2334,6 +2524,7 @@ std::vector<ReachField> SplitReachSheets(const ReachField& field) {
       }
     }
     for (const ReachField::StackedSample& s : field.stacked) {
+      if (s.endpointBlocked) continue;  // Carved: not steppable, so not drawn.
       samples[cursor[s.node]++] = {s.node, s.dist, s.surfaceY, s.elevated, -1};
     }
   }

@@ -1,4 +1,5 @@
 name: see_through_building_outlines
+tags: [visibility, see-through]
 description: >
   PR #304 review: ink outlines on a camera-faded enterable building. The
   setup of occlusion_fade_building_interior (seed 7, one Blue figure on the

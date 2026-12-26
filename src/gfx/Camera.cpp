@@ -49,7 +49,7 @@ void OrbitCamera::Update(float dt) {
 
 void OrbitCamera::FocusOn(const glm::vec3& focusPoint, float halfExtent) {
   focusing_ = true;
-  focusTarget_ = glm::vec3(focusPoint.x, 0.0f, focusPoint.z);
+  focusTarget_ = glm::vec3(focusPoint.x, target.y, focusPoint.z);
   focusPitch_ = kMaxPitch;
   // Same margin as FitToExtent.
   targetDistance_ = std::clamp(halfExtent * 2.4f, kMinDistance, kMaxDistance);

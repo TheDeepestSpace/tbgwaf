@@ -1,0 +1,53 @@
+name: collapse_tall_grenades_ground_floor
+tags: [physics, collapse, destruction]
+description: >
+  Tall-building collapse by grenades: three blue figures lob grenades at the south wall over two
+  turns. Do grenade blasts alone bring a tall building down?
+
+camera:
+  target: [0, 0]
+  zoom: 2
+
+map:
+  half_extent: 22
+  buildings:
+    # Tall (5-storey, 13.5 m) generated residential block, seed 2, 10 x 10 m.
+    - {seed: 2, center: [0, 0], half_extent: [5, 5]}
+
+friendly_fire: false
+
+units:
+  - {id: 0, team: blue, position: [-4, 0, -15], facing_degrees: 90}
+  - {id: 1, team: blue, position: [0, 0, -15], facing_degrees: 90}
+  - {id: 2, team: blue, position: [4, 0, -15], facing_degrees: 90}
+  - {id: 3, team: red, position: [17, 0, 17], facing_degrees: 180}
+
+script:
+  - action: throw
+    actor: 0
+    at: [-3.5, 0, -6.5]
+  - action: throw
+    actor: 1
+    at: [0, 0, -6.5]
+  - action: throw
+    actor: 2
+    at: [3.5, 0, -6.5]
+  - action: pass
+    actor: 3
+  - action: commit
+  - action: throw
+    actor: 0
+    at: [-1.5, 0, -6.5]
+  - action: throw
+    actor: 1
+    at: [1.5, 0, -6.5]
+  - action: throw
+    actor: 2
+    at: [0, 0, -6.5]
+  - action: pass
+    actor: 3
+  - action: commit
+  - assert: {solid_at: [0, 1.5, -4.85], solid: false}
+  - action: camera
+    yaw_degrees: -60
+    comment: Overview orbit of the damaged building.

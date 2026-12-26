@@ -1,0 +1,45 @@
+name: multi_target_crossing_single_turn
+tags: [movement, move]
+description: >
+  Single-turn planning with several figures whose straight walks all cross the middle at
+  the same moment (blue0 north-south, blue1 west-east, red2 diagonal), plus blue3 standing
+  still on the crossing. Each plan is routed around the earlier plans in space and time and
+  around the standing figure, so every click is accepted and everybody still ends exactly on
+  their destination without overlapping. The per-turn goldens show the time-aware movement
+  boundary with holes where planned figures will be.
+
+camera:
+  target: [0, 0]
+  zoom: 22
+
+map:
+  obstacles: []
+
+units:
+  - {id: 0, team: blue, position: [0, 0, -8], facing_degrees: 0}
+  - {id: 1, team: blue, position: [-8, 0, 0], facing_degrees: 90}
+  - {id: 2, team: red, position: [5, 0, 5], facing_degrees: 225}
+  - {id: 3, team: blue, position: [0.5, 0, 0.5], facing_degrees: 0}
+
+script:
+  - action: pass
+    actor: 3
+    comment: Stays on the crossing; every walk detours around it
+  - action: move
+    actor: 0
+    destination: [0, 0, 8]
+    comment: North-south through the middle
+  - action: move
+    actor: 1
+    destination: [8, 0, 0]
+    comment: West-east through the middle at the same time
+  - action: move
+    actor: 2
+    destination: [-5, 0, -5]
+    comment: Diagonal through the middle at the same time
+  - action: commit
+  - assert: {unit: 0, position: [0, 0, 8], tolerance: 0.1}
+  - assert: {unit: 1, position: [8, 0, 0], tolerance: 0.1}
+  - assert: {unit: 2, position: [-5, 0, -5], tolerance: 0.1}
+  - assert: {unit: 3, position: [0.5, 0, 0.5], tolerance: 0.05}
+  - assert: {round: 2}

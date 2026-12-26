@@ -133,12 +133,22 @@ struct ReachField {
     float dist = 0.0f;
     float surfaceY = 0.0f;
     char elevated = 1;
+    // Same meaning as ReachField::endpointBlocked, for this sample's layer
+    // (only ever set when the field was computed against MovingBlockers).
+    char endpointBlocked = 0;
   };
   std::vector<StackedSample> stacked;
   // Terrain height per node (surfaceY before the elevated pass overwrote
   // stacked nodes). Kept only while `stacked` is non-empty; SplitReachSheets
   // uses it as the base height of nodes a sheet does not reach.
   std::vector<float> groundY;
+  // The pure ground pass's dist/parent, snapshotted before the elevated and
+  // terrain-roof passes overwrite cells they price cheaper. Route extraction
+  // (GameLogic's dodge planning) follows these, so a timed ground route
+  // survives to and through cells whose grid sample became an upper layer.
+  // Only filled for fields computed against MovingBlockers.
+  std::vector<float> groundDist;
+  std::vector<int> groundParent;
   // Sheets from SplitReachSheets only: CSR list, per node, of the surface
   // heights of every reached sample of the parent field (this sheet's and
   // its siblings'). The frontier smoothing and outline suppress a boundary
@@ -166,13 +176,13 @@ struct ReachField {
     if (ix < 0 || iz < 0 || ix >= nx || iz >= nz) return false;
     const int node = iz * nx + ix;
     if (Reached(ix, iz) && std::fabs(p.y - surfaceY[node]) <= layerTolerance) return true;
-    // Stacked layers beyond the grid's one sample per node. These carry no
-    // endpoint-blocking flags; the authoritative path sweep still validates
-    // the final destination.
+    // Stacked layers beyond the grid's one sample per node, minus the ones
+    // another figure's plan still occupies when the mover would stop there
+    // (endpointBlocked, same carve as the grid sample's).
     auto it = std::lower_bound(stacked.begin(), stacked.end(), node,
                                [](const StackedSample& s, int n) { return s.node < n; });
     for (; it != stacked.end() && it->node == node; ++it) {
-      if (std::fabs(p.y - it->surfaceY) <= layerTolerance) return true;
+      if (!it->endpointBlocked && std::fabs(p.y - it->surfaceY) <= layerTolerance) return true;
     }
     return false;
   }
@@ -195,6 +205,12 @@ struct ReachField {
     return glm::vec3(minX + ix * step, y, minZ + iz * step);
   }
 };
+
+// Radius around a walk surface's ground-entry foot within which ground grid
+// nodes stand in for it: ComputeReachField prices a blocked/clear entry off
+// them, and GameLogic's dodge routing snaps the climb's foot to one. Shared
+// so a foot the field prices as reachable is one the dodge can route to.
+constexpr float kReachFootSnap = 0.6f;
 
 // Time-dependent circular blockers for ComputeReachField (issue #267): the
 // other figures' already-planned movements. Blocker `k` stands at
@@ -340,8 +356,16 @@ class NavMesh {
   void BuildSurfaceCaches(float agentRadius);
   bool SurfaceContains(int surface, float x, float z) const;
   bool SurfaceBlocked(int surface, float x, float z) const;
+  // A reach field queries thousands of destinations from the same entry
+  // point. Solve the visibility graph to all obstacle corners just once.
+  struct CornerTree {
+    float budget = 0;
+    std::vector<glm::vec2> nodes;
+    std::vector<float> distance;
+    std::vector<int> parent;
+  };
   bool FindBlockedSurfacePath(int surface, glm::vec3 start, glm::vec3 goal,
-                              std::vector<glm::vec3>* outPath) const;
+                              std::vector<glm::vec3>* outPath, CornerTree* cache = nullptr) const;
   const std::vector<int>& SurfaceCandidates(float x, float z) const;
 
   std::vector<NavCell> cells_;
@@ -350,7 +374,14 @@ class NavMesh {
   NavRegion region_;
   HeightField ground_;                            // Empty = flat ground at y 0.
   std::vector<WalkSurface> walkSurfaces_;
-  std::vector<std::vector<std::vector<glm::vec2>>> surfaceBlockers_;  // Agent-padded.
+  struct SurfaceBlocker {
+    std::vector<glm::vec2> polygon;  // Agent-padded.
+    glm::vec2 lo, hi;
+    bool Overlaps(glm::vec2 a, glm::vec2 b) const {
+      return hi.x >= a.x && lo.x <= b.x && hi.y >= a.y && lo.y <= b.y;
+    }
+  };
+  std::vector<std::vector<SurfaceBlocker>> surfaceBlockers_;
   std::vector<std::vector<glm::vec2>> paddedPolygons_;
   // Per padded polygon: how far inside the outline the visible face sits
   // (the pad it was expanded by; 0 for low-deck headroom blockers).

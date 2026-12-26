@@ -1,4 +1,5 @@
 name: flag_carrier_killed_teammate_picks_up
+tags: [game-modes, flag]
 description: >
   CTF part 1 (carry mode): after the carrier dies and drops the flag, a surviving teammate
   can pick it up just by passing through the spot -- the same auto-pickup as for anyone.

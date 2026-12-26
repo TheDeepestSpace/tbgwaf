@@ -706,7 +706,8 @@ FigureParts BuildRagdollFigure(const Unit& unit, bool compactWeapon) {
   return parts;
 }
 
-FigureParts BuildFigureBase(const Unit& unit, bool compactWeapon, RagdollPose* joints = nullptr) {
+FigureParts BuildFigureBase(const Unit& unit, bool compactWeapon, RagdollPose* joints = nullptr,
+                            bool unarmed = false) {
   if (!joints && RagdollActive(unit)) return BuildRagdollFigure(unit, compactWeapon);
   // Every body part shares the one flat team color; only the weapon differs.
   const glm::vec4 teamColor = unit.team == Team::Blue ? glm::vec4(0.2f, 0.45f, 0.95f, 1.0f)
@@ -1125,7 +1126,22 @@ FigureParts BuildFigureBase(const Unit& unit, bool compactWeapon, RagdollPose* j
   parts.push_back({JointBall(rightShin, kLegRadius * 0.96f), teamColor});
   parts.push_back({RoundedSegment(rightShin, kLowerLegLength, kLegRadius * 0.94f), teamColor});
 
-  if (ClassOf(unit.weapon) == WeaponClass::Handgun) {
+  if (unarmed) {
+    // Portrait stance: no weapon, both arms hanging straight down at the
+    // sides -- straight, mirror-symmetric about the figure's median plane,
+    // like a starfish with the hands lowered.
+    constexpr float kRestSplay = glm::radians(25.0f);
+    constexpr float kRestElbow = 0.0f;
+    for (const float side : {-1.0f, 1.0f}) {
+      const glm::mat4 upper =
+          LimbFrame(figure, glm::vec3(0.0f, kShoulderHeight, side * kArmSideOffset), 0.0f, 0.0f,
+                    -side * kRestSplay);
+      const glm::mat4 fore = ChildBoneFrame(upper, kUpperArmLength, kRestElbow);
+      parts.push_back({RoundedSegment(upper, kUpperArmLength, kArmRadius), teamColor});
+      parts.push_back({JointBall(fore, kArmRadius), teamColor});
+      parts.push_back({RoundedSegment(fore, kLowerArmLength, kArmRadius * 0.92f), teamColor});
+    }
+  } else if (ClassOf(unit.weapon) == WeaponClass::Handgun) {
     // One-handed carry (the original rig): the free left arm hangs/swings
     // with the gait, the gun arm swings too while running, snaps up to a
     // straight horizontal aim for the shot, and the pistol pitches between
@@ -1348,5 +1364,13 @@ FigureParts BuildFigureImpl(const Unit& unit, bool compactWeapon) {
 FigureParts BuildFigure(const Unit& unit) { return BuildFigureImpl(unit, false); }
 
 FigureParts BuildFigureWireframe(const Unit& unit) { return BuildFigureImpl(unit, true); }
+
+FigureParts BuildFigureRestPose(const Unit& unit) {
+  Unit idle;  // Default-constructed: standing idle, nothing in flight.
+  idle.id = unit.id;
+  idle.team = unit.team;
+  idle.weapon = unit.weapon;
+  return BuildFigureBase(idle, true, nullptr, /*unarmed=*/true);
+}
 
 }  // namespace gfx

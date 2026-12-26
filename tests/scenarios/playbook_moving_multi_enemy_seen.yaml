@@ -3,6 +3,7 @@
 # and halts mid-walk.
 # Mirrors TestGameLogicPlaybookMultiEnemyTieBreak.
 name: playbook_moving_multi_enemy_seen
+tags: [combat, playbook]
 
 camera:
   target: [8, 3]

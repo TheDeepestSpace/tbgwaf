@@ -146,12 +146,16 @@ constexpr float kInteriorFadeOpacity = 0.8f;
 // Issue #405: a block eases into / out of its see-through opacity over this
 // long (smoothstep), instead of popping.
 constexpr float kFadeSeconds = 0.5f;
-// Opacity of a block at fade `level` (0 opaque .. 1 fully faded, linear in
-// time) whose fully faded opacity is `faded`; smoothstep eased.
-float EasedFadeOpacity(float level, float faded) {
+// Eased (smoothstep) fraction of the way to fully faded at fade `level`
+// (0 opaque .. 1 fully faded, linear in time). Also the dithered-discard
+// fraction of a transitioning block's opaque re-draw (uDitherFade).
+float EasedFadeLevel(float level) {
   level = std::clamp(level, 0.0f, 1.0f);
-  const float eased = level * level * (3.0f - 2.0f * level);
-  return 1.0f + (faded - 1.0f) * eased;
+  return level * level * (3.0f - 2.0f * level);
+}
+// Opacity of a block at fade `level` whose fully faded opacity is `faded`.
+float EasedFadeOpacity(float level, float faded) {
+  return 1.0f + (faded - 1.0f) * EasedFadeLevel(level);
 }
 // Walk surfaces (decks, ramps, floors) are drawn as slabs this thick under
 // their top plane; matches the gameplay LOS check (LineOfSightClear).
@@ -291,6 +295,10 @@ uniform int uNpr;
 // G-buffer pass for outlining see-through geometry: 1 shell, 2 interior,
 // 3 interior drawn at the shell's opacity, 4 a stair seen through a slab.
 uniform int uFadedMark;
+// Issue #405: fraction (0..1) of this draw's fragments to discard in a 4x4
+// Bayer pattern -- the opaque half of the see-through crossfade (see
+// drawFadeTransitions). 0 draws everything.
+uniform float uDitherFade;
 uniform int uCelBands;
 uniform float uCelSoftness;
 // Round maps (issue #398): the playable circle drawn as a thick dark line
@@ -367,6 +375,18 @@ float ComputeShadow(vec3 normal) {
 }
 
 void main() {
+  // Screen-door crossfade (issue #405): a block entering or leaving the
+  // see-through state is re-drawn opaque minus a Bayer-dithered fraction of
+  // its fragments; the translucent re-draw blends into the holes, so its
+  // real look dissolves over the transition instead of swapping out in one
+  // frame.
+  if (uDitherFade > 0.0) {
+    const float kBayer[16] =
+        float[16](0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0,
+                  3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0);
+    ivec2 cell = ivec2(gl_FragCoord.xy) & 3;
+    if (uDitherFade * 16.0 > kBayer[cell.y * 4 + cell.x] + 0.5) discard;
+  }
   vec3 normal = normalize(vWorldNormal);
   vec3 viewDir = normalize(uViewPos - vWorldPos);
   if (dot(normal, viewDir) < 0.0) normal = -normal;
@@ -5230,6 +5250,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   litShader_.SetInt("uNpr", nprActive ? 1 : 0);
   litShader_.SetInt("uCelBands", std::clamp(debug.nprSettings.celBands, 2, 16));
   litShader_.SetFloat("uCelSoftness", std::clamp(debug.nprSettings.celSoftness, 0.0f, 1.0f));
+  litShader_.SetFloat("uDitherFade", 0.0f);
   // Issue #398: the round map's boundary line and the haze past it
   // (figures excepted, below).
   const glm::vec3 boundaryLine(game.GetScene().mapRadius, kBoundaryLineHalfWidth,
@@ -5252,6 +5273,49 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   const std::function<bool(int)> skipFadedRoofGroup =
       anyFaded ? std::function<bool(int)>([&](int i) { return i >= 0 && fadeSurface[i] != 0; })
                : std::function<bool(int)>();
+  // Issue #405 endpoint smoothing: easing the translucent re-draw's opacity
+  // is not enough on its own -- the moment a piece's fade level leaves 0 it
+  // is dropped from the opaque pass, so its real look (window cuts, facade
+  // relief, received shadows, and everything the depth buffer hid behind
+  // it) swapped for the translucent prism in a single frame, and swapped
+  // back just as sharply when the level returned to 0. A transitioning
+  // piece (0 < level < 1) is therefore re-drawn right after its batch's
+  // opaque draw, depth writes intact, minus an eased Bayer-dithered
+  // fraction of its fragments (uDitherFade); the translucent re-draw after
+  // the figures blends into the discarded pixels only, so the two
+  // representations cross-fade per pixel and both ends of the transition
+  // match the steady states exactly.
+  const auto drawFadeTransitions = [&](const LitTriangleMesh& mesh, const glm::vec4& color,
+                                       size_t groupCount,
+                                       const std::function<float(int)>& levelOf) {
+    if (debug.disableOcclusionFade || !mesh.HasGeometry()) return;
+    // Pieces that started their transition together share one level, so one
+    // dithered draw per distinct value (almost always a single one).
+    std::vector<float> fades;
+    for (size_t g = 0; g < groupCount; ++g) {
+      const float level = levelOf(static_cast<int>(g));
+      if (level <= 0.0f || level >= 1.0f) continue;
+      const float fade = EasedFadeLevel(level);
+      if (std::find(fades.begin(), fades.end(), fade) == fades.end()) fades.push_back(fade);
+    }
+    for (const float fade : fades) {
+      litShader_.SetFloat("uDitherFade", fade);
+      DrawLitVisible(litShader_, mesh, viewProj, lightSpaceMatrix_, color, onScreen,
+                     [&](int g) {
+                       const float level = levelOf(g);
+                       return level <= 0.0f || level >= 1.0f || EasedFadeLevel(level) != fade;
+                     });
+    }
+    if (!fades.empty()) litShader_.SetFloat("uDitherFade", 0.0f);
+  };
+  const auto surfaceFadeLevel = [&](int i) {
+    return i >= 0 && i < static_cast<int>(fadeLevels.surface.size()) ? fadeLevels.surface[i]
+                                                                     : 0.0f;
+  };
+  const auto obstacleFadeLevel = [&](int i) {
+    return i >= 0 && i < static_cast<int>(fadeLevels.obstacle.size()) ? fadeLevels.obstacle[i]
+                                                                      : 0.0f;
+  };
   if (drawTerrain) {
     // Retaining-wall tops coincide with the high pad. Bias the terrain
     // behind the solid geometry to keep their shared edge free of z-fighting.
@@ -5271,6 +5335,8 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     if (tunnelRoofMesh_.HasGeometry()) {
       DrawLitVisible(litShader_, tunnelRoofMesh_, viewProj, lightSpaceMatrix_,
                      glm::vec4(kDeckColor, 1.0f), onScreen, skipFadedRoofGroup);
+      drawFadeTransitions(tunnelRoofMesh_, glm::vec4(kDeckColor, 1.0f), walkSurfaces.size(),
+                          surfaceFadeLevel);
     }
     DrawLitModel(litShader_, terrainStairMesh_, viewProj, lightSpaceMatrix_, glm::mat4(1.0f),
                  glm::vec4(kDeckColor, 1.0f));
@@ -5295,9 +5361,13 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   if (drawTerrain) {
     DrawLitVisible(litShader_, terrainSidewalkMesh_, viewProj, lightSpaceMatrix_,
                    glm::vec4(0.36f, 0.37f, 0.39f, 1.0f), onScreen, skipFadedRoofGroup);
+    drawFadeTransitions(terrainSidewalkMesh_, glm::vec4(0.36f, 0.37f, 0.39f, 1.0f),
+                        walkSurfaces.size(), surfaceFadeLevel);
     thermalMaterial(ThermalMaterial::Asphalt);
     DrawLitVisible(litShader_, terrainRoadMesh_, viewProj, lightSpaceMatrix_,
                    glm::vec4(0.13f, 0.14f, 0.16f, 1.0f), onScreen, skipFadedRoofGroup);
+    drawFadeTransitions(terrainRoadMesh_, glm::vec4(0.13f, 0.14f, 0.16f, 1.0f),
+                        walkSurfaces.size(), surfaceFadeLevel);
   }
   thermalMaterial(ThermalMaterial::Concrete);
   for (const tactics::RoadSurface& sidewalk : game.GetScene().sidewalkSurfaces) {
@@ -5383,6 +5453,8 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   if (deckMesh_.HasGeometry()) {
     DrawLitVisible(litShader_, deckMesh_, viewProj, lightSpaceMatrix_, glm::vec4(kDeckColor, 1.0f),
                    onScreen, unlessFaded(skipFadedSurface));
+    drawFadeTransitions(deckMesh_, glm::vec4(kDeckColor, 1.0f), walkSurfaces.size(),
+                        surfaceFadeLevel);
   }
 
   thermalMaterial(ThermalMaterial::Building);
@@ -5393,6 +5465,8 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   if (obstacleMesh_.HasGeometry()) {
     DrawLitVisible(litShader_, obstacleMesh_, viewProj, lightSpaceMatrix_,
                    glm::vec4(kObstacleColor, 1.0f), onScreen, unlessFaded(skipFadedObstacle));
+    drawFadeTransitions(obstacleMesh_, glm::vec4(kObstacleColor, 1.0f), obstacles.size(),
+                        obstacleFadeLevel);
   }
   if (streetFurnitureMesh_.HasGeometry()) {
     DrawLitVisible(litShader_, streetFurnitureMesh_, viewProj, lightSpaceMatrix_,
@@ -5408,10 +5482,18 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       return (b.obstacle >= 0 && fadeObstacle[b.obstacle]) ||
              (b.surface >= 0 && fadeSurface[b.surface]);
     };
+    // A beam is simply hidden while its obstacle/surface is faded, so it
+    // dissolves with that occluder's transition.
+    const auto beamFadeLevel = [&](int i) {
+      const auto& b = beams[i];
+      return std::max(b.obstacle >= 0 ? obstacleFadeLevel(b.obstacle) : 0.0f,
+                      b.surface >= 0 ? surfaceFadeLevel(b.surface) : 0.0f);
+    };
     thermalMaterial(ThermalMaterial::PaintedMetal);
     for (size_t i = 0; i < beamMeshes_.size(); ++i) {
       DrawLitVisible(litShader_, beamMeshes_[i], viewProj, lightSpaceMatrix_, paint[i],
                      onScreen, unlessFaded(hidden));
+      drawFadeTransitions(beamMeshes_[i], paint[i], beams.size(), beamFadeLevel);
     }
     thermalMaterial(ThermalMaterial::Building);
   }
@@ -5429,6 +5511,12 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   if (facadeMesh_.HasGeometry()) {
     DrawLitVisible(litShader_, facadeMesh_, viewProj, lightSpaceMatrix_,
                    glm::vec4(kObstacleColor, 1.0f), onScreen, unlessFaded(skipFadedBuilding));
+    drawFadeTransitions(facadeMesh_, glm::vec4(kObstacleColor, 1.0f),
+                        fadeLevels.building.size(), [&](int b) {
+                          return b >= 0 && b < static_cast<int>(fadeLevels.building.size())
+                                     ? fadeLevels.building[b]
+                                     : 0.0f;
+                        });
   }
 
   // Building and overpass massing: parapets, roof furniture, awnings,
@@ -5439,6 +5527,12 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   if (massingMesh_.HasGeometry()) {
     DrawLitVisible(litShader_, massingMesh_, viewProj, lightSpaceMatrix_,
                    glm::vec4(kObstacleColor, 1.0f), onScreen, unlessFaded(skipFadedMassing));
+    drawFadeTransitions(massingMesh_, glm::vec4(kObstacleColor, 1.0f), massing.size(),
+                        [&](int i) {
+                          return i >= 0 && i < static_cast<int>(fadeLevels.massing.size())
+                                     ? fadeLevels.massing[i]
+                                     : 0.0f;
+                        });
   }
 
   // Zipline anchor posts (the cable itself is drawn with the line overlays).
@@ -5473,6 +5567,35 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       geometryMesh_.SetMesh(solid.first, solid.second);
       DrawLitModel(litShader_, geometryMesh_, viewProj, lightSpaceMatrix_, glm::mat4(1.0f),
                    glm::vec4(kObstacleColor * 0.82f, 1.0f));
+    }
+    // Chunks in see-through transition, dithered like the static batches
+    // above (see drawFadeTransitions).
+    if (!debug.disableOcclusionFade) {
+      const size_t chunkCount = std::min(debrisChunks_.size(), fadeLevels.chunk.size());
+      std::vector<float> fades;
+      for (size_t c = 0; c < chunkCount; ++c) {
+        const float level = fadeLevels.chunk[c];
+        if (level <= 0.0f || level >= 1.0f) continue;
+        const float fade = EasedFadeLevel(level);
+        if (std::find(fades.begin(), fades.end(), fade) == fades.end()) fades.push_back(fade);
+      }
+      for (const float fade : fades) {
+        std::pair<std::vector<LitTriangleMesh::Vertex>, std::vector<GLuint>> mesh;
+        for (size_t c = 0; c < chunkCount; ++c) {
+          const float level = fadeLevels.chunk[c];
+          if (level <= 0.0f || level >= 1.0f || EasedFadeLevel(level) != fade) continue;
+          const GLuint base = static_cast<GLuint>(mesh.first.size());
+          mesh.first.insert(mesh.first.end(), debrisChunks_[c].vertices.begin(),
+                            debrisChunks_[c].vertices.end());
+          for (const GLuint i : debrisChunks_[c].indices) mesh.second.push_back(base + i);
+        }
+        if (mesh.second.empty()) continue;
+        geometryMesh_.SetMesh(mesh.first, mesh.second);
+        litShader_.SetFloat("uDitherFade", fade);
+        DrawLitModel(litShader_, geometryMesh_, viewProj, lightSpaceMatrix_, glm::mat4(1.0f),
+                     glm::vec4(kObstacleColor * 0.82f, 1.0f));
+      }
+      if (!fades.empty()) litShader_.SetFloat("uDitherFade", 0.0f);
     }
   }
   thermalMaterial(ThermalMaterial::Figure);
@@ -5799,7 +5922,9 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
         pieces.push_back({obstacles[f.obstacle].footprint.empty() ? PieceType::Box
                                                                   : PieceType::Obstacle,
                           f.obstacle, ThermalMaterial::Building,
-                          glm::vec4(kObstacleColor, kInteriorFadeOpacity), 0, true});
+                          glm::vec4(kObstacleColor, easedOpacity(fadeLevels.obstacle, f.obstacle,
+                                                                 kInteriorFadeOpacity)),
+                          0, true});
       }
       for (const FadedOccluder& f : interior) {
         if (f.surface < 0) continue;

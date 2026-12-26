@@ -13,16 +13,12 @@ void MapView::Destroy() {
   renderer_.Destroy();
 }
 
-void MapView::Open(uint32_t seed, bool x4) {
-  tactics::MapGeneratorConfig config;
-  if (!x4) {
-    config.blocksX = 4;
-    config.blocksZ = 4;
-  }
-  tactics::Scene scene = tactics::GenerateUrbanMap(seed, config);
+void MapView::Open(uint32_t seed, const std::string& kind) {
+  tactics::Scene scene = tactics::GenerateMapByKind(seed, kind);
+  camera_ = gfx::OrbitCamera();
+  if (scene.water && !scene.units.empty()) camera_.target.y = scene.units.front().position.y;
   scene.units.clear();  // Map only: no figures.
   game_ = std::make_unique<tactics::GameLogic>(std::move(scene));
-  camera_ = gfx::OrbitCamera();
   camera_.FitToExtent(game_->GetScene().mapHalfExtent);
 }
 

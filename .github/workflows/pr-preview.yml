@@ -2,7 +2,8 @@ name: Deploy PR preview to GitHub Pages
 
 on:
   pull_request:
-    types: [opened, reopened, synchronize, closed]
+    # Closing is handled by pr-preview-cleanup.yml.
+    types: [opened, reopened, synchronize]
 
 permissions:
   contents: write
@@ -26,7 +27,7 @@ jobs:
   ci_image:
     # Forked PRs don't get a token with write access, so previews are
     # limited to same-repo branches.
-    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.action != 'closed'
+    if: github.event.pull_request.head.repo.full_name == github.repository
     permissions:
       contents: read
       packages: write
@@ -39,7 +40,7 @@ jobs:
 
   dev_image:
     needs: ci_image
-    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.action != 'closed'
+    if: github.event.pull_request.head.repo.full_name == github.repository
     permissions:
       contents: read
       packages: write
@@ -55,7 +56,7 @@ jobs:
   # collect them into the page inside the preview job. ---
   build_runner:
     needs: dev_image
-    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.action != 'closed'
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/thedeepestspace/tbgwaf-dev:pr-${{ github.event.pull_request.number }}
@@ -90,7 +91,7 @@ jobs:
 
   # Sizes the shard matrix from the scenario count (0 shards = skip recording).
   plan_shards:
-    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.action != 'closed'
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     outputs:
       count: ${{ steps.plan.outputs.count }}
@@ -171,13 +172,9 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # Deploys the playable WASM build first; this creates pr-preview/pr-N (the
-  # action replaces the whole directory), so the publish_* jobs below wait
-  # for it and then add their results with plain commits.
-  preview:
+  build_preview:
     needs: dev_image
-    # The closed action skips the image builds and only cleans up the preview.
-    if: ${{ !cancelled() && github.event.pull_request.head.repo.full_name == github.repository && (needs.dev_image.result == 'success' || needs.dev_image.result == 'skipped') }}
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/thedeepestspace/tbgwaf-dev:pr-${{ github.event.pull_request.number }}
@@ -191,17 +188,11 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # Full history: the scenario review page classifies scenarios as
-          # new/modified/deleted via `git diff <base>...<head>`, which needs
-          # the merge base to be present locally.
-          fetch-depth: 0
 
       - name: Trust workspace for git
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
       - name: Configure (Emscripten)
-        if: github.event.action != 'closed'
         run: |
           . /opt/emsdk/emsdk_env.sh > /dev/null
           # Point the preview at this PR's backend (server-deploy.yml) when the PR has one.
@@ -210,13 +201,11 @@ jobs:
           emcmake cmake -B build-web -G Ninja -DCMAKE_BUILD_TYPE=Release -DTBGWAF_SERVER_URL="$server_url"
 
       - name: Build tactics_app (WASM/WebGL2)
-        if: github.event.action != 'closed'
         run: |
           . /opt/emsdk/emsdk_env.sh > /dev/null
           cmake --build build-web
 
       - name: Assemble Pages site
-        if: github.event.action != 'closed'
         run: |
           mkdir -p site site/gallery
           cp build-web/index.html site/
@@ -232,19 +221,46 @@ jobs:
           cp build-web/blast_shots.js site/gallery/
           cp -r build-web/blast_gallery site/gallery/
 
+      - name: Upload playable build
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: preview-site
+          path: site
+          if-no-files-found: error
+          retention-days: 1
+
+  # Deploys the playable WASM build first; this creates pr-preview/pr-N (the
+  # action replaces the whole directory), so the publish_* jobs below wait
+  # for it and then add their results with plain commits.
+  preview:
+    needs: build_preview
+    concurrency:
+      group: gh-pages-deploy
+      cancel-in-progress: false
+      queue: max
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download playable build
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: preview-site
+          path: site
+
       - name: Deploy PR preview
         uses: rossjrw/pr-preview-action@ffa7509e91a3ec8dfc2e5536c4d5c1acdf7a6de9 # v1.8.1
         with:
           source-dir: ./site/
           preview-branch: gh-pages
           umbrella-dir: pr-preview
-          action: auto
+          action: deploy
 
       # The pr-preview action's own sticky comment links only to the site
       # root (the playable build); add/refresh one direct link to the
       # scenario review page so reviewers can click straight through.
       - name: Link scenario review page on the PR
-        if: github.event.action != 'closed'
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -273,7 +289,7 @@ jobs:
 
   performance:
     needs: dev_image
-    if: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.event.action != 'closed' }}
+    if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/thedeepestspace/tbgwaf-dev:pr-${{ github.event.pull_request.number }}
@@ -357,7 +373,7 @@ jobs:
   # comment's counts). ---
   hud_browser:
     needs: dev_image
-    if: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.event.action != 'closed' }}
+    if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/thedeepestspace/tbgwaf-dev:pr-${{ github.event.pull_request.number }}
@@ -399,7 +415,7 @@ jobs:
 
   hud_native:
     needs: dev_image
-    if: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.event.action != 'closed' }}
+    if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/thedeepestspace/tbgwaf-dev:pr-${{ github.event.pull_request.number }}
@@ -442,13 +458,12 @@ jobs:
 
   # Publish jobs run after the preview deploy (which replaces the whole
   # pr-preview/pr-N directory) and add their files with a plain commit.
-  # Publishes share one concurrency group with `queue: max` (up to 100 pending
-  # jobs wait their turn instead of replacing each other), so gh-pages pushes
-  # are serialized; publish_to_preview.sh's fetch-and-retry covers other
-  # writers (e.g. pages.yml).
+  # Every job that pushes to gh-pages, in any workflow, shares the
+  # gh-pages-deploy group with `queue: max` (up to 100 pending jobs wait their
+  # turn instead of replacing each other). Keep builds out of those jobs.
   publish_scenarios:
     needs: [preview, plan_shards, scenario_shard]
-    if: ${{ github.event.action != 'closed' && needs.preview.result == 'success' && (needs.scenario_shard.result == 'success' || (needs.scenario_shard.result == 'skipped' && needs.plan_shards.result == 'success')) }}
+    if: ${{ needs.preview.result == 'success' && (needs.scenario_shard.result == 'success' || (needs.scenario_shard.result == 'skipped' && needs.plan_shards.result == 'success')) }}
     concurrency:
       group: gh-pages-deploy
       cancel-in-progress: false
@@ -499,7 +514,7 @@ jobs:
 
   publish_performance:
     needs: [preview, performance]
-    if: ${{ github.event.action != 'closed' && needs.preview.result == 'success' && needs.performance.result == 'success' }}
+    if: ${{ needs.preview.result == 'success' && needs.performance.result == 'success' }}
     concurrency:
       group: gh-pages-deploy
       cancel-in-progress: false
@@ -535,7 +550,7 @@ jobs:
   # WASM build broke) is reported on the page instead.
   publish_hud:
     needs: [preview, hud_browser, hud_native]
-    if: ${{ !cancelled() && github.event.action != 'closed' && needs.preview.result == 'success' }}
+    if: ${{ !cancelled() && needs.preview.result == 'success' }}
     concurrency:
       group: gh-pages-deploy
       cancel-in-progress: false

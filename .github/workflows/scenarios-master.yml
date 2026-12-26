@@ -11,10 +11,10 @@ permissions:
   contents: write
   packages: read
 
-# Same group as pages.yml / performance.yml / pr-preview publishers: gh-pages
-# writes are serialized, none is dropped.
+# Orders this workflow's runs; only the publish job takes the gh-pages lock, so
+# a slow or hung recording does not block other publishes.
 concurrency:
-  group: gh-pages-deploy
+  group: scenarios-master
   cancel-in-progress: false
   queue: max
 
@@ -57,6 +57,31 @@ jobs:
               --server build/tbgwaf_server_testctl \
               --out site/scenarios \
               --performance-url ../performance/
+
+      - name: Upload page
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: scenarios-site
+          path: site/scenarios
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: scenarios
+    concurrency:
+      group: gh-pages-deploy
+      cancel-in-progress: false
+      queue: max
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download page
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: scenarios-site
+          path: site/scenarios
 
       # Replace scenarios/ wholesale so removed scenarios' media don't linger;
       # everything else on gh-pages (game, gallery, pr-preview, performance) is untouched.

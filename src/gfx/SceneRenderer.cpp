@@ -3645,14 +3645,12 @@ void DrawAimMarker(const Shader& colorShader, ColorTriangleMesh& mesh,
 // team's own living figures, the movement-frontier overlay, movement
 // indicators (preview/planned paths, destination ghosts) and remembered-
 // sighting ghosts/arrows -- as world-space probe points. Any obstacle or
-// deck slab crossing a camera->probe segment is drawn see-through.
-// `selectedRoof`: the roof-access building whose roof the selected figure
-// stands on (tactics::BuildingRoofUnder), or -1. Its movement frontier down
-// the hatch into that building's storeys is not probed: x-raying the whole
-// building under the figure's feet only to show the reach below hides the
-// roof the figure is actually standing on.
+// deck slab crossing a camera->probe segment is drawn see-through. The
+// frontier is probed everywhere, including down the hatch into the storeys
+// of the building the selected figure stands on (issue #461): that reach is
+// only readable with the building faded.
 std::vector<glm::vec3> CollectSeeThroughProbes(const GameLogic& game, Team team, bool fogActive,
-                                               const PaneOverlays& overlays, int selectedRoof) {
+                                               const PaneOverlays& overlays) {
   // The omniscient spectator keeps both teams' figures and plans visible.
   const bool allTeams = overlays.spectatorFov;
   // Probes hover slightly above their surface so grazing contact with the
@@ -3678,12 +3676,6 @@ std::vector<glm::vec3> CollectSeeThroughProbes(const GameLogic& game, Team team,
     }
   };
   if (overlays.movePreviewPath) addPolyline(*overlays.movePreviewPath);
-  const auto underRoof = [&](const glm::vec3& p) {
-    if (selectedRoof < 0 || selectedRoof >= static_cast<int>(scene.buildings.size())) return false;
-    const tactics::Building& b = scene.buildings[selectedRoof];
-    return p.y < tactics::RoofSlabTop(scene, b) - 0.1f &&
-           tactics::PointInConvexPolygon(glm::vec2(p.x, p.z), b.footprint);
-  };
   if (overlays.moveFrontier && overlays.moveFrontier->nx > 0) {
     const tactics::ReachField& f = *overlays.moveFrontier;
     const int stride =
@@ -3692,7 +3684,6 @@ std::vector<glm::vec3> CollectSeeThroughProbes(const GameLogic& game, Team team,
       for (int ix = 0; ix < f.nx; ix += stride) {
         if (!f.Reached(ix, iz)) continue;
         const glm::vec3 node = f.Node(ix, iz);
-        if (underRoof(node)) continue;
         probes.push_back(node + glm::vec3(0.0f, kSurfaceLift, 0.0f));
       }
     }
@@ -4768,12 +4759,15 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       const int b = tactics::BuildingRoofUnder(scene, unit.position);
       if (b >= 0) roofHeld[b] = 1;
     }
-    const int selectedRoof = overlays.selectionHighlight
-                                 ? tactics::BuildingRoofUnder(scene, *overlays.selectionHighlight)
-                                 : -1;
-    std::vector<glm::vec3> probes =
-        CollectSeeThroughProbes(game, team, fogActive, overlays, selectedRoof);
+    std::vector<glm::vec3> probes = CollectSeeThroughProbes(game, team, fogActive, overlays);
     std::vector<char> engagedBuilding = BuildingsContainingPoints(game.GetScene(), probes);
+    // Issue #461: once something the pane must show lies inside a held
+    // building's storeys (the movement frontier down the hatch, a path or a
+    // figure in there), the building fades as a whole, roof included, like
+    // any engaged building; only its rooftop-only hits stay local.
+    for (size_t b = 0; b < roofHeld.size(); ++b) {
+      if (engagedBuilding[b]) roofHeld[b] = 0;
+    }
     {
       std::vector<glm::vec3> opponents;
       for (const Unit& unit : game.GetScene().units) {
@@ -5091,6 +5085,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       plainBuilding[b] = fadeBuilding[b] && game.GetScene().buildings[b].enterable &&
                          !engagedBuilding[b];
     }
+    plainBuilding_[team == tactics::Team::Blue ? 0 : 1] = plainBuilding;
   }
 
   // Thermal view only restyles the world: gameplay overlays (selection,

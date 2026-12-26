@@ -276,7 +276,8 @@ std::vector<char> BuildingsContainingPoints(const Scene& scene,
 // top of the roof slab, below the next storey's worth of height -- or -1.
 // The camera see-through view keeps a building whose roof the player's
 // figure stands on solid: its rooftop parts (parapets, bulkhead) fade only
-// on their own, and the floors under the figure's feet are not x-rayed.
+// on their own -- unless the pane must show something inside its storeys
+// (e.g. the movement frontier down the hatch), which fades it as a whole.
 int BuildingRoofUnder(const Scene& scene, const glm::vec3& point);
 
 // Top of a building's roof slab (Building::obstacle's bounds.max.y), or

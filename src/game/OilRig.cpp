@@ -204,8 +204,10 @@ struct Platform {
     for (float x : {-26.8f, -7.2f}) {
       for (float z : {-17.8f, -4.2f}) Box({x, z}, {0.5f, 0.5f}, kMain, 12, id);
     }
-    Box({-26.8f, -1.2f}, {0.4f, 0.4f}, kMain, 8, id);
-    Box({-11.2f, -1.2f}, {0.4f, 0.4f}, kMain, 12, id);
+    // The stair landings hang outside the walls: their posts must be wide
+    // enough to carry them on their own (kMinBearingArea).
+    Box({-26.8f, -1.2f}, {0.9f, 0.9f}, kMain, 8, id);
+    Box({-11.2f, -1.2f}, {0.9f, 0.9f}, kMain, 12, id);
     for (int f = 0; f < 3; ++f) {
       Facade(id, f, 0, 5, f == 0 ? std::vector<int>{2} : std::vector<int>{});
       Facade(id, f, 1, 3, f == 0 ? std::vector<int>{1} : std::vector<int>{});

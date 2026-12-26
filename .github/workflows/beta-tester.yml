@@ -1,0 +1,166 @@
+name: Beta tester
+
+# Level 0 of the beta-tester plan (issue #458): a no-LLM, zero-token game
+# fuzzer (tests/beta/beta_fuzzer_main.cpp) on master every 2 days. Findings
+# are shrunk to scenario YAML + ReproLog, filmed, published at /beta/ on
+# gh-pages and filed as `beta-tester` issues by scripts/beta_tester.py.
+on:
+  schedule:
+    - cron: "37 4 */2 * *"
+  workflow_dispatch:
+    inputs:
+      budget_minutes:
+        description: Fuzzing time budget (minutes)
+        default: "40"
+      inject:
+        description: Plant a deliberate failure (tests the filing pipeline)
+        type: choice
+        options: [none, invariant, crash]
+        default: none
+      file_issues:
+        description: Open/comment issues for findings
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+  issues: write
+  packages: read
+
+jobs:
+  fuzz:
+    # One fuzz run at a time, and never more than this one job's runner: a
+    # queued run waits instead of piling extra jobs onto the PR runners.
+    concurrency:
+      group: beta-tester
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    container:
+      image: ghcr.io/thedeepestspace/tbgwaf-dev:latest
+      options: --user root
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      BUDGET_MINUTES: ${{ inputs.budget_minutes || '40' }}
+      TBGWAF_BETA_INJECT: ${{ (inputs.inject && inputs.inject != 'none') && inputs.inject || '' }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Trust workspace for git
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      # Optimised, but with assert() live (no -DNDEBUG) and symbols: an
+      # assert is a finding, and backtraces name the failing functions.
+      - name: Configure (native)
+        run: >
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          -DCMAKE_CXX_FLAGS_RELWITHDEBINFO="-O2 -g"
+
+      - name: Build fuzzer, server and visual runner
+        run: >
+          cmake --build build --target tactics_beta_fuzzer tactics_beta_fuzzer_tests
+          tbgwaf_server_testctl tactics_visual_tests
+
+      - name: Unit tests (shrinker, signature, dedup)
+        run: |
+          build/tactics_beta_fuzzer_tests
+          python3 -B tests/scripts/test_beta_tester.py
+
+      - name: Fetch published beta state
+        run: |
+          mkdir -p prev
+          if git fetch --depth=1 origin gh-pages; then
+            git archive FETCH_HEAD beta 2>/dev/null | tar -x -C prev || echo "no beta/ published yet"
+          fi
+          mkdir -p prev/beta
+
+      - name: Recheck known findings on this commit
+        run: >
+          python3 scripts/beta_tester.py recheck --state prev/beta/beta-findings.json
+          --pages prev/beta --fuzzer build/tactics_beta_fuzzer
+          --server build/tbgwaf_server_testctl --out beta_out/recheck
+
+      - name: Fuzz
+        run: |
+          build/tactics_beta_fuzzer --out beta_out \
+            --server build/tbgwaf_server_testctl \
+            --seed "$(( GITHUB_RUN_ID % 1000000000 * 1000 ))" \
+            --budget-seconds "$(( BUDGET_MINUTES * 60 ))"
+
+      - name: Record repro videos
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          SDL_VIDEODRIVER: x11
+        run: >
+          xvfb-run --auto-servernum --server-args='-screen 0 1280x1024x24'
+          python3 scripts/beta_tester.py videos --findings beta_out
+          --runner build/tactics_visual_tests --state prev/beta/beta-findings.json
+          --max-videos 4 --timeout 1800
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: beta-findings
+          path: |
+            beta_out/findings.json
+            beta_out/findings/
+            beta_out/recheck/recheck.json
+          retention-days: 30
+
+  publish:
+    needs: fuzz
+    # The page and the issues track master only (a dispatch on another
+    # branch still fuzzes and uploads its artifact).
+    if: github.ref == 'refs/heads/master'
+    # Same group as every other gh-pages writer: writes are serialized and
+    # only beta/ is touched. Issues are filed here too, after reading the
+    # freshest published state, so two runs can't both file one finding.
+    concurrency:
+      group: gh-pages-deploy
+      cancel-in-progress: false
+      queue: max
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: beta-findings
+          path: beta_out
+
+      - name: Fetch published beta state
+        run: |
+          mkdir -p prev
+          git fetch --depth=1 origin gh-pages && \
+            { git archive FETCH_HEAD beta 2>/dev/null | tar -x -C prev || echo "no beta/ published yet"; }
+          mkdir -p prev/beta
+
+      - name: Merge run, file issues, build page
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FILE_ISSUES: ${{ github.event_name == 'schedule' || inputs.file_issues }}
+        run: |
+          owner="${GITHUB_REPOSITORY_OWNER,,}"; repo="${GITHUB_REPOSITORY#*/}"
+          python3 scripts/beta_tester.py publish \
+            --findings beta_out --pages prev/beta --site site/beta \
+            --recheck beta_out/recheck/recheck.json \
+            --repo "$GITHUB_REPOSITORY" --run-id "$(date -u +%F)-${GITHUB_SHA::7}-${GITHUB_RUN_ID}" \
+            --page-url "https://${owner}.github.io/${repo}/beta/" \
+            $([ "$FILE_ISSUES" = true ] && echo --file-issues)
+
+      # site/beta is the previous beta/ plus this run, minus pruned runs, so
+      # it replaces beta/ wholesale; nothing else on gh-pages is touched.
+      - name: Publish beta/ to gh-pages
+        env:
+          REPLACE_DEST: "1"
+        run: scripts/publish_to_preview.sh beta site/beta

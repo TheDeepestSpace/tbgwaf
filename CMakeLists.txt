@@ -342,6 +342,17 @@ else()
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
   )
 
+  # Beta tester L0 (issue #458): helpers of the no-LLM game fuzzer (built
+  # with the server below) and their unit tests.
+  add_library(tactics_beta_fuzz STATIC tests/beta/Fuzzer.cpp)
+  target_include_directories(tactics_beta_fuzz PUBLIC src tests)
+  target_link_libraries(tactics_beta_fuzz PUBLIC tactics_scenario)
+
+  add_executable(tactics_beta_fuzzer_tests tests/beta_fuzzer_tests.cpp)
+  target_include_directories(tactics_beta_fuzzer_tests PRIVATE src tests)
+  target_link_libraries(tactics_beta_fuzzer_tests PRIVATE tactics_beta_fuzz)
+  add_test(NAME beta_fuzzer_tests COMMAND tactics_beta_fuzzer_tests)
+
   add_executable(tactics_net_tests tests/net_tests.cpp)
   target_link_libraries(tactics_net_tests PRIVATE tactics_net)
   add_test(NAME net_tests COMMAND tactics_net_tests)
@@ -393,6 +404,16 @@ else()
       NAME beta_play_tests
       COMMAND tactics_beta_play_tests $<TARGET_FILE:tbgwaf_server_testctl> ${CMAKE_BINARY_DIR}/beta_play_tests_out
     )
+
+    # Beta tester L0 (issue #458): the scheduled no-LLM game fuzzer, run by
+    # .github/workflows/beta-tester.yml (not ctest). -rdynamic exports the
+    # game's symbols so crash backtraces -- and so finding signatures -- name
+    # functions instead of raw offsets.
+    add_executable(tactics_beta_fuzzer tests/beta/beta_fuzzer_main.cpp tests/net/WsClient.cpp)
+    target_include_directories(tactics_beta_fuzzer PRIVATE src tests tests/net)
+    target_link_libraries(tactics_beta_fuzzer PRIVATE tactics_beta_fuzz tactics_server_lib)
+    target_link_options(tactics_beta_fuzzer PRIVATE -rdynamic)
+    add_dependencies(tactics_beta_fuzzer tbgwaf_server_testctl)
 
     add_executable(tactics_server_tests tests/server_tests.cpp)
     target_link_libraries(tactics_server_tests PRIVATE tactics_server_lib)

@@ -492,6 +492,16 @@ renderer live in `src/gallery/GalleryScene.*`, shared verbatim between the
 web viewer (`src/gallery/gallery_main.cpp` + `web/gallery.html`) and a
 native interactive build, `build/tactics_gallery_app` (left/right switch item, space pauses).
 
+### Beta tester (game fuzzer)
+
+A scheduled, no-LLM fuzzer (`build/tactics_beta_fuzzer`, issue #458) plays
+random-valid and adversarial rounds on random maps, in-process and through
+the networked server rig, and checks for crashes/hangs, ReproLog replay
+determinism, server/client desync, `no_floating` after collapses and rule
+invariants. Findings are shrunk to a scenario YAML + ReproLog, filmed, shown
+on the [Beta tester page](https://thedeepestspace.github.io/tbgwaf/beta/) and
+filed as `beta-tester` issues. See [docs/beta-tester.md](docs/beta-tester.md).
+
 ### PR scenario review page
 
 Every pull request gets a **scenario review page** in its Pages preview:

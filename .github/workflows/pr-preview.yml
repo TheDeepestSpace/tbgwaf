@@ -157,9 +157,6 @@ jobs:
     needs: [build_runner, plan_shards]
     if: needs.plan_shards.outputs.count != '0'
     runs-on: ubuntu-latest
-    # Backstop only: a stalled recording already fails fast inside the runner
-    # (issue #474); this stops a shard that somehow still wedges.
-    timeout-minutes: 120
     container:
       image: ghcr.io/thedeepestspace/tbgwaf-dev:pr-${{ github.event.pull_request.number }}
       options: --user root

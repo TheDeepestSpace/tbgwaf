@@ -421,6 +421,9 @@ void NavMesh::Build(const std::vector<Obstacle>& allObstacles, const NavRegion& 
       obstacles.push_back(std::move(part));
     }
   }
+  links_.clear();
+  spans_.clear();
+  linkRoutes_.clear();
   ground_ = ground ? *ground : HeightField{};
   // Only the walk surfaces touching the window: a windowed build covers what
   // one move can reach, and a surface wholly outside it (an upper floor
@@ -772,8 +775,18 @@ ReachField NavMesh::ComputeReachField(const glm::vec3& start, float budget, floa
   const int startSurface = FindWalkSurfaceContaining(start.x, start.z, start.y);
   if (startSurface < 0 && !IsWalkable(start.x, start.z)) return field;
 
+  // Pre-price each landing reached within the budget once.
+  std::vector<Landing> groundLandings, surfaceLandings;
+  float reach = budget;
+  if (start == routeOrigin_) {
+    for (const Landing& landing : LandingsWithin(budget)) {
+      (landing.surface < 0 ? groundLandings : surfaceLandings).push_back(landing);
+      const glm::vec3 d = glm::abs(landing.exit - start);
+      reach = std::max(reach, std::max(d.x, d.z) + budget - landing.cost);
+    }
+  }
   // Align the grid so the source is exactly a node.
-  const int radius = static_cast<int>(std::ceil(budget / step));
+  const int radius = static_cast<int>(std::ceil(reach / step));
   field.minX = start.x - radius * step;
   field.minZ = start.z - radius * step;
   field.nx = field.nz = 2 * radius + 1;
@@ -985,6 +998,19 @@ ReachField NavMesh::ComputeReachField(const glm::vec3& start, float budget, floa
         }
       }
     }
+    // Seed the same flood at reachable landings. These roots deliberately
+    // have no grid parent, so a dodge can never smooth away a traversal.
+    for (const Landing& landing : groundLandings) {
+      const glm::vec3 exit = landing.exit;
+      const int x = static_cast<int>(std::lround((exit.x - field.minX) / step));
+      const int z = static_cast<int>(std::lround((exit.z - field.minZ) / step));
+      if (x < 0 || z < 0 || x >= field.nx || z >= field.nz || !nodeWalkable(x, z)) continue;
+      const int idx = z * field.nx + x;
+      const float d = landing.cost + glm::distance(exit, nodeWorld(x, z));
+      if (d > budget || d >= field.dist[idx]) continue;
+      field.dist[idx] = d;
+      open.push({d, idx});
+    }
     while (!open.empty()) {
       const auto [d, idx] = open.top();
       open.pop();
@@ -1189,9 +1215,12 @@ ReachField NavMesh::ComputeReachField(const glm::vec3& start, float budget, floa
         float distance = 0.0f;
         if (startSurface >= 0) {
           const int prev = surfaceParent_[startSurface][surface];
-          if (surface != startSurface && prev < 0) continue;
+          // No surface route from the start: only a landing (below) can
+          // still reach this patch, e.g. a roof across a jumpable gap.
+          const bool routed = surface == startSurface || prev >= 0;
           const auto& patch = walkSurfaces_[surface];
-          if (patch.furnished || (patch.stair && prev >= 0 && walkSurfaces_[prev].furnished)) {
+          if (routed && (patch.furnished ||
+                         (patch.stair && prev >= 0 && walkSurfaces_[prev].furnished))) {
             if (approaches.empty()) approaches.resize(walkSurfaces_.size());
             Approach& via = approaches[surface];
             if (via.cost < 0) {
@@ -1203,12 +1232,13 @@ ReachField NavMesh::ComputeReachField(const glm::vec3& start, float budget, floa
                 via.cost = pathLength(path);
               }
             }
-            if (via.cost + glm::distance(via.entry, goal) > budget) continue;
-            via.corners.budget = budget - via.cost;
-            found = FindBlockedSurfacePath(surface, via.entry, goal, &path, &via.corners) &&
-                    !surfaceRouteBlocked(path, via.cost);
-            if (found) distance = via.cost + pathLength(path);
-          } else {
+            if (via.cost + glm::distance(via.entry, goal) <= budget) {
+              via.corners.budget = budget - via.cost;
+              found = FindBlockedSurfacePath(surface, via.entry, goal, &path, &via.corners) &&
+                      !surfaceRouteBlocked(path, via.cost);
+              if (found) distance = via.cost + pathLength(path);
+            }
+          } else if (routed) {
             found = FindSurfacePath(startSurface, start, surface, goal, &path) &&
                     !surfaceRouteBlocked(path, 0.0f);
             if (found) distance = pathLength(path);
@@ -1239,6 +1269,16 @@ ReachField NavMesh::ComputeReachField(const glm::vec3& start, float budget, floa
             if (!found || total < distance) distance = total;
             found = true;
           }
+        }
+        for (const Landing& landing : surfaceLandings) {
+          if (found && landing.cost >= distance) break;  // Cheapest first.
+          const float bound = landing.cost + glm::distance(landing.exit, goal);
+          if (bound > budget || (found && bound >= distance)) continue;
+          if (!FindSurfacePath(landing.surface, landing.exit, surface, goal, &path)) continue;
+          if (surfaceRouteBlocked(path, landing.cost)) continue;
+          const float cost = landing.cost + pathLength(path);
+          if (!found || cost < distance) distance = cost;
+          found = true;
         }
         if (!found) continue;
         if (distance <= budget) layerCands.push_back({distance, goal.y, 1});
@@ -2350,7 +2390,7 @@ bool NavMesh::GroundSegmentClear(glm::vec2 a, glm::vec2 b) const {
 // a 0.25 lattice anchored at `start` (the ReachField moves), skipping any move
 // onto terrain steeper than the walkable slope, then pulled taut.
 bool NavMesh::FindSlopeAwareGroundPath(glm::vec3 start, glm::vec3 goal,
-                                       std::vector<glm::vec3>* outPath) const {
+                                       std::vector<glm::vec3>* outPath, float maxLength) const {
   outPath->clear();
   constexpr float kCell = 0.25f;
   constexpr float kMargin = 8.0f;
@@ -2373,6 +2413,74 @@ bool NavMesh::FindSlopeAwareGroundPath(glm::vec3 start, glm::vec3 goal,
   static const int kMoves[16][2] = {{1, 0},  {-1, 0}, {0, 1},  {0, -1}, {1, 1},  {1, -1},
                                     {-1, 1}, {-1, -1}, {2, 1},  {2, -1}, {-2, 1}, {-2, -1},
                                     {1, 2},  {1, -2}, {-1, 2}, {-1, -2}};
+  // Polygon scenes: IsWalkable and GroundSegmentClear sweep every padded
+  // polygon, and the lattice makes hundreds of thousands of point and short
+  // segment queries. Bucket the polygons that can touch the window into a
+  // coarse grid once and test only a query's own cells, each polygon behind
+  // its bounding box.
+  std::vector<const std::vector<glm::vec2>*> nearPolygons;
+  std::vector<glm::vec4> nearBounds;  // (xMin, zMin, xMax, zMax)
+  constexpr float kBucketCell = 2.0f;
+  const int bucketNx = std::max(1, static_cast<int>(std::ceil((xMax - xMin) / kBucketCell)));
+  const int bucketNz = std::max(1, static_cast<int>(std::ceil((zMax - zMin) / kBucketCell)));
+  std::vector<std::vector<int>> buckets;
+  const auto bucketX = [&](float x) {
+    return std::clamp(static_cast<int>((x - xMin) / kBucketCell), 0, bucketNx - 1);
+  };
+  const auto bucketZ = [&](float z) {
+    return std::clamp(static_cast<int>((z - zMin) / kBucketCell), 0, bucketNz - 1);
+  };
+  if (polygonMode_) {
+    buckets.resize(static_cast<size_t>(bucketNx) * bucketNz);
+    for (const auto& polygon : paddedPolygons_) {
+      if (polygon.size() < 3) continue;
+      glm::vec2 lo = polygon[0], hi = polygon[0];
+      for (const glm::vec2& v : polygon) {
+        lo = glm::min(lo, v);
+        hi = glm::max(hi, v);
+      }
+      if (hi.x < xMin || lo.x > xMax || hi.y < zMin || lo.y > zMax) continue;
+      const int index = static_cast<int>(nearPolygons.size());
+      nearPolygons.push_back(&polygon);
+      nearBounds.emplace_back(lo.x, lo.y, hi.x, hi.y);
+      for (int gz = bucketZ(lo.y); gz <= bucketZ(hi.y); ++gz) {
+        for (int gx = bucketX(lo.x); gx <= bucketX(hi.x); ++gx) {
+          buckets[static_cast<size_t>(gz) * bucketNx + gx].push_back(index);
+        }
+      }
+    }
+  }
+  // A polygon is in every bucket its box overlaps, so a hitting polygon
+  // always shares a cell with the query's box; the repeat visits over a
+  // multi-cell box only re-test by bounding box, which is cheap.
+  const auto anyPolygonHits = [&](glm::vec2 lo, glm::vec2 hi, const auto& test) {
+    for (int gz = bucketZ(lo.y); gz <= bucketZ(hi.y); ++gz) {
+      for (int gx = bucketX(lo.x); gx <= bucketX(hi.x); ++gx) {
+        for (int k : buckets[static_cast<size_t>(gz) * bucketNx + gx]) {
+          const glm::vec4& bounds = nearBounds[k];
+          if (hi.x < bounds.x || lo.x > bounds.z || hi.y < bounds.y || lo.y > bounds.w) continue;
+          if (test(*nearPolygons[k])) return true;
+        }
+      }
+    }
+    return false;
+  };
+  const auto pointWalkable = [&](glm::vec2 p) {
+    if (!polygonMode_) return IsWalkable(p.x, p.y);
+    if (p.x < region_.xMin || p.x > region_.xMax || p.y < region_.zMin || p.y > region_.zMax) {
+      return false;
+    }
+    return !anyPolygonHits(p, p, [&](const std::vector<glm::vec2>& polygon) {
+      return PointInConvexPolygon(p, polygon);
+    });
+  };
+  const auto segmentClear = [&](glm::vec2 a, glm::vec2 b) {
+    if (!polygonMode_) return GroundSegmentClear(a, b);
+    return !anyPolygonHits(glm::min(a, b), glm::max(a, b),
+                           [&](const std::vector<glm::vec2>& polygon) {
+                             return SegmentEntersConvexPolygon(a, b, polygon);
+                           });
+  };
   const float inf = std::numeric_limits<float>::infinity();
   std::vector<float> dist(static_cast<size_t>(nx) * nz, inf);
   std::vector<int> parent(dist.size(), -1);
@@ -2384,11 +2492,14 @@ bool NavMesh::FindSlopeAwareGroundPath(glm::vec3 start, glm::vec3 goal,
   open.push({glm::distance(s, g), startIdx});
   int endIdx = -1;
   while (!open.empty()) {
-    const int idx = open.top().second;
+    const auto [f, idx] = open.top();
     open.pop();
+    // f is a lower bound on any route through this node, so once it passes
+    // maxLength the caller's existing route cannot be beaten.
+    if (f >= maxLength) return false;
     const int ix = idx % nx + ix0, iz = idx / nx + iz0;
     const glm::vec2 p = pointOf(ix, iz);
-    if (glm::distance(p, g) <= kGoalReach && GroundSegmentClear(p, g) && GroundSegmentWalkable(p, g)) {
+    if (glm::distance(p, g) <= kGoalReach && segmentClear(p, g) && GroundSegmentWalkable(p, g)) {
       endIdx = idx;
       break;
     }
@@ -2400,8 +2511,8 @@ bool NavMesh::FindSlopeAwareGroundPath(glm::vec3 start, glm::vec3 goal,
       const float nd = dist[idx] + glm::distance(p, q);
       if (nd >= dist[jdx]) continue;
       char& w = walkable[jdx];
-      if (w < 0) w = IsWalkable(q.x, q.y) ? 1 : 0;
-      if (!w || !GroundSegmentWalkable(p, q) || !GroundSegmentClear(p, q)) continue;
+      if (w < 0) w = pointWalkable(q) ? 1 : 0;
+      if (!w || !GroundSegmentWalkable(p, q) || !segmentClear(p, q)) continue;
       dist[jdx] = nd;
       parent[jdx] = idx;
       open.push({nd + glm::distance(q, g), jdx});
@@ -2424,7 +2535,7 @@ bool NavMesh::FindSlopeAwareGroundPath(glm::vec3 start, glm::vec3 goal,
   size_t i = 0;
   while (i + 1 < lattice.size()) {
     size_t j = std::min(lattice.size() - 1, i + kLookahead);
-    while (j > i + 1 && !(GroundSegmentClear(lattice[i], lattice[j]) &&
+    while (j > i + 1 && !(segmentClear(lattice[i], lattice[j]) &&
                           GroundSegmentWalkable(lattice[i], lattice[j]))) {
       --j;
     }
@@ -2438,6 +2549,31 @@ bool NavMesh::FindSlopeAwareGroundPath(glm::vec3 start, glm::vec3 goal,
 bool NavMesh::FindGroundPath(glm::vec3 start, glm::vec3 goal,
                              std::vector<glm::vec3>* outPath) const {
   if (!FindPlanarGroundPath(start, goal, outPath)) return false;
+  if (polygonMode_) {
+    // The visibility graph bends only at padded polygon corners, and where
+    // polygons overlap (a wall run or slanted wall drawn as overlapping
+    // pieces, a stair blocker across a wall) the union's boundary has
+    // stretches without a single usable corner: the A* then detours far
+    // around free space ComputeReachField walks straight through, and the
+    // drawn move boundary covers spots whose click is priced out of budget.
+    // When the route comes back well over the straight line, cross-check
+    // with the same 0.25 lattice the reach field prices and keep the
+    // shorter answer.
+    float length = 0.0f;
+    for (size_t i = 0; i + 1 < outPath->size(); ++i) {
+      length += glm::distance((*outPath)[i], (*outPath)[i + 1]);
+    }
+    if (length > glm::distance(start, goal) + 2.0f) {
+      std::vector<glm::vec3> lattice;
+      if (FindSlopeAwareGroundPath(start, goal, &lattice, length)) {
+        float latticeLength = 0.0f;
+        for (size_t i = 0; i + 1 < lattice.size(); ++i) {
+          latticeLength += glm::distance(lattice[i], lattice[i + 1]);
+        }
+        if (latticeLength < length) *outPath = std::move(lattice);
+      }
+    }
+  }
   if (ground_.Empty()) return true;
   bool walkable = true;
   for (size_t i = 0; walkable && i + 1 < outPath->size(); ++i) {

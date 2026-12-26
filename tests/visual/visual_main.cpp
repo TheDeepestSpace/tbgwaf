@@ -633,6 +633,20 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
     tactics::scenario::ScenarioResult result;
     const std::string room = "vis" + std::to_string(net->nextRoom++);
     std::string error;
+    // The server drops a silent connection after its idle timeout (60 s), and
+    // in-process (timeline) scenarios leave the control tap unpolled for that
+    // long. Notice a dropped tap and reconnect before using it.
+    {
+      std::vector<std::string> sink;
+      net->control.Poll(0, &sink);
+      if (!net->control.open()) {
+        net->control.Close();
+        if (!net->control.Connect(net->server.controlPort, &error)) {
+          result.failures.push_back("control tap reconnect failed: " + error);
+          return result;
+        }
+      }
+    }
     if (!tactics::testing::LoadRoom(net->control, scenario, room, &error)) {
       result.failures.push_back(error);
       return result;

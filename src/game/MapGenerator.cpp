@@ -5966,6 +5966,39 @@ void EmitBuildings(Scene* scene, const CityPlan& city, const std::vector<Parcel>
   for (PlainPiece& piece : cutPieces) addPlain(std::move(piece.building), piece.footprint);
 }
 
+// Jump-only roofs: every roof without stairs up to it (single-storey and
+// solid buildings, roof access off) gets a lone walk slab, like a zipline
+// roof's, so figures can jump, climb or drop onto it from a neighbouring
+// roof (NavMesh::GenerateLinks). Runs after the ziplines, which pick their
+// roofs first and lay their own slabs, and before the massing, whose
+// parapets and furniture become the slab's blockers.
+void EmitRoofSlabs(Scene* scene, size_t firstBuilding = 0) {
+  for (size_t bi = firstBuilding; bi < scene->buildings.size(); ++bi) {
+    const Building& b = scene->buildings[bi];
+    if (b.simplified || b.dead || !b.roofSurfaces.empty()) continue;
+    const int prism = b.upperObstacle >= 0 ? b.upperObstacle : b.obstacle;
+    if (prism < 0 || prism >= static_cast<int>(scene->obstacles.size())) continue;
+    const Obstacle& roof = scene->obstacles[prism];
+    if (roof.dead || roof.footprint.size() < 3) continue;
+    const float y = roof.bounds.max.y + 0.05f;
+    glm::vec2 centre(0.0f);
+    for (const glm::vec2& v : roof.footprint) centre += v / static_cast<float>(roof.footprint.size());
+    const bool slabbed = std::any_of(
+        scene->walkSurfaces.begin(), scene->walkSurfaces.end(), [&](const WalkSurface& w) {
+          return !w.vertices.empty() && std::fabs(w.vertices.front().y - y) < 0.1f &&
+                 SurfaceContainsXZ(w, centre.x, centre.y);
+        });
+    if (slabbed) continue;
+    WalkSurface slab;
+    for (const glm::vec2& v : roof.footprint) slab.vertices.emplace_back(v.x, y, v.y);
+    if (PolygonSignedArea(roof.footprint) < 0.0f) {
+      std::reverse(slab.vertices.begin(), slab.vertices.end());
+    }
+    slab.building = static_cast<int>(bi);
+    scene->walkSurfaces.push_back(std::move(slab));
+  }
+}
+
 // --- Massing details (issue #151, roadmap 3.3) ------------------------------
 
 // Parapets, roof furniture and awnings (sight-blocking, not collision). Every
@@ -8059,6 +8092,7 @@ Scene GenerateArterialUrbanMap(uint32_t seed, const MapGeneratorConfig& c) {
   EmitTrafficControl(&scene, city, c, seed, groundY);
   EmitCoverItems(&scene, city, parcels, c, seed, blockGroundY);
   PlaceZiplines(&scene, city.blocks, seed, c, roofCount);
+  EmitRoofSlabs(&scene);
   EmitMassing(&scene, parcels, seed);
   EmitTrees(&scene, city.blocks, seed, c);
   return scene;
@@ -8102,6 +8136,7 @@ bool AppendGeneratedBuilding(Scene* scene, const GeneratedBuildingSpec& spec) {
   if (scene->mapRadius > 0.0f) SplitParcelsAtCircle(&parcels, scene->mapRadius);
   EmitBuildings(scene, city, parcels, std::move(planned), c, groundY, spec.seed);
   EmitFacades(scene, city, parcels, spec.seed, c, groundY, first);
+  EmitRoofSlabs(scene, first);
   EmitMassing(scene, parcels, spec.seed, first);
   return scene->buildings.size() > first;
 }

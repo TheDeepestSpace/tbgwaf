@@ -1,0 +1,53 @@
+name: traversal_ledge_climb
+tags: [movement]
+description: >
+  Climbing a ledge and dropping off it, on plain boxes with no parapet.
+  The crate's top is 0.85 above the street, inside the 0.9 climb limit,
+  so Blue climbs onto it with no ramp. Next turn Blue drops off the far
+  side. The taller box (1.05) is out of reach. The replays at the end
+  stop mid-climb and mid-drop.
+camera:
+  target: [0, 0]
+  zoom: -12
+map:
+  half_extent: 20
+  obstacles:
+    - {center: [0, 0], half_extent: [1.5, 1.5], height: 0.8, roof_slab: true}
+    - {center: [0, 6], half_extent: [1.5, 1.5], height: 1.0, roof_slab: true}
+units:
+  - {id: 0, team: blue, position: [-4, 0, 0], facing_degrees: 0}
+  - {id: 1, team: red, position: [12, 0, 10], facing_degrees: 180}
+script:
+  - action: move
+    actor: 0
+    destination: [0, 1.05, 6]
+    expect_unreachable: true
+  - action: move
+    actor: 0
+    destination: [0, 0.85, 0]
+  - action: pass
+    actor: 1
+  - action: commit
+  - assert: {unit: 0, position: [0, 0.85, 0], tolerance: 0.05}
+  - action: move
+    actor: 0
+    destination: [4, 0, 0]
+  - action: pass
+    actor: 1
+  - action: commit
+  - assert: {unit: 0, position: [4, 0, 0], tolerance: 0.05}
+  - assert: {round: 3}
+  - action: timeline_seek
+    tick: 0
+    comment: Replay turn 1 to show the climb.
+  - action: timeline_play
+    seconds: 0.85
+  - action: timeline_pause
+  - assert: {unit: 0, position: [-1.98, 0.57, 0], tolerance: 0.15, comment: Mid-climb onto the crate}
+  - action: timeline_seek
+    tick: 1
+    comment: Replay turn 2 to show the drop.
+  - action: timeline_play
+    seconds: 0.55
+  - action: timeline_pause
+  - assert: {unit: 0, position: [1.88, 0.71, 0], tolerance: 0.15, comment: Mid-drop off the crate}

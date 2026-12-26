@@ -1,0 +1,39 @@
+name: traversal_killed_mid_fall
+tags: [movement, combat]
+description: >
+  Blue drops off a roof. A screen wall hides the roof from Red in the street,
+  so Red only sees Blue once it is past the edge and kills it on the way down.
+  The body keeps the fall's momentum and lands in the street.
+camera:
+  target: [3, 1]
+  zoom: -10
+map:
+  half_extent: 20
+  obstacles:
+    - {center: [0, 0], half_extent: [3, 3], height: 3.4, roof_slab: true}
+    - {center: [3.6, 3.95], half_extent: [0.03, 0.85], height: 8}
+playbook:
+  blue: {moving_seen: continue, moving_unseen: continue}
+  red: {stationary_seen: shoot, stationary_unseen: shoot}
+units:
+  - {id: 0, team: blue, position: [-1, 3.45, 0], facing_degrees: 0}
+  - {id: 1, team: red, position: [3.95, 0, 5], facing_degrees: -90}
+  - {id: 2, team: blue, position: [-12, 0, -12], facing_degrees: 180}
+script:
+  - action: move
+    actor: 0
+    destination: [6, 0, 0]
+  - action: pass
+    actor: 1
+  - action: pass
+    actor: 2
+  - action: commit
+  - assert: {unit: 0, alive: false}
+  - assert: {unit: 0, position: [3.17, 3.35, 0], tolerance: 0.15, comment: Where the bullet found it}
+  - action: timeline_seek
+    tick: 0
+  - action: timeline_play
+    seconds: 1.25
+  - action: timeline_pause
+  - assert: {unit: 0, position: [3.17, 3.35, 0], tolerance: 0.15}
+  - assert: {unit: 0, alive: false}

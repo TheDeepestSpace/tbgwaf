@@ -3,6 +3,8 @@ description: >
   Take the outside stairs from the process deck into the cabin corridor.
   The stacked flights and roofs above the mover should fade in Blue’s view.
 
+tags: [movement, visibility]
+
 map:
   generate: {type: oil-rig, seed: 7}
 units:

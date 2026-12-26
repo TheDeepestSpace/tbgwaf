@@ -126,6 +126,8 @@ class RemoteClient {
     float yaw = 0.0f;
     bool alive = true;
     bool moving = false;
+    TraversalState traversal;
+    glm::vec3 momentum{0.0f};  // Of a figure killed mid-crossing.
     // Cover pose (issue #292), server-derived: the client can't judge the
     // take-the-pose rules itself (it never simulates the round), so the
     // frames carry the pose like alive/moving.

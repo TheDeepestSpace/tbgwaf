@@ -2136,12 +2136,14 @@ void TestZiplinesAreDeterministicBoundedAndValid() {
       CHECK(!scene.ziplines.empty());
 
       // Placing ziplines never perturbs the rest of the seed's map: it only
-      // appends the ziplines and one roof slab per line.
+      // appends the ziplines and one roof slab per line (on a roof that would
+      // otherwise get its jump-only slab instead).
       MapGeneratorConfig off = config;
       off.maxZiplinesPerBlock = 0;
       Scene bare = GenerateUrbanMap(seed, off);
       CHECK(bare.ziplines.empty());
-      CHECK(scene.walkSurfaces.size() == bare.walkSurfaces.size() + scene.ziplines.size());
+      CHECK(scene.walkSurfaces.size() >= bare.walkSurfaces.size());
+      CHECK(scene.walkSurfaces.size() <= bare.walkSurfaces.size() + scene.ziplines.size());
       bare.ziplines = scene.ziplines;
       bare.walkSurfaces = scene.walkSurfaces;
       CHECK(SameScene(scene, bare));
@@ -2161,10 +2163,13 @@ void TestZiplinesAreDeterministicBoundedAndValid() {
         CHECK(std::fabs(line.a.y) < kEps);
         CHECK(nav.IsWalkable(line.a.x, line.a.z));
         CHECK(std::fabs(line.a.x) < scene.mapHalfExtent && std::fabs(line.a.z) < scene.mapHalfExtent);
-        const WalkSurface& roof = scene.walkSurfaces[scene.walkSurfaces.size() - scene.ziplines.size() + i];
-        CHECK(!roof.connectsToGround && roof.neighbors.empty());
-        CHECK(SurfaceContainsXZ(roof, line.b.x, line.b.z));
-        CHECK(std::fabs(SurfaceHeightAt(roof, line.b.x, line.b.z) - line.b.y) < kEps);
+        int slabs = 0;
+        for (const WalkSurface& roof : scene.walkSurfaces) {
+          slabs += !roof.connectsToGround && roof.neighbors.empty() &&
+                   SurfaceContainsXZ(roof, line.b.x, line.b.z) &&
+                   std::fabs(SurfaceHeightAt(roof, line.b.x, line.b.z) - line.b.y) < kEps;
+        }
+        CHECK(slabs == 1);
         CHECK(line.b.y > line.a.y + 2.0f);
         bool onBuilding = false;
         for (const Obstacle& o : scene.obstacles) {
@@ -3921,6 +3926,62 @@ void TestRoofReachableByStairs() {
   }
 }
 
+// A roof with no stairs up to it (single-storey or solid building) is still
+// walkable: it carries one lone slab of its own, and figures reach it by
+// jumping, climbing or dropping from a neighbouring roof.
+void TestStairlessRoofsReachableFromOtherRoofs() {
+  MapGeneratorConfig c = OldSizeConfig();
+  c.enterableChance = 1.0f;
+  int slabbed = 0, landings = 0;
+  for (uint32_t seed : kSeeds) {
+    const Scene scene = GenerateUrbanMap(seed, c);
+    std::vector<int> owner(scene.walkSurfaces.size(), -1);
+    for (size_t bi = 0; bi < scene.buildings.size(); ++bi) {
+      const Building& b = scene.buildings[bi];
+      if (b.simplified || !b.roofSurfaces.empty()) continue;
+      const Obstacle& roof = scene.obstacles[b.upperObstacle >= 0 ? b.upperObstacle : b.obstacle];
+      glm::vec2 centre(0.0f);
+      for (const glm::vec2& v : roof.footprint) centre += v / static_cast<float>(roof.footprint.size());
+      int on = 0;
+      for (size_t s = 0; s < scene.walkSurfaces.size(); ++s) {
+        const WalkSurface& w = scene.walkSurfaces[s];
+        if (w.connectsToGround || !w.neighbors.empty() || !SurfaceContainsXZ(w, centre.x, centre.y) ||
+            std::fabs(SurfaceHeightAt(w, centre.x, centre.y) - roof.bounds.max.y - 0.05f) > 1e-3f) {
+          continue;
+        }
+        ++on;
+        owner[s] = static_cast<int>(bi);
+      }
+      CHECK(on == 1);
+      slabbed += on;
+    }
+    NavMesh mesh;
+    mesh.Build(scene.obstacles, scene.mapHalfExtent, constants::kAgentRadius, &scene.ground,
+               &scene.walkSurfaces);
+    mesh.PrepareTraversals(scene.obstacles, glm::vec3(0.0f), 4.0f, 0.0f);
+    const auto surfaceAt = [&](glm::vec3 p) {
+      for (size_t s = 0; s < scene.walkSurfaces.size(); ++s) {
+        const WalkSurface& w = scene.walkSurfaces[s];
+        if (!w.stair && SurfaceContainsXZ(w, p.x, p.z) &&
+            std::fabs(SurfaceHeightAt(w, p.x, p.z) - p.y) < 0.05f) {
+          return static_cast<int>(s);
+        }
+      }
+      return -1;
+    };
+    for (const TraversalLink& link : mesh.TraversalLinks()) {
+      const int to = surfaceAt(link.to);
+      const int from = surfaceAt(link.from);
+      if (to < 0 || from < 0 || owner[to] < 0 || link.kind == TraversalKind::Window) continue;
+      // From another building's roof (or a roof-access walk).
+      const int fromBuilding = owner[from] >= 0 ? owner[from] : scene.walkSurfaces[from].building;
+      landings += fromBuilding != owner[to];
+    }
+  }
+  CHECK(slabbed > 0);
+  CHECK(landings > 0);
+}
+
 void TestTreesStayOnEmptyBlocksAndAreSolid() {
   std::set<int> variants;
   MapGeneratorConfig legacyTrees = LegacyConfig();
@@ -4179,6 +4240,7 @@ int main(int argc, char** argv) {
       TBG_TEST(TestWindowsAreWallCutouts),
       TBG_TEST(TestEnterableFloorsReachableByStairs),
       TBG_TEST(TestRoofReachableByStairs),
+      TBG_TEST(TestStairlessRoofsReachableFromOtherRoofs),
       TBG_TEST(TestTreesStayOnEmptyBlocksAndAreSolid),
       TBG_TEST(TestRoadPatchesDoNotZFight),
       TBG_TEST(TestFeatureFlagsAndStreetGraph),

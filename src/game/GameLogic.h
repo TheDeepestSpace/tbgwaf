@@ -171,6 +171,7 @@ struct GameSnapshot {
     float knockdownElapsed = -1.0f;
     std::vector<Unit::KnockdownImpact> knockdownImpacts;
     float knockdownDrop = 0.0f;
+    glm::vec3 knockdownVelocity{0.0f};
     // Figure animation state (see Unit): a follower mirrors these rather
     // than re-simulating, so its panes play the same walk/shoot beats.
     float walkPhase = 0.0f;
@@ -179,6 +180,7 @@ struct GameSnapshot {
     float idleElapsed = 0.0f;
     float shootElapsed = -1.0f;
     float shootAimYaw = 0.0f;
+    TraversalState traversal;
     float rideTravel = -1.0f;
     float rideLength = 0.0f;
     float rideSlope = 0.0f;
@@ -273,6 +275,10 @@ inline constexpr ShotProfile kDefaultShotProfile{constants::kShootHalfFovDegrees
 float ShotConeAlpha(const ShotProfile& profile, float distance);
 
 float ShotProfileHitChance(const ShotProfile& profile, float angleDegrees, float distance);
+
+// Height of whatever lies under p: the ground, a walk surface or an
+// obstacle top. Where a figure falling from p comes to rest.
+float SupportBelow(const Scene& scene, const glm::vec3& p);
 
 class GameLogic {
  public:
@@ -445,6 +451,7 @@ class GameLogic {
     float facingYaw = 0.0f;
     glm::vec3 moveDirection{0.0f};
     // Animation state at sample time, so the ghost holds the captured pose.
+    TraversalState traversal;
     float walkPhase = 0.0f;
     float walkBlend = 0.0f;
     float climbBlend = 0.0f;  // Stair-climb gait blend (issue #160).
@@ -870,10 +877,13 @@ class GameLogic {
   // slicing lands the same exposure at the same times.
   struct ActivePeek {
     int unitId = -1;
+    float startAt = 0.0f;
     float returnFacingYaw = 0.0f;  // Restored when the hold ends.
   };
   // Advances/finishes every active peek at the current execution clock.
   void AdvancePeeks();
+  void StartStationaryAction(Unit& unit, const PlannedAction& plan, float at);
+  bool LinksIntact(const Unit& unit, const std::vector<PathRide>& rides, size_t segment);
   // Take cover on return fire (issue #291): dives every figure queued by
   // this tick's resolved shots (fired at, survived, playbook flag on) to
   // the nearest reachable cover tile -- or stops it if already on one.
@@ -1007,11 +1017,13 @@ class GameLogic {
                                      float distanceOffset, size_t roundsAhead = 0) const;
   // The movement `other` makes `roundsAhead` rounds from now (0 = this
   // round): its planned leg for that round, or `*standing` set to the one
-  // spot it stands on. Null when `other` is ignored by the overlap rule
+  // spot it stands on. An unfinished crossing is composed into `*standing`
+  // and `*composedRides`. Null when `other` is ignored by the overlap rule
   // (the mover itself, dead, or an unplanned teammate).
   const std::vector<glm::vec3>* OtherLegAt(const Unit& mover, const Unit& other,
                                            size_t roundsAhead,
                                            std::vector<glm::vec3>* standing,
+                                           std::vector<PathRide>* composedRides,
                                            const std::vector<PathRide>** rides) const;
   // Fallback for a walk whose straight path (`plainLeg`, PlanLeg's result)
   // would overlap another figure's planned movement: extracts the
@@ -1182,6 +1194,7 @@ class GameLogic {
     int throwerId = -1;
     Team team = Team::Blue;
     ThrowPreview flight;
+    float startAt = 0.0f;
     bool exploded = false;
     bool debug = false;  // Debug-menu grenade: throwerId < 0, spares nobody.
   };

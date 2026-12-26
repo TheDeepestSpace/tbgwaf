@@ -80,6 +80,7 @@ set(GAME_LOGIC_SOURCES
   src/game/MapGenerator.cpp
   src/game/OilRig.cpp
   src/game/NavMesh.cpp
+  src/game/Traversal.cpp
   src/game/Cover.cpp
   src/game/Raycast.cpp
   src/game/Visibility.cpp
@@ -377,6 +378,10 @@ else()
       COMMAND tactics_net_scenario_tests $<TARGET_FILE:tbgwaf_server_testctl> tests/scenarios
       WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
     )
+
+    add_executable(tactics_traversal_tests tests/traversal_tests.cpp)
+    target_link_libraries(tactics_traversal_tests PRIVATE tactics_server_lib)
+    add_test(NAME traversal_tests COMMAND tactics_traversal_tests)
 
     # Beta tester L1 (issue #459): structured play API (MCP) over the test
     # server for an LLM agent; see docs/beta-tester.md.

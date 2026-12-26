@@ -174,10 +174,24 @@ are split by `DecomposeToConvex` and linked as neighbours) over a ceiling slab,
 reached by a straight stair -- one steep flight `WalkSurface` per storey, drawn
 as steps, stacked in a stairwell notched out of the floors above. Figures path
 in through the door, up the stairs and to a window on any floor like anywhere
-else; a figure at an upper window covers the street below. Nothing is
-"climbable" by flag any more (issue #40): crates and parked cars carry a top
-`WalkSurface` plus a little ramp (`AddClimbRamp`), and every raised place is
-reached over a ramp or stair.
+else. Crates and parked cars can carry a top `WalkSurface` and a ramp
+(`AddClimbRamp`).
+
+**Traversal (#434).** Pick a move destination as usual; whether to cross a
+window sill, climb a ledge up to 0.9 units, jump a gap up to 1.875 units
+(2.5 steps) between nearly level roofs or drop up to 3.6 units (also
+across such a gap onto a lower neighbouring roof) is the planner's call, taken whenever it is the faster or the only way. The
+crossing is drawn as part of the green route. A drop takes 0.5 s and the
+other crossings take 1 s each, all inside the move range: any point in
+the range is reached by the end of the turn. A figure can be hit during a
+crossing. A jumping or dropping figure fires its playbook reaction in
+mid-air (it cannot halt until it lands); a climbing or vaulting one has its
+hands full and resumes only after. A figure killed in mid-crossing falls
+from where it was hit, keeping its momentum. Drops, climbs and jumps are
+valid along whole stretches of roof edge: the take-off and landing slide
+along the edge to make the route shortest (window vaults are fixed). Routes
+use generated links shared with Jev. The server resolves them from the
+submitted waypoints and live geometry.
 
 Urban maps carry pre-built **ziplines** (0-2 per block, seed-deterministic,
 `MapGeneratorConfig::maxZiplinesPerBlock`): two-way cables between anchor

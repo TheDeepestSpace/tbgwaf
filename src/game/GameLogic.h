@@ -795,6 +795,14 @@ class GameLogic {
   bool AcceptWorldChange(const WorldChange& change);
   bool ImportState(const GameSnapshot& snapshot);
   bool ImportTeamPlans(const GameSnapshot& snapshot, Team team);
+  // For a mirror that is shown a round instead of simulating it (the net
+  // client, issue #470): rewrites the plans in `snap` (this game's state,
+  // at the positions the round ended on) to what CommitRound + FinishRound
+  // leave of them -- every executed plan is consumed and each multi-round
+  // route arms its next leg, or is dropped when the figure is not standing
+  // at that leg's start. Without it the mirror keeps the legs already
+  // walked, anchored at the pre-round positions.
+  void AdvancePlansPastRound(GameSnapshot* snap) const;
   // Drops every figure's plan (incl. queued legs). The timeline replay uses
   // it so past turns don't show what was planned/armed next.
   void ClearAllPlans();

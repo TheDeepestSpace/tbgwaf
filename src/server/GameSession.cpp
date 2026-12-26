@@ -323,6 +323,9 @@ Json GameSession::DumpState() const {
     j.Set("cover_tile_kind", Num(u.coverTileKind));
     j.Set("cover_yaw", Num(u.coverYaw));
     j.Set("cover_blend", Num(u.coverBlend));
+    // The plan as the clients are told it (leg ends), so a test can compare
+    // a client's mirrored plan with the authoritative one (issue #470).
+    j.Set("plan", net::EncodeAction(net::PlanToAction(u)));
     units.Push(std::move(j));
   }
   dump.Set("units", std::move(units));

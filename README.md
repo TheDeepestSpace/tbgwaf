@@ -666,6 +666,15 @@ flowchart TD
     fire setting applies). Walls and terrain are untouched. Enemy grenades
     are fogged like figures: visible only while inside your squad's FOV;
     the explosion itself is shown to everyone.
+  - **Then...** (issue #399): with an action planned, chain another one
+    after it in the same turn. A turn's actions play back to back within a
+    5 s budget (move = distance / run speed, peek 3 s, shot = one weapon
+    interval each). A peek or burst may run past 5 s: the figure freezes
+    mid-action at the 5 s mark, holds that pose (exposed, if mid-peek)
+    through planning, and finishes first thing next round, which shortens
+    that turn's budget by the same amount. Each squad card shows that figure's
+    turn budget bar. See
+    [docs/multi-action-turns.md](docs/multi-action-turns.md).
 - **Right-click drag** to orbit the camera; **scroll** to zoom. Either side
   can freely look around its own viewport at any time.
 - **Esc** cancels the current action/selection.

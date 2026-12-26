@@ -1,5 +1,9 @@
 #include "net/RemoteClient.h"
 
+#include <sstream>
+
+#include "game/ActionChain.h"
+
 #include <limits>
 
 #include <algorithm>
@@ -291,6 +295,13 @@ void RemoteClient::ApplyState(const Json& state) {
     }
     glm::vec3 pos;
     if (DecodeVec3((*entry)["pos"], &pos)) u.position = pos;
+    // Frozen mid-action remainder (issue #399); absent = nothing carried.
+    u.carry.clear();
+    if ((*entry)["carry"].IsString()) {
+      std::istringstream carry((*entry)["carry"].AsString());
+      std::vector<tactics::PlannedAction> list;
+      if (tactics::ReadActionList(carry, &list)) u.carry = std::move(list);
+    }
     u.facingYaw = static_cast<float>((*entry)["yaw"].AsNumber(u.facingYaw));
     // Own units only (the server keeps enemy supply fogged): a committed
     // throw's spent grenade shows up here after the round.
@@ -695,7 +706,7 @@ void RemoteClient::NormalizeEnemyPlans() {
   // CanCommitRound() (which drives the HUD's Commit button) reflects whether
   // *our* figures are all planned.
   for (const Unit& u : game_->GetScene().units) {
-    if (u.team == *team_ || !u.alive || u.plan.type != PlannedActionType::None) continue;
+    if (u.team == *team_ || !tactics::NeedsPlan(u)) continue;
     game_->FindUnit(u.id)->plan.type = PlannedActionType::Pass;
   }
 }

@@ -10,6 +10,7 @@
 
 #include <glm/gtc/matrix_transform.hpp>
 
+#include "game/ActionChain.h"
 #include "game/Cover.h"
 #include "game/Unit.h"
 #include "gfx/FigureRig.h"
@@ -480,6 +481,14 @@ HudActions DrawHud(const GameLogic& game, Team team, bool planning, const PaneRe
           return pressed;
         };
         if (game.Mode() == InputMode::ActionMenu) {
+          // Issue #399: where the turn stands while chaining on.
+          const float used = game.AppendPending() ? game.SlotStartSeconds(*selected)
+                                                  : tactics::ChainSeconds(*selected);
+          if (game.AppendPending()) {
+            ImGui::Text("Then... (%.1f s of 5 s used)", used);
+          } else if (used > 0.0f) {
+            ImGui::Text("Turn: %.1f s of 5 s", used);
+          }
           // Two rows: Move / Shoot / Throw, then every peek glyph (greyed
           // unless that side is open -- tactical peek, issue #291: offered
           // while the figure stands beside an open corner) and Pass.
@@ -895,6 +904,54 @@ FigureTrackerState TrackerStateFor(const GameLogic& game, const Unit& unit, bool
   return FigureTrackerState::Pending;
 }
 
+// Issue #399, folded into the squad cards: the figure's 5 s turn budget as
+// a bar across the card. Carried-over remainder first (dimmed, hatched),
+// then the chain planned so far with a divider after each action. The bar
+// spans 7.5 s so an overrun past the white 5 s mark stays visible (hatched,
+// with a red outline); while a round plays a white playhead marks the clock.
+// Returns the chain's total seconds (0 for a dead figure).
+float DrawCardBudget(ImDrawList* dl, const GameLogic& game, const Unit& unit, const ImVec2& mn,
+                     const ImVec2& mx, ImU32 trough, ImU32 fill, ImU32 carriedFill,
+                     ImU32 frame) {
+  constexpr float kScaleSeconds = 7.5f;
+  const float pxPerSecond = (mx.x - mn.x) / kScaleSeconds;
+  const float budgetX = mn.x + tactics::kTurnBudgetSeconds * pxPerSecond;
+  auto hatch = [&](float x0, float x1) {
+    dl->PushClipRect(ImVec2(x0, mn.y), ImVec2(x1, mx.y), true);
+    for (float x = x0 - (mx.y - mn.y); x < x1; x += 4.0f) {
+      dl->AddLine(ImVec2(x, mx.y), ImVec2(x + (mx.y - mn.y), mn.y), IM_COL32(20, 20, 20, 170));
+    }
+    dl->PopClipRect();
+  };
+  dl->AddRectFilled(mn, mx, trough);
+  float total = 0.0f;
+  if (unit.alive) {
+    for (const GameLogic::TurnSegment& seg : game.TurnSegments(unit)) {
+      const float x0 = mn.x + std::min(total, kScaleSeconds) * pxPerSecond;
+      total += seg.seconds;
+      const float x1 = mn.x + std::min(total, kScaleSeconds) * pxPerSecond;
+      if (x1 <= x0) continue;
+      dl->AddRectFilled(ImVec2(x0, mn.y), ImVec2(x1, mx.y), seg.carried ? carriedFill : fill);
+      if (seg.carried) hatch(x0, x1);
+      // Overflow keeps the action's colour, hatched past the 5 s mark.
+      const float ox0 = std::max(x0, budgetX);
+      if (x1 > ox0) hatch(ox0, x1);
+      dl->AddLine(ImVec2(x1, mn.y), ImVec2(x1, mx.y), IM_COL32(20, 20, 20, 220));
+    }
+    if (game.Mode() == InputMode::Executing) {
+      const float x = mn.x + std::min(game.ExecutionElapsed(), kScaleSeconds) * pxPerSecond;
+      dl->AddLine(ImVec2(x, mn.y - 2.0f), ImVec2(x, mx.y + 2.0f), IM_COL32(255, 255, 255, 255),
+                  2.0f);
+    }
+  }
+  const bool overrun = total > tactics::kTurnBudgetSeconds + tactics::kChainEpsilon;
+  dl->AddRect(mn, mx, overrun ? IM_COL32(255, 90, 80, 255) : frame);
+  // The 5 s mark.
+  dl->AddLine(ImVec2(budgetX, mn.y - 2.0f), ImVec2(budgetX, mx.y + 2.0f),
+              IM_COL32(255, 255, 255, 210), 1.5f);
+  return total;
+}
+
 }  // namespace
 
 void DrawFigureTracker(const Unit& unit, FigureTrackerState state, bool animate, double time,
@@ -1038,7 +1095,12 @@ SquadPanelActions DrawSquadPanel(const GameLogic& game, Team team, bool planning
   constexpr float kPhotoTop = kBarTop + kBarHeight + 3.0f;
   constexpr float kPhotoHeight = 70.0f;
   constexpr float kRowTop = kPhotoTop + kPhotoHeight + 4.0f;
-    constexpr float kCardHeight = kRowTop + 2.0f * kSlot + kSlotGap + kPad;
+  // Turn budget (issue #399) under the order rows: a "x.x / 5 s" readout,
+  // then the bar.
+  const float kBudgetTextTop = kRowTop + 2.0f * kSlot + kSlotGap + 3.0f;
+  const float kBudgetBarTop = kBudgetTextTop + ImGui::GetTextLineHeight() + 1.0f;
+  constexpr float kBudgetBarHeight = 7.0f;
+  const float kCardHeight = kBudgetBarTop + kBudgetBarHeight + kPad + 2.0f;
 
   const ImU32 cardBg = thermal ? IM_COL32(8, 42, 16, 200) : IM_COL32(35, 35, 45, 200);
   const ImU32 photoBg = thermal ? IM_COL32(4, 24, 10, 255) : IM_COL32(20, 20, 28, 255);
@@ -1206,6 +1268,27 @@ SquadPanelActions DrawSquadPanel(const GameLogic& game, Team team, bool planning
         Slot(PeekIcon(side), open, K::Peek, 1, col++, side);
       }
       Slot(OrderIcon::Pass, true, K::Pass, 1, 3);
+    }
+    // Turn budget: readout + bar under the order rows.
+    {
+      const ImVec2 bMin(top.x + kPad, top.y + kBudgetBarTop);
+      const ImVec2 bMax(bottom.x - kPad, bMin.y + kBudgetBarHeight);
+      const float total = DrawCardBudget(
+          dl, game, unit, bMin, bMax,
+          thermal ? IM_COL32(25, 60, 32, 255) : IM_COL32(40, 40, 48, 255),
+          thermal ? IM_COL32(110, 255, 130, 230) : IM_COL32(80, 200, 110, 235),
+          thermal ? IM_COL32(70, 170, 85, 160) : IM_COL32(80, 200, 110, 150), dim);
+      char text[32];
+      ImU32 textColor = ink;
+      if (!unit.alive) {
+        std::snprintf(text, sizeof(text), "-- / 5 s");
+      } else if (total > tactics::kTurnBudgetSeconds + tactics::kChainEpsilon) {
+        std::snprintf(text, sizeof(text), "5.0 s +%.1f", total - tactics::kTurnBudgetSeconds);
+        textColor = IM_COL32(255, 115, 100, 255);
+      } else {
+        std::snprintf(text, sizeof(text), "%.1f / 5 s", total);
+      }
+      dl->AddText(ImVec2(top.x + kPad, top.y + kBudgetTextTop), textColor, text);
     }
     // Reserve the whole card, whatever the row drew.
     ImGui::SetCursorScreenPos(ImVec2(top.x, top.y + kRowTop));

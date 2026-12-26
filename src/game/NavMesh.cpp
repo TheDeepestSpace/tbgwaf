@@ -1215,9 +1215,12 @@ ReachField NavMesh::ComputeReachField(const glm::vec3& start, float budget, floa
         float distance = 0.0f;
         if (startSurface >= 0) {
           const int prev = surfaceParent_[startSurface][surface];
-          if (surface != startSurface && prev < 0) continue;
+          // No surface route from the start: only a landing (below) can
+          // still reach this patch, e.g. a roof across a jumpable gap.
+          const bool routed = surface == startSurface || prev >= 0;
           const auto& patch = walkSurfaces_[surface];
-          if (patch.furnished || (patch.stair && prev >= 0 && walkSurfaces_[prev].furnished)) {
+          if (routed && (patch.furnished ||
+                         (patch.stair && prev >= 0 && walkSurfaces_[prev].furnished))) {
             if (approaches.empty()) approaches.resize(walkSurfaces_.size());
             Approach& via = approaches[surface];
             if (via.cost < 0) {
@@ -1229,12 +1232,13 @@ ReachField NavMesh::ComputeReachField(const glm::vec3& start, float budget, floa
                 via.cost = pathLength(path);
               }
             }
-            if (via.cost + glm::distance(via.entry, goal) > budget) continue;
-            via.corners.budget = budget - via.cost;
-            found = FindBlockedSurfacePath(surface, via.entry, goal, &path, &via.corners) &&
-                    !surfaceRouteBlocked(path, via.cost);
-            if (found) distance = via.cost + pathLength(path);
-          } else {
+            if (via.cost + glm::distance(via.entry, goal) <= budget) {
+              via.corners.budget = budget - via.cost;
+              found = FindBlockedSurfacePath(surface, via.entry, goal, &path, &via.corners) &&
+                      !surfaceRouteBlocked(path, via.cost);
+              if (found) distance = via.cost + pathLength(path);
+            }
+          } else if (routed) {
             found = FindSurfacePath(startSurface, start, surface, goal, &path) &&
                     !surfaceRouteBlocked(path, 0.0f);
             if (found) distance = pathLength(path);

@@ -25,14 +25,14 @@ void MapView::Destroy() {
   renderer_.Destroy();
 }
 
-void MapView::Open(uint32_t seed, bool x4) {
+void MapView::Open(uint32_t seed, const std::string& kind) {
   // Same scene and backdrop as a match on that Map Select entry.
-  const std::string kind = x4 ? "urban-x4" : "urban";
   tactics::Scene scene = tactics::GenerateMapByKind(seed, kind);
   scene.distantCity = tactics::BuildDistantCityByKind(seed, kind, scene.mapHalfExtent);
+  camera_ = gfx::OrbitCamera();
+  if (scene.water && !scene.units.empty()) camera_.target.y = scene.units.front().position.y;
   scene.units.clear();  // Map only: no figures.
   game_ = std::make_unique<tactics::GameLogic>(std::move(scene));
-  camera_ = gfx::OrbitCamera();
   camera_.FitToExtent(game_->GetScene().mapHalfExtent);
 }
 

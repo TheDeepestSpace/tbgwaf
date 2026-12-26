@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <string>
 
 #include "game/GameLogic.h"
 #include "gallery/BuildingShowcase.h"
@@ -14,10 +15,10 @@ namespace gallery {
 // The gallery's views drawn through the game's own SceneRenderer (so
 // buildings, facades, street furniture and shadows match the game):
 //
-// - Map-seed viewer: regenerates an "Urban" (4x4 blocks) or "Urban x4"
-//   (default 8x8) map with its distant city past the playable circle, without
-//   figures or fog, in greyscale. Camera input mirrors the game: left-drag
-//   pans, right-drag rotates, wheel zooms.
+// - Map-seed viewer: regenerates a selected map (with its distant city past
+//   the playable circle, where the map kind has one), without figures or fog,
+//   in greyscale. Camera input mirrors the game: left-drag pans, right-drag
+//   rotates, wheel zooms.
 // - Building items: one BuildingShowcase per kind, in colour, the camera
 //   circling it once per loop; drag turns the orbit, wheel zooms.
 //
@@ -29,7 +30,7 @@ class MapView {
   bool Init();
   void Destroy();
 
-  void Open(uint32_t seed, bool x4);
+  void Open(uint32_t seed, const std::string& kind);
   void Close() { game_.reset(); }
   bool IsOpen() const { return game_ != nullptr; }
 

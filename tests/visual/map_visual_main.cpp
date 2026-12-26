@@ -135,6 +135,7 @@ int main(int argc, char** argv) {
     bool thermal = false;
     bool distantCity = false;  // Issues #397/#398: draw Scene::distantCity.
     bool whiteHot = false;
+    bool npr = false;
   };
   std::vector<MapCase> cases;
   // Whole-city overviews (issue #398 and on): the playable circle inside its
@@ -461,6 +462,22 @@ int main(int argc, char** argv) {
                      kHillyCameraZoom, /*showNavMesh=*/true});
   }
 
+  const auto rig = [&](const char* view, float zoom, float pitch, float yaw, glm::vec3 target,
+                       bool outlines = false) {
+    MapCase c{std::string("oil_rig_") + view + "_seed_7", tactics::GenerateOilRigMap(7),
+              zoom, false, pitch, yaw, target};
+    c.npr = c.thermal = outlines;
+    cases.push_back(std::move(c));
+  };
+  rig("overview", 87, -0.35f, 2.02f, {0, 12, 0}, true);
+  rig("jacket", 81, -0.47f, -0.13f, {0, 13, -3});
+  rig("process", 24, -0.43f, 2.08f, {-13, 12, 6});
+  rig("drill", 16, -0.13f, 2.88f, {14, 16, -4});
+  rig("landing", 10, -0.67f, 2.07f, {23, 5, 20});
+  rig("cellar", -9, -0.72f, 1.5f, {0, 7.5f, 9}, true);
+  rig("cabins", -13.75f, -0.61f, 2.44f, {-19.5f, 16.1f, -15.6f}, true);
+  rig("control", -12, -0.71f, 2.14f, {-17, 20, -15}, true);
+
   int failures = 0;
   for (MapCase& mapCase : cases) {
     const std::string& name = mapCase.name;
@@ -481,6 +498,8 @@ int main(int argc, char** argv) {
     gfx::RenderDebugOptions debug;
     debug.thermal = mapCase.thermal;
     debug.thermalBlackHot = !mapCase.whiteHot;
+    debug.npr = mapCase.npr;
+    if (debug.npr) debug.nprSettings = gfx::DefaultAppNprSettings();
     debug.distantCity = mapCase.distantCity;
     tactics::ReachField reach;
     if (mapCase.frontierFrom) {

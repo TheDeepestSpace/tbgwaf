@@ -9084,6 +9084,7 @@ namespace tactics {
 
 Scene GenerateMapByKind(uint32_t seed, const std::string& kind) {
   if (kind == "hills") return GenerateHillyMap(seed);
+  if (kind == "oil-rig") return GenerateOilRigMap(seed);
   MapGeneratorConfig config;
   if (kind == "urban") {
     config.blocksX = 4;
@@ -9094,7 +9095,7 @@ Scene GenerateMapByKind(uint32_t seed, const std::string& kind) {
 
 std::vector<DistantPrism> BuildDistantCityByKind(uint32_t seed, const std::string& kind,
                                                  float mapHalfExtent) {
-  if (kind == "hills") return {};
+  if (kind == "hills" || kind == "oil-rig") return {};
   MapGeneratorConfig config;
   if (kind == "urban") {
     config.blocksX = 4;

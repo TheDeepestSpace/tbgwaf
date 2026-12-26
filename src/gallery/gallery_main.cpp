@@ -83,8 +83,8 @@ extern "C" {
 // Map-seed viewer: while open, the canvas shows the generated map drawn by
 // the game's renderer instead of the catalog item, and mouse input drives
 // the game-style camera.
-GALLERY_EXPORT void gallery_map_open(unsigned seed, int x4) {
-  g_mapView.Open(static_cast<uint32_t>(seed), x4 != 0);
+GALLERY_EXPORT void gallery_map_open(unsigned seed, const char* kind) {
+  g_mapView.Open(static_cast<uint32_t>(seed), kind);
 }
 GALLERY_EXPORT void gallery_map_close() { g_mapView.Close(); }
 

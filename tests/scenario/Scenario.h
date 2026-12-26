@@ -248,6 +248,9 @@ struct Scenario {
   //   npr: false (default) | true -- screen-space ink outlines on top of the
   //     AO view (RenderDebugOptions::npr), including the see-through pass's
   //     outlines of faded buildings and their window edges.
+  //   animate_occlusion_fade: false (default) | true -- issue #405: in
+  //     --video recordings only, see-through blocks ease in/out over fixed
+  //     video-frame steps as in the live app. Goldens still snap.
   //   squad_panel: false (default) | true -- draw each pane's squad profile
   //     cards panel (issue #425). Off by default so pre-panel goldens stay
   //     unchanged (the decorative-trees treatment).
@@ -262,6 +265,7 @@ struct Scenario {
   bool thermal = false;
   bool thermalBlackHot = true;
   bool npr = false;
+  bool animateOcclusionFade = false;
   bool squadPanel = false;
   bool squadPanelCollapsed = false;
   std::optional<int> squadHoverUnit;

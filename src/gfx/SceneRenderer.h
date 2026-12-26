@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <optional>
 #include <unordered_map>
+#include <chrono>
 #include <vector>
 
 #include <GLES3/gl3.h>
@@ -67,6 +68,14 @@ struct RenderDebugOptions {
   // Issue #136: skip the camera-occlusion see-through pass (occluding
   // blocks/decks are then always drawn fully opaque).
   bool disableOcclusionFade = false;
+  // Issue #405: ease see-through blocks in/out over wall-clock time. Off by
+  // default (snap to target) so renders and goldens stay deterministic; the
+  // interactive app turns it on.
+  bool animateOcclusionFade = false;
+  // With animateOcclusionFade: when > 0, each rendered pane frame advances
+  // the fade by this many seconds instead of the wall-clock delta, so a
+  // recorded video (fixed frame rate) shows the ease deterministically.
+  float occlusionFadeFixedStepSeconds = 0.0f;
   // Drop all surface colour (lit geometry is drawn in greyscale); used by
   // the gallery's map-seed viewer.
   bool monochrome = false;
@@ -271,6 +280,16 @@ class SceneRenderer {
     bool anyFaded = false;
   };
   FadeCache fadeCache_[2];
+  // Eased see-through transition (0 = opaque, 1 = fully faded) per occluder,
+  // one slot per pane team. The cached fade flags above are the *targets*;
+  // these levels chase them over kFadeSeconds so a block eases in and out
+  // instead of popping. A block is drawn translucent while its level > 0.
+  struct FadeLevels {
+    bool valid = false;
+    std::chrono::steady_clock::time_point last;
+    std::vector<float> obstacle, surface, massing, building, chunk;
+  };
+  FadeLevels fadeLevels_[2];
   std::vector<char> plainBuilding_[2];  // Last pass's plain-shell buildings, per pane.
   // The see-through pass's translucent geometry (issue #400): every faded
   // wall piece, slab and massing detail merged into one mesh, drawn as a few

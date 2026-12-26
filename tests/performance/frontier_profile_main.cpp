@@ -3,7 +3,7 @@
 // and off) plus the latency of the frontier-opening click itself. Manual-run
 // only, like the performance suite:
 //
-//   xvfb-run --auto-servernum ./build/tactics_frontier_profile [seed] [frames]
+//   xvfb-run --auto-servernum ./build/tactics_frontier_profile [seed] [frames] [map]
 
 #include <SDL.h>
 #include <GLES3/gl3.h>
@@ -110,9 +110,13 @@ int main(int argc, char** argv) {
   if (!renderer.Init()) return 1;
   renderer.SetFovOverlayMode(gfx::FovOverlayMode::ShadowMap);
 
-  tactics::GameLogic game(tactics::GenerateUrbanMap(seed));
+  tactics::GameLogic game(tactics::GenerateMapByKind(seed, argc > 3 ? argv[3] : ""));
   gfx::OrbitCamera cameras[kPaneCount];
-  for (gfx::OrbitCamera& camera : cameras) camera.FitToExtent(game.GetScene().mapHalfExtent);
+  const auto& scene = game.GetScene();
+  for (gfx::OrbitCamera& camera : cameras) {
+    if (scene.water && !scene.units.empty()) camera.target.y = scene.units.front().position.y;
+    camera.FitToExtent(scene.mapHalfExtent);
+  }
 
   std::printf("seed %u: obstacles=%zu walkSurfaces=%zu massing=%zu units=%zu ziplines=%zu\n",
               seed, game.GetScene().obstacles.size(), game.GetScene().walkSurfaces.size(),

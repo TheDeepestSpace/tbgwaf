@@ -504,7 +504,7 @@ def main():
     v = sub.add_parser("videos")
     v.add_argument("--findings", required=True)
     v.add_argument("--runner", required=True)
-    v.add_argument("--timeout", type=int, default=900, help="seconds per repro")
+    v.add_argument("--timeout", type=int, default=1800, help="seconds per repro")
     v.add_argument("--state", help="previous beta-findings.json (films new findings first)")
     v.add_argument("--max-videos", type=int, default=4)
     u = sub.add_parser("publish")

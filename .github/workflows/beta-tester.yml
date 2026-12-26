@@ -35,7 +35,7 @@ jobs:
       group: beta-tester
       cancel-in-progress: false
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 240
     container:
       image: ghcr.io/thedeepestspace/tbgwaf-dev:latest
       options: --user root
@@ -101,7 +101,7 @@ jobs:
           xvfb-run --auto-servernum --server-args='-screen 0 1280x1024x24'
           python3 scripts/beta_tester.py videos --findings beta_out
           --runner build/tactics_visual_tests --state prev/beta/beta-findings.json
-          --max-videos 4 --timeout 600
+          --max-videos 4 --timeout 1800
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

@@ -50,7 +50,7 @@ three demangled stack frames. Per finding the fuzzer writes
 `tactics_scenario_tests` the same way where the invariant is an assertion),
 `repro.jsonl` (the ReproLog, see [repro-log.md](repro-log.md)) and
 `stack.txt` for crashes, plus `findings.json` for the run. The workflow
-films each repro with `tactics_visual_tests --video` (one WebM per team).
+films each repro with `tactics_visual_tests --video` (one WebM per team, 30 min timeout per repro).
 
 `scripts/beta_tester.py publish` merges the run into `beta/beta-findings.json`
 on gh-pages, keyed by signature:

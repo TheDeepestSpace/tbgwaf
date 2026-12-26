@@ -383,6 +383,22 @@ else()
     target_link_libraries(tactics_traversal_tests PRIVATE tactics_server_lib)
     add_test(NAME traversal_tests COMMAND tactics_traversal_tests)
 
+    # Beta tester L1 (issue #459): structured play API (MCP) over the test
+    # server for an LLM agent; see docs/beta-tester.md.
+    add_library(tactics_beta STATIC tests/beta/BetaPlay.cpp tests/net/WsClient.cpp)
+    target_include_directories(tactics_beta PUBLIC src tests tests/net tests/beta)
+    target_link_libraries(tactics_beta PUBLIC tactics_scenario tactics_server_lib)
+    add_executable(tactics_beta_play tests/beta/beta_play_main.cpp)
+    target_link_libraries(tactics_beta_play PRIVATE tactics_beta)
+    add_dependencies(tactics_beta_play tbgwaf_server_testctl)
+    add_executable(tactics_beta_play_tests tests/beta_play_tests.cpp)
+    target_link_libraries(tactics_beta_play_tests PRIVATE tactics_beta)
+    add_dependencies(tactics_beta_play_tests tbgwaf_server_testctl)
+    add_test(
+      NAME beta_play_tests
+      COMMAND tactics_beta_play_tests $<TARGET_FILE:tbgwaf_server_testctl> ${CMAKE_BINARY_DIR}/beta_play_tests_out
+    )
+
     add_executable(tactics_server_tests tests/server_tests.cpp)
     target_link_libraries(tactics_server_tests PRIVATE tactics_server_lib)
     add_test(NAME server_tests COMMAND tactics_server_tests)

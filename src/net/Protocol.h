@@ -50,6 +50,9 @@
 //                                                  "team","round","winner"?,"room","seed","map"?,"ctf"?,
 //                                                  "units","world" (last committed state, for thumbnails),"created","updated"}]}  own games only,
 //                                                  newest first; usable without a join
+//   {"t":"squad_get","token":"<token>"} / {"t":"squad_put","token":"<token>","squad":[{"weapon":"assault_rifle"|"sniper_rifle"|"desert_eagle"},x3]}
+//                                                  -> {"t":"squad","squad":[..]["saved":true on a put]}  the device's saved squad
+//                                                  (docs/squads.md); usable without a join, needs a game store
 //   {"t":"delete_game","game":"<id>","token":"<token>"}  -> the refreshed {"t":"games",...} list. Drops the
 //                                                  token's seat only (the opponent keeps the game); the
 //                                                  game is erased once no device holds a seat. Usable
@@ -87,7 +90,7 @@
 //
 // Server -> client:
 //   {"t":"waiting","room":"<name>"}
-//   {"t":"start","team":"blue"|"red"|"spectator","seed":N,"protocol":2[,"scene":<spec>]}   scene only in
+//   {"t":"start","team":"blue"|"red"|"spectator","seed":N,"protocol":2[,"scene":<spec>]["squads":{"blue":[..],"red":[..]}]}   scene only in
 //                                                  test-control rooms (net/SceneSpec.h)
 //   {"t":"ack","seq":N,"ok":true|false,"error":"..."}
 //   {"t":"plans","round":N,"ready":bool,"plans":[<action>...],"playbook":[a,b,c,d]}   own team only

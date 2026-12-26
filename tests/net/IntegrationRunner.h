@@ -19,6 +19,7 @@
 #include "game/GameLogic.h"
 #include "net/GamesClient.h"
 #include "net/RemoteClient.h"
+#include "net/SquadCodec.h"
 #include "ui/MenuButtons.h"
 
 namespace tactics::testing::integration {
@@ -41,6 +42,7 @@ inline const char* ScreenName(flow::State s) {
     case flow::State::Opponent: return "opponent";
     case flow::State::Room: return "room";
     case flow::State::MyGames: return "my_games";
+    case flow::State::Squad: return "squad";
     case flow::State::Gameplay: return "gameplay";
   }
   return "?";
@@ -75,9 +77,11 @@ struct App {
   GameLogic game{Scene{}};  // A match's start replaces this placeholder.
   std::unique_ptr<net::RemoteClient> remote;
   net::GamesClient games;
+  net::SquadClient squad;
   WsClient ws;
   bool wsOpen = false;
   bool wsIsGames = false;
+  bool wsIsSquad = false;
   // "localStorage": survives a reload.
   std::string lastGameId;
   // Room screen: the typed code; the code shown while waiting.
@@ -90,7 +94,7 @@ struct App {
   // WebSocket payload bytes this app sent / received so far (all sockets).
   uint64_t bytesOut = 0, bytesIn = 0;
 
-  App(std::string n, std::string t) : name(std::move(n)), token(std::move(t)), games(token) {}
+  App(std::string n, std::string t) : name(std::move(n)), token(std::move(t)), games(token), squad(token) {}
   net::RemoteClient* client() { return remote.get(); }
 };
 
@@ -163,7 +167,7 @@ class Runner {
   void Send(App& a, const std::string& text);
   void Dispatch(App& a, const std::string& text);
   void SendOutgoing(App& a);
-  bool Connect(App& a, bool games);
+  bool Connect(App& a, bool games, bool squad = false);
   void Disconnect(App& a);
   bool Barrier(App& a);
   bool Sync(App& a);

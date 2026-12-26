@@ -47,6 +47,8 @@ void Runner::SendOutgoing(App& a) {
   if (!a.wsOpen) return;
   if (a.wsIsGames) {
     for (const std::string& f : a.games.TakeOutgoing()) Send(a, f);
+  } else if (a.wsIsSquad) {
+    for (const std::string& f : a.squad.TakeOutgoing()) Send(a, f);
   } else if (a.remote) {
     for (const std::string& f : a.remote->TakeOutgoing()) Send(a, f);
   }
@@ -57,6 +59,10 @@ void Runner::Dispatch(App& a, const std::string& text) {
   if (std::getenv("NETDBG")) std::fprintf(stderr, "[%s] %.200s\n", a.name.c_str(), text.c_str());
   if (a.wsIsGames) {
     a.games.OnMessage(text);
+    return;
+  }
+  if (a.wsIsSquad) {
+    a.squad.OnMessage(text);
     return;
   }
   Json m;
@@ -85,6 +91,7 @@ bool Runner::Pump(int ms) {
     if (!a->ws.Poll(ms, &messages)) {
       a->wsOpen = false;
       if (a->wsIsGames) a->games.OnClose();
+      else if (a->wsIsSquad) a->squad.OnClose();
       else if (a->remote) a->remote->OnClose();
     }
     for (const std::string& text : messages) Dispatch(*a, text);
@@ -127,12 +134,14 @@ bool Runner::PlayOut() {
   return Fail("round playback never finished");
 }
 
-bool Runner::Connect(App& a, bool games) {
+bool Runner::Connect(App& a, bool games, bool squad) {
   std::string error;
   if (!a.ws.Connect(server_.gamePort, &error)) return Fail(a.name + ": connect: " + error);
   a.wsOpen = true;
   a.wsIsGames = games;
+  a.wsIsSquad = squad;
   if (games) a.games.OnOpen();
+  else if (squad) a.squad.OnOpen();
   else a.remote->OnOpen();
   SendOutgoing(a);
   return true;
@@ -142,6 +151,8 @@ void Runner::Disconnect(App& a) {
   a.ws.Close();
   a.wsOpen = false;
   if (a.wsIsGames) a.games.OnClose();
+  if (a.wsIsSquad) a.squad.OnClose();
+  a.wsIsGames = a.wsIsSquad = false;
 }
 
 bool Runner::Barrier(App& a) {
@@ -289,8 +300,18 @@ bool Runner::Click(App& a, const std::string& button, int row) {
         return Fail(a.name + ": My games never loaded");
       }
       break;
+    case flow::Event::SelectSquad:
+      if (!Connect(a, false, true)) return false;
+      if (!PumpUntil([&] { return a.squad.loaded(); })) {
+        return Fail(a.name + ": the squad never loaded");
+      }
+      break;
     case flow::Event::Back:
-      if (a.screen == flow::State::MyGames) Disconnect(a);
+      if (a.screen == flow::State::Squad) {
+        // As the app does: the socket stays up until the last change is acknowledged.
+        if (!PumpUntil([&] { return a.squad.saved(); })) return Fail(a.name + ": squad not saved");
+      }
+      if (a.screen == flow::State::MyGames || a.screen == flow::State::Squad) Disconnect(a);
       break;
     case flow::Event::CreateRoom:
     case flow::Event::CreateAiRoom:
@@ -346,6 +367,7 @@ bool Runner::Reload(App& a) {
   a.error.clear();
   a.reveal.clear();
   a.games = net::GamesClient(a.token);
+  a.squad = net::SquadClient(a.token);
   a.game.Reset(Scene{});
   return true;
 }
@@ -432,6 +454,28 @@ bool Runner::Assert(const YAML::Node& node) {
     check(now.gameId == then.gameId, "same game id as snapshot " + name);
     if (compareReveal) check(now.reveal == then.reveal, "same reveal as snapshot " + name);
   }
+  auto gunsOf = [&](Team team) {
+    std::vector<std::string> out;
+    for (const Unit& u : a->game.GetScene().units) {
+      if (u.team == team) out.push_back(WeaponId(u.weapon));
+    }
+    return out;
+  };
+  auto expectGuns = [&](const char* key, Team team) {
+    if (!node[key]) return;
+    const std::vector<std::string> want = node[key].as<std::vector<std::string>>();
+    const std::vector<std::string> got = gunsOf(team);
+    check(got == want, std::string(key) + " mismatch (" + std::to_string(got.size()) + " figures)");
+  };
+  // squad: the Squad screen's current guns; blue_guns / red_guns: what the
+  // match's figures carry.
+  if (node["squad"]) {
+    std::vector<std::string> got;
+    for (const FigureLoadout& f : a->squad.squad().figures) got.push_back(WeaponId(f.weapon));
+    check(got == node["squad"].as<std::vector<std::string>>(), "squad guns mismatch");
+  }
+  expectGuns("blue_guns", Team::Blue);
+  expectGuns("red_guns", Team::Red);
   if (node["game_id_differs_from"]) {
     App* other = Get(node, "game_id_differs_from");
     if (!other) return false;
@@ -494,6 +538,18 @@ bool Runner::Step(const YAML::Node& step) {
     }
     hooks_->OnTypeRoomCode(*a, from->remote->room_code());
     a->typedCode = from->remote->room_code();
+    return true;
+  }
+  if (verb == "squad") {
+    // squad: {app, figure: 1..3, weapon: <id>} -- pick a gun on the Squad screen.
+    App* a = Get(arg);
+    if (!a) return false;
+    if (a->screen != flow::State::Squad) return Fail(a->name + ": not on the Squad screen");
+    const auto weapon = ParseWeaponId(arg["weapon"].as<std::string>());
+    if (!weapon) return Fail("unknown weapon '" + arg["weapon"].as<std::string>() + "'");
+    if (!a->squad.SetWeapon(arg["figure"].as<int>() - 1, *weapon)) return Fail("no such figure");
+    SendOutgoing(*a);  // Autosave on every change.
+    if (!PumpUntil([&] { return a->squad.saved(); })) return Fail(a->name + ": squad never saved");
     return true;
   }
   if (verb == "round") {

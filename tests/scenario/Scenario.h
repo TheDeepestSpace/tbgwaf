@@ -248,6 +248,14 @@ struct Scenario {
   //   npr: false (default) | true -- screen-space ink outlines on top of the
   //     AO view (RenderDebugOptions::npr), including the see-through pass's
   //     outlines of faded buildings and their window edges.
+  //   ao_preset: "off" | "mobile" | "desktop" | "ultra" -- voxel AO quality
+  //     preset (issue #447; gfx::ApplyAoQualityPreset), which also applies
+  //     that tier's soft-lighting look (PR #448 follow-up;
+  //     gfx::ApplyLightingPreset). Empty (default) keeps the pre-#447
+  //     SSAO-only look all existing goldens pin.
+  //   ao_mode: "ssao" | "voxel" | "hybrid" -- which AO terms stay on, applied
+  //     after ao_preset (the screenshot matrix: SSAO only / voxel only /
+  //     both). Empty keeps the preset's own flags.
   //   squad_panel: false (default) | true -- draw each pane's squad profile
   //     cards panel (issue #425). Off by default so pre-panel goldens stay
   //     unchanged (the decorative-trees treatment).
@@ -262,6 +270,8 @@ struct Scenario {
   bool thermal = false;
   bool thermalBlackHot = true;
   bool npr = false;
+  std::string aoPreset;
+  std::string aoMode;
   bool squadPanel = false;
   bool squadPanelCollapsed = false;
   std::optional<int> squadHoverUnit;

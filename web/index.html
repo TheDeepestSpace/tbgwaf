@@ -348,6 +348,31 @@
         Object.keys(changes).forEach(function (k) { url.searchParams.set(k, changes[k]); });
         return url.toString();
       }
+      // Voxel AO quality (issue #447): ?ao=off|mobile|desktop|ultra pins a
+      // preset; absent, coarse-pointer (mobile) browsers get the cheap tier
+      // and desktops the full one. Numeric overrides (aoRays, aoGrid, aoDist,
+      // aoStrength, aoScale, and 0/1 aoVoxel/aoSsao/aoBounce) ride on top.
+      // Classic-script twin of aoOptions() in maps.js (the ES-module pages).
+      function aoModuleConfig() {
+        var presets = ["off", "mobile", "desktop", "ultra"];
+        var pinned = presets.indexOf(params.get("ao")) >= 0;
+        var mobile = false;
+        try { mobile = window.matchMedia("(pointer: coarse)").matches; } catch (e) {}
+        var config = {
+          tbgwafAoPreset: pinned ? params.get("ao") : (mobile ? "mobile" : "desktop"),
+          tbgwafAoPinned: pinned,
+        };
+        [["aoVoxel", "tbgwafAoVoxel"], ["aoSsao", "tbgwafAoSsao"],
+         ["aoRays", "tbgwafAoRays"], ["aoGrid", "tbgwafAoGrid"],
+         ["aoDist", "tbgwafAoDist"], ["aoStrength", "tbgwafAoStrength"],
+         ["aoBounce", "tbgwafAoBounce"], ["aoScale", "tbgwafAoScale"]
+        ].forEach(function (pair) {
+          if (!params.has(pair[0])) return;
+          var value = Number(params.get(pair[0]));
+          if (isFinite(value) && value >= 0) config[pair[1]] = value;
+        });
+        return config;
+      }
       if (showSplash) {
         document.getElementById("splash").hidden = false;
         document.getElementById("control-panel").hidden = true;
@@ -357,10 +382,10 @@
         document.getElementById("pane-red").remove();
         document.getElementById("control-panel").remove();
         statusEl.innerText = "Loading game…";
-        createTbgwafModule({
+        createTbgwafModule(Object.assign({
           canvas: document.querySelector("#pane-blue canvas"),
           onRuntimeInitialized: function () { statusEl.innerText = ""; },
-        });
+        }, aoModuleConfig()));
       } else if (serverUrl && (params.has("online") || params.has("solo"))) {
         // One canvas, one player. Without ?room= the game's own menu
         // (New Game -> Online) creates or joins a room; ?room=NAME connects
@@ -371,14 +396,14 @@
         window.onerror = function () {
           statusEl.innerText = "Failed to load -- check the browser console.";
         };
-        createTbgwafModule({
+        createTbgwafModule(Object.assign({
           canvas: document.querySelector("#pane-blue canvas"),
           tbgwafServer: serverUrl,
           tbgwafRoom: params.get("room") || "",
           tbgwafRoomIntent: params.get("intent") || "",
           tbgwafAutoEnter: params.has("intent"),  // Straight to the match: it shows the room code.
           onRuntimeInitialized: function () { statusEl.innerText = ""; },
-        });
+        }, aoModuleConfig()));
       } else {
         // Split screen: both panes are separate clients of the server, paired
         // through a room private to this page load (so the mode controls,

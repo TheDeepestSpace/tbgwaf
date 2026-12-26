@@ -1096,6 +1096,23 @@ Scenario LoadScenarioFromFile(const std::string& path) {
       scenario.thermalBlackHot = render["thermal_black_hot"].as<bool>();
     }
     if (render["npr"]) scenario.npr = render["npr"].as<bool>();
+    if (render["ao_preset"]) {
+      const std::string preset = render["ao_preset"].as<std::string>();
+      if (preset != "off" && preset != "mobile" && preset != "desktop" && preset != "ultra") {
+        throw std::runtime_error(
+            "render.ao_preset must be 'off', 'mobile', 'desktop' or 'ultra', got '" + preset +
+            "'");
+      }
+      scenario.aoPreset = preset;
+    }
+    if (render["ao_mode"]) {
+      const std::string mode = render["ao_mode"].as<std::string>();
+      if (mode != "ssao" && mode != "voxel" && mode != "hybrid") {
+        throw std::runtime_error("render.ao_mode must be 'ssao', 'voxel' or 'hybrid', got '" +
+                                 mode + "'");
+      }
+      scenario.aoMode = mode;
+    }
     if (render["squad_panel"]) scenario.squadPanel = render["squad_panel"].as<bool>();
     if (render["squad_panel_collapsed"]) {
       scenario.squadPanelCollapsed = render["squad_panel_collapsed"].as<bool>();

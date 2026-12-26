@@ -272,9 +272,23 @@ struct BombPanelState {
 
 // `wasmHeapBytes` is the WASM linear-memory size (nullopt on native builds,
 // shown as N/A). WASM memory never shrinks, so this is also the peak.
+// `aoQualityPreset`/`voxelAo` (issue #447): the AO quality combo and the
+// voxel-AO tunables under it. The caller applies the preset's parameter set
+// when the combo changes; sliders moved afterwards tune from there (like the
+// "Dark mode" profile). `shadowVisibility`/`shadowDarkness`: sun shadows under
+// the AO view (RenderDebugOptions::thermalShadow*).
+// `lighting` (PR #448 follow-up): the soft-lighting controls -- sky/ground
+// hemisphere colours and intensity, sun intensity, ambient-only AO amount,
+// albedo variation, coloured bounce and exposure/contrast -- shown next to
+// the AO controls. `lightingReset` is set for one frame when "Reset to
+// preset" is pressed; the caller restores the active preset's whole look
+// (lighting, voxel AO, contact AO, shadow sliders).
 void DrawDebugPanel(bool& disableFov, bool& coverView, bool& disableShadows, bool& thermal, bool& thermalBlackHot,
                     bool& darkMode, float& thermalFovAlpha, float& whiteHotGray, float& whiteHotContrast,
                     float& aoRadius, float& aoStrength, int& aoQuality, int& aoSoftness,
+                    int& aoQualityPreset, gfx::VoxelAoSettings& voxelAo,
+                    gfx::LightingSettings& lighting, bool& lightingReset,
+                    float& shadowVisibility, float& shadowDarkness,
                     bool& disableOcclusionFade, bool& npr, gfx::NprSettings& nprSettings,
                     bool& showFps, bool& showRotationDome, bool& showServerMemory,
                     float fps, float frameMs,

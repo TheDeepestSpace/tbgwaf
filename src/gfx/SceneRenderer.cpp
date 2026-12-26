@@ -245,17 +245,27 @@ void main() {
 const char* kLitVertexShaderSrc = R"(#version 300 es
 layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec3 aNormal;
+// Block box of the soft edge bevel (issue #448), already in world space:
+// center.xyz + U-axis x, half extents (U, Y, V) + U-axis z. Zero half
+// extents (the default, and the generic attribute value for meshes without
+// these arrays) mark non-block geometry, which keeps hard edges.
+layout(location = 2) in vec4 aBevelA;
+layout(location = 3) in vec4 aBevelB;
 uniform mat4 uMVP;
 uniform mat4 uModel;
 uniform mat4 uLightSpaceMatrix;
 out vec3 vWorldPos;
 out vec3 vWorldNormal;
 out vec4 vLightSpacePos;
+out vec4 vBevelA;
+out vec4 vBevelB;
 void main() {
   vec4 world = uModel * vec4(aPos, 1.0);
   vWorldPos = world.xyz;
   vWorldNormal = transpose(inverse(mat3(uModel))) * aNormal;
   vLightSpacePos = uLightSpaceMatrix * world;
+  vBevelA = aBevelA;
+  vBevelB = aBevelB;
   gl_Position = uMVP * vec4(aPos, 1.0);
 }
 )";
@@ -266,7 +276,14 @@ precision highp int;
 in vec3 vWorldPos;
 in vec3 vWorldNormal;
 in vec4 vLightSpacePos;
+in vec4 vBevelA;
+in vec4 vBevelB;
 uniform vec4 uColor;
+// Soft block-edge bevel (issue #448): radius in world metres (constant
+// whatever the block's scale; 0 = off, the legacy hard edges bit-exactly)
+// and how far the normal is turned (0 hard .. 1 fully rounded).
+uniform float uBevelRadius;
+uniform float uBevelStrength;
 uniform vec3 uLightDir;  // Direction the light travels; surfaces face -uLightDir.
 uniform vec3 uViewPos;
 uniform sampler2D uShadowMap;
@@ -275,7 +292,39 @@ uniform int uMonochrome;
 uniform int uThermal;
 uniform int uThermalBlackHot;  // 1 = hot reads dark (the review reference), 0 = white-hot.
 uniform vec2 uWhiteHotTone;  // x = gray level offset, y = contrast (debug sliders).
+// Sun-shadow darkening under the thermal view: visibility * darkness (0 = none).
+uniform float uThermalShadow;
+// See-through colour redraw under the AO view only (PR #448 review): the
+// composite already darkened the opaque backdrop by its screen-space/voxel
+// occlusion, but the ghost blended over it got none, so its slabs read as
+// flat white patches whose brightness flips with the camera angle (the
+// 0.5/0.8 opacity classes are camera-dependent by design and only stay
+// subtle when ghost and backdrop share a tonal range). Shading the ghost by
+// the occlusion already computed for its pixel keeps the cutaway consistent
+// with the world behind it. uFadedAoRect: xy = pane origin in target
+// pixels, zw = pane size. uFadedAoParams: x = strength (0 = off), y = the
+// composite's occlusion cap, z = its darkening factor.
+uniform sampler2D uFadedAoTex;
+uniform vec4 uFadedAoRect;
+uniform vec2 uFadedAoUvScale;
+uniform vec3 uFadedAoParams;
 uniform int uThermalMaterial;  // ThermalMaterial; only figures use uColor.
+// Soft-lighting look for the AO view (PR #448 follow-up): albedo lit by a
+// sky/ground hemisphere ambient plus a sun diffuse term, instead of the
+// flat material tones. 0 keeps the legacy output bit-identical.
+uniform int uHemisphere;
+uniform vec3 uSkyAmbient;     // skyColor * ambientIntensity.
+uniform vec3 uGroundAmbient;  // groundColor * ambientIntensity.
+uniform float uSunIntensity;
+uniform float uAlbedoVariation;
+// Capture pass into the AO G-buffer only: write the pixel's ambient light
+// fraction to alpha for the composite's ambient-only AO. Off during the
+// see-through redraw, whose alpha must stay the fade opacity for blending.
+uniform int uAmbientAlphaOut;
+// Exposure/contrast of the soft look, see-through redraw only: the
+// composite applies the same affine pair to the captured scene, and the
+// ghost blends over that output directly (1/1 = no-op).
+uniform vec2 uSceneTone;
 uniform int uWater;
 uniform int uNpr;
 // G-buffer pass for outlining see-through geometry: 1 shell, 2 interior,
@@ -331,6 +380,34 @@ vec4 WithBoundary(vec4 color) {
   return vec4(mix(rgb, uHazeColor, haze), color.a);
 }
 
+// Soft, chamfered-looking block edges (issue #448): within uBevelRadius of
+// a block edge, follow the surface normal of the block's box with its edges
+// rounded at that radius -- the normal turns toward the adjacent face, so
+// edges catch light, shadow and AO softly while the geometry stays a hard
+// prism. The box comes in per vertex (vBevelA/vBevelB: center, half extents
+// along its local U/Y/V axes, U a unit XZ direction for yawed pieces); zero
+// half extents mark non-block geometry (ground, figures, debris prisms),
+// which keeps hard edges. uBevelStrength blends between the hard and the
+// rounded normal.
+vec3 BevelNormal(vec3 n) {
+  if (uBevelRadius <= 0.0 || uBevelStrength <= 0.0) return n;
+  vec3 h = vBevelB.xyz;
+  if (h.x <= 0.0 || h.y <= 0.0 || h.z <= 0.0) return n;
+  // Thin pieces cap the radius so opposite faces never share a bevel.
+  float r = min(uBevelRadius, min(h.x, min(h.y, h.z)) * 0.95);
+  if (r <= 0.0) return n;
+  vec2 u = vec2(vBevelA.w, vBevelB.w);  // The box's U axis in world XZ.
+  vec3 d = vWorldPos - vBevelA.xyz;
+  vec3 p = vec3(dot(d.xz, u), d.y, dot(d.xz, vec2(-u.y, u.x)));
+  vec3 q = abs(p) - (h - vec3(r));
+  vec3 rounded = max(q, vec3(0.0));
+  float len = length(rounded);
+  if (len < 1e-5) return n;
+  vec3 soft = sign(p) * (rounded / len);
+  vec3 world = vec3(soft.x * u.x - soft.z * u.y, soft.y, soft.x * u.y + soft.z * u.x);
+  return normalize(mix(n, world, uBevelStrength));
+}
+
 float ComputeShadow(vec3 normal) {
   if (uDisableShadows != 0) return 0.0;
   vec3 proj = vLightSpacePos.xyz / vLightSpacePos.w;
@@ -351,8 +428,72 @@ float ComputeShadow(vec3 normal) {
   return shadow / 9.0;
 }
 
+float FadedAoShade() {
+  if (uFadedAoParams.x <= 0.0) return 1.0;
+  vec2 paneUV = clamp((gl_FragCoord.xy - uFadedAoRect.xy) / uFadedAoRect.zw,
+                      vec2(0.0), vec2(1.0));
+  vec2 texel = 1.0 / vec2(textureSize(uFadedAoTex, 0));
+  // The occlusion texture holds the raw, per-pixel-dithered pass (the
+  // composite smooths it with a bilateral blur); a small box average keeps
+  // that grain off the ghost. Taps clamp to the pane's corner of the
+  // grow-only target: texels beyond it hold stale data.
+  vec2 maxUV = uFadedAoUvScale - texel * 0.5;
+  float ao = 0.0;
+  for (int dy = -1; dy <= 1; ++dy) {
+    for (int dx = -1; dx <= 1; ++dx) {
+      vec2 uv = paneUV * uFadedAoUvScale + vec2(dx, dy) * texel;
+      ao += texture(uFadedAoTex, clamp(uv, vec2(0.0), maxUV)).r;
+    }
+  }
+  float occ = min(ao / 9.0 * uFadedAoParams.x, uFadedAoParams.y);
+  return 1.0 - occ * uFadedAoParams.z;
+}
+
+// Soft-lighting shading (uHemisphere): the material's grayscale tone as
+// albedo, lit by the hemisphere ambient (cool sky above, warm ground bounce
+// below) plus a slightly warm sun diffuse. Sun shadows (`shadowAtten`, the
+// shadow lookup scaled by the AO view's sliders) attenuate only the sun
+// term, so shade settles at the ambient's cool mid tone instead of going
+// black. `p` is the caller's dominant-face projection for the albedo noise.
+vec4 HemisphereShade(float albedoTone, vec3 normal, vec2 p, float shadowAtten) {
+  vec3 albedo = vec3(albedoTone);
+  if (uAlbedoVariation > 0.0) {
+    // Per-material chroma: faint warm masonry/ground against cool asphalt,
+    // metal and glazing -- matte tone shifts, not gloss.
+    vec3 tint = vec3(1.0);
+    if (uThermalMaterial == 3) tint = vec3(1.03, 1.00, 0.95);
+    else if (uThermalMaterial == 2) tint = vec3(0.96, 0.97, 1.01);
+    else if (uThermalMaterial == 4) tint = vec3(0.94, 0.97, 1.03);
+    else if (uThermalMaterial == 6) tint = vec3(0.90, 0.95, 1.05);
+    else if (uThermalMaterial == 0) tint = vec3(1.02, 1.00, 0.96);
+    // Low-frequency patchiness at building scale plus a medium grain, so
+    // adjacent roofs and wall bays stop reading as one continuous sheet.
+    float blotch = (ThermalNoise(p * 0.055) - 0.5) * 0.22 +
+                   (ThermalNoise(p * 0.45) - 0.5) * 0.06;
+    albedo *= mix(vec3(1.0), tint, uAlbedoVariation);
+    albedo *= 1.0 + blotch * uAlbedoVariation;
+  }
+  float sky = clamp(normal.y * 0.5 + 0.5, 0.0, 1.0);
+  vec3 ambient = mix(uGroundAmbient, uSkyAmbient, sky);
+  float diffuse = max(dot(normal, -uLightDir), 0.0);
+  vec3 direct = vec3(1.0, 0.97, 0.92) * (uSunIntensity * diffuse * (1.0 - shadowAtten));
+  vec3 color = albedo * (ambient + direct);
+  color *= FadedAoShade();  // See-through redraw only (1.0 elsewhere).
+  vec4 result = WithBoundary(vec4(clamp(color, 0.0, 1.0), uColor.a));
+  // Tonemap after the boundary haze, matching the composite's order on the
+  // captured backdrop (it tonemaps the already-hazed scene).
+  if (uSceneTone.x != 1.0) result.rgb *= uSceneTone.x;
+  if (uSceneTone.y != 1.0) result.rgb = (result.rgb - 0.5) * uSceneTone.y + 0.5;
+  if (uAmbientAlphaOut != 0) {
+    float ambientLum = dot(ambient, vec3(0.299, 0.587, 0.114));
+    float directLum = dot(direct, vec3(0.299, 0.587, 0.114));
+    result.a = ambientLum / max(ambientLum + directLum, 1e-4);
+  }
+  return result;
+}
+
 void main() {
-  vec3 normal = normalize(vWorldNormal);
+  vec3 normal = BevelNormal(normalize(vWorldNormal));
   vec3 viewDir = normalize(uViewPos - vWorldPos);
   if (dot(normal, viewDir) < 0.0) normal = -normal;
   // Alpha tags see-through geometry for its outline-only pass: 0.75 the
@@ -413,6 +554,9 @@ void main() {
       FragColor = vec4(uColor.rgb * shade, uColor.a);
       return;
     }
+    // Optional sun shadows (debug sliders; 0 skips the shadow-map lookup).
+    float shadowAtten = uThermalShadow > 0.0 ? ComputeShadow(normal) * uThermalShadow : 0.0;
+    float sunShade = (1.0 - shadowAtten) * FadedAoShade();
     float heat;
     float skyFacing = clamp(normal.y, 0.0, 1.0);
     // Project onto the dominant face: walls get 2D texture too, instead
@@ -457,6 +601,11 @@ void main() {
       // Debug sliders: contrast pivots on the road tone, gray level shifts
       // the whole image (the void follows it on the CPU side).
       tone = (tone - roadT) * uWhiteHotTone.y + roadT + uWhiteHotTone.x;
+      if (uHemisphere != 0) {
+        FragColor = HemisphereShade(clamp(tone, 0.0, 1.0), normal, p, shadowAtten);
+        return;
+      }
+      tone *= sunShade;
       FragColor = WithBoundary(vec4(vec3(clamp(tone, 0.0, 1.0)), uColor.a));
       return;
     }
@@ -480,7 +629,11 @@ void main() {
       heat = 0.09 + textureHeat * 0.05;
     }
     heat += (1.0 - max(dot(normal, viewDir), 0.0)) * 0.018;
-    float gray = 1.0 - heat;
+    if (uHemisphere != 0) {
+      FragColor = HemisphereShade(clamp(1.0 - heat, 0.0, 1.0), normal, p, shadowAtten);
+      return;
+    }
+    float gray = (1.0 - heat) * sunShade;
     FragColor = WithBoundary(vec4(vec3(clamp(gray, 0.0, 1.0)), uColor.a));
     return;
   }
@@ -773,6 +926,19 @@ void DrawBoxLit(const Shader& shader, const CubeMesh& cube, const glm::mat4& vie
       glm::translate(glm::mat4(1.0f), minCorner) * glm::scale(glm::mat4(1.0f), size);
   DrawBoxLitModel(shader, cube, viewProj, lightSpaceMatrix, model, color);
 }
+
+// Bevel box for a dynamic CubeMesh draw of an axis-aligned block (issue
+// #448): CubeMesh VAOs carry no bevel arrays, so attribute locations 2/3
+// fall back to the generic current values set here. That state is global
+// (not per-VAO), so ClearCubeBevel must follow the draw -- its zero half
+// extents are what keep every other CubeMesh/SphereMesh draw unbevelled.
+void SetCubeBevel(const glm::vec3& minCorner, const glm::vec3& size) {
+  const glm::vec3 center = minCorner + 0.5f * size;
+  glVertexAttrib4f(2, center.x, center.y, center.z, 1.0f);
+  glVertexAttrib4f(3, 0.5f * size.x, 0.5f * size.y, 0.5f * size.z, 0.0f);
+}
+
+void ClearCubeBevel() { glVertexAttrib4f(3, 0.0f, 0.0f, 0.0f, 0.0f); }
 
 void DrawBoxDepth(const Shader& shader, const CubeMesh& cube, const glm::mat4& lightSpaceMatrix,
                   const glm::vec3& minCorner, const glm::vec3& size) {
@@ -2082,6 +2248,58 @@ unsigned long long ObstacleFingerprint(const tactics::Scene& scene) {
   return h;
 }
 
+// The box frame of an obstacle the soft edge bevel (issue #448) can treat
+// as a block: a plain bounds box, or a 4-point rectangular footprint (yawed
+// building wall pieces, collapse slabs). Out-params are the box center,
+// half extents along (U, world Y, V) and the unit U axis in world XZ.
+// False for everything else: fractured pieces with a torn `profile` keep
+// their hard edges, and non-rectangular convex footprints have no box frame
+// (noted in the PR as the chamfered-mesh follow-up).
+bool ObstacleBevelBox(const tactics::Obstacle& o, glm::vec3* center, glm::vec3* half,
+                      glm::vec2* axis) {
+  if (!o.profile.empty()) return false;
+  const float midY = 0.5f * (o.bounds.min.y + o.bounds.max.y);
+  const float halfY = 0.5f * (o.bounds.max.y - o.bounds.min.y);
+  if (o.footprint.empty()) {
+    *center = glm::vec3(0.5f * (o.bounds.min.x + o.bounds.max.x), midY,
+                        0.5f * (o.bounds.min.z + o.bounds.max.z));
+    *half = glm::vec3(0.5f * (o.bounds.max.x - o.bounds.min.x), halfY,
+                      0.5f * (o.bounds.max.z - o.bounds.min.z));
+    *axis = glm::vec2(1.0f, 0.0f);
+    return true;
+  }
+  if (o.footprint.size() != 4) return false;
+  const std::vector<glm::vec2>& f = o.footprint;
+  const glm::vec2 e0 = f[1] - f[0], e1 = f[2] - f[1];
+  const float lenU = glm::length(e0), lenV = glm::length(e1);
+  if (lenU < 1e-4f || lenV < 1e-4f) return false;
+  // A rectangle: opposite edges cancel and adjacent edges are perpendicular.
+  if (glm::length(e0 + (f[3] - f[2])) > 1e-3f || glm::length(e1 + (f[0] - f[3])) > 1e-3f ||
+      std::fabs(glm::dot(e0, e1)) > 1e-3f * lenU * lenV) {
+    return false;
+  }
+  const glm::vec2 c = 0.25f * (f[0] + f[1] + f[2] + f[3]);
+  *center = glm::vec3(c.x, midY, c.y);
+  *half = glm::vec3(0.5f * lenU, halfY, 0.5f * lenV);
+  *axis = e0 / lenU;
+  return true;
+}
+
+// Fills the bevel boxes of the vertices appended for one obstacle:
+// `boxes` is the parallel per-vertex array handed to SetBevelBoxes, grown
+// (zero-filled) to the vertex count either way so the two stay aligned.
+void StampBevelBox(const tactics::Obstacle& obstacle, size_t firstVertex, size_t vertexCount,
+                   std::vector<LitTriangleMesh::BevelBox>* boxes) {
+  boxes->resize(vertexCount);
+  glm::vec3 center, half;
+  glm::vec2 axis;
+  if (!ObstacleBevelBox(obstacle, &center, &half, &axis)) return;
+  for (size_t v = firstVertex; v < vertexCount; ++v) {
+    (*boxes)[v].a = glm::vec4(center, axis.x);
+    (*boxes)[v].b = glm::vec4(half, axis.y);
+  }
+}
+
 // Every drawn obstacle (not nav-only cliff edges or street furniture, which
 // has its own batch) as one static mesh, grouped by obstacle index so the
 // camera-faded ones can be skipped: `drawn` with the recessed facade
@@ -2091,6 +2309,7 @@ void BuildObstacleMeshes(const tactics::Scene& scene,
                          LitTriangleMesh* drawn, LitTriangleMesh* caster) {
   LitVertices drawnVertices, casterVertices;
   std::vector<GLuint> drawnIndices, casterIndices;
+  std::vector<LitTriangleMesh::BevelBox> bevelBoxes;
   std::vector<int> groups;
   for (size_t i = 0; i < scene.obstacles.size(); ++i) {
     const tactics::Obstacle& obstacle = scene.obstacles[i];
@@ -2098,6 +2317,7 @@ void BuildObstacleMeshes(const tactics::Scene& scene,
     // Rubble is drawn dynamically (DrawDebris): chunks animate their fall
     // before coming to rest, so they stay out of the static mesh.
     if (obstacle.kind == tactics::ObstacleKind::Rubble) continue;
+    const size_t firstDrawnVertex = drawnVertices.size();
     if (obstacle.footprint.empty()) {
       AppendBox(obstacle.bounds, &drawnVertices, &drawnIndices);
       AppendBox(obstacle.bounds, &casterVertices, &casterIndices);
@@ -2107,9 +2327,13 @@ void BuildObstacleMeshes(const tactics::Scene& scene,
                          obstacleHoles == holes.end() ? nullptr : &obstacleHoles->second);
       AppendPolygonPrism(obstacle, &casterVertices, &casterIndices);
     }
+    StampBevelBox(obstacle, firstDrawnVertex, drawnVertices.size(), &bevelBoxes);
     groups.resize(drawnIndices.size() / 3, static_cast<int>(i));
   }
   drawn->SetChunkedMesh(drawnVertices, drawnIndices, kCullGridCells, &groups);
+  // SetChunkedMesh reorders only the indices, so the per-vertex bevel boxes
+  // stay aligned. The caster feeds depth-only passes and skips them.
+  drawn->SetBevelBoxes(bevelBoxes);
   caster->SetChunkedMesh(casterVertices, casterIndices, kCullGridCells);
 }
 
@@ -3928,6 +4152,8 @@ bool SceneRenderer::Init() {
 }
 
 void SceneRenderer::Destroy() {
+  voxelAoGrids_[0].Destroy();
+  voxelAoGrids_[1].Destroy();
   frontierFill_.Destroy();
   frontierBorder_.Destroy();
   frontierBorderDim_.Destroy();
@@ -4598,7 +4824,13 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
 
   // Shadow pass: only casters this team can currently see.
   glDisable(GL_SCISSOR_TEST);
-  if (!debug.disableShadows && !debug.thermal) {
+  // Thermal view skips sun shadows unless its shadow sliders bring them back.
+  const float thermalShadow =
+      debug.thermal ? std::clamp(debug.thermalShadowVisibility, 0.0f, 1.0f) *
+                          std::clamp(debug.thermalShadowDarkness, 0.0f, 1.0f)
+                    : 0.0f;
+  const bool sunShadows = !debug.disableShadows && (!debug.thermal || thermalShadow > 0.0f);
+  if (sunShadows) {
     const Frustum lightFrustum(lightSpaceMatrix_);
     const auto inShadowMap = [&](const glm::vec3& min, const glm::vec3& max) {
       return lightFrustum.Intersects(min, max);
@@ -5159,10 +5391,51 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   litShader_.SetVec3("uLightDir", lightDir_);
   litShader_.SetVec3("uViewPos", camera.Position());
   litShader_.SetInt("uShadowMap", 0);
-  litShader_.SetInt("uDisableShadows", (debug.disableShadows || debug.thermal) ? 1 : 0);
+  litShader_.SetInt("uDisableShadows", sunShadows ? 0 : 1);
   litShader_.SetInt("uMonochrome", debug.monochrome ? 1 : 0);
   litShader_.SetInt("uThermal", thermalFlag);
   litShader_.SetInt("uThermalBlackHot", debug.thermalBlackHot ? 1 : 0);
+  litShader_.SetFloat("uThermalShadow", sunShadows ? thermalShadow : 0.0f);
+  // Soft-lighting look (PR #448 follow-up): hemisphere ambient uniforms,
+  // premultiplied by the ambient intensity. The capture pass writes the
+  // per-pixel ambient fraction to alpha (for the composite's ambient-only
+  // AO) only while rendering into the AO G-buffer; the see-through redraw
+  // later flips uAmbientAlphaOut off, alpha being its fade opacity there.
+  const LightingSettings& lighting = debug.lighting;
+  // Soft block-edge bevel (issue #448), in both the normal and the thermal
+  // paths: radius in world metres, constant whatever the block's scale.
+  // Radius 0 (or the flag off) keeps the legacy hard edges bit-exactly.
+  const bool bevel = lighting.bevel && lighting.bevelStrength > 0.0f;
+  litShader_.SetFloat("uBevelRadius",
+                      bevel ? std::clamp(lighting.bevelRadius, 0.0f, 0.25f) : 0.0f);
+  litShader_.SetFloat("uBevelStrength", bevel ? std::min(lighting.bevelStrength, 1.0f) : 0.0f);
+  const bool softLighting = debug.thermal && lighting.hemisphere;
+  litShader_.SetInt("uHemisphere", softLighting ? 1 : 0);
+  if (softLighting) {
+    // Normalised so a fully sunlit, sky-facing surface gets exactly its
+    // albedo brightness: the hemisphere look keeps each profile's tuned
+    // tonal ceiling (clay stays clay-bright, Dark mode stays dark), and
+    // the ambient/sun sliders shape the shade depth and hue rather than
+    // re-exposing the whole image -- that's the exposure slider's job.
+    const float ambientIntensity = std::max(lighting.ambientIntensity, 0.0f);
+    glm::vec3 skyAmbient = lighting.skyColor * ambientIntensity;
+    glm::vec3 groundAmbient = lighting.groundColor * ambientIntensity;
+    float sunIntensity = std::max(lighting.sunIntensity, 0.0f);
+    const glm::vec3 lumWeights(0.299f, 0.587f, 0.114f);
+    const float ceiling = glm::dot(skyAmbient, lumWeights) +
+                          sunIntensity * glm::dot(glm::vec3(1.0f, 0.97f, 0.92f), lumWeights);
+    if (ceiling > 1e-4f) {
+      skyAmbient /= ceiling;
+      groundAmbient /= ceiling;
+      sunIntensity /= ceiling;
+    }
+    litShader_.SetVec3("uSkyAmbient", skyAmbient);
+    litShader_.SetVec3("uGroundAmbient", groundAmbient);
+    litShader_.SetFloat("uSunIntensity", sunIntensity);
+    litShader_.SetFloat("uAlbedoVariation", std::clamp(lighting.albedoVariation, 0.0f, 1.0f));
+  }
+  litShader_.SetInt("uAmbientAlphaOut", softLighting && thermalAo ? 1 : 0);
+  litShader_.SetVec2("uSceneTone", glm::vec2(1.0f, 1.0f));
   litShader_.SetVec2("uWhiteHotTone", glm::vec2(debug.thermalWhiteHotGray,
                                                 std::max(debug.thermalWhiteHotContrast, 0.0f)));
   const bool nprActive = npr && thermalAo;
@@ -5433,11 +5706,77 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   litShader_.SetVec3("uBoundary", boundaryLine);
 
   if (thermalAo) {
+    // Voxel AO (issue #447): bake/refresh this pane's occupancy grid and
+    // hand its binding to the composite. The bake is revision-gated, so a
+    // quiet frame costs one counter compare; destruction re-rasterises and
+    // re-uploads only the chunks around the changed primitives.
+    VoxelAoBinding voxelBinding;
+    const VoxelAoBinding* voxelGrid = nullptr;
+    if (debug.voxelAo.enabled) {
+      VoxelAoGrid& grid = voxelAoGrids_[team == Team::Blue ? 0 : 1];
+      // This pane's see-through geometry is dropped from the bake: the
+      // screen-space term already treats faded geometry as absent (the
+      // opaque pass skips it), and a still-sealed voxel interior would
+      // darken everything seen through the ghost to the occlusion cap,
+      // which read as angle-dependent dark patches on the cutaway's floors
+      // (PR #448 review).
+      tactics::VoxelOccupancy::FadeMask fadeMask;
+      fadeMask.obstacles = &fadeObstacle;
+      fadeMask.massing = &fadeMassing;
+      fadeMask.surfaces = &fadeSurface;
+      if (grid.Update(game.GetScene(), game.SightRevision(), debug.voxelAo.voxelSize,
+                      &fadeMask)) {
+        voxelBinding.texture = grid.Texture();
+        voxelBinding.origin = grid.Origin();
+        voxelBinding.invExtent = grid.InvExtent();
+        voxelBinding.voxelSize = grid.VoxelSize();
+        voxelGrid = &voxelBinding;
+      }
+    }
+    // Coloured bounce sources (PR #448 follow-up): the saturated objects of
+    // this pane's view -- its visible figures (team colours) and in-flight
+    // grenades. Capped to the sources nearest the camera; the composite's
+    // uniform array holds 16.
+    std::vector<BounceLight> bounceLights;
+    if (!nprActive && debug.thermal && lighting.hemisphere && lighting.colorBounce &&
+        lighting.colorBounceStrength > 0.0f) {
+      const auto teamColor = [](Team t) {
+        return t == Team::Blue ? glm::vec3(0.2f, 0.45f, 0.95f) : glm::vec3(0.9f, 0.25f, 0.22f);
+      };
+      for (const Unit& unit : game.GetScene().units) {
+        if (!unit.alive) continue;
+        if (!IsUnitVisibleForRender(unit, team, fogActive, visibility, game.GetScene())) continue;
+        bounceLights.push_back(
+            {unit.position + glm::vec3(0.0f, 0.9f, 0.0f), 3.2f, teamColor(unit.team)});
+      }
+      for (const auto& grenade : game.Grenades()) {
+        if (fogActive && grenade.team != team &&
+            !game.GrenadePointVisibleTo(team, grenade.position)) {
+          continue;
+        }
+        bounceLights.push_back({grenade.position, 1.8f, teamColor(grenade.team)});
+      }
+      if (bounceLights.size() > 16) {
+        const glm::vec3 cameraPos = camera.Position();
+        const auto distanceSq = [&](const glm::vec3& p) {
+          const glm::vec3 d = p - cameraPos;
+          return glm::dot(d, d);
+        };
+        std::sort(bounceLights.begin(), bounceLights.end(),
+                  [&](const BounceLight& a, const BounceLight& b) {
+                    return distanceSq(a.position) < distanceSq(b.position);
+                  });
+        bounceLights.resize(16);
+      }
+    }
     if (nprActive) {
-      thermalOcclusion_.CompositeNpr(targetFramebuffer, x, y, view, proj, debug.nprSettings);
+      thermalOcclusion_.CompositeNpr(targetFramebuffer, x, y, view, proj, debug.nprSettings,
+                                     &debug.voxelAo, voxelGrid);
     } else {
       thermalOcclusion_.Composite(targetFramebuffer, x, y, view, proj, debug.thermalBlackHot,
-                                  debug.thermalAo, debug.npr ? &debug.nprSettings : nullptr);
+                                  debug.thermalAo, &debug.voxelAo, voxelGrid,
+                                  debug.npr ? &debug.nprSettings : nullptr, &lighting,
+                                  &bounceLights);
     }
     litShader_.Use();
     glActiveTexture(GL_TEXTURE0);
@@ -5580,6 +5919,52 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     // The faded block would otherwise be shadowed by its own shadow-map
     // entry (it is a caster), darkening its faces into patchy slabs.
     litShader_.SetInt("uDisableShadows", 1);
+    // AO (thermal) view: shade the ghost by the occlusion the composite
+    // already applied to the opaque backdrop at each pixel, so the cutaway
+    // sits in the same tonal range as the world it blends over (see the
+    // uFadedAoParams comment in the shader). The ghost's own geometry never
+    // reached the AO G-buffer, so this backdrop term is the only occlusion
+    // available for it.
+    const bool fadedAo = thermalAo && debug.thermal;
+    if (fadedAo) {
+      litShader_.SetInt("uFadedAoTex", 1);
+      glActiveTexture(GL_TEXTURE1);
+      glBindTexture(GL_TEXTURE_2D, thermalOcclusion_.OcclusionTexture());
+      glActiveTexture(GL_TEXTURE0);
+      litShader_.SetVec4("uFadedAoRect",
+                         glm::vec4(static_cast<float>(x), static_cast<float>(y),
+                                   static_cast<float>(width), static_cast<float>(height)));
+      litShader_.SetVec2("uFadedAoUvScale", thermalOcclusion_.OcclusionUvScale());
+      // The thermal composite's darkening: occlusion * strength capped at
+      // 0.78, softened to 0.85 in the white-hot polarity. Under the soft
+      // look the composite applied the AO to the ambient share only, so the
+      // ghost scales its strength by the look's typical ambient fraction
+      // (per-pixel on the backdrop; a scene-average is enough for a
+      // translucent ghost) to stay in the same tonal range.
+      float fadedStrength = std::max(debug.thermalAo.strength, 0.0f);
+      if (softLighting) {
+        const glm::vec3 lum(0.299f, 0.587f, 0.114f);
+        const float ambientLum = glm::dot((lighting.skyColor + lighting.groundColor) * 0.5f, lum) *
+                                 std::max(lighting.ambientIntensity, 0.0f);
+        const float directLum =
+            glm::dot(glm::vec3(1.0f, 0.97f, 0.92f), lum) * std::max(lighting.sunIntensity, 0.0f) *
+            0.5f;  // Average diffuse over orientations.
+        const float frac = ambientLum / std::max(ambientLum + directLum, 1e-4f);
+        fadedStrength *= 1.0f + std::clamp(lighting.aoAmbientOnly, 0.0f, 1.0f) * (frac - 1.0f);
+      }
+      litShader_.SetVec3("uFadedAoParams",
+                         glm::vec3(fadedStrength, 0.78f,
+                                   debug.thermalBlackHot ? 1.0f : 0.85f));
+    }
+    // See-through redraw: alpha is the fade opacity again, and the ghost
+    // tonemaps itself to match the composited backdrop it blends over.
+    if (softLighting) {
+      litShader_.SetInt("uAmbientAlphaOut", 0);
+      if (thermalAo) {
+        litShader_.SetVec2("uSceneTone", glm::vec2(std::max(lighting.exposure, 0.01f),
+                                                   std::max(lighting.contrast, 0.0f)));
+      }
+    }
     // Outlines apply to the see-through blocks in both the NPR view and the
     // NPR-over-AO view.
     const bool fadedOutlines = thermalAo && debug.npr;
@@ -5658,6 +6043,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       batch.steps.clear();
       LitVertices vertices;
       std::vector<GLuint> indices;
+      std::vector<LitTriangleMesh::BevelBox> bevelBoxes;
       for (const Piece& p : pieces) {
         FadedBatch::Step step;
         step.material = static_cast<int>(p.material);
@@ -5672,6 +6058,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
           continue;
         }
         const size_t firstIndex = indices.size();
+        const size_t firstVertex = vertices.size();
         switch (p.type) {
           case PieceType::Chunks:
             for (size_t c = 0; c < debrisChunks_.size(); ++c) {
@@ -5687,12 +6074,15 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
             break;
           case PieceType::Plain:
             AppendPolygonPrism(plainPrisms[p.index], &vertices, &indices);
+            StampBevelBox(plainPrisms[p.index], firstVertex, vertices.size(), &bevelBoxes);
             break;
           case PieceType::Obstacle:
             AppendPolygonPrism(obstacles[p.index], &vertices, &indices);
+            StampBevelBox(obstacles[p.index], firstVertex, vertices.size(), &bevelBoxes);
             break;
           case PieceType::WallFaces:
             AppendWallLongFaces(obstacles[p.index], &vertices, &indices);
+            StampBevelBox(obstacles[p.index], firstVertex, vertices.size(), &bevelBoxes);
             break;
           case PieceType::Surface:
             AppendWalkSurface(walkSurfaces, p.index, &vertices, &indices);
@@ -5717,6 +6107,10 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
         batch.steps.push_back(step);
       }
       batch.mesh.SetMesh(vertices, indices);
+      // Zero-pad to the full vertex count (pieces appended after the last
+      // stamped one), so the arrays stay parallel; all-zero stays off.
+      if (!bevelBoxes.empty()) bevelBoxes.resize(vertices.size());
+      batch.mesh.SetBevelBoxes(bevelBoxes);
     };
     const int fadedPane = team == tactics::Team::Blue ? 0 : 1;
     FadedBatch& interiorBatch = fadedInterior_[fadedPane];
@@ -5840,8 +6234,12 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
           drawRun(batch, step);
         } else if (step.kind == FadedBatch::Step::Kind::Box) {
           const tactics::Obstacle& obstacle = obstacles[step.index];
+          // A camera-faded block keeps the soft edge bevel of its opaque
+          // drawing (issue #448); the generic attributes carry the box.
+          SetCubeBevel(obstacle.bounds.min, obstacle.bounds.max - obstacle.bounds.min);
           DrawBoxLit(litShader_, cubeMesh_, viewProj, lightSpaceMatrix_, obstacle.bounds.min,
                      obstacle.bounds.max - obstacle.bounds.min, step.color);
+          ClearCubeBevel();
         } else {
           // A tunnel roof: its drawn slab is the bore (the walk footprint
           // overhangs onto the solid tier), and the paving on it stands
@@ -6265,7 +6663,21 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     glStencilMask(0xFF);
     glStencilOp(GL_KEEP, GL_KEEP, GL_INCR);
     if (fadedOutlines) drawOpeningEdgesOverInterior();
-    litShader_.SetInt("uDisableShadows", (debug.disableShadows || debug.thermal) ? 1 : 0);
+    litShader_.SetInt("uDisableShadows", sunShadows ? 0 : 1);
+    if (fadedAo) {
+      // Later lit draws (overlays, the other pane) must not pick up the
+      // ghost's backdrop-occlusion shading or keep the AO target bound.
+      litShader_.SetVec3("uFadedAoParams", glm::vec3(0.0f));
+      glActiveTexture(GL_TEXTURE1);
+      glBindTexture(GL_TEXTURE_2D, 0);
+      glActiveTexture(GL_TEXTURE0);
+    }
+    // Later lit draws are not the ghost: no tonemap, and the next pane's
+    // capture writes the ambient fraction again.
+    if (softLighting) {
+      litShader_.SetVec2("uSceneTone", glm::vec2(1.0f, 1.0f));
+      litShader_.SetInt("uAmbientAlphaOut", thermalAo ? 1 : 0);
+    }
     glDisable(GL_CULL_FACE);
     glFrontFace(GL_CCW);
     glDisable(GL_STENCIL_TEST);

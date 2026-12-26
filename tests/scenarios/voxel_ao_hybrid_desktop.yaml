@@ -1,0 +1,28 @@
+name: voxel_ao_hybrid_desktop
+tags: [other, rendering]
+description: >
+  Voxel AO + SSAO hybrid (issue #447) at the desktop preset on the seed-7
+  city: long-reach darkening in the streets and courtyards from the baked
+  occupancy grid (48 rays, 1-unit voxels, 16-unit reach, warm bounce tint),
+  with the screen-space term keeping the tight contact shadows at wall and
+  crate bases. Pins the hybrid look the live desktop default ships.
+map:
+  generate: {seed: 7, type: urban, elevated: false, features: {terrain: off}}
+units:
+  - {id: 0, team: blue, position: [-1, 0, 19], facing_degrees: 0}
+  - {id: 1, team: red, position: [40, 0, -30], facing_degrees: 180}
+  - {id: 2, team: blue, position: [-3, 0, 3], facing_degrees: 0}
+  - {id: 3, team: red, position: [0, 0, 3], facing_degrees: 180}
+camera:
+  target: [-1, 12]
+  zoom: -120
+render:
+  thermal: true
+  fov_overlay: shadow_map
+  ao_preset: desktop
+  ao_mode: hybrid
+script:
+  - action: begin_move
+    actor: 0
+  - action: cancel
+    actor: 0

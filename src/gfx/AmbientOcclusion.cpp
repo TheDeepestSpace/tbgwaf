@@ -24,6 +24,7 @@ const char* kOcclusion = R"(#version 300 es
 precision highp float;
 precision highp int;
 precision highp sampler2D;
+precision highp sampler3D;
 in vec2 vUV;
 uniform sampler2D uDepth;
 uniform sampler2D uNormal;
@@ -34,6 +35,24 @@ uniform vec2 uPaneSize;  // Pane size in pixels.
 uniform vec2 uUvScale;   // Pane size / target texture size.
 uniform float uRadius;   // World-space reach of the shading.
 uniform int uSteps;      // Depth samples marched per ray.
+uniform int uSsaoEnabled;  // 0 drops the screen-space term (voxel-only view).
+// Voxel AO (issue #447): world-space hemisphere rays marched through a baked
+// occupancy grid. uVoxelRays == 0 disables the term; .r output is then
+// bit-identical to the screen-space-only build.
+uniform highp sampler3D uVoxels;
+uniform vec3 uVoxelOrigin;      // World min corner of the grid.
+uniform vec3 uVoxelInvExtent;   // 1 / (dims * voxelSize).
+uniform float uVoxelSizeWorld;  // World units per voxel.
+uniform int uVoxelRays;
+uniform float uVoxelMaxDistance;
+uniform float uVoxelStrength;
+// Reduced-resolution pass only (uAoSnap != 0): world units of one AO
+// fragment in full-res pane pixels. A half-res fragment's interpolated vUV
+// lands exactly on a full-res texel boundary, where NEAREST depth/normal
+// lookups flip per row (stripes); snapping the receiver to a fixed texel of
+// its footprint makes the reconstruction deterministic.
+uniform int uAoSnap;
+uniform vec2 uAoPixel;
 out vec4 FragColor;
 
 vec3 WorldPosition(vec2 uv, float depth) {
@@ -42,10 +61,12 @@ vec3 WorldPosition(vec2 uv, float depth) {
 }
 
 void main() {
-  float depth = texture(uDepth, vUV * uUvScale).r;
+  vec2 rUV = vUV;
+  if (uAoSnap != 0) rUV = (floor(gl_FragCoord.xy) * uAoPixel + vec2(0.5)) / uPaneSize;
+  float depth = texture(uDepth, rUV * uUvScale).r;
   if (depth >= 1.0) { FragColor = vec4(0.0); return; }
-  vec3 p = WorldPosition(vUV, depth);
-  vec3 normal = normalize(texture(uNormal, vUV * uUvScale).xyz * 2.0 - 1.0);
+  vec3 p = WorldPosition(rUV, depth);
+  vec3 normal = normalize(texture(uNormal, rUV * uUvScale).xyz * 2.0 - 1.0);
   // World-space radius: the contact shading keeps its scale as we zoom.
   float radius = uRadius;
   float viewDepth = -(uView * vec4(p, 1.0)).z;
@@ -57,30 +78,70 @@ void main() {
   hash = (hash ^ (hash >> 16u)) * 2246822519u;
   float rotation = float(hash & 65535u) / 65535.0 * 6.2831853;
   float occlusion = 0.0;
-  for (int direction = 0; direction < 8; ++direction) {
-    float angle = rotation + float(direction) * 0.78539816;
-    vec2 ray = vec2(cos(angle), sin(angle)) * uvRadius;
-    float horizon = 0.0;
-    for (int step = 0; step < uSteps; ++step) {
-      float fraction = (float(step) + 0.5) / float(uSteps);
-      vec2 uv = (floor((vUV + ray * fraction * fraction) * size) + 0.5) / size;
-      // Missing/offscreen geometry contributes no occlusion, never a
-      // clamped silhouette or information from the other player's pane.
-      if (any(lessThan(uv, vec2(0.0))) || any(greaterThanEqual(uv, vec2(1.0)))) continue;
-      float sampleDepth = texture(uDepth, uv * uUvScale).r;
-      if (sampleDepth >= 1.0) continue;
-      vec3 delta = WorldPosition(uv, sampleDepth) - p;
-      float distance = length(delta);
-      if (distance < 0.02) continue;
-      float falloff = 1.0 - smoothstep(0.0, radius, distance);
-      // A small normal bias avoids self-occlusion on flat planes. Only
-      // nearby geometry above the receiver's tangent plane can shade it.
-      float obscurance = max(dot(normal, delta / distance) - 0.08, 0.0) * falloff;
-      horizon = max(horizon, obscurance);
+  if (uSsaoEnabled != 0) {
+    for (int direction = 0; direction < 8; ++direction) {
+      float angle = rotation + float(direction) * 0.78539816;
+      vec2 ray = vec2(cos(angle), sin(angle)) * uvRadius;
+      float horizon = 0.0;
+      for (int step = 0; step < uSteps; ++step) {
+        float fraction = (float(step) + 0.5) / float(uSteps);
+        vec2 uv = (floor((rUV + ray * fraction * fraction) * size) + 0.5) / size;
+        // Missing/offscreen geometry contributes no occlusion, never a
+        // clamped silhouette or information from the other player's pane.
+        if (any(lessThan(uv, vec2(0.0))) || any(greaterThanEqual(uv, vec2(1.0)))) continue;
+        float sampleDepth = texture(uDepth, uv * uUvScale).r;
+        if (sampleDepth >= 1.0) continue;
+        vec3 delta = WorldPosition(uv, sampleDepth) - p;
+        float distance = length(delta);
+        if (distance < 0.02) continue;
+        float falloff = 1.0 - smoothstep(0.0, radius, distance);
+        // A small normal bias avoids self-occlusion on flat planes. Only
+        // nearby geometry above the receiver's tangent plane can shade it.
+        float obscurance = max(dot(normal, delta / distance) - 0.08, 0.0) * falloff;
+        horizon = max(horizon, obscurance);
+      }
+      occlusion += horizon;
     }
-    occlusion += horizon;
   }
-  FragColor = vec4(vec3(clamp(occlusion / 8.0, 0.0, 1.0)), 1.0);
+  float combined = clamp(occlusion / 8.0, 0.0, 1.0);
+  float voxel = 0.0;
+  if (uVoxelRays > 0) {
+    // Cosine-weighted hemisphere above the receiver's tangent plane, spread
+    // by the golden angle and the per-pixel rotation. Each ray marches the
+    // occupancy grid at 3/4-voxel steps; the first blocked sample ends the
+    // ray with a quadratic distance falloff.
+    vec3 tangent = normalize(abs(normal.y) < 0.9 ? cross(vec3(0.0, 1.0, 0.0), normal)
+                                                 : cross(vec3(1.0, 0.0, 0.0), normal));
+    vec3 bitangent = cross(normal, tangent);
+    // Start clear of the receiver's own surface voxel.
+    vec3 start = p + normal * (uVoxelSizeWorld * 0.75);
+    float stepLength = uVoxelSizeWorld * 0.75;
+    float sum = 0.0;
+    for (int i = 0; i < uVoxelRays; ++i) {
+      float u = (float(i) + 0.5) / float(uVoxelRays);
+      float phi = rotation + float(i) * 2.39996323;
+      float sinT = sqrt(u);
+      float cosT = sqrt(1.0 - u);
+      vec3 dir = tangent * (cos(phi) * sinT) + bitangent * (sin(phi) * sinT) + normal * cosT;
+      for (float d = stepLength; d < uVoxelMaxDistance; d += stepLength) {
+        vec3 q = start + dir * d;
+        vec3 uvw = (q - uVoxelOrigin) * uVoxelInvExtent;
+        // Outside the grid there is nothing left to hit.
+        if (any(lessThan(uvw, vec3(0.0))) || any(greaterThan(uvw, vec3(1.0)))) break;
+        if (texture(uVoxels, uvw).r > 0.55) {
+          float f = d / uVoxelMaxDistance;
+          sum += 1.0 - f * f;
+          break;
+        }
+      }
+    }
+    voxel = clamp(sum / float(uVoxelRays) * uVoxelStrength, 0.0, 1.0);
+    // Multiply visibilities: SSAO keeps the tight contact detail, the voxel
+    // term adds the long-reach street/courtyard darkening.
+    combined = 1.0 - (1.0 - combined) * (1.0 - voxel);
+  }
+  // .g carries the voxel-only term for the composite's bounce tint.
+  FragColor = vec4(combined, voxel, 0.0, 1.0);
 }
 )";
 
@@ -151,6 +212,19 @@ uniform vec2 uUvScale;   // Pane size / target texture size.
 uniform int uBlackHot;
 uniform float uStrength;  // Occlusion-to-darkening multiplier.
 uniform int uBlurRadius;  // Bilateral blur half-width in pixels.
+uniform vec2 uAoScale;    // Occlusion texture resolution relative to the pane, per axis.
+uniform float uBounce;      // Voxel bounce-tint amount (0 = off).
+uniform vec3 uBounceTint;   // Multiplicative tint where voxel occlusion is high.
+// Soft-lighting look (PR #448 follow-up). All defaults are exact no-ops.
+uniform float uAoAmbient;   // Scale AO by the scene's ambient fraction (its alpha).
+uniform float uExposure;    // Post multiply on the composited pane...
+uniform float uContrast;    // ...then a pivot around mid-gray.
+// Coloured bounce: occluded pixels near a saturated object lean toward its
+// albedo. 0 lights = off; positions/radii in world space.
+uniform int uBounceLightCount;
+uniform vec4 uBounceLightPos[16];   // xyz world position, w radius.
+uniform vec3 uBounceLightColor[16];
+uniform float uBounceLightStrength;
 uniform float uThickness;  // NPR outline reach in pixels (0 = no outlines).
 uniform float uOutline;    // NPR outline opacity.
 // Round maps (issue #398): x = playable radius (0 = none), y = haze depth.
@@ -167,7 +241,8 @@ vec3 WorldPosition(vec2 uv, float depth) {
 
 void main() {
   float depth = texture(uDepth, vUV * uUvScale).r;
-  vec3 rgb = texture(uScene, vUV * uUvScale).rgb;
+  vec4 sceneSample = texture(uScene, vUV * uUvScale);
+  vec3 rgb = sceneSample.rgb;
   if (depth < 1.0) {
     vec3 p = WorldPosition(vUV, depth);
     vec4 normalSample = texture(uNormal, vUV * uUvScale);
@@ -175,7 +250,8 @@ void main() {
     // Alpha 0 marks a surface drawn in its own color (team-colored figures).
     bool keepsColor = normalSample.a < 0.5;
     vec2 texel = 1.0 / uPaneSize;
-    float total = 0.0, weightSum = 0.0;
+    vec2 total = vec2(0.0);
+    float weightSum = 0.0;
     // Bilateral blur removes sampling grain without smearing contact
     // shading across roof silhouettes, thin parapets or distant surfaces.
     for (int y = -uBlurRadius; y <= uBlurRadius; ++y) {
@@ -187,13 +263,18 @@ void main() {
         vec3 sampleNormal = normalize(texture(uNormal, uv * uUvScale).xyz * 2.0 - 1.0);
         float weight = pow(max(dot(n, sampleNormal), 0.0), 8.0) *
                        exp(-abs(dot(q - p, n)) * 20.0) / float(1 + x*x + y*y);
-        total += texture(uOcclusion, uv * uUvScale).r * weight;
+        total += texture(uOcclusion, uv * uUvScale * uAoScale).rg * weight;
         weightSum += weight;
       }
     }
-    float ao = total / max(weightSum, 0.001);
+    float ao = total.x / max(weightSum, 0.001);
     float clear = HazeClear(p);
     float occ = min(ao * uStrength, 0.78) * clear;
+    // Soft-lighting look: AO multiplies only the ambient share of the
+    // pixel's light (the capture pass wrote that fraction to its alpha), so
+    // contact shading lives in the shade tones and never crushes sunlit
+    // surfaces. uAoAmbient 0 keeps the legacy whole-pixel darkening.
+    if (uAoAmbient > 0.0) occ *= mix(1.0, sceneSample.a, uAoAmbient);
     if (keepsColor) {
       // Contact shading darkens a figure's color in both polarities.
       rgb *= 1.0 - occ;
@@ -203,10 +284,46 @@ void main() {
       // in corners. It runs slightly softer on its darker base tones.
       rgb *= 1.0 - occ * (uBlackHot != 0 ? 1.0 : 0.85);
     }
+    // Voxel bounce tint (issue #447): light reaching an occluded spot came
+    // off nearby sunlit surfaces, so the darkened fraction leans subtly
+    // warm instead of neutral gray. Exact no-op at uBounce == 0.
+    float voxAo = total.y / max(weightSum, 0.001);
+    rgb *= mix(vec3(1.0), uBounceTint, clamp(voxAo * uBounce, 0.0, 1.0) * clear);
+    // Per-object coloured bounce (PR #448 follow-up): the light reaching an
+    // occluded pixel near a saturated object partly bounced off it, so the
+    // shaded fraction leans toward that object's albedo (a red crate casts
+    // a faint red glow into the corner it sits in). A cheap approximation:
+    // distance-weighted chroma of the nearby sources, applied as a
+    // luminance-neutral multiplicative tint scaled by the occlusion.
+    if (uBounceLightCount > 0) {
+      vec3 sum = vec3(0.0);
+      float wsum = 0.0;
+      for (int i = 0; i < 16; ++i) {
+        if (i >= uBounceLightCount) break;
+        float w = max(1.0 - distance(p, uBounceLightPos[i].xyz) /
+                                max(uBounceLightPos[i].w, 0.01), 0.0);
+        w *= w;
+        sum += uBounceLightColor[i] * w;
+        wsum += w;
+      }
+      if (wsum > 1e-4) {
+        vec3 chroma = sum / wsum;
+        chroma /= max(dot(chroma, vec3(0.299, 0.587, 0.114)), 1e-3);
+        float amount = clamp(wsum, 0.0, 1.0) * clamp(ao * 1.6, 0.0, 1.0) *
+                       uBounceLightStrength * clear;
+        rgb *= mix(vec3(1.0), chroma, clamp(amount, 0.0, 1.0));
+      }
+    }
     // NPR outlines over the AO view (no-op unless enabled).
     float amount = OutlineEdge(p, n) * uOutline * (keepsColor ? 0.5 : 1.0) * clear;
     rgb = mix(rgb, rgb * 0.12, clamp(amount, 0.0, 1.0));
   }
+  // Exposure/contrast of the soft-lighting look, void background included.
+  // Branch-guarded so the 1/1 defaults are an exact no-op (goldens). The
+  // mapping is affine, so the see-through redraw blended on top afterwards
+  // can apply the same pair to its own pixels and stay consistent.
+  if (uExposure != 1.0) rgb *= uExposure;
+  if (uContrast != 1.0) rgb = (rgb - 0.5) * uContrast + 0.5;
   FragColor = vec4(rgb, 1.0);
   // Preserve opaque depth for see-through buildings and gameplay overlays.
   // Writing it avoids format-dependent depth blits to the browser canvas.
@@ -228,9 +345,11 @@ uniform sampler2D uOcclusion;
 uniform mat4 uInverseViewProjection;
 uniform vec2 uPaneSize;
 uniform vec2 uUvScale;
-uniform float uAoScale;   // Occlusion texture resolution relative to the pane.
+uniform vec2 uAoScale;    // Occlusion texture resolution relative to the pane, per axis.
 uniform float uStrength;
 uniform int uBlurRadius;
+uniform float uBounce;     // Voxel bounce-tint amount (0 = off).
+uniform vec3 uBounceTint;
 uniform float uThickness;  // Pixels.
 uniform float uOutline;    // Opacity.
 uniform vec2 uHaze;        // As the thermal composite's.
@@ -251,7 +370,8 @@ void main() {
     vec3 n = normalize(normalSample.xyz * 2.0 - 1.0);
     bool keepsColor = normalSample.a < 0.5;
     vec2 texel = 1.0 / uPaneSize;
-    float total = 0.0, weightSum = 0.0;
+    vec2 total = vec2(0.0);
+    float weightSum = 0.0;
     for (int y = -uBlurRadius; y <= uBlurRadius; ++y) {
       for (int x = -uBlurRadius; x <= uBlurRadius; ++x) {
         vec2 uv = clamp(vUV + vec2(x, y) * texel * 2.0, texel * 0.5, 1.0 - texel * 0.5);
@@ -261,14 +381,17 @@ void main() {
         vec3 sn = normalize(texture(uNormal, uv * uUvScale).xyz * 2.0 - 1.0);
         float w = pow(max(dot(n, sn), 0.0), 8.0) * exp(-abs(dot(q - p, n)) * 20.0) /
                   float(1 + x * x + y * y);
-        total += texture(uOcclusion, uv * uUvScale * uAoScale).r * w;
+        total += texture(uOcclusion, uv * uUvScale * uAoScale).rg * w;
         weightSum += w;
       }
     }
-    float ao = total / max(weightSum, 0.001);
+    float ao = total.x / max(weightSum, 0.001);
     float clear = HazeClear(p);
     float shade = 1.0 - min(ao * uStrength, 0.7) * clear;
     rgb *= shade;
+    // Voxel bounce tint (issue #447); exact no-op at uBounce == 0.
+    float voxAo = total.y / max(weightSum, 0.001);
+    rgb *= mix(vec3(1.0), uBounceTint, clamp(voxAo * uBounce, 0.0, 1.0) * clear);
 
     // Figures keep their saturated team color: a lighter outline.
     float amount = OutlineEdge(p, n) * uOutline * (keepsColor ? 0.5 : 1.0) * clear;
@@ -383,6 +506,61 @@ void BindTexture(GLuint texture, int unit) {
   glBindTexture(GL_TEXTURE_2D, texture);
 }
 
+// Occlusion-pass voxel uniforms (issue #447). The sampler always points at
+// unit 2 (unused by the pass's 2D samplers) even when the term is off, so the
+// program never has two sampler types aliasing one unit. Returns whether the
+// voxel texture was bound (the caller unbinds it afterwards).
+bool SetVoxelUniforms(const Shader& shader, const VoxelAoSettings* voxel,
+                      const VoxelAoBinding* grid) {
+  shader.SetInt("uVoxels", 2);
+  shader.SetInt("uSsaoEnabled", voxel && !voxel->ssao ? 0 : 1);
+  const bool on = voxel && voxel->enabled && grid && grid->texture;
+  shader.SetInt("uVoxelRays", on ? std::max(voxel->rayCount, 1) : 0);
+  if (!on) return false;
+  glActiveTexture(GL_TEXTURE2);
+  glBindTexture(GL_TEXTURE_3D, grid->texture);
+  shader.SetVec3("uVoxelOrigin", grid->origin);
+  shader.SetVec3("uVoxelInvExtent", grid->invExtent);
+  shader.SetFloat("uVoxelSizeWorld", std::max(grid->voxelSize, 0.01f));
+  shader.SetFloat("uVoxelMaxDistance", std::max(voxel->maxDistance, grid->voxelSize));
+  shader.SetFloat("uVoxelStrength", std::max(voxel->strength, 0.0f));
+  return true;
+}
+
+// Composite-pass bounce uniforms; an exact no-op when the tint is off.
+void SetBounceUniforms(const Shader& shader, const VoxelAoSettings* voxel, bool voxelBound) {
+  const bool on = voxelBound && voxel && voxel->bounce;
+  shader.SetFloat("uBounce", on ? 0.9f : 0.0f);
+  // Warm multiplicative tint: reds survive, blues sink -- reads as sun
+  // bounced off the pale walls even in the grayscale thermal world.
+  shader.SetVec3("uBounceTint", glm::vec3(1.06f, 0.99f, 0.90f));
+}
+
+// Soft-lighting composite uniforms (PR #448 follow-up); neutral/null
+// settings set the exact no-op values every pre-existing golden pins.
+void SetLightingUniforms(const Shader& shader, const LightingSettings* lighting,
+                         const std::vector<BounceLight>* bounceLights) {
+  const bool soft = lighting && lighting->hemisphere;
+  shader.SetFloat("uAoAmbient",
+                  soft ? std::clamp(lighting->aoAmbientOnly, 0.0f, 1.0f) : 0.0f);
+  shader.SetFloat("uExposure", soft ? std::max(lighting->exposure, 0.01f) : 1.0f);
+  shader.SetFloat("uContrast", soft ? std::max(lighting->contrast, 0.0f) : 1.0f);
+  int count = 0;
+  if (soft && lighting->colorBounce && lighting->colorBounceStrength > 0.0f && bounceLights) {
+    count = static_cast<int>(std::min<size_t>(bounceLights->size(), 16));
+    for (int i = 0; i < count; ++i) {
+      const BounceLight& light = (*bounceLights)[i];
+      char name[32];
+      std::snprintf(name, sizeof(name), "uBounceLightPos[%d]", i);
+      shader.SetVec4(name, glm::vec4(light.position, std::max(light.radius, 0.01f)));
+      std::snprintf(name, sizeof(name), "uBounceLightColor[%d]", i);
+      shader.SetVec3(name, light.color);
+    }
+    shader.SetFloat("uBounceLightStrength", std::max(lighting->colorBounceStrength, 0.0f));
+  }
+  shader.SetInt("uBounceLightCount", count);
+}
+
 void Allocate(GLuint& texture, GLint format, GLenum channels, GLenum type, int width, int height) {
   if (!texture) glGenTextures(1, &texture);
   glBindTexture(GL_TEXTURE_2D, texture);
@@ -393,6 +571,44 @@ void Allocate(GLuint& texture, GLint format, GLenum channels, GLenum type, int w
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 }
 }  // namespace
+
+void ApplyLightingPreset(AoQualityPreset preset, LightingSettings* lighting,
+                         AmbientOcclusionSettings* contact, float* shadowVisibility,
+                         float* shadowDarkness) {
+  if (preset == AoQualityPreset::Off) {
+    // The legacy neutral look; the contact AO and shadow sliders keep
+    // whatever the active profile set.
+    *lighting = LightingSettings{};
+    return;
+  }
+  LightingSettings l;
+  l.hemisphere = true;
+  l.skyColor = glm::vec3(0.60f, 0.67f, 0.78f);
+  l.groundColor = glm::vec3(0.78f, 0.74f, 0.68f);
+  l.ambientIntensity = 0.85f;
+  l.sunIntensity = 0.35f;
+  l.aoAmbientOnly = 1.0f;
+  l.albedoVariation = 0.55f;
+  l.colorBounce = preset != AoQualityPreset::Mobile;  // Off on Mobile (cost).
+  l.colorBounceStrength = 0.6f;
+  l.exposure = 1.0f;
+  l.contrast = 1.08f;
+  // Soft block edges (issue #448), on at every quality tier: the bevel is
+  // one fragment-shader branch on block geometry, cheap enough for Mobile.
+  l.bevel = true;
+  l.bevelRadius = 0.06f;
+  l.bevelStrength = 1.0f;
+  *lighting = l;
+  if (contact) {
+    // Short, gentle contact gradients; the voxel term owns the long reach.
+    contact->radius = 3.0f;
+    contact->strength = 0.85f;
+  }
+  // Shadows on by default under the soft look: they only attenuate the sun
+  // term there, so shade lifts to the hemisphere ambient, never near black.
+  if (shadowVisibility) *shadowVisibility = 1.0f;
+  if (shadowDarkness) *shadowDarkness = 0.7f;
+}
 
 bool AmbientOcclusion::Init() {
   return occlusionShader_.Compile(kVertex, kOcclusion) &&
@@ -430,7 +646,8 @@ bool AmbientOcclusion::Begin(int width, int height, float background) {
     // a faded building's interior over its shell, as the colour pass does.
     Allocate(depth_, GL_DEPTH24_STENCIL8, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, allocWidth,
              allocHeight);
-    Allocate(occlusion_, GL_R8, GL_RED, GL_UNSIGNED_BYTE, allocWidth, allocHeight);
+    // .r combined occlusion, .g the voxel-only term for the bounce tint.
+    Allocate(occlusion_, GL_RG8, GL_RG, GL_UNSIGNED_BYTE, allocWidth, allocHeight);
     glBindTexture(GL_TEXTURE_2D, 0);
     glBindFramebuffer(GL_FRAMEBUFFER, occlusionFbo_);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, occlusion_, 0);
@@ -470,14 +687,22 @@ bool AmbientOcclusion::Begin(int width, int height, float background) {
 void AmbientOcclusion::Composite(GLuint target, int x, int y, const glm::mat4& view,
                                  const glm::mat4& projection, bool blackHot,
                                  const AmbientOcclusionSettings& settings,
-                                 const NprSettings* outlines) {
+                                 const VoxelAoSettings* voxel, const VoxelAoBinding* grid,
+                                 const NprSettings* outlines, const LightingSettings* lighting,
+                                 const std::vector<BounceLight>* bounceLights) {
   const glm::mat4 inverse = glm::inverse(projection * view);
   const glm::vec2 paneSize(static_cast<float>(width_), static_cast<float>(height_));
   const glm::vec2 uvScale(paneSize.x / static_cast<float>(allocatedWidth_),
                           paneSize.y / static_cast<float>(allocatedHeight_));
+  // Reduced-resolution AO (mobile preset): the occlusion pass renders into
+  // the lower-left corner, like the NPR path's fixed half-res. Scale 1 keeps
+  // the exact full-res pass.
+  const float scale = voxel ? std::clamp(voxel->resolutionScale, 0.25f, 1.0f) : 1.0f;
+  const int aoW = scale == 1.0f ? width_ : std::max(static_cast<int>(width_ * scale), 1);
+  const int aoH = scale == 1.0f ? height_ : std::max(static_cast<int>(height_ * scale), 1);
   glBindFramebuffer(GL_FRAMEBUFFER, occlusionFbo_);
-  glViewport(0, 0, width_, height_);
-  glScissor(0, 0, width_, height_);
+  glViewport(0, 0, aoW, aoH);
+  glScissor(0, 0, aoW, aoH);
   glDisable(GL_DEPTH_TEST);
   glDepthMask(GL_FALSE);
   BindTexture(depth_, 0);
@@ -492,9 +717,17 @@ void AmbientOcclusion::Composite(GLuint target, int x, int y, const glm::mat4& v
   occlusionShader_.SetVec2("uUvScale", uvScale);
   occlusionShader_.SetFloat("uRadius", std::max(settings.radius, 0.01f));
   occlusionShader_.SetInt("uSteps", std::max(settings.quality, 1));
+  occlusionShader_.SetInt("uAoSnap", scale == 1.0f ? 0 : 1);
+  occlusionShader_.SetVec2("uAoPixel", glm::vec2(paneSize.x / static_cast<float>(aoW),
+                                                 paneSize.y / static_cast<float>(aoH)));
+  const bool voxelBound = SetVoxelUniforms(occlusionShader_, voxel, grid);
   glBindVertexArray(vao_);
   glDrawArrays(GL_TRIANGLES, 0, 3);
   RecordDraw(3, 1);
+  if (voxelBound) {
+    glActiveTexture(GL_TEXTURE2);
+    glBindTexture(GL_TEXTURE_3D, 0);
+  }
 
   glBindFramebuffer(GL_FRAMEBUFFER, target);
   glViewport(x, y, width_, height_);
@@ -513,6 +746,15 @@ void AmbientOcclusion::Composite(GLuint target, int x, int y, const glm::mat4& v
   compositeShader_.SetMat4("uInverseViewProjection", inverse);
   compositeShader_.SetVec2("uPaneSize", paneSize);
   compositeShader_.SetVec2("uUvScale", uvScale);
+  // Exact per-axis ratios: a rounded shared scalar would sample stale rows
+  // past the rendered region when height * scale is fractional (stripes).
+  const glm::vec2 aoScale = scale == 1.0f ? glm::vec2(1.0f)
+                                          : glm::vec2(static_cast<float>(aoW) / paneSize.x,
+                                                      static_cast<float>(aoH) / paneSize.y);
+  compositeShader_.SetVec2("uAoScale", aoScale);
+  occlusionUvScale_ = uvScale * aoScale;
+  SetBounceUniforms(compositeShader_, voxel, voxelBound);
+  SetLightingUniforms(compositeShader_, lighting, bounceLights);
   compositeShader_.SetFloat("uStrength", std::max(settings.strength, 0.0f));
   compositeShader_.SetInt("uBlurRadius", std::max(settings.softness, 0));
   compositeShader_.SetFloat("uThickness",
@@ -532,7 +774,8 @@ void AmbientOcclusion::Composite(GLuint target, int x, int y, const glm::mat4& v
 }
 
 void AmbientOcclusion::CompositeNpr(GLuint target, int x, int y, const glm::mat4& view,
-                                    const glm::mat4& projection, const NprSettings& settings) {
+                                    const glm::mat4& projection, const NprSettings& settings,
+                                    const VoxelAoSettings* voxel, const VoxelAoBinding* grid) {
   const glm::mat4 inverse = glm::inverse(projection * view);
   const glm::vec2 paneSize(static_cast<float>(width_), static_cast<float>(height_));
   const glm::vec2 uvScale(paneSize.x / static_cast<float>(allocatedWidth_),
@@ -557,9 +800,17 @@ void AmbientOcclusion::CompositeNpr(GLuint target, int x, int y, const glm::mat4
   occlusionShader_.SetVec2("uUvScale", uvScale);
   occlusionShader_.SetFloat("uRadius", std::max(settings.ao.radius, 0.01f));
   occlusionShader_.SetInt("uSteps", std::max(settings.ao.quality, 1));
+  // The NPR half-res pass predates the snap and its goldens pin the
+  // unsnapped reconstruction.
+  occlusionShader_.SetInt("uAoSnap", 0);
+  const bool voxelBound = SetVoxelUniforms(occlusionShader_, voxel, grid);
   glBindVertexArray(vao_);
   glDrawArrays(GL_TRIANGLES, 0, 3);
   RecordDraw(3, 1);
+  if (voxelBound) {
+    glActiveTexture(GL_TEXTURE2);
+    glBindTexture(GL_TEXTURE_3D, 0);
+  }
 
   glBindFramebuffer(GL_FRAMEBUFFER, target);
   glViewport(x, y, width_, height_);
@@ -577,7 +828,11 @@ void AmbientOcclusion::CompositeNpr(GLuint target, int x, int y, const glm::mat4
   nprShader_.SetMat4("uInverseViewProjection", inverse);
   nprShader_.SetVec2("uPaneSize", paneSize);
   nprShader_.SetVec2("uUvScale", uvScale);
-  nprShader_.SetFloat("uAoScale", static_cast<float>(halfW) / paneSize.x);
+  const glm::vec2 aoScale(static_cast<float>(halfW) / paneSize.x,
+                          static_cast<float>(halfH) / paneSize.y);
+  nprShader_.SetVec2("uAoScale", aoScale);
+  occlusionUvScale_ = uvScale * aoScale;
+  SetBounceUniforms(nprShader_, voxel, voxelBound);
   nprShader_.SetFloat("uStrength", std::max(settings.ao.strength, 0.0f));
   nprShader_.SetInt("uBlurRadius", std::max(settings.ao.softness, 0));
   nprShader_.SetFloat("uThickness", std::max(settings.outlineThickness, 0.0f));

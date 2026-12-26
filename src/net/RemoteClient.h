@@ -43,7 +43,7 @@ class RemoteClient {
   // or, with `spectate`, "ai-v-ai" (watch two Jevs). Empty = a normal match.
   // Call before OnOpen().
   void SetBotMode(std::string mode) { botMode_ = std::move(mode); }
-  // Splash map ("urban"|"urban-x4"|"hills") and seed for the Jev room the
+  // Splash map ("urban"|"urban-x4"|"hills"|"oil-rig") and seed for the Jev room the
   // server opens; unset = the server's default random city.
   void SetMatchSetup(std::string mapKind, std::optional<uint32_t> seed, bool ctf = false) {
     ctf_ = ctf;

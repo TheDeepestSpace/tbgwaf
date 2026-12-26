@@ -39,7 +39,7 @@ def render_sample(out: Path) -> None:
         (root / "index.html").write_text(page.PAGE_TEMPLATE.format(
             intro="", game_url="../", filters="", sections=sections, page_js=page.PAGE_JS,
             baseline_url="" if root is master else "../../../scenarios",
-            performance_url="../performance/"))
+            performance_url="../performance/", hud_link=""))
     page.write_baseline_meta(master, "HEAD", ROOT)
 
 

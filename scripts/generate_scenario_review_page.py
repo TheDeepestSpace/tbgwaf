@@ -163,7 +163,7 @@ PAGE_TEMPLATE = """<!DOCTYPE html>
 <h1>Gameplay scenario review</h1>
 <p class="nav"><a href="{game_url}">&larr; Game</a> ·
 <a href="../gallery/">Asset gallery &rarr;</a> ·
-<a href="{performance_url}">Performance suite &rarr;</a></p>
+<a href="{performance_url}">Performance suite &rarr;</a>{hud_link}</p>
 {intro}
 <p id="baseline-info" class="baseline-info" hidden></p>
 {filters}
@@ -1124,6 +1124,9 @@ def main() -> int:
                              "on the PR's charts")
     parser.add_argument("--performance-url", default="../../../performance/",
                         help="URL of the published Performance suite report")
+    parser.add_argument("--hud-url", default="",
+                        help="URL of the PR's HUD test review page (omitted from the "
+                             "nav when empty, e.g. on master)")
     args = parser.parse_args()
     if args.check_breakdowns:
         return 1 if check_breakdowns(args.repo_root) else 0
@@ -1209,7 +1212,9 @@ def main() -> int:
                              filters=build_filters(tags) if any(changes.values()) else "",
                              page_js=PAGE_JS,
                              baseline_url=html.escape(args.baseline_url, quote=True),
-                             performance_url=html.escape(args.performance_url, quote=True)))
+                             performance_url=html.escape(args.performance_url, quote=True),
+                             hud_link=(f' · <a href="{html.escape(args.hud_url, quote=True)}">'
+                                       'HUD test review &rarr;</a>' if args.hud_url else "")))
     print(f"[scenario-review] wrote {args.out / 'index.html'} "
           f"({len(changes['A'])} new, {len(changes['M'])} modified, "
           f"{len(changes['U'])} unchanged, {len(changes['D'])} deleted)", file=sys.stderr)

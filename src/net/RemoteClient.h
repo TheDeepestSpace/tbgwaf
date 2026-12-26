@@ -51,6 +51,13 @@ class RemoteClient {
     mapSeed_ = seed;
   }
 
+  // Anonymous per-device token: sent on join so a two-player match is stored
+  // (and listed under "My games") for this device. Call before OnOpen().
+  void SetToken(std::string token) { token_ = std::move(token); }
+  // Resume the stored match `gameId` (needs SetToken) instead of joining a
+  // room; a finished game comes back as its final state plus the full reveal.
+  void SetResume(std::string gameId) { resumeGame_ = std::move(gameId); }
+
   // Transport events.
   void OnOpen();
   void OnMessage(const std::string& text);
@@ -77,8 +84,11 @@ class RemoteClient {
     std::vector<tactics::TurnTimeline::Tick> ticks;
   };
   // Consumes the reveal and rebuilds the match as full-information timeline
-  // frames, starting from `start` (the all-alive initial snapshot). Empty if
-  // there is no usable reveal.
+  // frames, starting from `start` (the all-alive initial snapshot). A
+  // resumed finished match ignores `start` -- the client never saw that
+  // match live, so its timeline begins at the final state -- and starts from
+  // the opening state rebuilt at "start" instead. Empty if there is no
+  // usable reveal.
   std::optional<RevealedHistory> TakeRevealedHistory(const GameSnapshot& start);
   bool selfReady() const { return selfReady_; }
   bool peerReady() const { return peerReady_; }
@@ -88,6 +98,13 @@ class RemoteClient {
   bool CommitLocked() const { return commitPending_ || selfReady_; }
   const std::string& lastError() const { return lastError_; }
   const std::string& room_code() const { return room_; }
+  // The stored match this client plays (from the server's "start"); empty if
+  // the match is not persisted.
+  const std::string& game_id() const { return gameId_; }
+  // The resumed game had already finished (only the reveal is available).
+  bool gameFinished() const { return gameFinished_; }
+  // The opponent's connection dropped; their seat is held until they resume.
+  bool peerAway() const { return peerAway_; }
   // True once after a (new) match started so the host can re-frame cameras.
   bool ConsumeMatchStarted() {
     const bool v = matchStarted_;
@@ -195,6 +212,14 @@ class RemoteClient {
   std::string room_;
   std::string intent_;
   std::string botMode_;
+  std::string token_;
+  std::string resumeGame_;
+  std::string gameId_;
+  bool gameFinished_ = false;
+  // A finished match's opening state, captured at "start" (before the final
+  // "state" overwrites it): the replay's Start tick (TakeRevealedHistory).
+  std::optional<tactics::GameSnapshot> finishedStart_;
+  bool peerAway_ = false;
   std::string mapKind_;
   std::optional<uint32_t> mapSeed_;
   bool ctf_ = false;
@@ -222,6 +247,8 @@ class RemoteClient {
   bool worldOutOfSync_ = false;  // A world change was refused (see NoteWorldRejected).
   int commitSeq_ = 0;
   std::string lastError_;
+  std::string botError_;  // Server-reported Jev failure (human-v-Jev).
+
   bool memWatch_ = false;
   bool socketOpen_ = false;
   std::deque<MemorySample> serverMemory_;

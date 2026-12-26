@@ -57,7 +57,7 @@ inline bool IsStreetFixture(ObstacleKind kind) {
 // middle of the street and, unlike every other cover item, is taller than a
 // standing eye.
 enum class StreetFixtureModel {
-  None, ParkedCar, Suv, Pickup, CoachBus, Bench, Newsstand, Planter, Dumpster, TrashBin
+  None, ParkedCar, Suv, Pickup, CoachBus, Bench, Newsstand, Planter, Dumpster, TrashBin, FireHydrant
 };
 
 // Gameplay box of each fixture model: extent along its heading (local +X),
@@ -75,6 +75,7 @@ inline glm::vec3 StreetFixtureExtent(StreetFixtureModel model) {
     case StreetFixtureModel::Planter:   return {1.2f, 0.80f, 0.55f};
     case StreetFixtureModel::Dumpster:  return {1.2f, 1.20f, 1.8f};
     case StreetFixtureModel::TrashBin:  return {0.36f, 0.95f, 0.36f};
+    case StreetFixtureModel::FireHydrant: return {0.26f, 0.70f, 0.26f};
     case StreetFixtureModel::None:      break;
   }
   return glm::vec3(0.0f);

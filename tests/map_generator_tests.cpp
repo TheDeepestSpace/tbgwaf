@@ -2752,6 +2752,7 @@ void TestLongBlockApartmentRowsAndPedestrianSplits() {
 void TestFurnitureHugsSidewalksAndRespectsClearances() {
   const MapGeneratorConfig on = FurnitureConfig(FeatureMode::On);
   const MapGeneratorConfig off = FurnitureConfig(FeatureMode::Off);
+  int hydrants = 0;
   for (uint32_t seed : kSeeds) {
     const Scene bare = GenerateUrbanMap(seed, off);
     const Scene scene = GenerateUrbanMap(seed, on);
@@ -2781,6 +2782,13 @@ void TestFurnitureHugsSidewalksAndRespectsClearances() {
       }
       if (signalPost) continue;
       const float halfOut = 0.5f * std::max(size.x, size.z);
+      const bool hydrant = o.fixtureModel == StreetFixtureModel::FireHydrant;
+      if (hydrant) {
+        ++hydrants;
+        CHECK(std::fabs(o.fixtureBaseY - o.bounds.min.y - 0.12f) < kEps);
+        CHECK(std::fabs(o.bounds.max.y - o.fixtureBaseY - 0.70f) < kEps);
+        CHECK(std::fabs(size.x - 0.26f) < kEps && std::fabs(size.z - 0.26f) < kEps);
+      }
       bool onSidewalk = false;
       for (const UrbanBlock& block : blocks) {
         if (!InsideConvex(center, block.vertices)) continue;
@@ -2791,6 +2799,12 @@ void TestFurnitureHugsSidewalksAndRespectsClearances() {
                                               block.vertices[(e + 1) % block.vertices.size()]));
         }
         onSidewalk |= edgeDistance <= on.sidewalkWidth;
+        if (hydrant) {
+          // Following the large outlet (local -Z) must reach the nearest curb.
+          const glm::vec2 outward(std::sin(o.fixtureYaw), -std::cos(o.fixtureYaw));
+          CHECK(DistanceToConvexPolygon(center + outward * (edgeDistance + 0.1f),
+                                        block.vertices) > 0.099f);
+        }
       }
       CHECK(onSidewalk);
       for (const Obstacle& building : bare.obstacles) {
@@ -2804,6 +2818,7 @@ void TestFurnitureHugsSidewalksAndRespectsClearances() {
     }
   }
 
+  CHECK(hydrants > 0);
   // Auto is unconditional: it matches the forced-On scene for every seed.
   for (uint32_t seed = 1; seed <= 12; ++seed) {
     MapGeneratorConfig base = OldSizeConfig();

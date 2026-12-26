@@ -6694,15 +6694,16 @@ bool FurnitureEnabled(const MapGeneratorConfig& c) {
 // enough that the sidewalk keeps 2 * kAgentRadius of clear width behind every
 // item: sidewalkWidth 1.5 - curb inset 0.1 - depth <= 0.36 leaves >= 1.0.
 struct FurnitureSpec {
-  float sx, sz, height;
+  StreetFixtureModel model;
+  glm::vec3 boxExtent{};  // Only for items without a fixture model.
 };
 constexpr FurnitureSpec kFurnitureSpecs[] = {
-    {0.36f, 0.36f, 0.95f},  // Trash can.
-    {0.14f, 0.14f, 0.75f},  // Bollard.
-    {0.26f, 0.26f, 0.70f},  // Fire hydrant.
-    {0.12f, 0.12f, 2.40f},  // Street sign (post; the plate is below eye level anyway).
-    {0.16f, 0.16f, 5.40f},  // Lamp post (the rendered arm continues above/over the street).
-    {0.34f, 0.26f, 1.05f},  // Mailbox.
+    {StreetFixtureModel::TrashBin},
+    {StreetFixtureModel::None, {0.14f, 0.75f, 0.14f}},  // Bollard.
+    {StreetFixtureModel::FireHydrant},
+    {StreetFixtureModel::None, {0.12f, 2.40f, 0.12f}},  // Street sign post.
+    {StreetFixtureModel::None, {0.16f, 5.40f, 0.16f}},  // Lamp post.
+    {StreetFixtureModel::None, {0.34f, 1.05f, 0.26f}},  // Mailbox.
 };
 constexpr int kFurnitureKinds = static_cast<int>(sizeof(kFurnitureSpecs) / sizeof(FurnitureSpec));
 
@@ -6767,7 +6768,9 @@ void EmitStreetFurniture(Scene* scene, const CityPlan& city, const MapGeneratorC
         along += rng.Float(4.5f, 9.0f);
         if (skip) continue;
         const FurnitureSpec& spec = kFurnitureSpecs[kind];
-        const float halfOut = 0.5f * std::max(spec.sx, spec.sz);
+        const glm::vec3 size = spec.model == StreetFixtureModel::None
+                                   ? spec.boxExtent : StreetFixtureExtent(spec.model);
+        const float halfOut = 0.5f * std::max(size.x, size.z);
         const glm::vec2 center = curb + inward * (kEdgeInset + halfOut);
         if (!InsidePlayableArea(*scene, center.x, center.y, 0.6f)) continue;
         // Only in front of a building, with the clear-sidewalk gap behind:
@@ -6789,13 +6792,13 @@ void EmitStreetFurniture(Scene* scene, const CityPlan& city, const MapGeneratorC
         if (TunnelBoreAt(city.terrain, center)) continue;
         const float baseY = groundY(center.x, center.y);
         scene->obstacles.push_back(Obstacle{
-            AABB{glm::vec3(center.x - spec.sx * 0.5f, baseY, center.y - spec.sz * 0.5f),
-                 glm::vec3(center.x + spec.sx * 0.5f, baseY + kSidewalkHeight + spec.height,
-                           center.y + spec.sz * 0.5f)},
+            AABB{glm::vec3(center.x - size.x * 0.5f, baseY, center.y - size.z * 0.5f),
+                 glm::vec3(center.x + size.x * 0.5f, baseY + kSidewalkHeight + size.y,
+                           center.y + size.z * 0.5f)},
             /*footprint=*/{},
             ObstacleKind::StreetFurniture});
-        if (kind == 0) {
-          scene->obstacles.back().fixtureModel = StreetFixtureModel::TrashBin;
+        if (spec.model != StreetFixtureModel::None) {
+          scene->obstacles.back().fixtureModel = spec.model;
           scene->obstacles.back().fixtureYaw = std::atan2(-inward.x, inward.y);
           scene->obstacles.back().fixtureBaseY = baseY + kSidewalkHeight;
         }

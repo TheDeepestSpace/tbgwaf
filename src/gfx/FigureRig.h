@@ -53,6 +53,10 @@ RagdollPose AnimatedPose(const tactics::Unit& unit);
 // the golden screenshots -- one box reads just as well at ghost fidelity.
 FigureParts BuildFigureWireframe(const tactics::Unit& unit);
 
+// The unit's figure (team color, rig proportions) standing at idle, unarmed,
+// arms hanging at its sides: body parts only. The squad cards' portrait.
+FigureParts BuildFigureRestPose(const tactics::Unit& unit);
+
 // The neutral flag planted at `base` (feet-level point on the ground), pole
 // up, cloth trailing toward -X. `dropElapsed` (seconds since a carrier let it
 // fall; <0 for one simply at rest) plays the drop/plant settle: the pole

@@ -1,0 +1,150 @@
+// HUD unit tests (PR #426): the figure/card tracker symbology and the squad
+// panel, run headless against a real ImGui context (no GL -- draw lists are
+// built but never rendered). Separate binary from the scenario suites; the
+// end-to-end input tests live in src/tools/HudTestDriver.cpp and run the
+// real app (ctest hud_input_*).
+
+#include <unistd.h>
+
+#include <cmath>
+#include <cstdio>
+#include <vector>
+
+#include <imgui.h>
+
+#include "game/GameLogic.h"
+#include "game/Types.h"
+#include "game/Unit.h"
+#include "gfx/Camera.h"
+#include "test_shard.h"
+#include "test_util.h"
+#include "ui/Hud.h"
+
+using tactics::GameLogic;
+using tactics::Scene;
+using tactics::Team;
+using tactics::Unit;
+
+namespace {
+
+void BeginFrame(float w, float h) {
+  ImGuiIO& io = ImGui::GetIO();
+  io.DisplaySize = ImVec2(w, h);
+  io.DeltaTime = 1.0f / 60.0f;
+  if (!io.Fonts->IsBuilt()) io.Fonts->Build();
+  ImGui::NewFrame();
+}
+
+Scene ThreeBlueScene() {
+  Scene scene;
+  scene.mapHalfExtent = 20.0f;
+  for (int i = 0; i < 3; ++i) {
+    Unit unit;
+    unit.id = i;
+    unit.team = Team::Blue;
+    unit.position = glm::vec3(static_cast<float>(i) * 2.0f - 2.0f, 0.0f, 0.0f);
+    scene.units.push_back(unit);
+  }
+  Unit red;
+  red.id = 3;
+  red.team = Team::Red;
+  red.position = glm::vec3(0.0f, 0.0f, 8.0f);
+  scene.units.push_back(red);
+  return scene;
+}
+
+}  // namespace
+
+// Regression for the PR #426 mobile freeze: the selected figure's / card's
+// marching-dash outline is redrawn every frame with a wall-clock phase, and
+// the old incremental dash walk made no progress at certain (phase, box
+// size) pairs -- an infinite loop that froze the whole UI mid-frame. Sweep a
+// dense grid of times through the real draw call; before the fix thousands
+// of these phases hang (the alarm turns that into a failed test instead of
+// a stuck one).
+void TestSelectedTrackerMarchingDashesTerminate() {
+  alarm(240);
+  Unit unit;
+  unit.id = 1;
+  gfx::OrbitCamera camera;  // Default orbit looks at the origin.
+  const ui::PaneRect rect{0, 640};
+  for (int i = 0; i < 60000; ++i) {
+    const double time = static_cast<double>(i) * 0.00277;  // Phase step ~0.05 px.
+    BeginFrame(640.0f, 480.0f);
+    ui::DrawFigureTracker(unit, ui::FigureTrackerState::Selected, /*animate=*/true, time, rect,
+                          480, camera);
+    // The tracker must actually have drawn (an off-screen unit would make
+    // this sweep vacuous).
+    if (ImGui::GetBackgroundDrawList()->VtxBuffer.Size <= 0) {
+      CHECK(false && "tracker drew nothing -- sweep is not exercising the dashes");
+      ImGui::EndFrame();
+      break;
+    }
+    ImGui::EndFrame();
+  }
+  alarm(0);
+}
+
+// The squad panel reports where it drew each card (the HUD input tests aim
+// real taps at these), and the card marching/pulse frames terminate at
+// arbitrary wall-clock times too.
+void TestSquadPanelReportsCardLayout() {
+  alarm(240);
+  GameLogic game(ThreeBlueScene());
+  game.ClickUnit(1, Team::Blue);  // Selected: its card gets the marching frame.
+  gfx::OrbitCamera camera;
+  const ui::PaneRect rect{0, 960};
+  for (int i = 0; i < 2000; ++i) {
+    const double time = static_cast<double>(i) * 0.137;
+    BeginFrame(960.0f, 540.0f);
+    ui::SquadPanelLayout layout;
+    ui::DrawSquadPanel(game, Team::Blue, /*planning=*/true, rect, 540, camera,
+                       /*forceCollapsed=*/false, std::nullopt, time, &layout);
+    ImGui::EndFrame();
+    if (i == 0) {
+      CHECK(!layout.collapsed);
+      CHECK(layout.cards.size() == 3);
+      for (const auto& card : layout.cards) {
+        CHECK(card.unitId >= 0 && card.unitId <= 2);
+        CHECK(card.max.x > card.min.x && card.max.y > card.min.y);
+        CHECK(card.min.x >= 0.0f && card.max.y <= 540.0f);
+        CHECK(!card.orders.empty());  // Planning + alive: live order buttons.
+      }
+    }
+  }
+  alarm(0);
+}
+
+// A collapsed panel still reports its state (the input tests skip it).
+void TestSquadPanelCollapsedLayout() {
+  GameLogic game(ThreeBlueScene());
+  gfx::OrbitCamera camera;
+  const ui::PaneRect rect{0, 960};
+  BeginFrame(960.0f, 540.0f);
+  ui::SquadPanelLayout layout;
+  ui::DrawSquadPanel(game, Team::Blue, true, rect, 540, camera, /*forceCollapsed=*/true,
+                     std::nullopt, 0.0, &layout);
+  ImGui::EndFrame();
+  CHECK(layout.collapsed);
+  CHECK(layout.cards.empty());
+}
+
+int main(int argc, char** argv) {
+  IMGUI_CHECKVERSION();
+  ImGui::CreateContext();
+  ImGui::GetIO().IniFilename = nullptr;  // No imgui.ini churn in the build dir.
+  const std::vector<TestCase> cases = {
+      TBG_TEST(TestSelectedTrackerMarchingDashesTerminate),
+      TBG_TEST(TestSquadPanelReportsCardLayout),
+      TBG_TEST(TestSquadPanelCollapsedLayout),
+  };
+  const bool ok = RunSelectedTests(argc, argv, cases);
+  ImGui::DestroyContext();
+  if (!ok) return 2;
+  if (g_failures) {
+    std::fprintf(stderr, "%d check(s) failed\n", g_failures);
+    return 1;
+  }
+  std::printf("hud_tests passed\n");
+  return 0;
+}

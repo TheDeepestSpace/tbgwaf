@@ -445,7 +445,7 @@ else()
       PkgConfig::GLESV2
     )
 
-    add_executable(tactics_app src/main.cpp)
+    add_executable(tactics_app src/main.cpp src/tools/HudTestDriver.cpp)
     target_include_directories(tactics_app PRIVATE src ${FLOW_GEN_DIR})
     add_dependencies(tactics_app app_flow_gen)
     target_link_libraries(tactics_app PRIVATE
@@ -460,6 +460,19 @@ else()
       glm::glm
     )
 
+
+    # HUD unit tests (PR #426): tracker/card symbology and squad panel
+    # layout against a real ImGui context, headless (no GL). Registered as
+    # ctest hud_tests; its own suite with the hud_input_* app-driver tests
+    # below (CI runs them in a dedicated job via `ctest -R '^hud_'`).
+    add_executable(tactics_hud_tests tests/hud_tests.cpp)
+    target_include_directories(tactics_hud_tests PRIVATE src tests)
+    target_link_libraries(tactics_hud_tests PRIVATE
+      tactics_ui
+      tactics_gfx
+      imgui
+      glm::glm
+    )
 
     # Visual scenario runner (issue #14 stages 2+3): PNG golden capture/diff
     # and per-team scenario videos. stb supplies single-header PNG read/write;
@@ -632,6 +645,31 @@ else()
       TIMEOUT 300
       ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;SDL_VIDEODRIVER=x11;TBGWAF_SMOKE_TEST=1"
     )
+    # HUD input tests (PR #426): the real app frame loop driven by real SDL
+    # input -- mouse taps, and mobile-style touch taps (finger events plus
+    # the emulated touch-mouse events a mobile browser's SDL port
+    # synthesizes) -- aimed at where the HUD drew the squad cards and
+    # figures, alternating between them, with selection asserts and a
+    # frames-keep-advancing freeze watchdog (src/tools/HudTestDriver.cpp).
+    # Their own suite with ctest hud_tests (unit); CI runs `ctest -R '^hud_'`
+    # in a dedicated job, and the other jobs exclude them.
+    add_test(NAME hud_tests COMMAND tactics_hud_tests)
+    set_tests_properties(hud_tests PROPERTIES TIMEOUT 600)
+    if(XVFB_RUN_EXECUTABLE)
+      foreach(hud_script mouse touch)
+        add_test(
+          NAME hud_input_${hud_script}
+          COMMAND ${XVFB_RUN_EXECUTABLE} --auto-servernum --server-args=-screen\ 0\ 1280x1024x24
+                  $<TARGET_FILE:tactics_app>
+        )
+        # Single pane (Blue only) and HUD-only render: the taps exercise the
+        # HUD and the camera projection, not the 3D scene.
+        set_tests_properties(hud_input_${hud_script} PROPERTIES
+          TIMEOUT 180
+          ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;SDL_VIDEODRIVER=x11;TBGWAF_HUD_TEST=${hud_script};TBGWAF_MAP_SEED=7;TBGWAF_SINGLE_PANE=1;TBGWAF_HUD_ONLY=1"
+        )
+      endforeach()
+    endif()
     # Builder smoke: the app walks Splash -> Game Mode -> Builder (rendering
     # the card thumbnails) -> the editor -> a hotseat game on its hardcoded
     # smoke scene, plays a scripted round, records the session and writes the

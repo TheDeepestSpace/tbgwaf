@@ -1,0 +1,20 @@
+name: squad_panel_collapsed
+tags: [other]
+description: >
+  Squad profile cards panel (issue #425), collapsed: the mobile space-saver
+  state, where only the header bar with the alive count remains bottom-left
+  (tapping it re-expands the cards). Pinned collapsed for both panes; the
+  single capture documents the collapsed layout next to the timeline strip.
+
+units:
+  - {id: 0, team: blue, position: [-5, 0, 2], facing_degrees: 0}
+  - {id: 1, team: blue, position: [-5, 0, 0], facing_degrees: 0}
+  - {id: 2, team: blue, position: [-5, 0, -2], facing_degrees: 0}
+  - {id: 3, team: red, position: [6, 0, 0], facing_degrees: 180}
+
+render:
+  squad_panel: true
+  squad_panel_collapsed: true
+
+script:
+  - assert: {unit: 0, alive: true}

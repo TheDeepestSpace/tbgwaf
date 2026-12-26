@@ -408,6 +408,7 @@ jobs:
             --out site/performance \
             --title "Performance suite · PR #${PR_NUMBER}" \
             --history-url ../../../performance/history/ \
+            --hud-url ../hud/ \
             --current-url results.json
 
       - name: Upload performance site
@@ -416,6 +417,97 @@ jobs:
           name: performance-site
           path: site/performance
           if-no-files-found: error
+          retention-days: 1
+
+  # --- HUD test review page (PR #426): full recorded runs of every HUD
+  # test, pass or fail, published at pr-preview/pr-N/hud/ and linked from the
+  # shared review comment. A separate suite from the scenario review page.
+  # These jobs record and upload; the pass/fail gate stays in ci.yml, so a
+  # failing test still publishes (and shows red on the page and in the
+  # comment's counts). ---
+  hud_browser:
+    needs: dev_image
+    if: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.event.action != 'closed' }}
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/thedeepestspace/tbgwaf-dev:pr-${{ github.event.pull_request.number }}
+      options: --user root
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build tactics_app (WASM/WebGL2)
+        run: |
+          . /opt/emsdk/emsdk_env.sh > /dev/null
+          emcmake cmake -B build-web -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-web --target tactics_app_web
+
+      - name: Install Playwright
+        run: |
+          npm install --no-save @playwright/test
+          npx playwright install --with-deps chromium
+
+      # video/trace "on" (web/tests/hud/playwright.config.mjs): every test x
+      # project is recorded in full.
+      - name: Run HUD browser tests (recorded)
+        run: npm run test:hud-browser || echo "HUD browser tests failed (exit $?); publishing the recordings anyway"
+
+      - name: Upload Playwright output
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: hud-browser-review
+          path: test-results
+          if-no-files-found: warn
+          retention-days: 1
+
+  hud_native:
+    needs: dev_image
+    if: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.event.action != 'closed' }}
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/thedeepestspace/tbgwaf-dev:pr-${{ github.event.pull_request.number }}
+      options: --user root
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Configure (native)
+        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build --target tactics_app tactics_hud_tests
+
+      # TBGWAF_HUD_TEST_RECORD: the hud_input_* app runs write video.webm,
+      # taps.jsonl and result.json per run (src/tools/HudTestDriver.cpp);
+      # JUnit gives status/duration for every hud_* test.
+      - name: Run HUD suite (recorded)
+        env:
+          TBGWAF_HUD_TEST_RECORD: ${{ github.workspace }}/hud-native
+        run: |
+          mkdir -p hud-native
+          ctest --test-dir build --output-on-failure -R '^hud_' --output-junit "$PWD/hud-native/junit.xml" \
+            || echo "HUD native tests failed (exit $?); publishing the recordings anyway"
+
+      - name: Upload recordings
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: hud-native-review
+          path: hud-native
+          if-no-files-found: warn
           retention-days: 1
 
   # Publish jobs run after the preview deploy (which replaces the whole
@@ -466,7 +558,8 @@ jobs:
             --out site/scenarios \
             --collect \
             --baseline-url ../../../scenarios \
-            --performance-url ../../../performance/
+            --performance-url ../../../performance/ \
+            --hud-url ../hud/
           rm -f site/scenarios/shard-*.json
 
       - name: Publish into the PR preview
@@ -551,3 +644,99 @@ jobs:
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: scripts/publish_to_preview.sh "pr-preview/pr-${PR_NUMBER}" site
+
+  # HUD review page, linked from the shared <!-- gameplay-scenario-review -->
+  # comment (one idempotent line; needs `preview`, which creates that comment
+  # first), published whatever the HUD jobs' outcome: a missing artifact (e.g. the
+  # WASM build broke) is reported on the page instead.
+  publish_hud:
+    needs: [preview, hud_browser, hud_native]
+    if: ${{ !cancelled() && github.event.action != 'closed' && needs.preview.result == 'success' }}
+    concurrency:
+      group: gh-pages-deploy
+      cancel-in-progress: false
+      queue: max
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/thedeepestspace/tbgwaf-dev:pr-${{ github.event.pull_request.number }}
+      options: --user root
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download browser recordings
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: hud-browser-review
+          path: hud-review/browser
+
+      - name: Download native recordings
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: hud-native-review
+          path: hud-review/native
+
+      - name: Generate HUD review page
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          repo="${GITHUB_REPOSITORY#*/}"
+          python3 scripts/generate_hud_review_page.py \
+            --out site/hud \
+            --browser-results hud-review/browser \
+            --native-results hud-review/native \
+            --browser-job-result "${{ needs.hud_browser.result }}" \
+            --native-job-result "${{ needs.hud_native.result }}" \
+            --head "$HEAD_SHA" \
+            --reencode-videos \
+            --title "HUD test review · PR #${PR_NUMBER}" \
+            --performance-url ../performance/
+
+      - name: Publish into the PR preview
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          scripts/publish_to_preview.sh "pr-preview/pr-${PR_NUMBER}" site
+
+      - name: Link HUD review page on the PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          marker='<!-- gameplay-scenario-review -->'
+          line_tag='<!-- hud-line -->'
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          repo="${GITHUB_REPOSITORY#*/}"
+          url="https://${owner}.github.io/${repo}/pr-preview/pr-${PR_NUMBER}/hud/"
+          counts="$(jq -r '[.counts | to_entries[] | "\(.value) \(.key)"] | join(", ")' site/hud/summary.json)"
+          line="🧪 [HUD test review page](${url}) — recorded runs of every HUD test at \`${HEAD_SHA:0:7}\`: ${counts:-no results}. ${line_tag}"
+          comments="repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments"
+          # Retire the standalone HUD comment older runs posted.
+          gh api "$comments" --paginate \
+            --jq '.[] | select(.body | startswith("<!-- hud-test-review -->")) | .id' |
+            while read -r old; do
+              gh api -X DELETE "repos/${GITHUB_REPOSITORY}/issues/comments/${old}" > /dev/null
+            done
+          # Edit only our line in the shared comment (the preview job owns the
+          # rest and rewrites it from scratch on every run, before this job).
+          existing=$(gh api "$comments" --paginate \
+            --jq ".[] | select(.body | startswith(\"${marker}\")) | .id" | head -n1)
+          if [ -z "$existing" ]; then
+            echo "::warning::shared review comment not found; skipping HUD link"
+            exit 0
+          fi
+          current="$(gh api "repos/${GITHUB_REPOSITORY}/issues/comments/${existing}" --jq .body)"
+          body="$(printf '%s\n' "$current" | grep -vF "$line_tag")"
+          body="$(printf '%s\n\n%s' "$body" "$line")"
+          gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${existing}" -f body="$body" > /dev/null

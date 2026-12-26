@@ -249,12 +249,23 @@ struct Scenario {
   //   npr: false (default) | true -- screen-space ink outlines on top of the
   //     AO view (RenderDebugOptions::npr), including the see-through pass's
   //     outlines of faded buildings and their window edges.
+  //   squad_panel: false (default) | true -- draw each pane's squad profile
+  //     cards panel (issue #425). Off by default so pre-panel goldens stay
+  //     unchanged (the decorative-trees treatment).
+  //   squad_panel_collapsed: false (default) | true -- pin the panel
+  //     collapsed (the mobile space-saver state).
+  //   squad_hover_unit: <id> -- pin that own-team figure's card hovered, so
+  //     goldens show the tracker box around the figure (the headless
+  //     runner has no real mouse).
   enum class FovOverlay { Cpu, ShadowMap };
   FovOverlay fovOverlay = FovOverlay::Cpu;
   float fovProbeHeight = 0.0f;
   bool thermal = false;
   bool thermalBlackHot = true;
   bool npr = false;
+  bool squadPanel = false;
+  bool squadPanelCollapsed = false;
+  std::optional<int> squadHoverUnit;
 };
 
 // Throws std::runtime_error with a descriptive message on malformed YAML.

@@ -1,4 +1,5 @@
 #include "gfx/Ragdoll.h"
+#include "game/BlastModel.h"
 
 #include <algorithm>
 #include <cmath>
@@ -400,15 +401,14 @@ Trajectory Simulate(const Unit& unit) {
   const float impactScale =
       1.0f + 0.12f * std::sin(static_cast<float>(unit.id) * 12.9898f);
 
-  // A blast victim's axis is longer than 1 (see constants::kBlastAxisLength): a harder jolt than
-  // a bullet, but still a tumble rather than a launch, so the lift grows far less than the speed.
-  const auto blastness = [](const glm::vec3& axis) {
-    return glm::clamp(glm::length(axis) - 1.0f, 0.0f, 1.0f) / (tactics::constants::kBlastAxisLength - 1.0f);
-  };
+  // A blast victim's axis is longer than 1 (1 + push, see game/BlastModel.h): it is thrown with
+  // the same away+up velocity a debris chunk gets at that push, instead of a bullet's shove.
   const auto launchVelocity = [&](const glm::vec3& axis, const glm::vec3& d) {
-    const float b = blastness(axis);
-    return d * (kLaunchSpeed * impactScale * (1.0f + 1.2f * b)) +
-           glm::vec3(0.0f, kLaunchLift * (1.0f + 0.35f * b), 0.0f);
+    if (glm::length(axis) > 1.0f + 1e-3f) {
+      return tactics::BlastVelocity(d, tactics::PushFromAxisLength(glm::length(axis)),
+                                    0.5f + 0.5f * impactScale);
+    }
+    return d * (kLaunchSpeed * impactScale) + glm::vec3(0.0f, kLaunchLift, 0.0f);
   };
   const glm::vec3 dir = shotDir(unit.knockdownAxis);
   const glm::vec3 side(-dir.z, 0.0f, dir.x);

@@ -121,7 +121,10 @@ namespace tactics::net {
 // kinds exist and a change's `at` may be stamped later than the change that
 // planned it (chain reactions land when the toppling chunk does) -- a peer on
 // 8 would reject the new kinds and desync its geometry.
-constexpr int kProtocolVersion = 9;
+// 10: round frame rows carry the knockdown axis (x, z; length 1 + blast push) so a
+// client throws a blast victim away from the blast -- a peer on 9 would tip it along its
+// facing at bullet strength.
+constexpr int kProtocolVersion = 10;
 constexpr size_t kMaxMessageBytes = 16 * 1024;
 constexpr size_t kMaxWaypoints = 32;
 

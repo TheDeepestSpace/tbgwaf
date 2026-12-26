@@ -1,0 +1,45 @@
+name: grenade_ragdoll_with_wall_debris
+tags: [combat, grenade, physics, destruction]
+description: >
+  Blast ragdoll and debris share one model (issue #444): a grenade goes off 1.5 m west of a thin
+  wall. Red1 stands just past the wall's north end, in the open from the blast, so it is killed
+  and thrown away from the blast, the same way the wall chunks beside it fly. Red2 is outside the
+  radius and clear of the rubble, and survives. The second round is a pass so the body and the
+  rubble settle.
+
+camera:
+  target: [12, 0]
+  zoom: -8
+
+map:
+  half_extent: 20
+  obstacles:
+    # Thin wall along z, 1.5 m east of the blast.
+    - {center: [12, 0], half_extent: [0.15, 1.5], height: 3}
+
+friendly_fire: false
+
+units:
+  - {id: 0, team: blue, position: [0, 0, 0], facing_degrees: 0}
+  - {id: 1, team: red, position: [12.2, 0, 2.6], facing_degrees: 180}  # Past the wall's end, in the blast.
+  - {id: 2, team: red, position: [17, 0, -7], facing_degrees: 180}     # Out of the radius and the rubble.
+
+script:
+  - action: throw
+    actor: 0
+    at: [10.5, 0, 0]
+  - action: pass
+    actor: 1
+  - action: pass
+    actor: 2
+  - action: commit
+  - assert: {unit: 1, alive: false}
+  - assert: {unit: 2, alive: true}
+  - assert: {round: 2}
+  - action: pass
+    actor: 0
+  - action: pass
+    actor: 2
+  - action: commit
+  - assert: {round: 3}
+  - assert: {winner: none}

@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 
+#include "game/BlastModel.h"
 #include "game/Types.h"
 #include "gfx/FigureRig.h"
 #include "game/Geometry.h"
@@ -37,6 +38,38 @@ glm::vec3 PoseCentre(const gfx::RagdollPose& pose) {
   glm::vec3 centre(0.0f);
   for (const glm::vec3& p : pose) centre += p;
   return centre / static_cast<float>(gfx::kRagJointCount);
+}
+
+// A blast victim at `dist` from a blast at the origin-side, built the way
+// GameLogic::KnockDown does (axis = up x away, length 1 + push).
+tactics::Unit BlastVictim(float dist, float radius) {
+  tactics::Unit u = Downed(7, tactics::constants::kKnockdownMaxSeconds);
+  const float push = tactics::BlastPush(dist, radius);
+  u.knockdownAxis = glm::vec3(0.0f, 0.0f, -1.0f) * tactics::BlastAxisLength(push);  // Away = +X.
+  return u;
+}
+
+void TestBlastKnockdownAwayAndFalloff() {
+  CHECK(tactics::BlastPush(0.0f, 4.0f) > tactics::BlastPush(2.0f, 4.0f));
+  CHECK(tactics::BlastPush(2.0f, 4.0f) > tactics::BlastPush(3.9f, 4.0f));
+  CHECK(tactics::BlastPush(5.0f, 4.0f) == 0.0f);
+  // Axis length round-trips the push.
+  CHECK(std::fabs(tactics::PushFromAxisLength(tactics::BlastAxisLength(0.37f)) - 0.37f) < 1e-5f);
+  // Closer = thrown farther, always away from the blast (+X).
+  float prevX = 1e9f;
+  for (float d : {0.2f, 1.5f, 3.0f, 3.9f}) {
+    const tactics::Unit u = BlastVictim(d, 4.0f);
+    const float x = gfx::SampleRagdoll(u)[gfx::kRagHead].x - u.position.x;
+    CHECK(x > 0.0f);
+    CHECK(x < prevX + 1e-3f);
+    prevX = x;
+  }
+  const float near = gfx::SampleRagdoll(BlastVictim(0.2f, 4.0f))[gfx::kRagHead].x;
+  const float edge = gfx::SampleRagdoll(BlastVictim(3.9f, 4.0f))[gfx::kRagHead].x;
+  CHECK(near > edge + 1.0f);
+  // The shared model: a figure and a chunk at the same spot launch in the same direction.
+  const glm::vec3 v = tactics::BlastVelocity(glm::vec3(1.0f, 0.0f, 0.0f), 0.5f);
+  CHECK(v.x > 0.0f && v.y > 0.0f && std::fabs(v.z) < 1e-6f);
 }
 
 void TestOnlyDownedUnitsRagdoll() {
@@ -461,6 +494,7 @@ void TestRagdollRestsOnStandingFigure() {
 }
 
 int main() {
+  TestBlastKnockdownAwayAndFalloff();
   TestViolentJerkNextToWallStaysStable();
   TestRagdollRestsOnStandingFigure();
   TestRiderFallsToGroundBelowCable();

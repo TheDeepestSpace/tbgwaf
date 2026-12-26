@@ -238,7 +238,7 @@ same log to the same seeded map, so drawn == simulated geometry.
   snapshot text (only when non-empty, so old hashes are unchanged) and hence
   `StateHash()`. `ImportState` syncs geometry to the snapshot's log (rewinding
   from `BaseScene()` when it is shorter/different). `Reset` clears it.
-- **Wire (protocol 9):** `round.world` = changes not yet sent (each has `at`,
+- **Wire (protocol 10):** `round.world` = changes not yet sent (each has `at`,
   seconds into the round; the client applies them as playback passes it);
   `state.world` = full log (join/reconnect/spectator); `{"t":"world"}` for
   changes made outside a round. `RemoteClient` ignores ids it already has.

@@ -359,6 +359,10 @@ RemoteClient::Playback RemoteClient::ParseRound(const Json& m) const {
         s.peekWallYaw = static_cast<float>(a[14].AsNumber());
       }
       if (a.size() >= 16) s.facingPitch = static_cast<float>(a[15].AsNumber());
+      if (a.size() >= 18) {
+        s.knockdownAxis = glm::vec3(a[16].AsNumber(), 0.0, a[17].AsNumber());
+        if (glm::length(s.knockdownAxis) > 4.0f) s.knockdownAxis = glm::vec3(0.0f);
+      }
       frame.units.push_back(s);
     }
     for (const Json& row : f["g"].AsArray()) {
@@ -495,7 +499,9 @@ void RemoteClient::PosePlayback(GameSnapshot* snapOut, const Playback& pb, float
       // fall, so show the settled pose instead of replaying the ragdoll.
       u.alive = false;
       u.knockdownElapsed = constants::kKnockdownMaxSeconds;
-      u.knockdownAxis = glm::vec3(std::sin(yaw), 0.0f, -std::cos(yaw));
+      u.knockdownAxis = glm::length(sa->knockdownAxis) > 1e-3f
+                            ? sa->knockdownAxis
+                            : glm::vec3(std::sin(yaw), 0.0f, -std::cos(yaw));
       u.knockdownDrop = std::max(
           0.0f, pos.y - game_->GetScene().ground.HeightAt(pos.x, pos.z));
       u.rideTravel = -1.0f;
@@ -515,7 +521,9 @@ void RemoteClient::PosePlayback(GameSnapshot* snapOut, const Playback& pb, float
     if (u.alive && !sa->alive) {  // Fell this segment: start the knockdown beat.
       u.alive = false;
       u.knockdownElapsed = 0.0f;
-      u.knockdownAxis = glm::vec3(std::sin(yaw), 0.0f, -std::cos(yaw));
+      u.knockdownAxis = glm::length(sa->knockdownAxis) > 1e-3f
+                            ? sa->knockdownAxis
+                            : glm::vec3(std::sin(yaw), 0.0f, -std::cos(yaw));
       // Killed above the ground (a zipline rider): the ragdoll falls the
       // whole way down, as GameLogic::KnockDown computes server-side.
       u.knockdownDrop = std::max(

@@ -1,4 +1,5 @@
 #include "game/Destruction.h"
+#include "game/BlastModel.h"
 
 #include <algorithm>
 #include <cmath>
@@ -1378,7 +1379,7 @@ std::vector<WorldChange> PlanExplosion(const Scene& scene, const BombSpec& bomb)
       DebrisPieceShape(chunk.piece, &body.shape);
       const glm::vec3 radial = chunk.center - bomb.position;
       const float dist = glm::length(radial);
-      const float push = std::clamp(1.0f - dist / bomb.radius, 0.0f, 1.0f);
+      const float push = BlastPush(dist, bomb.radius);
       const glm::vec2 away = glm::length(glm::vec2(radial.x, radial.z)) > 1e-3f
                                  ? glm::normalize(glm::vec2(radial.x, radial.z))
                                  : glm::vec2(1.0f, 0.0f);
@@ -1407,8 +1408,8 @@ std::vector<WorldChange> PlanExplosion(const Scene& scene, const BombSpec& bomb)
         const glm::vec3 probe =
             chunk.center + glm::vec3(dir.x, 0.0f, dir.y) * (chunk.radius + 0.15f);
         if (world.SolidAt(probe)) dir = -dir;
-        speed = 2.0f + 4.5f * push + rng.Float(0.0f, 1.2f);
-        vy = 0.6f + 2.2f * push + rng.Float(0.0f, 0.9f);
+        speed = BlastSpeed(push) + rng.Float(0.0f, 1.2f);
+        vy = BlastLift(push) + rng.Float(0.0f, 0.9f);
         const float spinZ = rng.Float(-2.5f, 2.5f);
         const float spinY = rng.Float(-1.5f, 1.5f);
         const float spinX = rng.Float(-2.5f, 2.5f);

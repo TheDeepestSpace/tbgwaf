@@ -76,11 +76,6 @@ const char* WeaponName(WeaponType type) {
   }
 }
 
-std::string HitPercent(const GameLogic& game, const Unit& shooter, const Unit& target) {
-  return std::to_string(static_cast<int>(game.ShotHitChance(shooter, target) * 100.0f + 0.5f)) +
-         "%";
-}
-
 const char* ReactionName(ReactionAction action) {
   switch (action) {
     case ReactionAction::Shoot: return "shoot";
@@ -136,6 +131,9 @@ bool RouteToward(const GameLogic& game, const Unit& actor, const glm::vec3& goal
   // A sample that falls inside a building (or just outside the window)
   // snaps to the nearest free ground cell so it still has a route.
   const auto snapped = [&](const glm::vec3& target) {
+    // A platform has no walkable ground cells. Keep the deck hint so a
+    // long advance can still route to intermediate points on that level.
+    if (scene.water) return target;
     glm::vec3 best = target;
     float bestDistance = std::numeric_limits<float>::infinity();
     for (const NavCell& cell : mesh.Cells()) {
@@ -408,12 +406,14 @@ std::vector<JevCandidate> GenerateCandidateSpecs(const GameLogic& game, Team tea
                     static_cast<int>(std::floor(RemainingBudgetSeconds(*actor) /
                                                     StatsOf(actor->weapon).shotIntervalSeconds +
                                                 1e-4f))));
+    const float chance = game.LockedShotHitChance(*actor, unit);
+    candidate.canFireNow = chance > 0;
     candidate.description = "Shoot visible enemy " + std::to_string(unit.id) + " at " +
                             PointJson(unit.position) + " with the " + WeaponName(actor->weapon) +
                             ", a burst of " + std::to_string(candidate.shots) +
                             " scattered shots fired over the round while the target stays in "
-                            "view; current hit chance per shot " + HitPercent(game, *actor, unit) +
-                            ".";
+                            "view; current hit chance per shot " +
+                            std::to_string(static_cast<int>(chance * 100.0f + 0.5f)) + "%.";
     candidate.kind = JevActionKind::Shoot;
     candidate.actorId = actorId;
     candidate.targetId = unit.id;
@@ -654,9 +654,17 @@ std::vector<JevCandidate> GenerateCandidateSpecs(const GameLogic& game, Team tea
       const float z = std::min(std::fabs(lane), r);
       edge = std::min(edge, std::sqrt(r * r - z * z));
     }
-    candidate.routeGoal = glm::vec3(sign * std::max(edge - 4.0f, 0.0f), actor->position.y, lane);
-    candidate.description = std::string("Advance toward the opposing deployment edge") +
-                            (role == JevRole::Attacker || role == JevRole::Defender ? "." : " along a flank lane.");
+    if (goalScene.water && goalScene.flag.position) {
+      // The map edge is open sea. Approach the centre of the process deck
+      // on our side of the two barricades, between the mess and workshop.
+      candidate.id = "deck_advance";
+      candidate.routeGoal = *goalScene.flag.position + glm::vec3(-sign * 7.f, 0, 3.f + shift);
+      candidate.description = "Approach the central lane on the process deck.";
+    } else {
+      candidate.routeGoal = glm::vec3(sign * std::max(edge - 4.0f, 0.0f), actor->position.y, lane);
+      candidate.description = std::string("Advance toward the opposing deployment edge") +
+                              (role == JevRole::Attacker || role == JevRole::Defender ? "." : " along a flank lane.");
+    }
     candidates.push_back(std::move(candidate));
   }
 
@@ -713,6 +721,13 @@ std::vector<JevCandidate> GenerateCandidateSpecs(const GameLogic& game, Team tea
       const WalkSurface& surface = scene.walkSurfaces[surfaceIndex];
       if (surface.vertices.empty()) continue;
       std::vector<glm::vec3> feet = surface.groundConnections;
+      if (surface.stair && scene.water) {
+        const auto lo = ExtremeEdgeCenter(surface.vertices, false);
+        const auto hi = ExtremeEdgeCenter(surface.vertices, true);
+        const bool ascend = std::abs(actor->position.y - lo.y) < std::abs(actor->position.y - hi.y);
+        addConnector("flight_" + std::to_string(surfaceIndex), ascend ? hi : lo,
+                     ascend ? "Climb the stairs to the deck above." : "Descend to the deck below.");
+      }
       if (feet.empty() && surface.connectsToGround) {
         feet.push_back(ExtremeEdgeCenter(surface.vertices, false));
       }
@@ -759,6 +774,7 @@ std::vector<JevCandidate> GenerateCandidateSpecs(const GameLogic& game, Team tea
   // under a low deck or ramp (not walkable), the figure can only be there on
   // the slab, so aim at the surface instead of the unreachable ground below.
   const Scene& scene = game.GetScene();
+  if (scene.water) return candidates;  // The low boat landing is not a ground ramp.
   for (JevCandidate& candidate : candidates) {
     if (candidate.kind != JevActionKind::Move) continue;
     glm::vec3& d = candidate.destination;
@@ -840,6 +856,18 @@ std::vector<std::string> BuildGrid(const GameLogic& game, Team team,
   const auto toCell = [&](float v) {
     return std::clamp(static_cast<int>((v + half) / cell), 0, cells - 1);
   };
+  if (scene.water) {
+    for (int z = 0; z < cells; ++z) {
+      for (int x = 0; x < cells; ++x) {
+        const auto spans = [&](const WalkSurface& s) {
+          return SurfaceContainsXZ(s, -half + (x + 0.5f) * cell, -half + (z + 0.5f) * cell);
+        };
+        if (std::none_of(scene.walkSurfaces.begin(), scene.walkSurfaces.end(), spans)) {
+          rows[z][x] = '#';
+        }
+      }
+    }
+  }
   for (const Obstacle& obstacle : scene.obstacles) {
     if (obstacle.bounds.max.y - obstacle.bounds.min.y < 1.0f) continue;
     const char mark = '#';
@@ -1265,7 +1293,6 @@ std::vector<std::string> DeterministicFallbackChoice(const JevRequest& request) 
     const JevCandidate* best = nullptr;
     const JevCandidate* wait = nullptr;
     const JevCandidate* objective = nullptr;
-    const JevCandidate* flank = nullptr;
     const JevCandidate* flag = nullptr;
     auto crowded = [&](const JevCandidate& c) {
       for (const glm::vec3& t : taken) {
@@ -1275,18 +1302,22 @@ std::vector<std::string> DeterministicFallbackChoice(const JevRequest& request) 
     };
     for (const JevCandidate& candidate : request.candidates) {
       if (candidate.actorId != actorId) continue;
-      if (candidate.kind == JevActionKind::Shoot && !shoot) shoot = &candidate;
+      if (candidate.kind == JevActionKind::Shoot && candidate.canFireNow && !shoot) shoot = &candidate;
       if (candidate.kind == JevActionKind::Wait && !wait) wait = &candidate;
       if (candidate.kind != JevActionKind::Move) continue;
       if (endsWith(candidate.id, "_flag")) flag = &candidate;
-      if (endsWith(candidate.id, "_flank")) flank = &candidate;
+      if (endsWith(candidate.id, "_flank") || endsWith(candidate.id, "_deck_advance")) {
+        objective = &candidate;
+      }
       if (crowded(candidate)) continue;
       if (!best || sign * candidate.destination.x > sign * best->destination.x) best = &candidate;
     }
     // Flank options exist only for flankers; the attacker takes the flag
     // and later figures (who also see a flag option) must not all follow.
-    objective = flank ? flank : (flag && !flagTaken) ? flag : nullptr;
-    if (objective == flag) flagTaken = true;
+    if (!objective && flag && !flagTaken) {
+      objective = flag;
+      flagTaken = true;
+    }
     const JevCandidate* pick = shoot ? shoot : objective ? objective : best ? best : flag ? flag : wait;
     if (pick) {
       choices.push_back(pick->id);

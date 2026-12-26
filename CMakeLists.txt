@@ -78,6 +78,7 @@ set(GAME_LOGIC_SOURCES
   src/game/Collapse.cpp
   src/game/Geometry.cpp
   src/game/MapGenerator.cpp
+  src/game/OilRig.cpp
   src/game/NavMesh.cpp
   src/game/Cover.cpp
   src/game/Raycast.cpp
@@ -273,6 +274,10 @@ else()
   target_link_libraries(tactics_map_generator_tests PRIVATE tactics_logic)
   add_test(NAME map_generator_tests COMMAND tactics_map_generator_tests)
 
+  add_executable(tactics_oil_rig_tests tests/oil_rig_tests.cpp)
+  target_link_libraries(tactics_oil_rig_tests PRIVATE tactics_logic)
+  add_test(NAME oil_rig_tests COMMAND tactics_oil_rig_tests)
+
   add_executable(tactics_urban_terrain_tests tests/urban_terrain_tests.cpp)
   target_link_libraries(tactics_urban_terrain_tests PRIVATE tactics_logic)
   add_test(NAME urban_terrain_tests COMMAND tactics_urban_terrain_tests)
@@ -378,6 +383,22 @@ else()
       NAME net_scenario_tests
       COMMAND tactics_net_scenario_tests $<TARGET_FILE:tbgwaf_server_testctl> tests/scenarios
       WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+    )
+
+    # Beta tester L1 (issue #459): structured play API (MCP) over the test
+    # server for an LLM agent; see docs/beta-tester.md.
+    add_library(tactics_beta STATIC tests/beta/BetaPlay.cpp tests/net/WsClient.cpp)
+    target_include_directories(tactics_beta PUBLIC src tests tests/net tests/beta)
+    target_link_libraries(tactics_beta PUBLIC tactics_scenario tactics_server_lib)
+    add_executable(tactics_beta_play tests/beta/beta_play_main.cpp)
+    target_link_libraries(tactics_beta_play PRIVATE tactics_beta)
+    add_dependencies(tactics_beta_play tbgwaf_server_testctl)
+    add_executable(tactics_beta_play_tests tests/beta_play_tests.cpp)
+    target_link_libraries(tactics_beta_play_tests PRIVATE tactics_beta)
+    add_dependencies(tactics_beta_play_tests tbgwaf_server_testctl)
+    add_test(
+      NAME beta_play_tests
+      COMMAND tactics_beta_play_tests $<TARGET_FILE:tbgwaf_server_testctl> ${CMAKE_BINARY_DIR}/beta_play_tests_out
     )
 
     add_executable(tactics_server_tests tests/server_tests.cpp)
@@ -586,6 +607,20 @@ else()
       )
       set_tests_properties(npr_render_tests PROPERTIES
         TIMEOUT 120
+        ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;SDL_VIDEODRIVER=x11"
+      )
+      # Issue #461: see-through occluder set for a roof-standing figure in
+      # move mode (loads tests/scenarios, so it runs from the source dir).
+      add_executable(tactics_see_through_roof_tests tests/visual/see_through_roof_tests.cpp)
+      target_link_libraries(tactics_see_through_roof_tests PRIVATE tactics_gfx tactics_scenario
+                                                                PkgConfig::SDL2 PkgConfig::EGL)
+      add_test(
+        NAME see_through_roof_tests
+        COMMAND ${XVFB_RUN_EXECUTABLE} --auto-servernum $<TARGET_FILE:tactics_see_through_roof_tests>
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+      )
+      set_tests_properties(see_through_roof_tests PROPERTIES
+        TIMEOUT 300
         ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;SDL_VIDEODRIVER=x11"
       )
       # Golden-screenshot regression run (no --video: ffmpeg isn't needed for

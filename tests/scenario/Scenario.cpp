@@ -1113,6 +1113,13 @@ Scenario LoadScenarioFromFile(const std::string& path) {
       }
       scenario.aoMode = mode;
     }
+    if (render["squad_panel"]) scenario.squadPanel = render["squad_panel"].as<bool>();
+    if (render["squad_panel_collapsed"]) {
+      scenario.squadPanelCollapsed = render["squad_panel_collapsed"].as<bool>();
+    }
+    if (render["squad_hover_unit"]) {
+      scenario.squadHoverUnit = render["squad_hover_unit"].as<int>();
+    }
   }
 
   if (const YAML::Node scriptNode = root["script"]) {

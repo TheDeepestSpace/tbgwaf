@@ -256,6 +256,14 @@ struct Scenario {
   //   ao_mode: "ssao" | "voxel" | "hybrid" -- which AO terms stay on, applied
   //     after ao_preset (the screenshot matrix: SSAO only / voxel only /
   //     both). Empty keeps the preset's own flags.
+  //   squad_panel: false (default) | true -- draw each pane's squad profile
+  //     cards panel (issue #425). Off by default so pre-panel goldens stay
+  //     unchanged (the decorative-trees treatment).
+  //   squad_panel_collapsed: false (default) | true -- pin the panel
+  //     collapsed (the mobile space-saver state).
+  //   squad_hover_unit: <id> -- pin that own-team figure's card hovered, so
+  //     goldens show the tracker box around the figure (the headless
+  //     runner has no real mouse).
   enum class FovOverlay { Cpu, ShadowMap };
   FovOverlay fovOverlay = FovOverlay::Cpu;
   float fovProbeHeight = 0.0f;
@@ -264,6 +272,9 @@ struct Scenario {
   bool npr = false;
   std::string aoPreset;
   std::string aoMode;
+  bool squadPanel = false;
+  bool squadPanelCollapsed = false;
+  std::optional<int> squadHoverUnit;
 };
 
 // Throws std::runtime_error with a descriptive message on malformed YAML.

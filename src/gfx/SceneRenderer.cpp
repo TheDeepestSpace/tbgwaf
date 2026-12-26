@@ -7493,47 +7493,9 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     glDisable(GL_BLEND);
   }
 
-  // WEGO planning: both teams plan concurrently, so during the planning
-  // phase every pane highlights its own team's living figures (dim white =
-  // still needs a plan, green = plan set) -- this is squad-wide, not a
-  // single actor.
-  if (planning) {
-    for (const Unit& unit : game.GetScene().units) {
-      if (!unit.alive || (!overlays.spectatorFov && unit.team != team)) continue;
-      if (!IsUnitVisibleForRender(unit, team, fogActive, visibility, game.GetScene())) continue;
-      const bool planned = unit.plan.type != tactics::PlannedActionType::None;
-      const glm::vec4 color = planned ? glm::vec4(debug.thermal ? thermalGreen : glm::vec3(0.25f, 0.9f, 0.35f), 1.0f)
-                                        : glm::vec4(1.0f, 1.0f, 1.0f, 0.6f);
-      DrawHighlightOnSurface(unit.position, color);
-    }
-  }
-  // Playbook indicator: magenta ring on every figure whose squad playbook
-  // has any shoot reaction.
-  for (const Unit& unit : game.GetScene().units) {
-    const tactics::SquadPlaybook& pb = game.Playbook(unit.team);
-    bool shoots = false;
-    for (int m = 0; m < 2; ++m)
-      for (int s = 0; s < 2; ++s) shoots |= tactics::ReactionShoots(pb.table[m][s]);
-    if (!unit.alive || !shoots) continue;
-    if (!IsUnitVisibleForRender(unit, team, fogActive, visibility, game.GetScene())) continue;
-    DrawHighlightOnSurface(unit.position, glm::vec4(0.85f, 0.1f, 0.85f, 1.0f));
-  }
-  // Selection/move-preview overlays belong to whichever pane the input
-  // layer says is acting; callers pass them only for that pane.
-  if (overlays.selectionHighlight) {
-    DrawHighlightOnSurface(*overlays.selectionHighlight,
-                  glm::vec4(1.0f, 0.9f, 0.15f, 1.0f));
-  }
-  // An executing round animates both teams' planned moves at once; each
-  // pane highlights its own team's figures currently mid-move.
-  if (game.Mode() == InputMode::Executing) {
-    for (const Unit& unit : game.GetScene().units) {
-      if (unit.team == team && game.IsUnitMoving(unit.id)) {
-        DrawHighlightOnSurface(unit.position,
-                      glm::vec4(1.0f, 0.9f, 0.15f, 1.0f));
-      }
-    }
-  }
+  // Figure state (needs orders / selected / plan set) is no longer marked
+  // with ground rings here: the HUD draws a 2D tracker box over each own
+  // figure instead (ui::DrawFigureTrackers).
   // Move-path polylines carry terrain-height waypoints, but the straight
   // chord between two waypoints can still dip into the drawn surface (and
   // GLES lines get no polygon offset), so over terrain they ride slightly

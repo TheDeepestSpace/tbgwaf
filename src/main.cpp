@@ -19,6 +19,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <ctime>
 #include <fstream>
 #include <limits>
@@ -49,6 +50,9 @@
 #include "ui/BuilderPanel.h"
 #include "ui/Hud.h"
 #include "ui/Menu.h"
+#ifndef __EMSCRIPTEN__
+#include "tools/HudTestDriver.h"
+#endif
 
 using tactics::DeserializeSnapshot;
 using tactics::GameLogic;
@@ -285,6 +289,35 @@ EM_JS(double, tbgwaf_canvas_css_height, (), {
   return Module.canvas.getBoundingClientRect().height;
 });
 
+// HUD input-test probe (PR #426): a ?hudprobe page gets each instance's HUD
+// geometry and selection state published to JS once per frame, keyed by the
+// instance's player, so a browser test (Playwright) can aim real taps at
+// where the HUD actually drew and watch the frame counter for freezes.
+EM_JS(int, tbgwaf_hud_probe_enabled, (), {
+  try {
+    return new URLSearchParams(window.location.search).has("hudprobe") ? 1 : 0;
+  } catch (e) {
+    return 0;
+  }
+});
+// HUD input-test page switches (PR #426): ?hudonly (skip the 3D scene,
+// draw flat figure markers under the full HUD) and ?singlepane (Blue's view
+// only in a one-page local game). Test-only; no page link sets them.
+EM_JS(int, tbgwaf_page_flag, (const char* name), {
+  try {
+    return new URLSearchParams(window.location.search).has(UTF8ToString(name)) ? 1 : 0;
+  } catch (e) {
+    return 0;
+  }
+});
+EM_JS(void, tbgwaf_hud_publish, (const char* json), {
+  try {
+    const state = JSON.parse(UTF8ToString(json));
+    (globalThis.__tbgwafHud = globalThis.__tbgwafHud || {})[Module.tbgwafPlayer || "solo"] =
+        state;
+  } catch (e) {}
+});
+
 EM_JS(int, tbgwaf_ai_enabled, (), { return Module.tbgwafAI ? 1 : 0; });
 EM_JS(int, tbgwaf_ai_paused, (), { return Module.tbgwafAIPaused ? 1 : 0; });
 EM_JS(int, tbgwaf_ai_fallback, (), { return Module.tbgwafAIFallback ? 1 : 0; });
@@ -482,6 +515,38 @@ PaneRect ComputePaneRect(int pane, int paneCount, int windowWidth) {
 
 int PaneForX(int x, int paneCount, int windowWidth) {
   return paneCount == 1 || x < windowWidth / 2 ? 0 : 1;
+}
+
+// HUD-only render mode (HUD input tests, PR #426): the 3D scene is skipped,
+// so each figure gets a cheap flat marker at its projected screen position
+// (the same point the HUD trackers and the test taps use) -- a team-coloured
+// disc with its unit id -- to keep the recorded runs reviewable. Drawn on
+// ImGui's background list, under every HUD window and tracker. Enemy figures
+// follow the pane's fog like the real render does.
+void DrawHudOnlyFigureMarkers(const tactics::GameLogic& game, Team paneTeam,
+                              const TeamVisibility* visibility, const PaneRect& rect,
+                              int windowHeight, const gfx::OrbitCamera& camera) {
+  ImDrawList* dl = ImGui::GetBackgroundDrawList();
+  const float aspect = static_cast<float>(rect.width) / static_cast<float>(windowHeight);
+  const glm::mat4 viewProj = camera.ProjectionMatrix(aspect) * camera.ViewMatrix();
+  for (const Unit& unit : game.GetScene().units) {
+    if (unit.team != paneTeam && visibility && !visibility->UnitVisible(unit.id)) continue;
+    const glm::vec3 world = unit.position + glm::vec3(0.0f, 1.0f, 0.0f);
+    if ((viewProj * glm::vec4(world, 1.0f)).w < 0.1f) continue;  // Behind the camera.
+    const glm::vec2 at = ui::WorldToWindow(world, camera, rect, windowHeight);
+    if (at.x < rect.x || at.x > rect.x + rect.width) continue;
+    const ImVec2 c(at.x, at.y);
+    const ImU32 fill = !unit.alive                 ? IM_COL32(110, 110, 110, 200)
+                       : unit.team == Team::Blue ? IM_COL32(60, 130, 255, 230)
+                                                 : IM_COL32(235, 70, 60, 230);
+    dl->AddCircleFilled(c, 11.0f, fill, 20);
+    dl->AddCircle(c, 11.0f, IM_COL32(255, 255, 255, 220), 20, 1.5f);
+    char label[16];
+    std::snprintf(label, sizeof(label), "%d", unit.id);
+    const ImVec2 size = ImGui::CalcTextSize(label);
+    dl->AddText(ImVec2(c.x - size.x * 0.5f, c.y - size.y * 0.5f), IM_COL32(255, 255, 255, 255),
+                label);
+  }
 }
 
 // Frames `camera` on what `bs` actually contains (cubes and figures, plus a
@@ -981,8 +1046,25 @@ int main() {
   // instance mirrors it during execution. A server-mode client never
   // simulates: the server is the only authority.
   bool isSimulator = !remoteMode && (!networked || *fixedTeam == Team::Blue);
+  // HUD input tests (PR #426) only: single pane = Blue's view alone in a
+  // local game (both teams otherwise split the window); HUD-only = skip the
+  // 3D scene render (terrain, buildings, figures, shadows, AO, post) but keep
+  // game state, cameras, figure projection and the whole HUD/ImGui path,
+  // with flat figure markers drawn in place of the figures. Normal play sets
+  // neither.
+#ifdef __EMSCRIPTEN__
+  const bool hudTestSinglePane = tbgwaf_page_flag("singlepane") != 0;
+  const bool hudOnlyRender = tbgwaf_page_flag("hudonly") != 0;
+#else
+  auto envFlag = [](const char* name) {
+    const char* v = std::getenv(name);
+    return v && *v && std::strcmp(v, "0") != 0;
+  };
+  const bool hudTestSinglePane = envFlag("TBGWAF_SINGLE_PANE");
+  const bool hudOnlyRender = envFlag("TBGWAF_HUD_ONLY");
+#endif
   // Panes outside a builder game; a builder game is one hotseat pane.
-  const int defaultPaneCount = networked ? 1 : kMaxPanes;
+  const int defaultPaneCount = networked || hudTestSinglePane ? 1 : kMaxPanes;
   // Builder hotseat: one screen plans for both teams, so the "pane team"
   // (whose HUD, overlays and input tags are used) follows the selected
   // figure, Blue when nothing is selected.
@@ -1290,6 +1372,14 @@ int main() {
   // Headless CI (xvfb) has no real user input; bound the run so the smoke
   // test still exits on its own after exercising a few frames.
   const bool isSmokeTest = std::getenv("TBGWAF_SMOKE_TEST") != nullptr;
+#ifndef __EMSCRIPTEN__
+  // TBGWAF_HUD_TEST=mouse|touch: scripted HUD input test (PR #426) -- walks
+  // the menu like the smoke test, then drives real SDL input at the squad
+  // cards and figures and asserts selection and frame progress. The process
+  // exit code is the test result.
+  std::unique_ptr<hudtest::Driver> hudTestDriver = hudtest::Driver::FromEnv();
+  int hudTestExitCode = 0;
+#endif
   // TBGWAF_SMOKE_BUILDER=1 walks into the Builder instead (thumbnails, the
   // editor) and plays the sample scene hotseat, with a scripted round, and
   // TBGWAF_REPRO_OUT=<path> writes the recorded log on exit (ctest
@@ -1846,6 +1936,9 @@ int main() {
       overlays.spectatorFov = true;  // Both teams' FOV, as the hotseat game shows them.
       if (const Unit* selected = builderPreview.FindUnit(builderEditor.selectedFigure)) {
         overlays.selectionHighlight = selected->position;
+        // The selected figure gets the same tracker box as in a match.
+        ui::DrawFigureTracker(*selected, ui::FigureTrackerState::Selected, /*animate=*/true,
+                              ImGui::GetTime(), editorRect, windowHeight, builderCamera);
       }
       gfx::RenderDebugOptions editorOptions = debugOptions;
       editorOptions.stats = nullptr;
@@ -1891,8 +1984,12 @@ int main() {
       // exercised (the builder smoke walks into the sample scene's editor).
       bool autoEnterGameplay = isSmokeTest;
       bool autoCtf = false;
+#ifndef __EMSCRIPTEN__
+      autoEnterGameplay = autoEnterGameplay || hudTestDriver != nullptr;
+#endif
 #ifdef __EMSCRIPTEN__
-      autoEnterGameplay = autoEnterGameplay || aiEnabled || (remoteMode && tbgwaf_auto_enter());
+      autoEnterGameplay = autoEnterGameplay || aiEnabled || (remoteMode && tbgwaf_auto_enter()) ||
+                          tbgwaf_hud_probe_enabled();
       autoCtf = tbgwaf_default_ctf();
       ctfFromPreview = autoCtf;
 #endif
@@ -2221,6 +2318,14 @@ int main() {
     // while nothing leaks during play. Render-only.
     const bool matchOver = game.Mode() == InputMode::GameOver;
     const bool fogActive = !spectator && !builderHotseat && !matchOver;
+    // Squad profile cards panel (issue #425): only panes with a human squad
+    // owner get one -- never Jev's squad, a spectator, or the builder hotseat.
+#ifdef __EMSCRIPTEN__
+    const bool squadPanelAllowed = !aiEnabled && !spectator && !builderHotseat &&
+                                   !(remoteMode && remote->spectating());
+#else
+    const bool squadPanelAllowed = !builderHotseat && !(remoteMode && remote->spectating());
+#endif
     // The team whose plan the shared selection/preview overlays currently
     // belong to (only one figure is ever mid-selection at a time).
     std::optional<Team> selectedTeam;
@@ -2239,8 +2344,20 @@ int main() {
     // --- UI ---
     // Thermal view restyles the whole HUD (both panes and the debug panel
     // below) to sensor-green symbology; popped after the debug panel.
-    if (debugOptions.thermal) ui::PushThermalHudStyle();
+    if (debugOptions.thermal) ui::PushThermalHudStyle(debugOptions.thermalBlackHot);
     float roundPanelBottom = 2.0f;
+    // Where pane 0's squad cards and HUD buttons were drawn this frame, for
+    // the HUD input tests (native driver / browser probe) that aim real taps
+    // at them (and keep world taps clear of the floating action menu).
+    ui::SquadPanelLayout squadPanelLayout;
+    ui::HudLayout hudLayout0;
+    if (hudOnlyRender) {
+      for (int pane = 0; pane < paneCount; ++pane) {
+        DrawHudOnlyFigureMarkers(*paneGame[pane], paneTeam(pane),
+                                 fogActive ? &paneVisibility[pane] : nullptr, paneRects[pane],
+                                 windowHeight, cameras[pane]);
+      }
+    }
     for (int pane = 0; pane < paneCount; ++pane) {
       // Server mode: the HUD shows the commit handshake (greyed button +
       // waiting line) that the local mirror alone cannot know about.
@@ -2251,9 +2368,16 @@ int main() {
         netInfo.peerReady = remote->peerReady();
         netInfoPtr = &netInfo;
       }
+      // Figure state trackers (2D boxes over the pane team's own figures and
+      // every seen enemy figure; these replaced the 3D ground rings).
+      ui::DrawFigureTrackers(*paneGame[pane], paneTeam(pane),
+                             hudHumanPlanning && !replayActive[pane], paneRects[pane],
+                             windowHeight, cameras[pane], ImGui::GetTime(),
+                             fogActive ? &paneVisibility[pane] : nullptr);
       const ui::HudActions hud = ui::DrawHud(*paneGame[pane], paneTeam(pane), hudHumanPlanning && !replayActive[pane],
                                              paneRects[pane], windowHeight, cameras[pane],
-                                             nullptr, pane == 0 ? &roundPanelBottom : nullptr,
+                                             pane == 0 ? &hudLayout0 : nullptr,
+                                             pane == 0 ? &roundPanelBottom : nullptr,
                                              netInfoPtr);
       // Replay is view-only: while it is showing, HUD presses must not leak
       // into the live match (return to Live first).
@@ -2318,6 +2442,65 @@ int main() {
             }
           }
           if (hud.shots) game.SetPlannedShotCount(*hud.shots, paneTeam(pane));
+        }
+      }
+
+      // Squad profile cards panel (issue #425): the pane player's own squad,
+      // bottom-left. Not drawn where there is no human squad owner -- Jev's
+      // instance, the Jev-vs-Jev spectator, a spectating remote client, or
+      // the builder hotseat (one screen plays both teams; its scenes also
+      // carry arbitrary casts the panel isn't sized for).
+      if (squadPanelAllowed) {
+        const ui::SquadPanelActions squadUi = ui::DrawSquadPanel(
+            *paneGame[pane], paneTeam(pane), hudHumanPlanning && !replayActive[pane],
+            paneRects[pane], windowHeight, cameras[pane], std::nullopt, std::nullopt,
+            ImGui::GetTime(), pane == 0 ? &squadPanelLayout : nullptr);
+        if (squadUi.card) {
+          const ui::SquadCardAction& card = *squadUi.card;
+          using CardKind = ui::SquadCardAction::Kind;
+          // Re-route planning to the card's figure: back out of any other
+          // figure's in-progress menu/aim, then select it -- the same
+          // recorded ClickUnit/CancelAction ops a click in the 3D view uses.
+          auto selectCardUnit = [&]() {
+            if (game.SelectedUnitId() == std::optional<int>(card.unitId)) return true;
+            for (int i = 0; i < 3 && isPlanningMode(game.Mode()) &&
+                            game.Mode() != InputMode::AwaitingSelection;
+                 ++i) {
+              game.CancelAction();
+            }
+            game.ClickUnit(card.unitId, paneTeam(pane));
+            return game.SelectedUnitId() == std::optional<int>(card.unitId);
+          };
+          if (card.kind == CardKind::Focus) {
+            // Focus+orbit (the double-click-on-figure treatment) stays live
+            // during execution and replay; it frames whatever state the pane
+            // is showing. Selection only applies while planning is open.
+            if (const Unit* unit = paneGame[pane]->FindUnit(card.unitId)) {
+              cameras[pane].FocusOn(unit->position,
+                                    unit->MoveBudget() + 2.0f * tactics::constants::kAgentRadius);
+              if (hudHumanPlanning && !replayActive[pane] && unit->alive) selectCardUnit();
+            }
+          } else if (hudHumanPlanning && !replayActive[pane]) {
+            switch (card.kind) {
+              case CardKind::Move:
+                if (selectCardUnit()) game.ChooseMove();
+                break;
+              case CardKind::Shoot:
+                if (selectCardUnit()) game.ChooseShoot();
+                break;
+              case CardKind::Throw:
+                if (selectCardUnit()) game.ChooseThrow();
+                break;
+              case CardKind::Peek:
+                if (selectCardUnit()) game.ChoosePeek(card.peekSide);
+                break;
+              case CardKind::Pass:
+                if (selectCardUnit()) game.ChoosePass();
+                break;
+              case CardKind::Focus:
+                break;
+            }
+          }
         }
       }
 
@@ -2556,6 +2739,75 @@ int main() {
         }
       }
     }
+#ifndef __EMSCRIPTEN__
+    // HUD input test (PR #426): now that this frame's UI is built and the
+    // deferred input is dispatched, the driver can read the selection, aim
+    // the next tap at where the HUD actually drew, and check frame progress.
+    if (hudTestDriver) {
+      hudtest::FrameState hudState;
+      hudState.window = window;
+      hudState.game = &game;
+      hudState.paneRect = paneRects[0];
+      hudState.camera = &cameras[0];
+      hudState.windowWidth = windowWidth;
+      hudState.windowHeight = windowHeight;
+      hudState.gameplay = screen == tbgwaf_flow::State::Gameplay;
+      hudState.planning = hudHumanPlanning && !replayActive[0];
+      hudState.panel = &squadPanelLayout;
+      hudState.hud = &hudLayout0;
+      if (hudTestDriver->Frame(hudState)) {
+        hudTestExitCode = hudTestDriver->ExitCode();
+        quit = true;
+      }
+    }
+#else
+    // HUD input-test probe (PR #426): a ?hudprobe page gets this frame's HUD
+    // geometry and selection published to JS for the browser input tests.
+    if (tbgwaf_hud_probe_enabled()) {
+      static uint64_t hudProbeFrame = 0;
+      ++hudProbeFrame;
+      const auto sel = game.SelectedUnitId();
+      char buf[256];
+      std::snprintf(buf, sizeof(buf),
+                    "{\"frame\":%llu,\"gameplay\":%s,\"planning\":%s,\"selected\":%d,"
+                    "\"width\":%d,\"height\":%d,\"paneX\":%d,\"paneWidth\":%d,"
+                    "\"panelCollapsed\":%s",
+                    static_cast<unsigned long long>(hudProbeFrame),
+                    screen == tbgwaf_flow::State::Gameplay ? "true" : "false",
+                    hudHumanPlanning && !replayActive[0] ? "true" : "false", sel ? *sel : -1,
+                    windowWidth, windowHeight, paneRects[0].x, paneRects[0].width,
+                    squadPanelLayout.collapsed ? "true" : "false");
+      std::string json = buf;
+      json += ",\"cards\":[";
+      for (size_t c = 0; c < squadPanelLayout.cards.size(); ++c) {
+        const auto& card = squadPanelLayout.cards[c];
+        std::snprintf(buf, sizeof(buf),
+                      "%s{\"unitId\":%d,\"minX\":%.1f,\"minY\":%.1f,\"maxX\":%.1f,\"maxY\":%.1f}",
+                      c ? "," : "", card.unitId, card.min.x, card.min.y, card.max.x, card.max.y);
+        json += buf;
+      }
+      json += "],\"figures\":[";
+      bool first = true;
+      for (const Unit& unit : paneGame[0]->GetScene().units) {
+        if (!unit.alive || unit.team != paneTeam(0)) continue;
+        const glm::vec3 world = unit.position + glm::vec3(0.0f, 1.0f, 0.0f);
+        const float aspect =
+            static_cast<float>(paneRects[0].width) / static_cast<float>(windowHeight);
+        const glm::vec4 clip = cameras[0].ProjectionMatrix(aspect) * cameras[0].ViewMatrix() *
+                               glm::vec4(world, 1.0f);
+        const bool onScreen = clip.w > 0.1f && std::fabs(clip.x / clip.w) < 0.95f &&
+                              std::fabs(clip.y / clip.w) < 0.95f;
+        const glm::vec2 p = ui::WorldToWindow(world, cameras[0], paneRects[0], windowHeight);
+        std::snprintf(buf, sizeof(buf),
+                      "%s{\"unitId\":%d,\"x\":%.1f,\"y\":%.1f,\"onScreen\":%s}", first ? "" : ",",
+                      unit.id, p.x, p.y, onScreen ? "true" : "false");
+        json += buf;
+        first = false;
+      }
+      json += "]}";
+      tbgwaf_hud_publish(json.c_str());
+    }
+#endif
     if (showRotationDome) {
       for (int pane = 0; pane < paneCount; ++pane)
         ui::DrawRotationDome(cameraForPane(pane), paneRects[pane], static_cast<float>(windowHeight),
@@ -2785,7 +3037,15 @@ int main() {
     // frame's render pass).
     frameStats = {};
     debugOptions.stats = &frameStats;
-    for (int pane = 0; pane < paneCount; ++pane) {
+    if (hudOnlyRender) {
+      // HUD-only test mode: no scene pass at all, just a flat clear under
+      // the HUD (and the figure markers drawn above).
+      glDisable(GL_SCISSOR_TEST);
+      glViewport(0, 0, windowWidth, windowHeight);
+      glClearColor(0.16f, 0.18f, 0.17f, 1.0f);
+      glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    }
+    for (int pane = 0; pane < paneCount && !hudOnlyRender; ++pane) {
       const PaneRect& rect = paneRects[pane];
       std::optional<glm::vec3> hover;
       // No hover marker over a replay: it belongs to live move planning.
@@ -2801,6 +3061,11 @@ int main() {
     ImGui::Render();
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
 
+#ifndef __EMSCRIPTEN__
+    // HUD test run recording for the PR HUD review page (no-op unless
+    // TBGWAF_HUD_TEST_RECORD is set).
+    if (hudTestDriver) hudTestDriver->CaptureFrame(window);
+#endif
     SDL_GL_SwapWindow(window);
 
 #ifdef __EMSCRIPTEN__
@@ -2864,6 +3129,6 @@ int main() {
   SDL_GL_DeleteContext(glContext);
   SDL_DestroyWindow(window);
   SDL_Quit();
+  return hudTestExitCode;
 #endif
-  return 0;
 }

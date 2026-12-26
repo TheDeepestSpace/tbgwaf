@@ -1,5 +1,5 @@
 name: grenade_series_until_wall_gone
-tags: [combat, grenade, physics, destruction]
+tags: [physics, destruction]
 description: >
   Destruction series #10: three grenades in successive turns at the same spot on the south wall
   until a wall section is gone.

@@ -1,5 +1,5 @@
 name: grenade_series_upper_floor_wall_base
-tags: [combat, grenade, physics, destruction]
+tags: [physics, destruction]
 description: >
   Destruction series #9: a grenade thrown through an upper-floor window (y 3.45..4.65) lands on
   the first-floor slab and blows at the foot of the upper wall: is the floor/wall above left

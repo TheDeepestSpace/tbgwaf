@@ -1,4 +1,5 @@
 name: throw_range_and_supply
+tags: [combat, throw]
 description: >
   Throw planning (grenades): a throw at a point within kThrowRange (25) plans fine, a throw
   past the range is rejected and leaves no plan, and a figure with no grenade left cannot plan

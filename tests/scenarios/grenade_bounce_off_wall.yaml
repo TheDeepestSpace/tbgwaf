@@ -1,4 +1,5 @@
 name: grenade_bounce_off_wall
+tags: [combat, grenade]
 description: >
   Grenade bounce: blue lobs a grenade at a point behind a tall wall. The arc cannot clear it,
   so the grenade rebounds off the near face and detonates on blue's side of the wall. The red

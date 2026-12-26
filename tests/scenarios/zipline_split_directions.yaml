@@ -1,4 +1,5 @@
 name: zipline_split_directions
+tags: [movement, zipline]
 description: >
   Issue #166: figures that want to go different ways don't interact. Blue 0
   rides the line east while Blue 1 walks west away from it; neither waits and

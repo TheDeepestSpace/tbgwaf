@@ -1,4 +1,5 @@
 name: bomb_wall_hole_sight_and_path
+tags: [combat, bomb]
 description: >
   Destruction I (issue #350): the debug bomb blows a hole through the wall
   between the squads. Before the blast neither side sees the other and the

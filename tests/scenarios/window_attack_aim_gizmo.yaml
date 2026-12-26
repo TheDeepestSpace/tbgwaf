@@ -1,4 +1,5 @@
 name: window_attack_aim_gizmo
+tags: [combat, window-attack]
 description: >
   Issue #370: planning a move onto a window attack position shows the
   two-axis aim gizmo -- the left/right facing arc and the up/down pitch arc

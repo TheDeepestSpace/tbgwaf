@@ -1,4 +1,5 @@
 name: move_ray_frontier_upper_floor
+tags: [movement, move]
 description: >
   Frontier-aware move selection when the frontier itself spans storeys: from
   the same ground-floor start as move_ray_skips_unreachable_floors, the one-

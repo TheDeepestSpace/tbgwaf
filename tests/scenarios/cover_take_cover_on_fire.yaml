@@ -1,4 +1,5 @@
 name: cover_take_cover_on_fire
+tags: [cover, cover]
 description: >
   Take cover on return fire (issue #291). Blue 0 stands in the open with its squad's
   "take cover on return fire" playbook flag on; Red 1 opens up from the south and misses

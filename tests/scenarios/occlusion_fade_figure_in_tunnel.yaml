@@ -1,4 +1,5 @@
 name: occlusion_fade_figure_in_tunnel
+tags: [visibility, occlusion-fade]
 description: >
   Issue #156 tunnel see-through: Blue stands inside the local-street tunnel
   bored through seed 31's raised level, and begin_move leaves its movement

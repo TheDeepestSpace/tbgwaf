@@ -108,6 +108,19 @@ PAGE_TEMPLATE = """<!DOCTYPE html>
   .baseline-note {{ margin: 0.3rem 0 0; font-size: 0.85rem; }}
   video {{ width: 100%; background: #000; border: 1px solid #3a3f47; }}
   .note {{ color: #d0a24a; }}
+  .pills {{ display: flex; gap: 0.4rem; flex-wrap: wrap; align-items: flex-start;
+           margin: 0.4rem 0; }}
+  .pill {{ display: inline-block; font-size: 0.8rem; border-radius: 999px;
+          padding: 0.1rem 0.6rem; border: 1px solid #3a3f47; background: #1a1d22; }}
+  .pill.pass {{ color: #7fd18b; border-color: #2f6b3a; }}
+  .pill.fail {{ color: #f08a8a; border-color: #7a3030; }}
+  .pill.skip, .pill.notrun {{ color: #8a919c; }}
+  details.pill {{ border-radius: 8px; max-width: 100%; }}
+  details.pill > summary {{ cursor: pointer; list-style: none; }}
+  details.pill > summary::-webkit-details-marker {{ display: none; }}
+  details.pill[open] {{ flex-basis: 100%; }}
+  .fail-detail {{ white-space: pre-wrap; font-size: 0.78rem; color: #d8b4b4;
+                 margin: 0.3rem 0 0.1rem; max-height: 320px; overflow: auto; }}
   .empty {{ color: #8a919c; font-style: italic; }}
   .pane.breakdown {{ flex: 0 1 360px; min-width: 280px; }}
   .pane.breakdown figcaption {{ color: #b8c0cc; }}
@@ -1024,8 +1037,79 @@ def plan_shards(count: int, target_per_shard: int, max_shards: int) -> int:
     return max(1, min(max_shards, -(-count // max(1, target_per_shard))))
 
 
+PASSES = (("local", "Local", "in-process scenario_tests"),
+          ("network", "Network", "net_scenario_tests: real server over loopback"),
+          ("recording", "Recording", "video recording pass (--video --server)"))
+
+
+def failure_lines(text: str) -> str:
+    """The runner's `FAIL <scenario>...` blocks (the FAIL line plus its indented
+    continuation lines) out of its full output; the whole text if none."""
+    out, keep = [], False
+    for line in text.splitlines():
+        if line.startswith("FAIL"):
+            keep = True
+        elif not line.startswith((" ", "\t")):
+            keep = False
+        if keep:
+            out.append(line)
+    return "\n".join(out) if out else text.strip()
+
+
+def load_pass_results(path: Path | None) -> dict | None:
+    """{stem: {'status', 'messages'}} from a runner's --results-json file;
+    None when the file was not given or is missing (that pass didn't run)."""
+    if path is None or not path.is_file():
+        if path is not None:
+            print(f"[scenario-review] no pass results at {path}", file=sys.stderr)
+        return None
+    doc = json.loads(path.read_text())
+    return {r["stem"]: {"status": r["status"], "messages": r.get("messages", [])}
+            for r in doc.get("results", [])}
+
+
+def scenario_passes(stem: str, info: dict | None, passes: dict) -> dict:
+    """Per-pass {'status': pass|fail|skip|notrun, 'messages'} for one scenario.
+    `passes` maps local/network to load_pass_results() output (or None)."""
+    out = {}
+    for key in ("local", "network"):
+        table = passes.get(key)
+        out[key] = (table or {}).get(stem, {"status": "notrun", "messages": []})
+    if info is None:
+        out["recording"] = {"status": "notrun", "messages": []}
+    elif info["ok"]:
+        out["recording"] = {"status": "pass", "messages": []}
+    else:
+        out["recording"] = {"status": "fail",
+                            "messages": [failure_lines(info.get("detail", ""))
+                                         or "the runner failed without output"]}
+    return out
+
+
+def pills_html(results: dict) -> str:
+    """Local / Network / Recording pills; a failed one expands to its messages."""
+    marks = {"pass": "✓ pass", "fail": "✗ fail", "skip": "– skipped", "notrun": "not run"}
+    out = ['<div class="pills">']
+    for key, label, what in PASSES:
+        r = results[key]
+        status = r["status"] if r["status"] in marks else "notrun"
+        text = f"{label}: {marks[status]}"
+        msg = "\n".join(r.get("messages") or [])
+        title = html.escape(what + (f" — {msg}" if msg else ""), quote=True)
+        if status == "fail":
+            out.append(f'<details class="pill fail" data-pass="{key}" title="{title}">'
+                       f'<summary>{html.escape(text)} ▾</summary>'
+                       f'<pre class="fail-detail">{html.escape(msg)}</pre></details>')
+        else:
+            out.append(f'<span class="pill {status}" data-pass="{key}" title="{title}">'
+                       f'{html.escape(text)}</span>')
+    out.append("</div>")
+    return "".join(out)
+
+
 def scenario_entry(path: str, info: dict | None,
                    breakdown: tuple[str, str] | None = None,
+                   passes: dict | None = None,
                    tags: list[str] | None = None) -> str:
     description, breakdown = breakdown or ("", "")
     name = html.escape(Path(path).stem)
@@ -1043,11 +1127,15 @@ def scenario_entry(path: str, info: dict | None,
              f'<span class="tags">{tag_html}</span></div>']
     if description:
         lines.append(f'<p class="description">{html.escape(description)}</p>')
+    pass_results = scenario_passes(info["stem"], info, passes or {})
+    lines.append(pills_html(pass_results))
     if not info["ok"]:
         note = "scenario script failed during visual playback"
         if info["have_video"]:
             note += "; video below stops at the failing step"
         lines.append(f'<p class="note">⚠ {html.escape(note)}.</p>')
+        detail = pass_results["recording"]["messages"][0]
+        lines.append(f'<pre class="note fail-detail">{html.escape(detail)}</pre>')
     if info["have_video"] or breakdown:
         lines.append('<div class="panes">')
         if info["have_video"]:
@@ -1082,6 +1170,7 @@ def scenario_entry(path: str, info: dict | None,
 
 def build_section(title: str, paths: list[str], results: dict | None,
                   breakdowns: dict[str, tuple[str, str] | None] | None = None,
+                  passes: dict | None = None,
                   tags: dict[str, list[str]] | None = None,
                   hide_empty: bool = False) -> str:
     if hide_empty and not paths:
@@ -1095,9 +1184,40 @@ def build_section(title: str, paths: list[str], results: dict | None,
             body.append(scenario_entry(path, None))
         else:
             body.append(scenario_entry(path, results.get(path),
-                                       (breakdowns or {}).get(path),
+                                       (breakdowns or {}).get(path), passes,
                                        (tags or {}).get(path)))
     body.append("</div>")
+    return "\n".join(body)
+
+
+def write_summary(paths: list[str], results: dict, passes: dict) -> None:
+    """Per-pass failure counts (stderr, plus the GitHub job summary when run
+    in Actions), so a run's failed playbacks show up without opening the page."""
+    import os
+    rows = []
+    for key, label, _ in PASSES:
+        failed = []
+        ran = 0
+        for path in paths:
+            r = scenario_passes(Path(path).stem, results.get(path), passes)[key]
+            ran += r["status"] in ("pass", "fail")
+            if r["status"] == "fail":
+                failed.append(Path(path).stem)
+        rows.append((label, ran, failed))
+    lines = ["### Gameplay scenario passes", "", "| pass | ran | failed |", "|---|---|---|"]
+    for label, ran, failed in rows:
+        names = ", ".join(f"`{n}`" for n in failed)
+        lines.append(f"| {label} | {ran}/{len(paths)} | {len(failed)}"
+                     f"{' — ' + names if names else ''} |")
+    text = "\n".join(lines) + "\n"
+    print(text, file=sys.stderr)
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        try:
+            with open(summary, "a") as f:
+                f.write(text)
+        except OSError as e:
+            print(f"[scenario-review] could not write the job summary: {e}", file=sys.stderr)
     return "\n".join(body)
 
 
@@ -1107,7 +1227,7 @@ def category_of(tags: list[str]) -> str:
 
 
 def build_tabs(changes: dict[str, list[str]], results: dict,
-               breakdowns: dict, tags: dict[str, list[str]],
+               breakdowns: dict, tags: dict[str, list[str]], passes: dict,
                unchanged_label: str = "Unchanged") -> str:
     """One tab per category (a scenario with several category tags lives in
     the first, in page order); inside, new/modified/unchanged groups. The
@@ -1135,7 +1255,7 @@ def build_tabs(changes: dict[str, list[str]], results: dict,
                       f'aria-labelledby="tab-{cat}"{"" if on else " hidden"}>')
         for label, group in (("New", a), ("Modified", m), (unchanged_label, u)):
             panels.append(build_section(f"{label} scenarios", group, results,
-                                        breakdowns, tags, hide_empty=True))
+                                        breakdowns, passes, tags, hide_empty=True))
         panels.append("</div>")
     return "\n".join([
         '<div class="tabs" role="tablist" aria-label="Scenario category">',
@@ -1197,6 +1317,12 @@ def main() -> int:
                              "on the PR's charts")
     parser.add_argument("--performance-url", default="../../../performance/",
                         help="URL of the published Performance suite report")
+    parser.add_argument("--local-results", type=Path, default=None,
+                        help="tactics_scenario_tests --results-json output: the "
+                             "per-scenario 'Local' pill (absent => 'not run')")
+    parser.add_argument("--network-results", type=Path, default=None,
+                        help="tactics_net_scenario_tests --results-json output: the "
+                             "per-scenario 'Network' pill (absent => 'not run')")
     parser.add_argument("--hud-url", default="",
                         help="URL of the PR's HUD test review page (omitted from the "
                              "nav when empty, e.g. on master)")
@@ -1262,14 +1388,16 @@ def main() -> int:
         results = record_videos(renderable, args.runner.resolve(), args.repo_root,
                                 media_dir, server)
     breakdowns = build_breakdowns(renderable, args.repo_root)
+    passes = {"local": load_pass_results(args.local_results),
+              "network": load_pass_results(args.network_results)}
 
     if args.master:
-        sections = build_tabs(changes, results, breakdowns, tags, unchanged_label="All")
+        sections = build_tabs(changes, results, breakdowns, tags, passes, unchanged_label="All")
     elif not any(changes.values()):
         sections = '<p class="empty">This PR does not touch any gameplay scenarios.</p>'
     else:
         sections = "\n".join([
-            build_tabs(changes, results, breakdowns, tags),
+            build_tabs(changes, results, breakdowns, tags, passes),
             build_section("Deleted scenarios", changes["D"], None),
         ])
 
@@ -1289,6 +1417,7 @@ def main() -> int:
     print(f"[scenario-review] wrote {args.out / 'index.html'} "
           f"({len(changes['A'])} new, {len(changes['M'])} modified, "
           f"{len(changes['U'])} unchanged, {len(changes['D'])} deleted)", file=sys.stderr)
+    write_summary(renderable, results, passes)
     # Video failures are surfaced on the page itself; the page build only
     # fails if git classification failed (raised above).
     return 0

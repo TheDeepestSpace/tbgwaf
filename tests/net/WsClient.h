@@ -21,6 +21,17 @@ class WsClient {
   // Waits up to timeoutMs for traffic and appends complete text messages to
   // *out. Returns false once the connection is closed.
   bool Poll(int timeoutMs, std::vector<std::string>* out);
+  // Non-blocking service while the caller is busy elsewhere (e.g. rendering a
+  // video frame): drains the socket, answers server pings and holds complete
+  // text messages for the next Poll. Without it a long render stretch leaves
+  // the server's keepalive pings unanswered and it drops the connection as
+  // idle (issue #449).
+  void KeepAlive();
+  // Diagnostics: wall-clock ms (steady clock) of the last byte received, the
+  // last text message received, and why the connection ended ("" if open).
+  int64_t lastRecvMs() const { return lastRecvMs_; }
+  const std::string& lastMessage() const { return lastMessage_; }
+  const std::string& closeInfo() const { return closeInfo_; }
   void Close();
   bool open() const { return fd_ >= 0 && !closed_; }
 
@@ -28,10 +39,15 @@ class WsClient {
   bool SendRaw(const std::string& bytes);
   bool SendFrame(uint8_t opcode, const std::string& payload);
   void Parse(std::vector<std::string>* out);
+  void Receive();
 
   int fd_ = -1;
   bool closed_ = false;
   std::string inbuf_;
+  std::vector<std::string> pending_;  // Text messages KeepAlive() already parsed.
+  int64_t lastRecvMs_ = 0;
+  std::string lastMessage_;
+  std::string closeInfo_;
 };
 
 }  // namespace tactics::testing

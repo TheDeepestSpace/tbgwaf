@@ -8,12 +8,21 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <chrono>
 #include <cstring>
 #include <random>
 
 #include "server/WebSocket.h"
 
 namespace tactics::testing {
+
+namespace {
+int64_t SteadyMs() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
+}  // namespace
 
 bool WsClient::Connect(uint16_t port, std::string* error) {
   fd_ = socket(AF_INET, SOCK_STREAM, 0);
@@ -57,6 +66,7 @@ bool WsClient::Connect(uint16_t port, std::string* error) {
       inbuf_.append(buf, static_cast<size_t>(n));
     }
   }
+  lastRecvMs_ = SteadyMs();
   const size_t end = inbuf_.find("\r\n\r\n") + 4;
   const std::string head = inbuf_.substr(0, end);
   inbuf_.erase(0, end);
@@ -128,33 +138,59 @@ void WsClient::Parse(std::vector<std::string>* out) {
     const std::string payload = inbuf_.substr(header, static_cast<size_t>(len));
     inbuf_.erase(0, header + static_cast<size_t>(len));
     switch (b0 & 0x0F) {
-      case 1: out->push_back(payload); break;  // The server never fragments.
+      case 1: lastMessage_ = payload; out->push_back(payload); break;  // The server never fragments.
       case 9: SendFrame(10, payload); break;
-      case 8: closed_ = true; return;
+      case 8: {
+        int code = payload.size() >= 2 ? (static_cast<uint8_t>(payload[0]) << 8) |
+                                             static_cast<uint8_t>(payload[1])
+                                       : 0;
+        closeInfo_ = "server sent close frame (code " + std::to_string(code) + ")";
+        closed_ = true;
+        return;
+      }
       default: break;
     }
   }
 }
 
-bool WsClient::Poll(int timeoutMs, std::vector<std::string>* out) {
-  if (!open()) return false;
-  pollfd p{fd_, POLLIN, 0};
-  if (poll(&p, 1, timeoutMs) > 0) {
-    char buf[8192];
-    while (true) {
-      const ssize_t n = recv(fd_, buf, sizeof buf, MSG_DONTWAIT);
-      if (n > 0) {
-        inbuf_.append(buf, static_cast<size_t>(n));
-      } else if (n == 0) {
-        closed_ = true;
-        break;
-      } else {
-        break;  // EAGAIN (or an error that the next poll will surface).
+void WsClient::Receive() {
+  char buf[8192];
+  while (true) {
+    const ssize_t n = recv(fd_, buf, sizeof buf, MSG_DONTWAIT);
+    if (n > 0) {
+      inbuf_.append(buf, static_cast<size_t>(n));
+      lastRecvMs_ = SteadyMs();
+    } else if (n == 0) {
+      if (closeInfo_.empty()) closeInfo_ = "server closed the TCP connection";
+      closed_ = true;
+      break;
+    } else {
+      if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR && closeInfo_.empty()) {
+        closeInfo_ = std::string("recv: ") + std::strerror(errno);
       }
+      break;  // EAGAIN (or an error that the next poll will surface).
     }
   }
+}
+
+bool WsClient::Poll(int timeoutMs, std::vector<std::string>* out) {
+  if (!pending_.empty()) {
+    out->insert(out->end(), pending_.begin(), pending_.end());
+    pending_.clear();
+    timeoutMs = 0;  // Already have something to hand back.
+  }
+  if (!open()) return false;
+  pollfd p{fd_, POLLIN, 0};
+  if (poll(&p, 1, timeoutMs) > 0) Receive();
   Parse(out);
   return open();
+}
+
+void WsClient::KeepAlive() {
+  if (!open()) return;
+  pollfd p{fd_, POLLIN, 0};
+  if (poll(&p, 1, 0) > 0) Receive();
+  Parse(&pending_);
 }
 
 void WsClient::Close() {

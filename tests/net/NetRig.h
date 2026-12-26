@@ -10,6 +10,7 @@
 #include <unistd.h>
 #include <poll.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -44,31 +45,44 @@ struct ServerProcess {
   pid_t pid = -1;
   uint16_t gamePort = 0;
   uint16_t controlPort = 0;
+  // Server stdout/stderr go to this file (not a pipe nobody reads after the
+  // banner), so a failure can quote the server's own log (Server.cpp logs
+  // every connection close with its reason, e.g. idle-timeout).
+  std::string logPath;
+  // Set once the process is known to have exited (see Liveness()).
+  int exitStatus = -1;
 
-  bool Start(const std::string& binary, std::string* error) {
-    int fds[2];
-    if (pipe(fds) != 0) return false;
+  // `extraArgs` are appended to the test-control command line (e.g.
+  // {"--idle-timeout-ms", "500"} in the keepalive regression test).
+  bool Start(const std::string& binary, std::string* error,
+             const std::vector<std::string>& extraArgs = {}) {
+    char tmpl[] = "/tmp/tbgwaf_server_testctl.XXXXXX";
+    const int logFd = mkstemp(tmpl);
+    if (logFd < 0) {
+      *error = "could not create the server log file";
+      return false;
+    }
+    logPath = tmpl;
     pid = fork();
     if (pid == 0) {
-      dup2(fds[1], STDOUT_FILENO);
-      close(fds[0]);
-      close(fds[1]);
+      dup2(logFd, STDOUT_FILENO);
+      dup2(logFd, STDERR_FILENO);
+      close(logFd);
       // Scenario scripts are bursty; lift the per-connection message cap.
-      execl(binary.c_str(), binary.c_str(), "--port", "0", "--control-port", "0", "--rate-limit",
-            "100000", static_cast<char*>(nullptr));
+      std::vector<std::string> args = {binary, "--port", "0", "--control-port", "0",
+                                       "--rate-limit", "100000"};
+      args.insert(args.end(), extraArgs.begin(), extraArgs.end());
+      std::vector<char*> argv;
+      for (std::string& a : args) argv.push_back(a.data());
+      argv.push_back(nullptr);
+      execv(binary.c_str(), argv.data());
       _exit(127);
     }
-    close(fds[1]);
-    // Read the startup banner: "...listening on A:PORT" then "...control tap on A:PORT".
-    std::string text;
+    close(logFd);
+    // Wait for the startup banner: "...listening on A:PORT" then "...control tap on A:PORT".
     const int64_t deadline = NowMs() + kWaitMs;
     while ((gamePort == 0 || controlPort == 0) && NowMs() < deadline) {
-      pollfd p{fds[0], POLLIN, 0};
-      if (poll(&p, 1, 100) <= 0) continue;
-      char buf[256];
-      const ssize_t n = read(fds[0], buf, sizeof buf);
-      if (n <= 0) break;
-      text.append(buf, static_cast<size_t>(n));
+      const std::string text = ReadLog();
       auto portAfter = [&](const char* marker) -> uint16_t {
         const size_t at = text.find(marker);
         if (at == std::string::npos) return 0;
@@ -79,22 +93,78 @@ struct ServerProcess {
       };
       gamePort = portAfter("listening on");
       controlPort = portAfter("control tap on");
+      if ((gamePort == 0 || controlPort == 0) && !Alive()) break;
+      if (gamePort == 0 || controlPort == 0) usleep(20000);
     }
-    close(fds[0]);
     if (gamePort == 0 || controlPort == 0) {
-      *error = "server did not report its ports (is it the test-control build?)";
+      *error = "server did not report its ports (is it the test-control build?)" + LogTail();
       Stop();
       return false;
     }
     return true;
   }
 
-  void Stop() {
-    if (pid <= 0) return;
-    kill(pid, SIGTERM);
+  std::string ReadLog() const {
+    std::string text;
+    if (FILE* f = std::fopen(logPath.c_str(), "rb")) {
+      char buf[4096];
+      size_t n;
+      while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) text.append(buf, n);
+      std::fclose(f);
+    }
+    return text;
+  }
+
+  // Last `lines` lines of the server log, formatted for a failure message.
+  std::string LogTail(int lines = 12) const {
+    const std::string text = ReadLog();
+    if (text.empty()) return "";
+    size_t at = text.size();
+    if (at > 0 && text[at - 1] == '\n') --at;
+    for (int i = 0; i < lines && at != std::string::npos && at > 0; ++i) at = text.rfind('\n', at - 1);
+    const size_t from = at == std::string::npos ? 0 : at + 1;
+    std::string tail = text.substr(from);
+    while (!tail.empty() && tail.back() == '\n') tail.pop_back();
+    std::string out = "\n    server log tail:";
+    size_t pos = 0;
+    while (pos <= tail.size()) {
+      const size_t eol = tail.find('\n', pos);
+      out += "\n      | " + tail.substr(pos, eol == std::string::npos ? std::string::npos : eol - pos);
+      if (eol == std::string::npos) break;
+      pos = eol + 1;
+    }
+    return out;
+  }
+
+  bool Alive() {
+    if (pid <= 0) return false;
     int status = 0;
-    waitpid(pid, &status, 0);
-    pid = -1;
+    const pid_t r = waitpid(pid, &status, WNOHANG);
+    if (r == pid) {
+      exitStatus = status;
+      pid = -1;
+      return false;
+    }
+    return r == 0;
+  }
+
+  // "alive (pid N)" / "exited with status S" / "killed by signal S".
+  std::string Liveness() {
+    const pid_t was = pid;
+    if (Alive()) return "alive (pid " + std::to_string(was) + ")";
+    if (exitStatus < 0) return "not running";
+    if (WIFSIGNALED(exitStatus)) return "killed by signal " + std::to_string(WTERMSIG(exitStatus));
+    return "exited with status " + std::to_string(WEXITSTATUS(exitStatus));
+  }
+
+  void Stop() {
+    if (pid > 0) {
+      kill(pid, SIGTERM);
+      int status = 0;
+      waitpid(pid, &status, 0);
+      pid = -1;
+    }
+    if (!logPath.empty() && !std::getenv("TBGWAF_KEEP_SERVER_LOG")) unlink(logPath.c_str());
   }
 };
 
@@ -177,7 +247,8 @@ struct Player {
 
 class Rig {
  public:
-  Rig(uint16_t gamePort, WsClient* control) : gamePort_(gamePort), control_(control) {}
+  Rig(uint16_t gamePort, WsClient* control, ServerProcess* server = nullptr)
+      : gamePort_(gamePort), control_(control), server_(server) {}
 
   std::vector<std::string> failures;
 
@@ -232,6 +303,19 @@ class Rig {
     return true;
   }
 
+  // Keeps every connection serviced (pings answered, messages held for the
+  // next Pump) while the caller is busy without pumping, e.g. rendering a
+  // video frame. Call it at least every few seconds of such work: the server
+  // pings an idle connection at idleTimeoutMs/2 and drops it at idleTimeoutMs
+  // (60 s by default), which used to cut long rendered rounds short with
+  // "blue barrier timed out" (issue #449).
+  void KeepAlive() {
+    for (auto& p : players_) {
+      if (p) p->ws.KeepAlive();
+    }
+    if (control_) control_->KeepAlive();
+  }
+
   void SendOutgoing(Player& p) {
     for (const std::string& frame : p.client.TakeOutgoing()) p.ws.Send(frame);
   }
@@ -252,11 +336,46 @@ class Rig {
     ping.playbook = p.game.Playbook(p.team);
     ping.seq = 1000000 + (++p.barrierSeq);
     p.barrierAcked = p.barrierDone = false;
+    const int64_t sentMs = NowMs();
     p.ws.Send(net::EncodeAction(ping).Dump());
-    if (!PumpUntil([&] { return p.barrierDone; })) {
-      return Fail(std::string(net::TeamName(p.team)) + " barrier timed out (server stopped answering?)");
+    // A closed connection can never complete the barrier: report it at once
+    // instead of after the full wait.
+    if (!PumpUntil([&] { return p.barrierDone || !p.ws.open(); }) || !p.barrierDone) {
+      return Fail(std::string(net::TeamName(p.team)) + " barrier timed out (server stopped answering?)" +
+                  Diagnostics(sentMs));
     }
+    const int64_t took = NowMs() - sentMs;
+    ++barrierCount;
+    barrierTotalMs += took;
+    barrierMaxMs = std::max(barrierMaxMs, took);
     return true;
+  }
+
+  // Successful barrier round trips of this rig (for the timeout diagnostics).
+  int barrierCount = 0;
+  int64_t barrierTotalMs = 0, barrierMaxMs = 0;
+
+  // Why a barrier may have timed out: connection state per client, time since
+  // its last byte, last message, server liveness and log tail, and how long
+  // the successful barriers took.
+  std::string Diagnostics(int64_t barrierSentMs) {
+    const int64_t now = NowMs();
+    std::string out;
+    for (auto& p : players_) {
+      if (!p) continue;
+      const WsClient& ws = p->ws;
+      out += "\n    " + std::string(net::TeamName(p->team)) + ": connection " +
+             (ws.open() ? "open" : "closed" + (ws.closeInfo().empty() ? "" : " (" + ws.closeInfo() + ")")) +
+             ", last byte " + std::to_string(now - ws.lastRecvMs()) + " ms ago, status " +
+             p->client.StatusText() + ", acked=" + (p->barrierAcked ? "yes" : "no") +
+             ", last message: " + ws.lastMessage().substr(0, 120);
+    }
+    out += "\n    barrier waited " + std::to_string(now - barrierSentMs) + " ms; " +
+           std::to_string(barrierCount) + " earlier barrier(s) took avg " +
+           std::to_string(barrierCount ? barrierTotalMs / barrierCount : 0) + " ms, max " +
+           std::to_string(barrierMaxMs) + " ms";
+    if (server_) out += "\n    server: " + server_->Liveness() + server_->LogTail();
+    return out;
   }
 
   bool Commit() {
@@ -291,6 +410,7 @@ class Rig {
         p->game.UpdateSightingMemory(playDt);
       }
       if (onFrame) onFrame();
+      KeepAlive();
     }
     return Fail("round playback never finished");
   }
@@ -351,6 +471,7 @@ class Rig {
 
   uint16_t gamePort_;
   WsClient* control_;
+  ServerProcess* server_;
   std::unique_ptr<Player> players_[2];
 };
 

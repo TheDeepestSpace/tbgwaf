@@ -30,6 +30,7 @@
 #include <exception>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -38,6 +39,7 @@
 #include "net/Protocol.h"
 #include "net/RemoteClient.h"
 #include "NetRig.h"
+#include "scenario/PassResults.h"
 #include "scenario/Scenario.h"
 
 namespace fs = std::filesystem;
@@ -186,7 +188,7 @@ void CheckNetAssertion(const Scenario& scenario, Rig& rig, const Json& dump,
 std::vector<std::string> RunNetScenario(const Scenario& scenario, int index, ServerProcess& server,
                                         WsClient& control, AssertionStats* stats) {
   const std::string room = "scn" + std::to_string(index);
-  Rig rig(server.gamePort, &control);
+  Rig rig(server.gamePort, &control, &server);
 
   {
     std::string error;
@@ -253,9 +255,74 @@ std::vector<std::string> RunNetScenario(const Scenario& scenario, int index, Ser
   return rig.failures;
 }
 
+// Regression test for issue #449: the visual runner renders for minutes
+// without pumping its sockets (software GL), and the server drops a
+// connection that stays silent for idleTimeoutMs, so the next barrier timed
+// out. Against a server with a short idle timeout, a "render stall" well past
+// it must survive when the rig is kept alive -- and (control) must drop the
+// clients when it is not, so the test cannot pass vacuously.
+std::vector<std::string> KeepAliveRegression(const std::string& binary, const Scenario& scenario) {
+  constexpr int kIdleMs = 600;
+  constexpr int kStallMs = 3 * kIdleMs;
+  ServerProcess server;
+  std::string error;
+  if (!server.Start(binary, &error, {"--idle-timeout-ms", std::to_string(kIdleMs)})) return {error};
+  std::vector<std::string> failures;
+  auto stall = [&](Rig& rig, bool keepAlive) {
+    for (int64_t until = NowMs() + kStallMs; NowMs() < until;) {
+      usleep(20000);
+      if (keepAlive) rig.KeepAlive();
+    }
+  };
+  {
+    WsClient control;
+    Rig rig(server.gamePort, &control, &server);
+    if (!control.Connect(server.controlPort, &error) || !testing::LoadRoom(control, scenario, "ka0", &error)) {
+      failures.push_back("setup: " + error);
+    } else if (!rig.Join(scenario, "ka0")) {
+      failures.insert(failures.end(), rig.failures.begin(), rig.failures.end());
+    } else {
+      stall(rig, true);
+      if (!rig.Sync(rig.Blue()) || !rig.Sync(rig.Red())) {
+        failures.push_back("kept-alive rig was dropped during a " + std::to_string(kStallMs) +
+                           " ms stall:");
+        failures.insert(failures.end(), rig.failures.begin(), rig.failures.end());
+      }
+    }
+    if (failures.empty()) {
+      // Control: the same stall without KeepAlive must cost the connection.
+      if (!testing::LoadRoom(control, scenario, "ka1", &error)) {
+        failures.push_back("setup: " + error);
+      } else {
+        Rig idle(server.gamePort, &control, &server);
+        if (!idle.Join(scenario, "ka1")) {
+          failures.insert(failures.end(), idle.failures.begin(), idle.failures.end());
+        } else {
+          stall(idle, false);
+          if (idle.Sync(idle.Blue())) {
+            failures.push_back("control: a rig silent for " + std::to_string(kStallMs) +
+                               " ms was not dropped (is --idle-timeout-ms honored?)");
+          } else if (std::getenv("NETDBG")) {
+            std::fprintf(stderr, "keepalive control (expected) failure:\n  %s\n", idle.failures.front().c_str());
+          }
+          if (!idle.failures.empty() && idle.failures.front().find("idle-timeout") == std::string::npos) {
+            failures.push_back("control: barrier failure does not name the cause: " +
+                               idle.failures.front());
+          }
+        }
+      }
+    }
+  }
+  server.Stop();
+  return failures;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
+  // --results-json PATH: per-scenario results for the review page's "Network" pill.
+  const std::string resultsJson = scenario::TakeResultsJsonArg(&argc, argv);
+  scenario::PassResults passResults("network");
   if (argc < 2) {
     std::fprintf(stderr, "usage: %s <tbgwaf_server_testctl> [scenario dir]\n", argv[0]);
     return 2;
@@ -290,12 +357,14 @@ int main(int argc, char** argv) {
 
   int failed = 0, index = 0;
   AssertionStats stats;
+  std::optional<Scenario> keepAliveScenario;  // First passing one, for the regression test.
   for (const auto& file : files) {
     Scenario scenario;
     try {
       scenario = scenario::LoadScenarioFromFile(file.string());
     } catch (const std::exception& e) {
       std::fprintf(stderr, "FAIL %s: %s\n", file.string().c_str(), e.what());
+      passResults.Add(file, "fail", {e.what()});
       ++failed;
       continue;
     }
@@ -311,12 +380,16 @@ int main(int argc, char** argv) {
         });
     if (usesTimeline) {
       std::printf("SKIP %s (client-side timeline)\n", scenario.name.c_str());
+      passResults.Add(file, "skip", {"uses the client-side turn timeline (nothing to round-trip)"});
       continue;
     }
     const auto failures = RunNetScenario(scenario, index++, server, control, &stats);
     if (failures.empty()) {
       std::printf("PASS %s (%s)\n", scenario.name.c_str(), file.string().c_str());
+      passResults.Add(file, "pass");
+      if (!keepAliveScenario) keepAliveScenario = scenario;
     } else {
+      passResults.Add(file, "fail", failures);
       std::fprintf(stderr, "FAIL %s (%s):\n", scenario.name.c_str(), file.string().c_str());
       for (const auto& f : failures) std::fprintf(stderr, "  %s\n", f.c_str());
       ++failed;
@@ -331,6 +404,22 @@ int main(int argc, char** argv) {
   std::vector<std::string> sink;
   control.Poll(200, &sink);
   server.Stop();
+
+  bool regressionFailed = false;
+  if (keepAliveScenario) {
+    const auto failures = KeepAliveRegression(argv[1], *keepAliveScenario);
+    if (failures.empty()) {
+      std::printf("PASS keepalive regression (issue #449)\n");
+    } else {
+      std::fprintf(stderr, "FAIL keepalive regression (issue #449):\n");
+      for (const auto& f : failures) std::fprintf(stderr, "  %s\n", f.c_str());
+      regressionFailed = true;
+    }
+  }
+  if (!passResults.Write(resultsJson)) {
+    std::fprintf(stderr, "could not write %s\n", resultsJson.c_str());
+    return 1;
+  }
   std::printf("%d/%zu networked scenarios passed\n", static_cast<int>(files.size()) - failed, files.size());
-  return failed == 0 ? 0 : 1;
+  return failed == 0 && !regressionFailed ? 0 : 1;
 }

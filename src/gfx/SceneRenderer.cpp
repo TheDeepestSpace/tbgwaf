@@ -5188,7 +5188,10 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       // a geometry change, via the size check) snaps to the target.
       const float step =
           fadeLevels.valid && debug.animateOcclusionFade
-              ? std::min(std::chrono::duration<float>(now - fadeLevels.last).count(), 0.1f) /
+              ? (debug.occlusionFadeFixedStepSeconds > 0.0f
+                     ? debug.occlusionFadeFixedStepSeconds
+                     : std::min(std::chrono::duration<float>(now - fadeLevels.last).count(),
+                                0.1f)) /
                     kFadeSeconds
               : 1.0f;
       fadeLevels.last = now;

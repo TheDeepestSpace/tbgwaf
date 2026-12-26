@@ -72,6 +72,10 @@ struct RenderDebugOptions {
   // default (snap to target) so renders and goldens stay deterministic; the
   // interactive app turns it on.
   bool animateOcclusionFade = false;
+  // With animateOcclusionFade: when > 0, each rendered pane frame advances
+  // the fade by this many seconds instead of the wall-clock delta, so a
+  // recorded video (fixed frame rate) shows the ease deterministically.
+  float occlusionFadeFixedStepSeconds = 0.0f;
   // Drop all surface colour (lit geometry is drawn in greyscale); used by
   // the gallery's map-seed viewer.
   bool monochrome = false;

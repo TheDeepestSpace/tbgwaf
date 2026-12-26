@@ -305,6 +305,12 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
   // the default goldens pin the plain AO view.
   renderDebug.npr = scenario.npr;
   renderDebug.nprSettings = gfx::DefaultAppNprSettings();
+  // Issue #405: opt-in see-through easing, advanced one video frame per
+  // render so the recording shows it; goldens keep snapping to the target.
+  if (options.video && scenario.animateOcclusionFade) {
+    renderDebug.animateOcclusionFade = true;
+    renderDebug.occlusionFadeFixedStepSeconds = 1.0f / kVideoFps;
+  }
   // --profile: per-pane RenderPane wall time (glFinish before and after)
   // and the number of own living units whose cones were drawn, so the cost
   // per pane and per unit can be read off.

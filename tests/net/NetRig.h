@@ -280,6 +280,9 @@ class Rig {
   // (the visual runner renders a video frame there).
   float playDt = 0.1f;
   std::function<void()> onFrame;
+  // Optional tap on every server message a client receives (before the
+  // client handles it); the beta-tester tool turns these into events.
+  std::function<void(Team, const std::string&)> onMessage;
   bool PlayOut() {
     for (int i = 0; i < 40000; ++i) {
       if (!Blue().client.playingBack() && !Red().client.playingBack()) return true;
@@ -330,6 +333,7 @@ class Rig {
   void Dispatch(Player& p, const std::string& text) {
     // NETDBG=1 traces every server message a client receives.
     if (std::getenv("NETDBG")) std::fprintf(stderr, "[%s] %.300s\n", net::TeamName(p.team), text.c_str());
+    if (onMessage) onMessage(p.team, text);
     Json m;
     if (Json::Parse(text, &m)) {
       const std::string& type = m["t"].AsString();

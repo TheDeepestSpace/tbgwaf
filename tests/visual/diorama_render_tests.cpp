@@ -15,7 +15,7 @@ void Require(bool ok, const char* message) {
   if (!ok) throw std::runtime_error(message);
 }
 
-void CheckDiorama(gfx::SceneRenderer& renderer) {
+void CheckDiorama(gfx::SceneRenderer& renderer, bool ao, bool npr) {
   tactics::Scene scene;
   scene.mapHalfExtent = 10.0f;
   tactics::Obstacle block;
@@ -38,6 +38,9 @@ void CheckDiorama(gfx::SceneRenderer& renderer) {
   gfx::OrbitCamera camera;
   camera.target.y = 0.7f;
   gfx::RenderDebugOptions options;
+  options.thermal = ao;
+  options.npr = npr;
+  if (ao && npr) gfx::ApplyThermalProfile(true, &options);  // Live app defaults.
   options.disableFov = true;
   options.disableShadows = true;
   glClearColor(1, 0, 1, 1);
@@ -50,30 +53,34 @@ void CheckDiorama(gfx::SceneRenderer& renderer) {
     return image;
   };
 
-  const auto lit = render();
   // In the live app AO and NPR have already allocated the shared capture
   // before the player enables Diorama for the first time.
-  options.thermal = options.npr = true;
-  const auto aoNpr = render();
-  options.thermal = options.npr = false;
+  const auto original = render();
   options.diorama = true;
   auto& settings = options.dioramaSettings;
   const auto miniature = render();
+  if (ao && npr) {
+    const auto saved = options;
+    options.thermalAo.strength = 0.0f;
+    Require(render() != miniature, "Diorama dropped contact shading");
+    options = saved;
+    options.nprSettings.outlineStrength = 0.0f;
+    Require(render() != miniature, "Diorama dropped NPR outlines");
+    options = saved;
+  }
   settings.vignetteStrength = 0.0f;
   const auto depth = render();
   Require(depth != miniature, "Vignette had no effect");
-  Require(depth != lit, "Depth blur had no effect");
+  Require(depth != original, "Depth blur had no effect");
   settings.focusOffset = 10.0f;
   Require(render() != depth, "Focus offset had no effect");
   settings.screenBand = true;
   Require(render() != depth, "Screen band had no effect");
   settings.screenBandWidth = 1.0f;
-  Require(render() == lit, "Fully focused pane changed the lit image");
+  Require(render() == original, "Fully focused pane changed the base view");
   settings = {};
   options.diorama = false;
-  options.thermal = options.npr = true;
-  Require(render() == aoNpr, "Diorama leaked into the default view");
-  options.thermal = options.npr = false;
+  Require(render() == original, "Diorama leaked into the base view");
   options.diorama = true;
   render(641, 719);
   Require(render() == miniature, "Larger pane leaked into a smaller pane");
@@ -134,7 +141,10 @@ int main() {
   try {
     gfx::SceneRenderer renderer;
     Require(renderer.Init(), "Renderer initialization failed");
-    CheckDiorama(renderer);
+    CheckDiorama(renderer, true, true);
+    CheckDiorama(renderer, false, false);
+    CheckDiorama(renderer, false, true);
+    CheckDiorama(renderer, true, false);
     renderer.Destroy();
   } catch (const std::exception& e) {
     std::fprintf(stderr, "FAIL diorama: %s\n", e.what());

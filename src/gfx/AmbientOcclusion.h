@@ -43,7 +43,7 @@ inline NprSettings DefaultAppNprSettings() {
   return s;
 }
 
-// Pane-local screen-space passes for thermal, NPR and lit diorama views.
+// Pane-local screen-space passes for thermal, NPR and diorama views.
 // Capture opaque color, world normals and depth, then composite before
 // translucent geometry. Uses only core GLES3/WebGL2 attachment formats.
 // Targets grow to the largest pane seen and are shared by every pane; a
@@ -53,9 +53,10 @@ class AmbientOcclusion {
   bool Init();
   void Destroy();
   bool Begin(int width, int height, const glm::vec3& background, bool diorama = false);
-  // Lit world only. Restores opaque depth before figures and overlays.
+  // Lit capture, or the pane just shaded by Composite/CompositeNpr.
+  // Restores opaque depth before overlays.
   void CompositeDiorama(GLuint target, int x, int y, const glm::mat4& projection,
-                        float orbitDistance, const DioramaSettings& settings);
+                        float orbitDistance, const DioramaSettings& settings, bool shaded);
   void Composite(GLuint target, int x, int y, const glm::mat4& view,
                  const glm::mat4& projection, bool blackHot,
                  const AmbientOcclusionSettings& settings,
@@ -81,7 +82,7 @@ class AmbientOcclusion {
 
  private:
   Shader occlusionShader_, compositeShader_, nprShader_, fadedOutlineShader_;
-  Shader discBlurShader_, dioramaShader_;
+  Shader reduceShader_, discBlurShader_, dioramaShader_;
   // Lazily allocated half-resolution colour targets for downsampling and blur.
   GLuint reducedFbo_ = 0, blurFbo_ = 0, reduced_ = 0, blur_ = 0;
   GLuint sceneFbo_ = 0, occlusionFbo_ = 0, vao_ = 0;

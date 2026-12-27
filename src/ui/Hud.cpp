@@ -1371,11 +1371,7 @@ void DrawDebugPanel(gfx::RenderDebugOptions& debug, bool& darkMode,
   ImGui::Checkbox("Disable FOV cones", &debug.disableFov);
   ImGui::Checkbox("Cover view", &debug.coverView);
   ImGui::Checkbox("Disable shadows", &debug.disableShadows);
-  // AO and NPR can be combined. Diorama uses the regular lit world.
-  if (ImGui::Checkbox("Diorama", &debug.diorama) && debug.diorama) {
-    debug.thermal = debug.npr = false;
-  }
-  if (ImGui::IsItemHovered()) ImGui::SetTooltip("Uses the lit view and turns off AO and NPR");
+  ImGui::Checkbox("Diorama", &debug.diorama);
   if (debug.diorama) {
     auto& settings = debug.dioramaSettings;
     ImGui::PushItemWidth(130.0f);
@@ -1393,7 +1389,7 @@ void DrawDebugPanel(gfx::RenderDebugOptions& debug, bool& darkMode,
     ImGui::SliderFloat("Vignette softness", &settings.vignetteSoftness, 0.01f, 1.0f, "%.2f");
     ImGui::PopItemWidth();
   }
-  if (ImGui::Checkbox("AO", &debug.thermal) && debug.thermal) debug.diorama = false;
+  ImGui::Checkbox("AO", &debug.thermal);
   if (debug.thermal) {
     // Polarity toggle, like the white-hot/black-hot switch on a real FLIR.
     ImGui::SameLine();
@@ -1424,7 +1420,7 @@ void DrawDebugPanel(gfx::RenderDebugOptions& debug, bool& darkMode,
     ImGui::SliderInt("AO softness", &debug.thermalAo.softness, 0, 10);
   }
   // Grayscale NPR look; with the AO view on, only its outlines are layered on top.
-  if (ImGui::Checkbox("NPR", &debug.npr) && debug.npr) debug.diorama = false;
+  ImGui::Checkbox("NPR", &debug.npr);
   auto& nprSettings = debug.nprSettings;
   if (debug.npr) {
     ImGui::SetNextItemWidth(130.0f);

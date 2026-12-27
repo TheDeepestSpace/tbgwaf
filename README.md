@@ -242,16 +242,18 @@ camera-faded building's walls, floors and window frames are outlined.
 The AO sliders in the debug panel tune the contact shading: radius (default
 6.0), strength (1.0), quality (4 samples per ray) and softness (3 px blur).
 
-**Debug → Diorama** switches to the lit view with a soft vignette and
-shallow depth of field. It starts off. Enabling it unchecks AO and NPR,
-and enabling either of those turns Diorama off. In **Depth** mode, the
+**Debug → Diorama** adds a soft vignette and shallow depth of field to
+the current view. It starts off and works with AO and NPR enabled
+together or separately. In **Depth** mode, the
 sharp band is centred on the camera target. Positive **Focus offset** moves
 it farther away. **Band width** is in metres. **Screen band** instead
 keeps a horizontal strip sharp, with width measured as a fraction of the
 pane height. **Max blur px** sets the radius at normal zoom and eases down
 for close-ups. The vignette sliders control edge darkening, where it
 starts and how gradually it builds. Figures and gameplay overlays stay
-sharp. The `diorama_urban` scenario uses `render: {diorama: true}`.
+sharp. Scenarios can combine all three with
+`render: {thermal: true, npr: true, diorama: true}`. The `diorama_urban`
+scenario sets `thermal: false` for the lit view.
 
 ### Flag objective (CTF part 1)
 

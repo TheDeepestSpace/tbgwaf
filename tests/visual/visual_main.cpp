@@ -298,13 +298,13 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
   renderDebug.disableTrees = true;
   // Cover styling is hidden in goldens, matching the live default (outline-only).
   renderDebug.coverView = false;
-  // Scenarios default to the AO view. Diorama opts into the lit path.
+  // Scenarios default to the AO view. Diorama works with any base view.
   renderDebug.diorama = scenario.diorama;
-  renderDebug.thermal = !scenario.diorama;
+  renderDebug.thermal = scenario.thermal;
   renderDebug.thermalBlackHot = scenario.thermalBlackHot;
   // Ink outlines (NPR over the AO view) only where a scenario asks for them;
   // the default goldens pin the plain AO view.
-  renderDebug.npr = scenario.npr && !scenario.diorama;
+  renderDebug.npr = scenario.npr;
   renderDebug.nprSettings = gfx::DefaultAppNprSettings();
   // --profile: per-pane RenderPane wall time (glFinish before and after)
   // and the number of own living units whose cones were drawn, so the cost

@@ -243,12 +243,11 @@ struct Scenario {
   // the logic-only runner.
   //   fov_overlay: "cpu" (default) | "shadow_map" -- issue #110 prototype.
   //   fov_probe_height: shadow_map only; see SceneRenderer::SetFovProbeHeight.
-  //   thermal: false (default) | true -- thermal render prototype.
+  //   thermal: true (default) | false -- AO view.
   //   thermal_black_hot: true (default) | false -- white-hot when false.
-  //   npr: false (default) | true -- screen-space ink outlines on top of the
-  //     AO view (RenderDebugOptions::npr), including the see-through pass's
-  //     outlines of faded buildings and their window edges.
-  //   diorama: true -- lit world with tilt-shift blur and vignette instead of AO.
+  //   npr: false (default) | true -- ink outlines over AO, or cel shading
+  //     and outlines when thermal is off.
+  //   diorama: true -- add tilt-shift blur and vignette to the selected view.
   //   squad_panel: false (default) | true -- draw each pane's squad profile
   //     cards panel (issue #425). Off by default so pre-panel goldens stay
   //     unchanged (the decorative-trees treatment).
@@ -260,7 +259,7 @@ struct Scenario {
   enum class FovOverlay { Cpu, ShadowMap };
   FovOverlay fovOverlay = FovOverlay::Cpu;
   float fovProbeHeight = 0.0f;
-  bool thermal = false;
+  bool thermal = true;
   bool thermalBlackHot = true;
   bool npr = false;
   bool diorama = false;

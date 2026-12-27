@@ -77,7 +77,7 @@ struct RenderDebugOptions {
   // `thermal` (the AO view) on, only the outlines are layered on top of it.
   bool npr = false;
   NprSettings nprSettings;
-  // Lit view only. Figures, targets and overlays stay in focus at every zoom.
+  // Tilt-shift and vignette in any view. Figures, targets and overlays stay sharp.
   bool diorama = false;
   DioramaSettings dioramaSettings;
   // Simplified urban continuation (issues #397/#398): the scene's

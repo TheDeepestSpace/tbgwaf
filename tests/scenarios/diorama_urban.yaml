@@ -17,6 +17,7 @@ camera:
   pitch_degrees: -3
   yaw_degrees: 160
 render:
+  thermal: false
   diorama: true
   fov_overlay: shadow_map
   squad_panel: true

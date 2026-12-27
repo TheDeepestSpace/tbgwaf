@@ -278,9 +278,9 @@ uniform vec2 uWhiteHotTone;  // x = gray level offset, y = contrast (debug slide
 uniform int uThermalMaterial;  // ThermalMaterial; only figures use uColor.
 uniform int uWater;
 uniform int uNpr;
-// G-buffer pass for outlining see-through geometry: 1 shell, 2 interior,
-// 3 interior drawn at the shell's opacity, 4 a stair seen through a slab.
-uniform int uFadedMark;
+// G-buffer tags: 1 shell, 2 interior, 3 interior drawn at the shell's
+// opacity, 4 stair seen through a slab, 5 solid diorama targets.
+uniform int uSurfaceMark;
 uniform int uCelBands;
 uniform float uCelSoftness;
 // Round maps (issue #398): the playable circle drawn as a thick dark line
@@ -359,10 +359,14 @@ void main() {
   // faded shell, 0.5 the pronounced interior, 0.625 an interior surface at
   // the shell's opacity, 0.375 a stair seen through a floor slab
   // (AmbientOcclusion kFadedOutline).
-  float fadedTag = uFadedMark == 1 ? 0.75
-                 : (uFadedMark == 2 ? 0.5
-                 : (uFadedMark == 3 ? 0.625 : (uFadedMark == 4 ? 0.375 : 1.0)));
-  WorldNormal = vec4(normal * 0.5 + 0.5, fadedTag);
+  float tag = 1.0;
+  if (uSurfaceMark == 1) tag = 0.75;
+  if (uSurfaceMark == 2) tag = 0.5;
+  if (uSurfaceMark == 3) tag = 0.625;
+  if (uSurfaceMark == 4) tag = 0.375;
+  // Flags and grenades keep their material shading but stay sharp.
+  if (uSurfaceMark == 5) tag = 0.875;
+  WorldNormal = vec4(normal * 0.5 + 0.5, tag);
 
   float diffuse = max(dot(normal, -uLightDir), 0.0);
   float shadow = ComputeShadow(normal);
@@ -4773,10 +4777,10 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   // NPR on its own replaces the lit look; with the AO (thermal) view on it
   // layers screen-space outlines over that view instead.
   const bool npr = debug.npr && !debug.thermal;
-  const bool diorama = debug.diorama && !debug.thermal && !npr;
-  const bool postProcess = debug.thermal || npr || diorama;
+  const bool shade = debug.thermal || debug.npr;
+  const bool postProcess = shade || debug.diorama;
   const bool captured = postProcess && thermalOcclusion_.Begin(
-      width, height, npr ? glm::vec3(0.10f) : voidColor, diorama);
+      width, height, npr ? glm::vec3(0.10f) : voidColor, debug.diorama);
   if (postProcess && !captured) {
     glBindFramebuffer(GL_FRAMEBUFFER, targetFramebuffer);
     glViewport(x, y, width, height);
@@ -5409,16 +5413,19 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
                    glm::vec4(kObstacleColor * 0.82f, 1.0f));
     }
   }
-  // Composite before drawing any figures, flags or grenades. They still
-  // depth-test against the world, and cannot bleed into nearby blurred pixels.
-  if (captured && diorama) {
-    thermalOcclusion_.CompositeDiorama(targetFramebuffer, x, y, proj,
-                                       glm::length(camera.Position() - camera.target),
-                                       debug.dioramaSettings);
+  // The lit view can finish before figures. AO and NPR need them in the
+  // capture for contact shading, outlines and the later see-through pass.
+  const auto finishCapture = [&] {
+    if (debug.diorama) {
+      thermalOcclusion_.CompositeDiorama(targetFramebuffer, x, y, proj,
+                                         glm::length(camera.Position() - camera.target),
+                                         debug.dioramaSettings, shade);
+    }
     litShader_.Use();
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, shadowDepthTex_);
-  }
+  };
+  if (captured && !shade) finishCapture();
   thermalMaterial(ThermalMaterial::Figure);
   litShader_.SetVec3("uBoundary", glm::vec3(0.0f));  // The line paints the world, not figures.
   for (const Unit& unit : game.GetScene().units) {
@@ -5426,6 +5433,8 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     DrawUnit(litShader_, cubeMesh_, sphereMesh_, viewProj, lightSpaceMatrix_, unit);
   }
   thermalMaterial(ThermalMaterial::Metal);
+  const bool markTargets = captured && shade && debug.diorama;
+  if (markTargets) litShader_.SetInt("uSurfaceMark", 5);
   DrawPlantedFlag(litShader_, cubeMesh_, sphereMesh_, viewProj, lightSpaceMatrix_, game);
   // In-flight grenades (issue #349): a solid team-coloured sphere. Fogged like a
   // figure: an enemy's grenade only shows while inside this pane's FOV.
@@ -5441,18 +5450,17 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
         glm::scale(glm::mat4(1.0f), glm::vec3(tactics::constants::kGrenadeRadius));
     DrawLitModel(litShader_, sphereMesh_, viewProj, lightSpaceMatrix_, model, teamColor);
   }
+  if (markTargets) litShader_.SetInt("uSurfaceMark", 0);
   litShader_.SetVec3("uBoundary", boundaryLine);
 
-  if (captured && !diorama) {
+  if (captured && shade) {
     if (nprActive) {
       thermalOcclusion_.CompositeNpr(targetFramebuffer, x, y, view, proj, debug.nprSettings);
     } else {
       thermalOcclusion_.Composite(targetFramebuffer, x, y, view, proj, debug.thermalBlackHot,
                                   debug.thermalAo, debug.npr ? &debug.nprSettings : nullptr);
     }
-    litShader_.Use();
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, shadowDepthTex_);
+    finishCapture();
   }
 
   // Issue #136: alpha-blended re-draw of the occluders marked above, sorted
@@ -5809,7 +5817,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     };
     // `stairs`: -1 draws every interior surface (the colour pass), 1 only
     // the stair flights, 0 only the floor slabs. With `mark` the draws carry
-    // the uFadedMark class tag for the G-buffer pass feeding
+    // the uSurfaceMark class tag for the G-buffer pass feeding
     // CompositeFadedOutlines: a building's floor or stair stays an interior
     // there even at the shell's opacity (3), so its edge against the shell
     // is still outlined; `coveredTag` re-tags the draw as a stair seen
@@ -5831,7 +5839,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
           step.indexCount += steps[++i].indexCount;
         }
         thermalMaterial(static_cast<ThermalMaterial>(step.material));
-        if (mark) litShader_.SetInt("uFadedMark", coveredTag ? 4 : (step.pronounced ? 2 : 3));
+        if (mark) litShader_.SetInt("uSurfaceMark", coveredTag ? 4 : (step.pronounced ? 2 : 3));
         if (step.kind == FadedBatch::Step::Kind::Box) {
           const tactics::Obstacle& obstacle = obstacles[step.index];
           DrawBoxLit(litShader_, cubeMesh_, viewProj, lightSpaceMatrix_, obstacle.bounds.min,
@@ -5844,7 +5852,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     const auto drawShellGeometry = [&](bool mark) {
       FadedBatch& batch = (mark ? fadedShellMark_ : fadedShell_)[fadedPane];
       refreshShell(batch, mark);
-      if (mark) litShader_.SetInt("uFadedMark", 1);
+      if (mark) litShader_.SetInt("uSurfaceMark", 1);
       for (const FadedBatch::Step& step : batch.steps) {
         thermalMaterial(static_cast<ThermalMaterial>(step.material));
         if (step.kind == FadedBatch::Step::Kind::Run) {
@@ -6254,7 +6262,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       glStencilMask(0x00);
       drawShellGeometry(true);
       glStencilMask(0xFF);
-      litShader_.SetInt("uFadedMark", 0);
+      litShader_.SetInt("uSurfaceMark", 0);
       glDisable(GL_STENCIL_TEST);
       glBindFramebuffer(GL_FRAMEBUFFER, targetFramebuffer);
       glViewport(x, y, width, height);

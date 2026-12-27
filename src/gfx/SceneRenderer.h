@@ -241,14 +241,15 @@ class SceneRenderer {
   ColorTriangleMesh fovConeMesh_;
   ColorTriangleMesh shotConeMesh_;
   ColorTriangleMesh aimOverlayMesh_;  // "+" aim selector / free-aim markers.
-  // Reuse the terrain-clipped geometry until the unit or map changes.
-  struct TerrainFovCache {
+  // Reuse FOV cone geometry until the unit or map changes.
+  struct FovConeCache {
     int unitId = -1;
     glm::vec3 eye{0.0f};
     float facingYaw = 0.0f;
+    unsigned long long sightRevision = 0;
     std::vector<glm::vec3> points;
   };
-  std::vector<TerrainFovCache> terrainFovCache_;
+  std::vector<FovConeCache> fovConeCache_;
   std::vector<tactics::Obstacle> fovKeyObstacles_;
   std::vector<tactics::AABB> fovKeySidewalks_;
   float fovKeyMapHalfExtent_ = 0.0f;

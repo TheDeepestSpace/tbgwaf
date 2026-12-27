@@ -509,6 +509,14 @@ re-rendering a random sample; apply the `preview-full-rerender` label and
 re-run the workflow to force a full re-render) — see
 [docs/scenario-video-reuse.md](docs/scenario-video-reuse.md).
 
+The master page (`scenarios/` at the Pages root, `scenarios-master.yml`) is
+recorded the same way: a plan job sizes the shard matrix
+(`--master --plan`), `scenario_shard` jobs record in parallel
+(`fail-fast: false`), and a `collect` job builds the page with
+`--collect --allow-missing`, so scenarios from a failed or hung shard are
+marked failed instead of losing the other shards' videos. Only `publish`
+holds `gh-pages-deploy`.
+
 ## Online play (server)
 
 `tbgwaf_server` is a server-authoritative WebSocket backend: it pairs two

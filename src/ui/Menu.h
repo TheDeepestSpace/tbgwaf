@@ -47,7 +47,7 @@ struct RoomForm {
 // Room screen has New room (CreateRoom: the server issues a code), a code
 // box + Join (JoinRoom, `room->code` filled) and Back. Map Select shows an
 // editable seed box bound to `*mapSeed` (digits only, plus a Random button)
-// and Urban, Urban x4, and Hills choices. Builder lists `builder->cards`
+// and Urban, Urban x4, Hills, and Oil Rig choices. Builder lists `builder->cards`
 // plus a New Scene card: opening a card fires OpenBuilderScene and sets
 // `openIndex`; New Scene fires it with `newScene` set (the caller appends
 // the scene); Back fires ExitBuilder. Gameplay and the Builder editor draw

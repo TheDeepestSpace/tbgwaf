@@ -2,6 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { JevPreviewController, MODES } from "../jev-preview.js";
+import { matchOptions } from "../maps.js";
+
+test("the oil rig and its seed survive splash selection", () => {
+  const params = new URLSearchParams("map=oil-rig&seed=42");
+  assert.deepEqual(matchOptions(params), { map: "oil-rig", seed: 42 });
+});
 
 const payload = JSON.stringify({
   requestId: "r1-t1-n1",

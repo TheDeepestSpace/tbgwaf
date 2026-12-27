@@ -66,10 +66,12 @@ one, so they behave as before.
   current plan, and Pass/Cancel disarm it. Choosing an action *without* it
   re-plans the whole turn.
 - Each squad card (bottom-left squad panel, #425) ends with the figure's
-  turn budget: a "x.x / 5 s" readout and a bar segmented by action, with the
-  carried remainder dimmed and hatched, a white 5 s mark, the overrun
-  hatched beyond it with a red outline and "5.0 s +x.x", and a playhead
-  while the round runs. The action
+  turn budget: a "x.x / 5 s" readout and a 5 s bar segmented by action, with
+  the carried remainder dimmed and hatched, and a playhead while the round
+  runs. An overrun wraps onto a second row under the bar (room for it is
+  always reserved), hatched in the action's colour, and the readout shows
+  "5.0 s +x.x". It isn't styled as a warning: overrunning is a normal
+  part of chaining. The action
   menu shows time used. Carried moves are drawn in amber on the map, and
   earlier chained moves in the plan green.
 - Scenario YAML: `then: true` on move/shoot/peek/pass steps. Assertions:

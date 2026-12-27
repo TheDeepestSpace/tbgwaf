@@ -9,6 +9,12 @@ permissions:
   contents: write
   packages: read
 
+# Orders this workflow's runs; only the publish job takes the gh-pages lock.
+concurrency:
+  group: pages-master
+  cancel-in-progress: false
+  queue: max
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -59,6 +65,7 @@ jobs:
         with:
           name: pages-site
           path: site
+          if-no-files-found: error
           retention-days: 1
 
   deploy:

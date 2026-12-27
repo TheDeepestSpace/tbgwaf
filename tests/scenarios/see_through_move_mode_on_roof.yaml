@@ -1,0 +1,32 @@
+name: see_through_move_mode_on_roof
+tags: [visibility, see-through, movement, move]
+description: >
+  Issue #461: a figure on the roof of a multi-storey building opens move
+  mode and the building turns see-through, as it does for a figure next to
+  it. Blue stands on the walkable roof of the two-storey garage from
+  climb_stairs_to_roof (seed 1), seen from the side where nothing but the
+  garage's own roof hides that reach. Turn 0 has no frontier up: only the
+  figure is probed, nothing hides it and the garage stays solid. begin_move
+  then opens the movement frontier, which runs down the roof stair through
+  the hatch onto the top floor and the ground floor below: the whole
+  garage fades, roof slab included, so every reachable interior spot shows,
+  while the figure and the frontier on the roof around it stay readable.
+
+map:
+  generate: {seed: 1, type: urban, elevated: false, features: {terrain: off}}
+
+units:
+  - {id: 0, team: blue, position: [1.6, 5.25, -50.7], facing_degrees: 90}
+  - {id: 1, team: red, position: [20, 0, -45], facing_degrees: 180}
+
+camera:
+  target: [1.0, -52.5]
+  zoom: -150
+  yaw_degrees: 180
+
+script:
+  - action: begin_move
+    actor: 0
+    comment: Frontier up, from the roof down the hatch into both storeys.
+  - assert: {unit: 0, position: [1.6, 5.25, -50.7], tolerance: 0.05}
+  - assert: {round: 1}

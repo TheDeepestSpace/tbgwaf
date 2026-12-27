@@ -56,6 +56,15 @@ two or three in all; they run parallel to it, so they never cross its deck,
 and each always ramps through the levels it meets. Press **N** in-game to toggle a debug
 overlay of the navmesh's walkable-cell boundaries.
 
+Choose **Oil Rig** in Map Select, use `?map=oil-rig&seed=7` on the web,
+or set `TBGWAF_MAP=oil-rig` for native play. Scenarios use
+`map.generate: {type: oil-rig, seed: 7}`. Both squads start on the process
+deck. Take the stairs down to the pumps and boat landing or up to the
+drill floor, cabins, control room and helideck. The seed varies cargo,
+machinery, windows and cabin layouts. Deck edges stop movement and the
+sea is impassable. Losing the floor under a figure is fatal, even when
+another deck breaks the fall.
+
 Every arterial city has **terrain levels** (issue #155): 1–3 map-spanning
 raised levels, drawn per seed. Each level is a straight step across the whole
 map, roughly across the artery: everything on one side rises 1–5 figure
@@ -442,6 +451,16 @@ flowchart LR
   CI --> SM
 ```
 
+### Beta tester (L1 agent)
+
+`tactics_beta_play` (`tests/beta/`) is a structured play API: an MCP server
+over the test-control server with the tools `new_game`, `get_state`,
+`list_candidates`, `act`, `commit_turn` and `get_events`. The scheduled
+`beta-tester-l1` job uses it to let an LLM agent play both teams and probe
+exploits. Desyncs against an in-process oracle, crashes and hangs are
+detected and filed automatically. Gameplay findings go to the beta page for
+triage. See [docs/beta-tester.md](docs/beta-tester.md).
+
 ### Weapons & the asset/animation gallery
 
 Figures carry one of three procedural blocky weapons (issue #126), assigned
@@ -612,6 +631,7 @@ flowchart TD
     game_mode -->|back| splash
     map_select -->|select_urban| gameplay
     map_select -->|select_hills| gameplay
+    map_select -->|select_oil_rig| gameplay
     map_select -->|back| game_mode
     builder -->|open_builder_scene| builder_edit
     builder -->|exit_builder| game_mode

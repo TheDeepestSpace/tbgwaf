@@ -1415,11 +1415,13 @@ std::vector<WorldChange> PlanExplosion(const Scene& scene, const BombSpec& bomb)
         const float spinX = rng.Float(-2.5f, 2.5f);
         spin = glm::vec3(spinX, spinY, spinZ) * (0.4f + push);
       } else {
-        // A slab cell is punched down and out by the blast: a downward
-        // impulse (stronger near the bomb) plus a drift away from it.
+        // A slab cell is punched out and away by the blast: down when the
+        // bomb is above (or inside) the slab, up when it is below -- a blast
+        // under a floor lifts it instead of sagging it (#446).
         dir = Rotate2(away, rng.Float(-1.2f, 1.2f));
         speed = 0.6f + 2.4f * push + rng.Float(0.0f, 0.8f);
-        vy = -(0.8f + 3.0f * push + rng.Float(0.0f, 0.8f));
+        const float punch = 0.8f + 3.0f * push + rng.Float(0.0f, 0.8f);
+        vy = radial.y > 0.1f ? punch : -punch;
         const float spinZ = rng.Float(-0.8f, 0.8f);
         const float spinY = rng.Float(-0.8f, 0.8f);
         const float spinX = rng.Float(-0.8f, 0.8f);

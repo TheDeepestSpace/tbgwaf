@@ -1144,10 +1144,16 @@ class GameLogic {
   // Plans and applies a blast's full destruction (collapse, chains, rubble);
   // later-stamped changes wait for the round clock. Shared by bomb and grenade.
   bool ApplyDestructionPlan(const BombSpec& spec);
+  // The blast whose immediate changes ApplyDestructionPlan is applying right
+  // now (empty otherwise, including delayed follow-ons): a figure whose floor
+  // it breaks from below is thrown by it, not just dropped.
+  std::optional<BombSpec> applyingBlast_;
   uint32_t matchSeed_ = 0;
   // A figure left without footing by a floor hole or a removed surface (ids
   // `wasOn` stood on the target before the change) falls: knocked down
-  // (ragdoll) with a drop to whatever support remains below it.
+  // (ragdoll) with a drop to whatever support remains below it. When the hole
+  // came from `applyingBlast_` below the figure's floor, the blast throws the
+  // figure (away + up, BlastModel) instead of a plain topple.
   void DropFiguresThroughHole(const WorldChange& change, const std::vector<int>& wasOn);
 
   InputMode mode_ = InputMode::AwaitingSelection;

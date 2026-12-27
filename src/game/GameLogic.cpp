@@ -772,6 +772,7 @@ bool GameLogic::ApplyDestructionPlan(const BombSpec& spec) {
   // round clock (ApplyDueWorldChanges); outside one there is no clock to wait
   // on and the whole plan applies at once.
   const double now = ExecutionClock();
+  applyingBlast_ = spec;
   for (WorldChange& change : PlanDestruction(scene_, spec)) {
     const float delay = std::max(0.0f, change.at);
     if (executing && (delay > 0.0f || !pendingWorld_.empty())) {
@@ -782,6 +783,7 @@ bool GameLogic::ApplyDestructionPlan(const BombSpec& spec) {
     }
     any |= ApplyWorldChangeNow(std::move(change));
   }
+  applyingBlast_.reset();
   return any;
 }
 
@@ -887,11 +889,23 @@ void GameLogic::DropFiguresThroughHole(const WorldChange& c, const std::vector<i
       const float y = SurfaceHeightAt(s, p.x, p.z);
       if (y < p.y - 0.5f) support = std::max(support, y);
     }
-    glm::vec3 dir = hasRect ? p - glm::vec3(0.5f * (x0 + x1), p.y, 0.5f * (z0 + z1))
-                            : glm::vec3(0.0f);
+    // A blast that broke the floor from below throws the figure like any
+    // blast victim (away + up at the blast's push, BlastModel.h) -- the slab
+    // shielded it from the kill, not from the lift (#446). Anything else
+    // (collapse follow-ons, a blast above the floor) stays a plain topple.
+    float push = 0.0f;
+    glm::vec3 dir(0.0f);
+    if (applyingBlast_ && applyingBlast_->position.y < p.y - 0.25f) {
+      const glm::vec3 torso = p + glm::vec3(0.0f, constants::kTorsoAimHeight, 0.0f);
+      push = BlastPush(glm::distance(torso, applyingBlast_->position), applyingBlast_->radius);
+      dir = p - applyingBlast_->position;
+    }
+    if (push <= 0.0f) {
+      dir = hasRect ? p - glm::vec3(0.5f * (x0 + x1), p.y, 0.5f * (z0 + z1)) : glm::vec3(0.0f);
+    }
     dir.y = 0.0f;
     if (glm::length(dir) < 1e-4f) dir = unit.FacingDirection();
-    KnockDown(unit, glm::normalize(dir));
+    KnockDown(unit, glm::normalize(dir), push > 0.0f, push);
     unit.knockdownDrop = std::max(0.0f, p.y - support);
   }
 }

@@ -1,4 +1,5 @@
 name: oil_rig_stairs
+tags: [movement, occlusion-fade]
 description: >
   Take the outside stairs from the process deck into the cabin corridor.
   The stacked flights and roofs above the mover should fade in Blue’s view.
@@ -27,4 +28,3 @@ script:
   - action: commit
   - assert: {unit: 0, position: [-16, 15, -7], tolerance: 0.1}
   - assert: {round: 2}
-tags: [movement]

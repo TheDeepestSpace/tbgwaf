@@ -1,6 +1,6 @@
 // Asset & animation gallery viewer (issue #126): one canvas/window showing
-// a single catalog item (weapon turntable, figure animation or street
-// fixture turntable) at a time,
+// a single catalog item (weapon turntable, figure animation, street
+// fixture turntable or a building drawn by the game's renderer) at a time,
 // with mouse orbit/zoom and loop playback. The item list, playback
 // controls, and labels live in the host page (web/gallery.html), which
 // drives this module through the small exported C API below; a native build
@@ -62,6 +62,12 @@ void SelectItem(int index) {
   g_state.item = ((index % count) + count) % count;
   g_state.time = 0.0;
   g_state.view = gallery::DefaultView(g_state.item);
+  const gallery::GalleryItem& item = gallery::Catalog()[g_state.item];
+  if (item.kind == gallery::ItemKind::Building) g_mapView.ShowBuilding(item.building);
+}
+
+bool BuildingSelected() {
+  return gallery::Catalog()[g_state.item].kind == gallery::ItemKind::Building;
 }
 
 }  // namespace
@@ -91,12 +97,14 @@ GALLERY_EXPORT const char* gallery_item_id(int index) {
 GALLERY_EXPORT const char* gallery_item_label(int index) {
   return gallery::Catalog()[index].label;
 }
-// 0 = weapon model (turntable), 1 = animation, 2 = street fixture (turntable).
+// 0 = weapon model (turntable), 1 = animation, 2 = street fixture (turntable),
+// 3 = building.
 GALLERY_EXPORT int gallery_item_kind(int index) {
   switch (gallery::Catalog()[index].kind) {
     case gallery::ItemKind::WeaponModel: return 0;
     case gallery::ItemKind::Animation: return 1;
     case gallery::ItemKind::StreetFixture: return 2;
+    case gallery::ItemKind::Building: return 3;
   }
   return 1;
 }
@@ -192,6 +200,8 @@ int main() {
           if (g_mapView.IsOpen()) {
             if (dragging) g_mapView.Pan(event.motion.xrel, event.motion.yrel);
             if (rightDragging) g_mapView.Rotate(event.motion.xrel, event.motion.yrel);
+          } else if (BuildingSelected()) {
+            if (dragging) g_mapView.RotateBuilding(event.motion.xrel, event.motion.yrel);
           } else if (dragging) {
             g_state.view.yawRadians += event.motion.xrel * 0.01f;
             g_state.view.pitchRadians = std::clamp(
@@ -206,6 +216,8 @@ int main() {
 #else
             g_mapView.Zoom(static_cast<float>(event.wheel.y));
 #endif
+          } else if (BuildingSelected()) {
+            g_mapView.ZoomBuilding(event.wheel.y > 0 ? 1.0f : -1.0f);
           } else {
             g_state.view.distance = std::clamp(
                 g_state.view.distance * (event.wheel.y > 0 ? 0.9f : 1.1f), 0.3f, 20.0f);
@@ -233,6 +245,9 @@ int main() {
     SDL_GL_GetDrawableSize(win, &width, &height);
     if (g_mapView.IsOpen()) {
       g_mapView.Render(static_cast<float>(dt), width, height);
+    } else if (item.kind == gallery::ItemKind::Building) {
+      g_mapView.RenderBuilding(g_state.time, item.duration, static_cast<float>(dt), width,
+                               height);
     } else {
       renderer.Render(g_state.item, g_state.time, g_state.view, width, height);
     }

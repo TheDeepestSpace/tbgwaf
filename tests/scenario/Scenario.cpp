@@ -204,8 +204,16 @@ ScenarioAction ParseAction(const YAML::Node& node) {
       }
       action.moveRayFrom = ParseVec3(node["ray_from"], "script[].ray_from");
       action.moveRayDir = ParseVec3(node["ray_dir"], "script[].ray_dir");
-    } else {
+    } else if (!node["drag"]) {
       action.destination = ParseVec3(node["destination"], "script[].destination");
+    } else if (node["destination"]) {
+      throw std::runtime_error("script 'move' cannot mix 'destination' with 'drag'");
+    }
+    if (const YAML::Node drag = node["drag"]) {
+      if (!drag.IsSequence() || drag.size() == 0) {
+        throw std::runtime_error("script[].drag must be a non-empty list of [x, y, z]");
+      }
+      for (const auto& point : drag) action.dragPath.push_back(ParseVec3(point, "script[].drag[]"));
     }
     if (const YAML::Node waypoints = node["waypoints"]) {
       if (!waypoints.IsSequence()) {
@@ -255,6 +263,12 @@ ScenarioAction ParseAction(const YAML::Node& node) {
     action.expectNoop = node["expect_noop"] && node["expect_noop"].as<bool>();
   } else if (kind == "begin_move") {
     action.kind = ScenarioAction::Kind::BeginMove;
+    if (const YAML::Node drag = node["drag"]) {
+      if (!drag.IsSequence() || drag.size() == 0) {
+        throw std::runtime_error("script[].drag must be a non-empty list of [x, y, z]");
+      }
+      for (const auto& point : drag) action.dragPath.push_back(ParseVec3(point, "script[].drag[]"));
+    }
     if (const YAML::Node waypoints = node["waypoints"]) {
       if (!waypoints.IsSequence()) {
         throw std::runtime_error("script[].waypoints must be a list of [x, y, z]");
@@ -289,6 +303,7 @@ ScenarioAssertion ParseAssertion(const YAML::Node& node) {
   if (node["alive"]) assertion.alive = node["alive"].as<bool>();
   if (node["grenades"]) assertion.grenades = node["grenades"].as<int>();
   if (node["position"]) assertion.position = ParseVec3(node["position"], "assert.position");
+  if (node["marker"]) assertion.marker = ParseVec3(node["marker"], "assert.marker");
   if (node["facing_degrees"]) assertion.facingDegrees = node["facing_degrees"].as<float>();
   if (node["cover_pose"]) {
     assertion.coverPose = node["cover_pose"].as<std::string>();
@@ -588,6 +603,20 @@ bool ExecuteActionImpl(GameLogic& game, const Scene& scene, const ScenarioAction
     }
     marker = game.PlaceDefaultMoveMarker(actorTeam);
   };
+  // Drags the marker through the scripted pointer positions, sampled the same
+  // way with or without a capture so where it sticks is deterministic.
+  auto dragThrough = [&](const std::vector<glm::vec3>& points) {
+    constexpr int kDragFrames = 12;
+    glm::vec3 pointer = marker.value_or(points.front());
+    for (const glm::vec3& target : points) {
+      for (int i = 1; i <= kDragFrames; ++i) {
+        const glm::vec3 p = glm::mix(pointer, target, static_cast<float>(i) / kDragFrames);
+        marker = game.DragMoveMarker(p, actorTeam, marker);
+        if (hooks.onFrame) hooks.onFrame(game);
+      }
+      pointer = target;
+    }
+  };
 
   switch (action.kind) {
     case ScenarioAction::Kind::Move: {
@@ -633,7 +662,20 @@ bool ExecuteActionImpl(GameLogic& game, const Scene& scene, const ScenarioAction
         }
         destination = *resolved;
       }
-      placeLeg(destination);
+      if (action.dragPath.empty()) {
+        placeLeg(destination);
+      } else {
+        // Release where the drag ends: the marker, not the pointer, commits.
+        dragThrough(action.dragPath);
+        if (hooks.touchInput) {
+          NotifyClick(actorTeam, action.dragPath.back());  // The finger lifts.
+          NotifyMenuClick(actorTeam, "Commit");
+        } else {
+          NotifyClick(actorTeam, action.dragPath.back());
+        }
+        if (marker) game.ClickGround(*marker, actorTeam);
+        marker = game.PlaceDefaultMoveMarker(actorTeam);
+      }
       if (action.expectUnreachable) {
         // Walk and zipline plans alike must have been rejected: nothing planned.
         if (game.Mode() != InputMode::AwaitingMoveDestination ||
@@ -683,7 +725,7 @@ bool ExecuteActionImpl(GameLogic& game, const Scene& scene, const ScenarioAction
       // Touch needs the auto-placed marker for its Commit button; mid-plan
       // legs re-place it anyway. (Plain mouse begin_move captures keep the
       // bare frontier.)
-      if (hooks.touchInput || !action.waypoints.empty()) {
+      if (hooks.touchInput || !action.waypoints.empty() || !action.dragPath.empty()) {
         marker = game.PlaceDefaultMoveMarker(actorTeam);
       }
       for (const glm::vec3& waypoint : action.waypoints) {
@@ -692,6 +734,7 @@ bool ExecuteActionImpl(GameLogic& game, const Scene& scene, const ScenarioAction
           return Fail("waypoint " + ToString(waypoint) + " was rejected (no path, or beyond one round's reach of the previous leg)");
         }
       }
+      if (!action.dragPath.empty()) dragThrough(action.dragPath);
       if (hooks.onMoveFrontier) {
         for (int i = 0; i < std::max(1, hooks.holdFramesAfterAction); ++i) {
           hooks.onMoveFrontier(game, actorTeam);
@@ -854,6 +897,16 @@ void CheckAssertionImpl(const GameLogic& game, const ScenarioAssertion& a, int s
   auto Fail = [&](const std::string& msg) {
     result->failures.push_back("step " + std::to_string(stepIndex) + " (assert): " + msg);
   };
+
+  if (a.marker) {
+    const std::optional<glm::vec3> at = game.MovePreviewEnd();
+    if (!at) {
+      Fail("expected a legal marker near " + ToString(*a.marker) + " but there is none");
+    } else if (const float off = glm::distance(*at, *a.marker); off > a.tolerance) {
+      Fail("expected marker near " + ToString(*a.marker) + " but is at " + ToString(*at) +
+           " (off by " + std::to_string(off) + ")");
+    }
+  }
 
   if (a.unit) {
     const Unit* unit = game.FindUnit(*a.unit);

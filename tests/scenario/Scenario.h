@@ -91,6 +91,11 @@ struct ScenarioAction {
   std::vector<glm::vec3> waypoints;  // Move only: earlier leg ends, clicked in
                                       // order before `destination` (multi-leg
                                       // plan, one leg executes per round).
+  // Move/BeginMove (issue #394): after any waypoints, drag the next-position
+  // marker through these pointer positions (GameLogic::DragMoveMarker, so it
+  // holds at the last legal spot past the boundary). A Move releases on the
+  // last one and commits wherever the marker is, instead of `destination`.
+  std::vector<glm::vec3> dragPath;
   std::optional<float> finalFacingDegrees;  // Move only: re-aims the planned
                                              // wireframe before commit.
   std::optional<float> finalPitchDegrees;   // Move only: up/down look at an
@@ -153,6 +158,7 @@ struct ScenarioAssertion {
   std::optional<bool> alive;
   std::optional<int> grenades;  // Paired with `unit`: remaining grenade supply.
   std::optional<glm::vec3> position;
+  std::optional<glm::vec3> marker;  // Where the next-position marker sits (`tolerance`).
   std::optional<std::string> coverPose;  // Paired with `unit`: none | stand (back to tall cover) | crouch.
   std::optional<float> facingDegrees;  // Paired with `unit`; degrees, atan2(dz, dx).
   // Paired with `unit`: the figure has (true) / lacks (false) a plan for the

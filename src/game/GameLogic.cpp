@@ -2362,6 +2362,31 @@ std::optional<glm::vec3> GameLogic::MovePreviewEnd() const {
   return movePreviewPath_.back();
 }
 
+glm::vec3 GameLogic::DragMoveMarker(const glm::vec3& point, Team byTeam,
+                                    const std::optional<glm::vec3>& current) {
+  const Unit* mover = mode_ == InputMode::AwaitingMoveDestination
+                          ? FindUnit(selectedUnitId_.value_or(-1))
+                          : nullptr;
+  if (!mover || mover->team != byTeam || !current) {
+    HoverGround(point, byTeam);
+    return point;
+  }
+  const bool knownRefused = refusedDragUnit_ == mover->id && refusedDragFrom_ == MoveChainEnd() &&
+                            refusedDragPoint_ == point && refusedDragRevision_ == frontierRevision_;
+  if (!knownRefused) {
+    HoverGround(point, byTeam);
+    if (movePreviewValid_) return point;
+    refusedDragUnit_ = mover->id;
+    refusedDragFrom_ = MoveChainEnd();
+    refusedDragPoint_ = point;
+    refusedDragRevision_ = frontierRevision_;
+  }
+  HoverGround(*current, byTeam);
+  if (movePreviewValid_) return *current;
+  HoverGround(point, byTeam);
+  return point;
+}
+
 std::optional<glm::vec3> GameLogic::PlaceDefaultMoveMarker(Team byTeam) {
   if (mode_ != InputMode::AwaitingMoveDestination) return std::nullopt;
   const Unit* mover = FindUnit(selectedUnitId_.value_or(-1));

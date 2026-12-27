@@ -3681,6 +3681,35 @@ void DrawAimMarker(const Shader& colorShader, ColorTriangleMesh& mesh,
   mesh.Draw();
 }
 
+// The next-position marker: a military-map strike mark, a flat X lying on the
+// surface. The arms sit diagonally to the camera so it reads as an X (never a
+// "+") from any yaw, and grow with distance so it survives zooming out.
+void DrawStrikeMark(const Shader& colorShader, ColorTriangleMesh& mesh, const glm::mat4& viewProj,
+                    const glm::mat4& view, const glm::vec3& position, const glm::vec3& normal,
+                    const glm::vec4& color) {
+  const float distance = glm::length(glm::vec3(view * glm::vec4(position, 1.0f)));
+  const float arm = glm::clamp(distance * 0.028f, 0.55f, 2.4f);  // Centre to tip.
+  const float halfWidth = arm * 0.16f;
+  const glm::vec3 screenRight(view[0][0], view[1][0], view[2][0]);
+  const glm::vec3 right = glm::normalize(screenRight - normal * glm::dot(screenRight, normal));
+  const glm::vec3 forward = glm::cross(normal, right);
+  const glm::vec3 center = position + normal * 0.05f;
+  std::vector<ColorTriangleMesh::Vertex> vertices;
+  for (const glm::vec3& dir :
+       {glm::normalize(right + forward), glm::normalize(right - forward)}) {
+    const glm::vec3 side = glm::cross(normal, dir) * halfWidth;
+    const glm::vec3 a = center - dir * arm;
+    const glm::vec3 b = center + dir * arm;
+    for (const glm::vec3& v : {a - side, b - side, b + side, a - side, b + side, a + side}) {
+      vertices.push_back({v, color});
+    }
+  }
+  colorShader.Use();
+  mesh.SetVertices(vertices);
+  colorShader.SetMat4("uMVP", viewProj);
+  mesh.Draw();
+}
+
 // Issue #136: everything `team`'s pane must keep visible this frame -- the
 // team's own living figures, the movement-frontier overlay, movement
 // indicators (preview/planned paths, destination ghosts) and remembered-
@@ -6330,6 +6359,11 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     DrawHighlight(unlitShader_, highlightRing_, viewProj, OnSurface(position), color,
                   SurfaceNormal(position));
   };
+  const auto DrawStrikeMarkOnSurface = [&](const glm::vec3& position, const glm::vec4& color) {
+    DrawStrikeMark(colorShader_, aimOverlayMesh_, viewProj, view, OnSurface(position),
+                   SurfaceNormal(position), color);
+    unlitShader_.Use();
+  };
   // Each pane shows only its own team's FOV cones -- your own vision,
   // not intel about what the enemy can see. Translucent overlay: blend
   // on, no depth writes (so it never occludes anything drawn after it).
@@ -7249,12 +7283,12 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     drawMovePath(*overlays.movePreviewPath,
                  overlays.movePreviewRides ? *overlays.movePreviewRides : kNoRides,
                  previewColor);
-    // Mark the final position with the same ring used for selection.
-    DrawHighlightOnSurface(overlays.movePreviewPath->back(), previewColor);
+    // Mark the final position with the strike mark.
+    DrawStrikeMarkOnSurface(overlays.movePreviewPath->back(), previewColor);
     glDisable(GL_BLEND);
   } else if (overlays.invalidHoverHighlight) {
-    DrawHighlightOnSurface(*overlays.invalidHoverHighlight,
-                  glm::vec4(0.9f, 0.15f, 0.15f, 1.0f));
+    DrawStrikeMarkOnSurface(*overlays.invalidHoverHighlight,
+                            glm::vec4(0.9f, 0.15f, 0.15f, 1.0f));
   }
   // Throw arc + blast radius ring; a ring is a flat polyline at the landing
   // height, drawn with the same line routine as move paths.

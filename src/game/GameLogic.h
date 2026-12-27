@@ -653,6 +653,13 @@ class GameLogic {
   std::optional<glm::vec3> PlaceDefaultMoveMarker(Team byTeam);
   // Where the current hover preview ends (the next-position marker), when valid.
   std::optional<glm::vec3> MovePreviewEnd() const;
+  // Moves the next-position marker toward `point` (mouse hover, touch drag or
+  // tap). The marker never leaves the legal area: an illegal `point` leaves it
+  // at `current` (its last legal spot), with the preview showing that spot.
+  // Follows `point` anyway when there is no legal `current` to hold, or when
+  // `byTeam` is not the mover's. Returns where the marker now is.
+  glm::vec3 DragMoveMarker(const glm::vec3& point, Team byTeam,
+                           const std::optional<glm::vec3>& current);
   // Camera-ray form of the move hover/click: resolves the ray to the
   // walkable surface the move selector should land on. While a move
   // frontier is up, surfaces the mover cannot stop on this leg are
@@ -1168,6 +1175,12 @@ class GameLogic {
   std::vector<glm::vec3> movePreviewPath_;
   bool movePreviewValid_ = false;
   bool movePreviewBlocked_ = false;
+  // DragMoveMarker memo: the last refused point, so a pointer resting outside
+  // the legal area doesn't re-run the pathfinder every frame.
+  int refusedDragUnit_ = -1;
+  glm::vec3 refusedDragFrom_{0.0f};
+  glm::vec3 refusedDragPoint_{0.0f};
+  int refusedDragRevision_ = -1;
   // HoverGround memo key: the preview stands until one of its inputs moves
   // (unit -1 = no valid preview cached). See HoverGround.
   int hoverKeyUnit_ = -1;

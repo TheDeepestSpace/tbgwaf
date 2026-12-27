@@ -2559,10 +2559,12 @@ int main() {
           // are transparent, so the marker lands on the floor the frontier
           // is drawn on.
           if (const auto point = game.ResolveMoveRay(ray.origin, ray.direction)) {
-            hoveredGroundPoint = *point;
-            hasHoveredGroundPoint = true;
             // Team-tagged: a pane of the other team just clears the preview.
-            game.HoverGround(*point, paneTeam(pane));
+            // Past the legal boundary the marker holds its last legal spot.
+            hoveredGroundPoint = game.DragMoveMarker(
+                *point, paneTeam(pane),
+                markerPlaced ? std::optional<glm::vec3>(hoveredGroundPoint) : std::nullopt);
+            hasHoveredGroundPoint = true;
           }
         };
         if (markerDragging && markerDragPane >= 0) {
@@ -2718,14 +2720,17 @@ int main() {
           // Same frontier-aware pick as the hover, so the click lands
           // exactly where the selector ring showed it would.
           if (const auto point = game.ResolveMoveRay(clickRay.origin, clickRay.direction)) {
+            // Outside the legal area the marker stays at its last legal spot.
+            const glm::vec3 marker = game.DragMoveMarker(
+                *point, clickTeam,
+                markerPlaced ? std::optional<glm::vec3>(hoveredGroundPoint) : std::nullopt);
             if (leftClickTouch) {
               // Touch tap (issue #394): move the marker under the finger but
               // do not commit; the Commit button does that.
-              hoveredGroundPoint = *point;
+              hoveredGroundPoint = marker;
               hasHoveredGroundPoint = true;
-              game.HoverGround(*point, clickTeam);
             } else {
-              game.ClickGround(*point, clickTeam);  // Mouse click seals it.
+              game.ClickGround(marker, clickTeam);  // Mouse click seals it.
             }
           }
         }

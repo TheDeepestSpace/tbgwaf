@@ -1163,6 +1163,31 @@ void TestDefaultMoveMarkerAutoPlacement() {
   }
 }
 
+void TestDragMoveMarkerHoldsAtLastLegalSpot() {
+  GameLogic game(LegacyScene());  // Unit 0 at (-8, 0, -4).
+  MakePassive(game);
+  game.ClickUnit(0, Team::Blue);
+  game.ChooseMove();
+  const glm::vec3 legal(-6.0f, 0.0f, -4.0f);
+  const glm::vec3 outside(60.0f, 0.0f, -4.0f);  // Off the map.
+  // With no legal spot to hold yet, the marker follows the pointer (invalid).
+  CHECK(game.DragMoveMarker(outside, Team::Blue, std::nullopt) == outside);
+  CHECK(!game.MovePreviewValid());
+  glm::vec3 marker = game.DragMoveMarker(legal, Team::Blue, outside);
+  CHECK(marker == legal);
+  // Past the boundary it holds, including while the pointer rests there.
+  for (int frame = 0; frame < 2; ++frame) {
+    marker = game.DragMoveMarker(outside, Team::Blue, marker);
+    CHECK(marker == legal);
+    CHECK(game.MovePreviewValid());
+  }
+  // Back inside, it follows again.
+  const glm::vec3 back(-7.0f, 0.0f, -3.0f);
+  marker = game.DragMoveMarker(back, Team::Blue, marker);
+  CHECK(marker == back);
+  CHECK(game.MovePreviewValid());
+}
+
 void TestFutureLegOverlapRejected() {
   GameLogic game(LegacyScene());
   MakePassive(game);
@@ -7228,6 +7253,7 @@ int main() {
   TestMoveFrontierRoutesAroundObstacle();
   TestClickChainsLegsAcrossRounds();
   TestDefaultMoveMarkerAutoPlacement();
+  TestDragMoveMarkerHoldsAtLastLegalSpot();
   TestManualReplanClearsQueuedLegs();
   TestFutureLegOverlapRejected();
   TestFutureLegDodgesPlannedFigure();

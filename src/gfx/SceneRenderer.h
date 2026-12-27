@@ -113,7 +113,7 @@ inline void ApplyThermalProfile(bool dark, RenderDebugOptions* options) {
 // and the visual scenario harness show the same overlays.
 struct PaneOverlays {
   std::optional<glm::vec3> selectionHighlight;     // Selected figure's position (roof cut, shot cone).
-  std::optional<glm::vec3> invalidHoverHighlight;  // Red ring on an unreachable hover point.
+  std::optional<glm::vec3> invalidHoverHighlight;  // Red X on an unreachable hover point.
   const std::vector<glm::vec3>* movePreviewPath = nullptr;  // Yellow preview polyline.
   const tactics::ReachField* moveFrontier = nullptr;  // Reachable-area gradient + border.
   // Styles the frontier glow by cover kind (#290/#292): full gradient at

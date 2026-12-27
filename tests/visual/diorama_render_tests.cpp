@@ -1,5 +1,5 @@
 // Exercise the actual GLES focus and composite passes, including changes
-// of pane size, and check that selected figures bypass both effects.
+// of pane size, and check that figures and aim markers bypass both effects.
 #include <SDL.h>
 #include <GLES3/gl3.h>
 
@@ -24,12 +24,17 @@ void CheckDiorama(gfx::SceneRenderer& renderer) {
   tactics::Unit unit;
   unit.id = 1;
   unit.team = tactics::Team::Red;
-  unit.position = {0.0f, 0.0f, 0.0f};
+  unit.position = {-0.6f, 0.0f, -0.45f};
   scene.units.push_back(unit);
+  tactics::Unit target;
+  target.id = 2;
+  target.team = tactics::Team::Blue;
+  target.position = -unit.position;
+  scene.units.push_back(target);
   tactics::GameLogic game(scene);
   game.ClickUnit(unit.id, unit.team);
   Require(game.SelectedUnitId() == unit.id, "Could not select the test figure");
-  const auto overlays = gfx::BuildPaneOverlays(game, unit.team);
+  auto overlays = gfx::BuildPaneOverlays(game, unit.team);
   gfx::OrbitCamera camera;
   camera.target.y = 0.7f;
   gfx::RenderDebugOptions options;
@@ -46,6 +51,11 @@ void CheckDiorama(gfx::SceneRenderer& renderer) {
   };
 
   const auto lit = render();
+  // In the live app AO and NPR have already allocated the shared capture
+  // before the player enables Diorama for the first time.
+  options.thermal = options.npr = true;
+  const auto aoNpr = render();
+  options.thermal = options.npr = false;
   options.diorama = true;
   auto& settings = options.dioramaSettings;
   const auto miniature = render();
@@ -60,13 +70,21 @@ void CheckDiorama(gfx::SceneRenderer& renderer) {
   settings.screenBandWidth = 1.0f;
   Require(render() == lit, "Fully focused pane changed the lit image");
   settings = {};
+  options.diorama = false;
+  options.thermal = options.npr = true;
+  Require(render() == aoNpr, "Diorama leaked into the default view");
+  options.thermal = options.npr = false;
+  options.diorama = true;
   render(641, 719);
   Require(render() == miniature, "Larger pane leaked into a smaller pane");
   unsigned char outside[4];
   glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, outside);
   Require(outside[0] == 255 && outside[1] == 0 && outside[2] == 255, "Wrote outside the pane");
 
-  // Force the figure far outside the focus band at both zoom stops.
+  // Force both figures and the aim marker between them outside the focus
+  // band. Compare the marker's silhouette because its translucent pixels
+  // pick up some of the background color.
+  overlays.aimMarker = camera.target;
   settings.focusOffset = 30.0f;
   settings.maxBlurPx = 12.0f;
   for (float zoom : {-500.0f, 500.0f}) {
@@ -76,14 +94,24 @@ void CheckDiorama(gfx::SceneRenderer& renderer) {
     const auto before = render(641, 719);
     options.diorama = true;
     const auto after = render(641, 719);
-    int red = 0;
+    Require(before != after, "Diorama had no effect at zoom limit");
+    int red = 0, blue = 0, green = 0;
     for (size_t i = 0; i < before.size(); i += 4) {
-      if (before[i] <= std::max(before[i + 1], before[i + 2]) + 30) continue;
-      ++red;
+      const auto marker = [i](const auto& pixels) {
+        return pixels[i + 1] > std::max(pixels[i], pixels[i + 2]) + 30;
+      };
+      Require(marker(before) == marker(after), "Diorama changed the aim marker silhouette");
+      if (marker(before)) ++green;
+      const bool selected = before[i] > std::max(before[i + 1], before[i + 2]) + 30;
+      const bool enemy = before[i + 2] > std::max(before[i], before[i + 1]) + 30;
+      if (!selected && !enemy) continue;
+      red += selected;
+      blue += enemy;
       Require(std::equal(before.begin() + i, before.begin() + i + 3, after.begin() + i),
               "Diorama changed a figure pixel");
     }
-    Require(red > 0, "No visible red figure at zoom limit");
+    Require(red > 0 && blue > 0, "Missing selected figure or target at zoom limit");
+    Require(green > 0, "No visible aim marker at zoom limit");
   }
 }
 }  // namespace

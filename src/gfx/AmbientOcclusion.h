@@ -68,6 +68,12 @@ class AmbientOcclusion {
   // just those pixels onto `target`, scaled by `opacity` or
   // `interiorOpacity` per tag.
   void BeginFaded();
+  // Issue #405 see-through crossfade: SaveScene() copies the G-buffer
+  // aside and rebinds it for more opaque geometry (depth kept), so a second
+  // Composite() can show the scene with blocks mid-transition still opaque;
+  // RestoreScene() puts the saved G-buffer back for the passes that follow.
+  void SaveScene();
+  void RestoreScene();
   // Round maps (issue #398): contact shading and outlines fade out with the
   // lit pass's haze past the playable circle (radius 0 = none).
   void SetHaze(float radius, float depth) { haze_ = glm::vec2(radius, depth); }
@@ -79,6 +85,8 @@ class AmbientOcclusion {
   Shader occlusionShader_, compositeShader_, nprShader_, fadedOutlineShader_;
   GLuint sceneFbo_ = 0, occlusionFbo_ = 0, vao_ = 0;
   GLuint color_ = 0, normal_ = 0, depth_ = 0, occlusion_ = 0;
+  GLuint backupFbo_ = 0, backupColor_ = 0, backupNormal_ = 0, backupDepth_ = 0;
+  int backupWidth_ = 0, backupHeight_ = 0;
   glm::vec2 haze_{0.0f};
   int width_ = 0, height_ = 0;                    // Current pane.
   int allocatedWidth_ = 0, allocatedHeight_ = 0;  // Target textures.

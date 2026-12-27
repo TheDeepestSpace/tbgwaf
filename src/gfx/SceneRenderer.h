@@ -244,6 +244,9 @@ class SceneRenderer {
   int thermalSceneWidth_ = 0;
   int thermalSceneHeight_ = 0;
   void ApplyThermalSensor(int x, int y, int width, int height);
+  // Issue #405: points the overlay shaders' CrossfadeWeight at the pane's
+  // crossfade target (pane origin x, y), or switches it off.
+  void SetCrossfadeOverlay(bool active, int x, int y);
   CubeMesh cubeMesh_;
   SphereMesh sphereMesh_;
   LineMesh pathLine_;
@@ -381,6 +384,15 @@ class SceneRenderer {
   tactics::HeightField terrainKey_;
   GLuint shadowFbo_ = 0;
   GLuint shadowDepthTex_ = 0;
+  // Issue #405: scratch target of the see-through crossfade, sized to the
+  // pane: the nearest transitioning surface's depth and (alpha) eased level.
+  GLuint crossfadeFbo_ = 0;
+  GLuint crossfadeDepthTex_ = 0;
+  GLuint crossfadeFadeTex_ = 0;
+  // AO view: the pane composited with the transitioning blocks opaque.
+  GLuint crossfadeColorFbo_ = 0, crossfadeColorTex_ = 0, crossfadeVao_ = 0;
+  int crossfadeColorWidth_ = 0, crossfadeColorHeight_ = 0;
+  int crossfadeWidth_ = 0, crossfadeHeight_ = 0;
   glm::vec3 lightDir_{0.0f, -1.0f, 0.0f};
   glm::mat4 lightSpaceMatrix_{1.0f};
 
@@ -392,6 +404,7 @@ class SceneRenderer {
   FovOverlayMode fovOverlayMode_ = FovOverlayMode::CpuAnalytic;
   float fovProbeHeight_ = 0.0f;
   Shader fovMaskShader_;
+  Shader crossfadeHaloShader_;
   LitTriangleMesh fovSceneMesh_;
   // Pavement (sidewalk slabs/patches, roads) receives the tint but does not
   // cast into the depth maps: gameplay LOS ignores it, and a 0.12 curb as a

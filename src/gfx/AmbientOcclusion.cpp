@@ -408,6 +408,11 @@ void AmbientOcclusion::Destroy() {
   if (occlusionFbo_) glDeleteFramebuffers(1, &occlusionFbo_);
   if (vao_) glDeleteVertexArrays(1, &vao_);
   color_ = normal_ = depth_ = occlusion_ = sceneFbo_ = occlusionFbo_ = vao_ = 0;
+  const GLuint backups[] = {backupColor_, backupNormal_, backupDepth_};
+  glDeleteTextures(3, backups);
+  if (backupFbo_) glDeleteFramebuffers(1, &backupFbo_);
+  backupFbo_ = backupColor_ = backupNormal_ = backupDepth_ = 0;
+  backupWidth_ = backupHeight_ = 0;
   width_ = height_ = allocatedWidth_ = allocatedHeight_ = 0;
 }
 
@@ -590,6 +595,67 @@ void AmbientOcclusion::CompositeNpr(GLuint target, int x, int y, const glm::mat4
   glBindVertexArray(0);
   glDepthFunc(GL_LESS);
   for (int unit = 3; unit >= 0; --unit) BindTexture(0, unit);
+}
+
+namespace {
+// Copies the color attachments 0 and 1 and depth/stencil of `from` into the
+// same attachments of `to` (identical formats), over a width x height corner.
+void CopyGBuffer(GLuint from, GLuint to, int width, int height) {
+  glDisable(GL_SCISSOR_TEST);
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, from);
+  glBindFramebuffer(GL_DRAW_FRAMEBUFFER, to);
+  for (int i = 0; i < 2; ++i) {
+    const GLenum attachment = GL_COLOR_ATTACHMENT0 + i;
+    const GLenum drawBuffers[] = {i == 0 ? attachment : GL_NONE, i == 1 ? attachment : GL_NONE};
+    glReadBuffer(attachment);
+    glDrawBuffers(2, drawBuffers);
+    glBlitFramebuffer(0, 0, width, height, 0, 0, width, height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+  }
+  glBlitFramebuffer(0, 0, width, height, 0, 0, width, height,
+                    GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT, GL_NEAREST);
+  const GLenum both[] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
+  glDrawBuffers(2, both);
+  glReadBuffer(GL_COLOR_ATTACHMENT0);
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, from);
+  glDrawBuffers(2, both);
+  glReadBuffer(GL_COLOR_ATTACHMENT0);
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  glEnable(GL_SCISSOR_TEST);
+}
+}  // namespace
+
+void AmbientOcclusion::SaveScene() {
+  if (!sceneFbo_) return;
+  if (backupWidth_ != allocatedWidth_ || backupHeight_ != allocatedHeight_) {
+    if (!backupFbo_) glGenFramebuffers(1, &backupFbo_);
+    glActiveTexture(GL_TEXTURE0);
+    Allocate(backupColor_, GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, allocatedWidth_, allocatedHeight_);
+    Allocate(backupNormal_, GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, allocatedWidth_,
+             allocatedHeight_);
+    Allocate(backupDepth_, GL_DEPTH24_STENCIL8, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8,
+             allocatedWidth_, allocatedHeight_);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glBindFramebuffer(GL_FRAMEBUFFER, backupFbo_);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, backupColor_, 0);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, backupNormal_, 0);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D,
+                           backupDepth_, 0);
+    backupWidth_ = allocatedWidth_;
+    backupHeight_ = allocatedHeight_;
+  }
+  CopyGBuffer(sceneFbo_, backupFbo_, width_, height_);
+  glBindFramebuffer(GL_FRAMEBUFFER, sceneFbo_);
+  glViewport(0, 0, width_, height_);
+  glScissor(0, 0, width_, height_);
+  glDisable(GL_BLEND);
+  glEnable(GL_DEPTH_TEST);
+  glDepthMask(GL_TRUE);
+  glDepthFunc(GL_LESS);
+}
+
+void AmbientOcclusion::RestoreScene() {
+  if (!sceneFbo_ || !backupFbo_) return;
+  CopyGBuffer(backupFbo_, sceneFbo_, width_, height_);
 }
 
 void AmbientOcclusion::BeginFaded() {

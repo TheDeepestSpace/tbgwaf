@@ -147,8 +147,8 @@ constexpr float kInteriorFadeOpacity = 0.8f;
 // long (smoothstep), instead of popping.
 constexpr float kFadeSeconds = 0.5f;
 // Eased (smoothstep) fraction of the way to fully faded at fade `level`
-// (0 opaque .. 1 fully faded, linear in time). Also the dithered-discard
-// fraction of a transitioning block's opaque re-draw (uDitherFade).
+// (0 opaque .. 1 fully faded, linear in time). Also the translucent look's
+// share of a transitioning block's crossfade (1 - its opaque re-draw's alpha).
 float EasedFadeLevel(float level) {
   level = std::clamp(level, 0.0f, 1.0f);
   return level * level * (3.0f - 2.0f * level);
@@ -175,6 +175,34 @@ void main() {
 }
 )";
 
+const char* kCrossfadeOverlayGlsl = R"(
+// Issue #405 see-through crossfade, overlay side: an overlay fragment behind
+// the nearest surface of a block mid-transition is weighted by the block's
+// see-through share, as if it were blended under the block's opaque look at
+// 1 - that share (see the crossfade after the see-through pass).
+uniform int uCrossfadeActive;
+uniform highp sampler2D uCrossfadeDepth;
+uniform highp sampler2D uCrossfadeFade;
+uniform highp vec2 uCrossfadeOrigin;
+highp float CrossfadeWeight() {
+  if (uCrossfadeActive == 0) return 1.0;
+  ivec2 texel = ivec2(gl_FragCoord.xy - uCrossfadeOrigin);
+  highp float nearest = texelFetch(uCrossfadeDepth, texel, 0).r;
+  if (gl_FragCoord.z <= nearest + 1e-5) return 1.0;
+  return texelFetch(uCrossfadeFade, texel, 0).a;
+}
+)";
+
+// Splices kCrossfadeOverlayGlsl into an overlay fragment shader in place of
+// its "#pragma crossfade_overlay" line.
+std::string WithCrossfadeOverlay(const char* source) {
+  std::string text(source);
+  const std::string marker = "#pragma crossfade_overlay\n";
+  const size_t at = text.find(marker);
+  if (at != std::string::npos) text.replace(at, marker.size(), kCrossfadeOverlayGlsl);
+  return text;
+}
+
 // Unlit shader with a per-vertex color, for gradient overlays.
 const char* kColorVertexShaderSrc = R"(#version 300 es
 layout(location = 0) in vec3 aPos;
@@ -191,8 +219,9 @@ const char* kColorFragmentShaderSrc = R"(#version 300 es
 precision mediump float;
 in vec4 vColor;
 out vec4 FragColor;
+#pragma crossfade_overlay
 void main() {
-  FragColor = vColor;
+  FragColor = vec4(vColor.rgb, vColor.a * CrossfadeWeight());
 }
 )";
 
@@ -223,6 +252,7 @@ uniform vec4 uCone;   // x = tan(half angle), y = clipped range, z = fade range,
 uniform vec3 uColor;
 uniform int uRequireFacing;
 out vec4 FragColor;
+#pragma crossfade_overlay
 void main() {
   vec3 d = vWorld - uApex;
   float t = dot(d, uAxis);
@@ -237,7 +267,7 @@ void main() {
   // the mask is where a shot is most likely to land.
   float angleFalloff = cos(atan(radial, t) / atan(uCone.x) * 1.57079632679);
   float rangeFalloff = pow(max(1.0 - t / uCone.z, 0.0), 4.0);
-  FragColor = vec4(uColor, uCone.w * angleFalloff * rangeFalloff);
+  FragColor = vec4(uColor, uCone.w * angleFalloff * rangeFalloff * CrossfadeWeight());
 }
 )";
 
@@ -246,8 +276,35 @@ precision mediump float;
 uniform vec4 uColor;
 uniform vec4 uColor2;
 out vec4 FragColor;
+#pragma crossfade_overlay
 void main() {
-  FragColor = uColor;
+  FragColor = vec4(uColor.rgb, uColor.a * CrossfadeWeight());
+}
+)";
+
+// Issue #405 see-through crossfade, AO view: a full-pane triangle blending
+// the pane composited with the transitioning blocks still opaque
+// (uCrossfadeColor) over the pane at uAlpha, where no transitioning surface
+// covers the pixel -- the blocks' contact shading on the ground around them
+// fades with them instead of popping at the end of the transition.
+const char* kCrossfadeHaloVertexShaderSrc = R"(#version 300 es
+void main() {
+  vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}
+)";
+
+const char* kCrossfadeHaloFragmentShaderSrc = R"(#version 300 es
+precision highp float;
+uniform highp sampler2D uCrossfadeDepth;
+uniform highp sampler2D uCrossfadeColor;
+uniform vec2 uCrossfadeOrigin;
+uniform float uAlpha;
+out vec4 FragColor;
+void main() {
+  ivec2 texel = ivec2(gl_FragCoord.xy - uCrossfadeOrigin);
+  if (texelFetch(uCrossfadeDepth, texel, 0).r < 1.0) discard;
+  FragColor = vec4(texelFetch(uCrossfadeColor, texel, 0).rgb, uAlpha);
 }
 )";
 
@@ -295,10 +352,18 @@ uniform int uNpr;
 // G-buffer pass for outlining see-through geometry: 1 shell, 2 interior,
 // 3 interior drawn at the shell's opacity, 4 a stair seen through a slab.
 uniform int uFadedMark;
-// Issue #405: fraction (0..1) of this draw's fragments to discard in a 4x4
-// Bayer pattern -- the opaque half of the see-through crossfade (see
-// drawFadeTransitions). 0 draws everything.
-uniform float uDitherFade;
+// Issue #405 see-through crossfade: 1 keeps only the fragments on the
+// nearest transitioning surface, whose depth the crossfade's depth-only
+// pass left in uCrossfadeDepth (pane-local texels: gl_FragCoord minus
+// uCrossfadeOrigin). See the crossfade after the see-through pass.
+uniform int uCrossfadeNearest;
+uniform highp sampler2D uCrossfadeDepth;
+uniform vec2 uCrossfadeOrigin;
+// With uCrossfadeNearest, AO view: 1 takes the colour from uCrossfadeColor,
+// the pane composited with the transitioning blocks still opaque (contact
+// shading and outlines included), instead of shading it here.
+uniform int uCrossfadeSample;
+uniform highp sampler2D uCrossfadeColor;
 uniform int uCelBands;
 uniform float uCelSoftness;
 // Round maps (issue #398): the playable circle drawn as a thick dark line
@@ -375,17 +440,19 @@ float ComputeShadow(vec3 normal) {
 }
 
 void main() {
-  // Screen-door crossfade (issue #405): a block entering or leaving the
-  // see-through state is re-drawn opaque minus a Bayer-dithered fraction of
-  // its fragments; the translucent re-draw blends into the holes, so its
-  // real look dissolves over the transition instead of swapping out in one
-  // frame.
-  if (uDitherFade > 0.0) {
-    const float kBayer[16] =
-        float[16](0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0,
-                  3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0);
-    ivec2 cell = ivec2(gl_FragCoord.xy) & 3;
-    if (uDitherFade * 16.0 > kBayer[cell.y * 4 + cell.x] + 0.5) discard;
+  if (uCrossfadeNearest != 0) {
+    float nearest =
+        texelFetch(uCrossfadeDepth, ivec2(gl_FragCoord.xy - uCrossfadeOrigin), 0).r;
+    // A few 24-bit depth steps of slack: the same draw, so only quantization
+    // separates this fragment from the stored nearest depth.
+    if (gl_FragCoord.z > nearest + 4.0 / 16777215.0) discard;
+    if (uCrossfadeSample != 0) {
+      FragColor = vec4(
+          texelFetch(uCrossfadeColor, ivec2(gl_FragCoord.xy - uCrossfadeOrigin), 0).rgb,
+          uColor.a);
+      WorldNormal = vec4(0.5, 1.0, 0.5, 1.0);
+      return;
+    }
   }
   vec3 normal = normalize(vWorldNormal);
   vec3 viewDir = normalize(uViewPos - vWorldPos);
@@ -598,6 +665,11 @@ constexpr float kFovMapNear = 0.2f;
 // Unrolled in the shader below: GLSL ES 3.00 only indexes sampler arrays
 // with constant expressions.
 constexpr int kFovMasksPerPass = 6;
+// Issue #405: texture units of the see-through crossfade's scratch target,
+// past the FOV mask maps (units 1 .. 2 * kFovMasksPerPass).
+constexpr GLenum kCrossfadeDepthUnit = 2 * kFovMasksPerPass + 1;
+constexpr GLenum kCrossfadeFadeUnit = 2 * kFovMasksPerPass + 2;
+constexpr GLenum kCrossfadeColorUnit = 2 * kFovMasksPerPass + 3;
 // A figure's cached depth maps are freed after this many RenderPane calls
 // without being used (it died, stopped aiming, or the scene changed).
 constexpr unsigned long long kFovMapIdlePanes = 120;
@@ -654,6 +726,7 @@ uniform float uMapRadius;      // Round map's radius; 0 = no clip.
 uniform vec4 uColor;
 uniform vec4 uColor2;
 out vec4 FragColor;
+#pragma crossfade_overlay
 
 // Perspective depth-buffer value -> distance along the map's view axis.
 float LinearDepth(float bufferDepth) {
@@ -752,6 +825,7 @@ void main() {
   } else {
     FragColor = tint1 ? uColor2 : uColor;
   }
+  FragColor.a *= CrossfadeWeight();
 }
 )";
 
@@ -3851,7 +3925,8 @@ bool IsUnitVisibleForRender(const Unit& unit, Team viewingTeam, bool fogActive,
 }
 
 bool SceneRenderer::Init() {
-  if (!unlitShader_.Compile(kUnlitVertexShaderSrc, kUnlitFragmentShaderSrc)) {
+  if (!unlitShader_.Compile(kUnlitVertexShaderSrc,
+                            WithCrossfadeOverlay(kUnlitFragmentShaderSrc).c_str())) {
     std::fprintf(stderr, "Failed to compile the unlit shader\n");
     return false;
   }
@@ -3863,15 +3938,23 @@ bool SceneRenderer::Init() {
     std::fprintf(stderr, "Failed to compile the shadow depth shader\n");
     return false;
   }
-  if (!colorShader_.Compile(kColorVertexShaderSrc, kColorFragmentShaderSrc)) {
+  if (!colorShader_.Compile(kColorVertexShaderSrc,
+                            WithCrossfadeOverlay(kColorFragmentShaderSrc).c_str())) {
     std::fprintf(stderr, "Failed to compile the vertex-color shader\n");
     return false;
   }
-  if (!coneSurfaceShader_.Compile(kConeSurfaceVertexShaderSrc, kConeSurfaceFragmentShaderSrc)) {
+  if (!coneSurfaceShader_.Compile(kConeSurfaceVertexShaderSrc,
+                                  WithCrossfadeOverlay(kConeSurfaceFragmentShaderSrc).c_str())) {
     std::fprintf(stderr, "Failed to compile the shot-cone surface shader\n");
     return false;
   }
-  if (!fovMaskShader_.Compile(kFovMaskVertexShaderSrc, kFovMaskFragmentShaderSrc)) {
+  if (!crossfadeHaloShader_.Compile(kCrossfadeHaloVertexShaderSrc,
+                                    kCrossfadeHaloFragmentShaderSrc)) {
+    std::fprintf(stderr, "Failed to compile crossfade halo shader\n");
+    return false;
+  }
+  if (!fovMaskShader_.Compile(kFovMaskVertexShaderSrc,
+                              WithCrossfadeOverlay(kFovMaskFragmentShaderSrc).c_str())) {
     std::fprintf(stderr, "Failed to compile the FOV mask shader\n");
     return false;
   }
@@ -4031,6 +4114,16 @@ void SceneRenderer::Destroy() {
   if (shadowFbo_) glDeleteFramebuffers(1, &shadowFbo_);
   shadowDepthTex_ = 0;
   shadowFbo_ = 0;
+  if (crossfadeDepthTex_) glDeleteTextures(1, &crossfadeDepthTex_);
+  if (crossfadeFadeTex_) glDeleteTextures(1, &crossfadeFadeTex_);
+  if (crossfadeFbo_) glDeleteFramebuffers(1, &crossfadeFbo_);
+  crossfadeDepthTex_ = crossfadeFadeTex_ = crossfadeFbo_ = 0;
+  if (crossfadeColorTex_) glDeleteTextures(1, &crossfadeColorTex_);
+  if (crossfadeColorFbo_) glDeleteFramebuffers(1, &crossfadeColorFbo_);
+  if (crossfadeVao_) glDeleteVertexArrays(1, &crossfadeVao_);
+  crossfadeColorTex_ = crossfadeColorFbo_ = crossfadeVao_ = 0;
+  crossfadeColorWidth_ = crossfadeColorHeight_ = 0;
+  crossfadeWidth_ = crossfadeHeight_ = 0;
   for (FovMapSlot& slot : fovMaps_) DestroyFovMaps(&slot);
   fovMaps_.clear();
   if (thermalSceneTex_) glDeleteTextures(1, &thermalSceneTex_);
@@ -5253,7 +5346,12 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   litShader_.SetInt("uNpr", nprActive ? 1 : 0);
   litShader_.SetInt("uCelBands", std::clamp(debug.nprSettings.celBands, 2, 16));
   litShader_.SetFloat("uCelSoftness", std::clamp(debug.nprSettings.celSoftness, 0.0f, 1.0f));
-  litShader_.SetFloat("uDitherFade", 0.0f);
+  litShader_.SetInt("uCrossfadeNearest", 0);
+  litShader_.SetInt("uCrossfadeSample", 0);
+  litShader_.SetInt("uCrossfadeDepth", static_cast<int>(kCrossfadeDepthUnit));
+  litShader_.SetInt("uCrossfadeColor", static_cast<int>(kCrossfadeColorUnit));
+  SetCrossfadeOverlay(false, x, y);
+  litShader_.Use();
   // Issue #398: the round map's boundary line and the haze past it
   // (figures excepted, below).
   const glm::vec3 boundaryLine(game.GetScene().mapRadius, kBoundaryLineHalfWidth,
@@ -5261,7 +5359,10 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   litShader_.SetVec3("uBoundary", boundaryLine);
   litShader_.SetVec3("uHazeColor", voidColor);
   thermalOcclusion_.SetHaze(game.GetScene().mapRadius, kBoundaryHazeDepth);
+  // Last material set, so a deferred crossfade draw (below) can restore it.
+  ThermalMaterial currentThermalMaterial = ThermalMaterial::Building;
   const auto thermalMaterial = [&](ThermalMaterial material) {
+    currentThermalMaterial = material;
     if (debug.thermal || nprActive) {
       litShader_.SetInt("uThermalMaterial", static_cast<int>(material));
     }
@@ -5280,20 +5381,26 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   // is not enough on its own -- the moment a piece's fade level leaves 0 it
   // is dropped from the opaque pass, so its real look (window cuts, facade
   // relief, received shadows, and everything the depth buffer hid behind
-  // it) swapped for the translucent prism in a single frame, and swapped
+  // it) would swap for the translucent prism in a single frame, and swap
   // back just as sharply when the level returned to 0. A transitioning
-  // piece (0 < level < 1) is therefore re-drawn right after its batch's
-  // opaque draw, depth writes intact, minus an eased Bayer-dithered
-  // fraction of its fragments (uDitherFade); the translucent re-draw after
-  // the figures blends into the discarded pixels only, so the two
-  // representations cross-fade per pixel and both ends of the transition
-  // match the steady states exactly.
+  // piece (0 < level < 1) is therefore recorded here and re-drawn opaque
+  // after the see-through pass, alpha-blended at 1 - eased level over the
+  // translucent result (see the crossfade there), so the two looks
+  // cross-fade per pixel and both ends of the transition match the steady
+  // states exactly.
+  struct FadeTransition {
+    float fade;  // Eased level: the translucent look's share.
+    ThermalMaterial material;
+    std::function<void(float alpha)> draw;  // Opaque re-draw at this alpha.
+  };
+  std::vector<FadeTransition> fadeTransitions;
+  bool crossfadeComposited = false;  // AO view: crossfadeColorTex_ is this pane's.
   const auto drawFadeTransitions = [&](const LitTriangleMesh& mesh, const glm::vec4& color,
                                        size_t groupCount,
                                        const std::function<float(int)>& levelOf) {
     if (debug.disableOcclusionFade || !mesh.HasGeometry()) return;
     // Pieces that started their transition together share one level, so one
-    // dithered draw per distinct value (almost always a single one).
+    // draw per distinct value (almost always a single one).
     std::vector<float> fades;
     for (size_t g = 0; g < groupCount; ++g) {
       const float level = levelOf(static_cast<int>(g));
@@ -5302,14 +5409,16 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       if (std::find(fades.begin(), fades.end(), fade) == fades.end()) fades.push_back(fade);
     }
     for (const float fade : fades) {
-      litShader_.SetFloat("uDitherFade", fade);
-      DrawLitVisible(litShader_, mesh, viewProj, lightSpaceMatrix_, color, onScreen,
-                     [&](int g) {
-                       const float level = levelOf(g);
-                       return level <= 0.0f || level >= 1.0f || EasedFadeLevel(level) != fade;
-                     });
+      fadeTransitions.push_back(
+          {fade, currentThermalMaterial, [&, meshPtr = &mesh, color, levelOf, fade](float alpha) {
+             DrawLitVisible(litShader_, *meshPtr, viewProj, lightSpaceMatrix_,
+                            glm::vec4(glm::vec3(color), alpha), onScreen, [&](int g) {
+                              const float level = levelOf(g);
+                              return level <= 0.0f || level >= 1.0f ||
+                                     EasedFadeLevel(level) != fade;
+                            });
+           }});
     }
-    if (!fades.empty()) litShader_.SetFloat("uDitherFade", 0.0f);
   };
   const auto surfaceFadeLevel = [&](int i) {
     return i >= 0 && i < static_cast<int>(fadeLevels.surface.size()) ? fadeLevels.surface[i]
@@ -5571,8 +5680,8 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       DrawLitModel(litShader_, geometryMesh_, viewProj, lightSpaceMatrix_, glm::mat4(1.0f),
                    glm::vec4(kObstacleColor * 0.82f, 1.0f));
     }
-    // Chunks in see-through transition, dithered like the static batches
-    // above (see drawFadeTransitions).
+    // Chunks in see-through transition, cross-faded like the static
+    // batches above (see drawFadeTransitions).
     if (!debug.disableOcclusionFade) {
       const size_t chunkCount = std::min(debrisChunks_.size(), fadeLevels.chunk.size());
       std::vector<float> fades;
@@ -5583,22 +5692,23 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
         if (std::find(fades.begin(), fades.end(), fade) == fades.end()) fades.push_back(fade);
       }
       for (const float fade : fades) {
-        std::pair<std::vector<LitTriangleMesh::Vertex>, std::vector<GLuint>> mesh;
-        for (size_t c = 0; c < chunkCount; ++c) {
-          const float level = fadeLevels.chunk[c];
-          if (level <= 0.0f || level >= 1.0f || EasedFadeLevel(level) != fade) continue;
-          const GLuint base = static_cast<GLuint>(mesh.first.size());
-          mesh.first.insert(mesh.first.end(), debrisChunks_[c].vertices.begin(),
-                            debrisChunks_[c].vertices.end());
-          for (const GLuint i : debrisChunks_[c].indices) mesh.second.push_back(base + i);
-        }
-        if (mesh.second.empty()) continue;
-        geometryMesh_.SetMesh(mesh.first, mesh.second);
-        litShader_.SetFloat("uDitherFade", fade);
-        DrawLitModel(litShader_, geometryMesh_, viewProj, lightSpaceMatrix_, glm::mat4(1.0f),
-                     glm::vec4(kObstacleColor * 0.82f, 1.0f));
+        fadeTransitions.push_back({fade, ThermalMaterial::Building, [&, chunkCount,
+                                                                      fade](float alpha) {
+          std::pair<std::vector<LitTriangleMesh::Vertex>, std::vector<GLuint>> mesh;
+          for (size_t c = 0; c < chunkCount; ++c) {
+            const float level = fadeLevels.chunk[c];
+            if (level <= 0.0f || level >= 1.0f || EasedFadeLevel(level) != fade) continue;
+            const GLuint base = static_cast<GLuint>(mesh.first.size());
+            mesh.first.insert(mesh.first.end(), debrisChunks_[c].vertices.begin(),
+                              debrisChunks_[c].vertices.end());
+            for (const GLuint i : debrisChunks_[c].indices) mesh.second.push_back(base + i);
+          }
+          if (mesh.second.empty()) return;
+          geometryMesh_.SetMesh(mesh.first, mesh.second);
+          DrawLitModel(litShader_, geometryMesh_, viewProj, lightSpaceMatrix_, glm::mat4(1.0f),
+                       glm::vec4(kObstacleColor * 0.82f, alpha));
+        }});
       }
-      if (!fades.empty()) litShader_.SetFloat("uDitherFade", 0.0f);
     }
   }
   thermalMaterial(ThermalMaterial::Figure);
@@ -5631,6 +5741,54 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     } else {
       thermalOcclusion_.Composite(targetFramebuffer, x, y, view, proj, debug.thermalBlackHot,
                                   debug.thermalAo, debug.npr ? &debug.nprSettings : nullptr);
+    }
+    // Issue #405 crossfade, AO view: the opaque look of a block mid
+    // transition includes its contact shading (on itself and on the ground
+    // around it) and outlines, which only the composite produces. So the
+    // pane is composited a second time, into crossfadeColorTex_, with the
+    // transitioning pieces drawn opaque into the G-buffer; the crossfade
+    // after the see-through pass blends from that image.
+    if (!fadeTransitions.empty()) {
+      glActiveTexture(GL_TEXTURE0 + kCrossfadeColorUnit);
+      glBindTexture(GL_TEXTURE_2D, 0);
+      if (crossfadeColorWidth_ != width || crossfadeColorHeight_ != height ||
+          !crossfadeColorFbo_) {
+        if (!crossfadeColorFbo_) glGenFramebuffers(1, &crossfadeColorFbo_);
+        if (!crossfadeColorTex_) glGenTextures(1, &crossfadeColorTex_);
+        glBindTexture(GL_TEXTURE_2D, crossfadeColorTex_);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                     nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, crossfadeColorFbo_);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                               crossfadeColorTex_, 0);
+        crossfadeColorWidth_ = width;
+        crossfadeColorHeight_ = height;
+      }
+      glActiveTexture(GL_TEXTURE0);
+      thermalOcclusion_.SaveScene();
+      litShader_.Use();
+      glBindTexture(GL_TEXTURE_2D, shadowDepthTex_);
+      for (const FadeTransition& t : fadeTransitions) {
+        thermalMaterial(t.material);
+        t.draw(1.0f);
+      }
+      if (nprActive) {
+        thermalOcclusion_.CompositeNpr(crossfadeColorFbo_, 0, 0, view, proj, debug.nprSettings);
+      } else {
+        thermalOcclusion_.Composite(crossfadeColorFbo_, 0, 0, view, proj, debug.thermalBlackHot,
+                                    debug.thermalAo,
+                                    debug.npr ? &debug.nprSettings : nullptr);
+      }
+      thermalOcclusion_.RestoreScene();
+      glBindFramebuffer(GL_FRAMEBUFFER, targetFramebuffer);
+      glViewport(x, y, width, height);
+      glScissor(x, y, width, height);
+      crossfadeComposited = true;
     }
     litShader_.Use();
     glActiveTexture(GL_TEXTURE0);
@@ -6481,6 +6639,122 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     glDisable(GL_CULL_FACE);
     glFrontFace(GL_CCW);
     glDisable(GL_STENCIL_TEST);
+    // Issue #405 crossfade: the transitioning pieces recorded in the opaque
+    // pass are blended back over the see-through result at 1 - eased level
+    // f, so each pixel reads (1 - f) * opaque + f * see-through. Only the
+    // nearest transitioning surface may blend (a building's far walls or
+    // floors must not stack up behind its front wall), and the pane's depth
+    // buffer must stay as the see-through state has it. So a first pass
+    // renders the pieces into a scratch target -- depth, plus each piece's f
+    // in the alpha channel -- and the blended pass keeps only the fragments
+    // at that depth, depth-tested against the scene but writing no depth.
+    // The overlays drawn later read the same target to weight whatever lies
+    // behind such a surface by f (CrossfadeWeight in their shaders), so a
+    // FOV cone seen through the block fades in and out with it instead of
+    // popping.
+    if (!fadeTransitions.empty()) {
+      litShader_.Use();
+      glDisable(GL_BLEND);
+      glDisable(GL_STENCIL_TEST);
+      // Neither texture may be bound for sampling while it is the target.
+      for (const GLenum unit : {kCrossfadeDepthUnit, kCrossfadeFadeUnit}) {
+        glActiveTexture(GL_TEXTURE0 + unit);
+        glBindTexture(GL_TEXTURE_2D, 0);
+      }
+      glActiveTexture(GL_TEXTURE0);
+      if (crossfadeWidth_ != width || crossfadeHeight_ != height || !crossfadeFbo_) {
+        if (!crossfadeFbo_) glGenFramebuffers(1, &crossfadeFbo_);
+        if (!crossfadeDepthTex_) glGenTextures(1, &crossfadeDepthTex_);
+        if (!crossfadeFadeTex_) glGenTextures(1, &crossfadeFadeTex_);
+        const auto allocate = [&](GLuint tex, GLint internalFormat, GLenum format, GLenum type) {
+          glBindTexture(GL_TEXTURE_2D, tex);
+          glTexImage2D(GL_TEXTURE_2D, 0, internalFormat, width, height, 0, format, type, nullptr);
+          glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+          glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+          glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+          glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        };
+        allocate(crossfadeDepthTex_, GL_DEPTH_COMPONENT24, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT);
+        allocate(crossfadeFadeTex_, GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, crossfadeFbo_);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D,
+                               crossfadeDepthTex_, 0);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                               crossfadeFadeTex_, 0);
+        const GLenum colorBuffer = GL_COLOR_ATTACHMENT0;
+        glDrawBuffers(1, &colorBuffer);
+        crossfadeWidth_ = width;
+        crossfadeHeight_ = height;
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, shadowDepthTex_);
+      }
+      glBindFramebuffer(GL_FRAMEBUFFER, crossfadeFbo_);
+      glViewport(0, 0, width, height);
+      glScissor(0, 0, width, height);
+      glDepthMask(GL_TRUE);
+      glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+      glClear(GL_DEPTH_BUFFER_BIT | GL_COLOR_BUFFER_BIT);
+      glDepthFunc(GL_LESS);
+      // The lit shader writes the draw's alpha straight through: f.
+      for (const FadeTransition& t : fadeTransitions) t.draw(t.fade);
+      glBindFramebuffer(GL_FRAMEBUFFER, targetFramebuffer);
+      glViewport(x, y, width, height);
+      glScissor(x, y, width, height);
+      glActiveTexture(GL_TEXTURE0 + kCrossfadeDepthUnit);
+      glBindTexture(GL_TEXTURE_2D, crossfadeDepthTex_);
+      glActiveTexture(GL_TEXTURE0 + kCrossfadeFadeUnit);
+      glBindTexture(GL_TEXTURE_2D, crossfadeFadeTex_);
+      glActiveTexture(GL_TEXTURE0);
+      if (crossfadeComposited) {
+        glActiveTexture(GL_TEXTURE0 + kCrossfadeColorUnit);
+        glBindTexture(GL_TEXTURE_2D, crossfadeColorTex_);
+        glActiveTexture(GL_TEXTURE0);
+        litShader_.SetInt("uCrossfadeSample", 1);
+      }
+      litShader_.SetInt("uCrossfadeNearest", 1);
+      litShader_.SetVec2("uCrossfadeOrigin", glm::vec2(static_cast<float>(x),
+                                                       static_cast<float>(y)));
+      glEnable(GL_BLEND);
+      glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+      glDepthMask(GL_FALSE);
+      glDepthFunc(GL_LEQUAL);
+      for (const FadeTransition& t : fadeTransitions) {
+        thermalMaterial(t.material);
+        t.draw(1.0f - t.fade);
+      }
+      glDepthFunc(GL_LESS);
+      litShader_.SetInt("uCrossfadeNearest", 0);
+      litShader_.SetInt("uCrossfadeSample", 0);
+      // AO view: the rest of the opaque image (the contact shading the
+      // blocks cast around them) blends in too, except where see-through
+      // geometry was drawn (stencil set above), whose look it would wash
+      // out. Pieces that started together share one level; with several,
+      // the most opaque one sets the weight.
+      if (crossfadeComposited) {
+        float fade = 1.0f;
+        for (const FadeTransition& t : fadeTransitions) fade = std::min(fade, t.fade);
+        glEnable(GL_STENCIL_TEST);
+        glStencilFunc(GL_EQUAL, 0, 0xFF);
+        glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+        glDisable(GL_DEPTH_TEST);
+        crossfadeHaloShader_.Use();
+        crossfadeHaloShader_.SetInt("uCrossfadeDepth", static_cast<int>(kCrossfadeDepthUnit));
+        crossfadeHaloShader_.SetInt("uCrossfadeColor", static_cast<int>(kCrossfadeColorUnit));
+        crossfadeHaloShader_.SetVec2("uCrossfadeOrigin", glm::vec2(static_cast<float>(x),
+                                                                   static_cast<float>(y)));
+        crossfadeHaloShader_.SetFloat("uAlpha", 1.0f - fade);
+        if (!crossfadeVao_) glGenVertexArrays(1, &crossfadeVao_);
+        glBindVertexArray(crossfadeVao_);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glBindVertexArray(0);
+        glEnable(GL_DEPTH_TEST);
+        glDisable(GL_STENCIL_TEST);
+        litShader_.Use();
+      }
+      glDepthMask(GL_TRUE);
+      glDisable(GL_BLEND);
+    }
     glClear(GL_STENCIL_BUFFER_BIT);  // Later passes expect a clean stencil.
     glDepthMask(GL_TRUE);
     glDisable(GL_BLEND);
@@ -6491,6 +6765,9 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
                                                EasedFadeOpacity(maxFadeLevel, kInteriorFadeOpacity));
     }
   }
+
+  // The overlays below fade with any block mid-transition (see the crossfade).
+  SetCrossfadeOverlay(!fadeTransitions.empty(), x, y);
 
   if (debug.thermal) ApplyThermalSensor(x, y, width, height);
 
@@ -7579,7 +7856,18 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       // a planned free-aim shot.
     }
   }
+  SetCrossfadeOverlay(false, x, y);
   glDisable(GL_SCISSOR_TEST);
+}
+
+void SceneRenderer::SetCrossfadeOverlay(bool active, int x, int y) {
+  for (Shader* shader : {&unlitShader_, &colorShader_, &coneSurfaceShader_, &fovMaskShader_}) {
+    shader->Use();
+    shader->SetInt("uCrossfadeActive", active ? 1 : 0);
+    shader->SetInt("uCrossfadeDepth", static_cast<int>(kCrossfadeDepthUnit));
+    shader->SetInt("uCrossfadeFade", static_cast<int>(kCrossfadeFadeUnit));
+    shader->SetVec2("uCrossfadeOrigin", glm::vec2(static_cast<float>(x), static_cast<float>(y)));
+  }
 }
 
 }  // namespace gfx

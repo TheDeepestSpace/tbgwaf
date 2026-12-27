@@ -41,9 +41,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh pr list --state open --limit 1000 --json number --jq '.[].number' | sort -u > open.txt
+          # A failed listing must abort (bash -e), or every preview would be pruned.
+          gh pr list --state open --limit 1000 --json number --jq '.[].number' > open.txt
           echo "open PRs: $(tr '\n' ' ' < open.txt)"
-          # Safety: refuse to prune if the open-PR list looks empty/failed.
           for d in pr-preview/pr-*; do
             [ -d "$d" ] || continue
             n="${d##*/pr-}"
@@ -62,13 +62,14 @@ jobs:
       - name: Commit, squash and push
         if: inputs.apply
         run: |
+          old="$(git rev-parse HEAD)"
           git config user.name github-actions[bot]
           git config user.email 41898282+github-actions[bot]@users.noreply.github.com
           if [ "${{ inputs.squash }}" = "true" ]; then
             git checkout --orphan squashed
             git add -A
             git commit -qm "Squash gh-pages (prune closed previews)"
-            git push --force origin squashed:gh-pages
+            git push --force-with-lease="gh-pages:$old" origin squashed:gh-pages
           else
             git commit -qm "Prune closed-PR previews" || exit 0
             git push origin HEAD:gh-pages

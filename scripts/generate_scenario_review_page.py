@@ -1107,6 +1107,13 @@ def pills_html(results: dict) -> str:
     return "".join(out)
 
 
+def missing_results(paths: list[str]) -> dict:
+    """Placeholder results for scenarios whose shard never reported (failed,
+    timed out, cancelled), so the page lists them as failed with no video."""
+    return {p: {"stem": Path(p).stem, "ok": False, "have_video": False,
+                "detail": "shard did not report"} for p in paths}
+
+
 def scenario_entry(path: str, info: dict | None,
                    breakdown: tuple[str, str] | None = None,
                    passes: dict | None = None,
@@ -1218,7 +1225,6 @@ def write_summary(paths: list[str], results: dict, passes: dict) -> None:
                 f.write(text)
         except OSError as e:
             print(f"[scenario-review] could not write the job summary: {e}", file=sys.stderr)
-    return "\n".join(body)
 
 
 def category_of(tags: list[str]) -> str:
@@ -1299,6 +1305,10 @@ def main() -> int:
     mode.add_argument("--collect", action="store_true",
                       help="Build the page from shard-*.json + media/ already "
                            "present in --out; fails if a shard is missing")
+    parser.add_argument("--allow-missing", action="store_true",
+                        help="--collect: scenarios without shard results are listed "
+                             "as failed instead of aborting (master publishes what "
+                             "succeeded)")
     parser.add_argument("--target-per-shard", type=int, default=3,
                         help="--plan: scenarios per shard to aim for")
     parser.add_argument("--max-shards", type=int, default=18,
@@ -1373,9 +1383,13 @@ def main() -> int:
         for f in sorted(args.out.glob("shard-*.json")):
             results.update(json.loads(f.read_text()))
         missing = [p for p in renderable if p not in results]
-        if missing:
+        if missing and not args.allow_missing:
             print(f"[scenario-review] no shard results for: {missing}", file=sys.stderr)
             return 1
+        if missing:
+            print(f"[scenario-review] no shard results for (marked failed): {missing}",
+                  file=sys.stderr)
+        results.update(missing_results(missing))
     elif args.shard:
         index, count = args.shard
         results = record_videos(shard_slice(renderable, index, count),

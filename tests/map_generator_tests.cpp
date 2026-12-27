@@ -3624,7 +3624,14 @@ void TestWindowsAreWallCutouts() {
       // Just the wall pieces on this edge: the cutout itself is under test.
       std::vector<Obstacle> own;
       for (const Obstacle& w : scene.obstacles) {
-        if (w.building == o.building && w.footprint.size() == 4 &&
+        // Sharp corners are closed by non-rectangular wall pieces (issue #301).
+        const std::vector<glm::vec2>& f = w.footprint;
+        const bool cornerFill =
+            w.building == o.building && w.kind == ObstacleKind::Wall &&
+            (f.size() != 4 || glm::distance(f[2] - f[1], f[3] - f[0]) > 0.01f);
+        if (cornerFill) {
+          own.push_back(w);
+        } else if (w.building == o.building && w.footprint.size() == 4 &&
             MinimumPolygonWidth(w.footprint) < 0.5f &&
             std::fabs(glm::dot(w.footprint[0] - a, in)) < 1e-3f &&
             glm::dot(glm::normalize(w.footprint[1] - w.footprint[0]), d) > 0.999f) {
@@ -3984,36 +3991,72 @@ void TestTreesStayOnEmptyBlocksAndAreSolid() {
   CHECK(GenerateHillyMap(7).trees.empty());
 }
 
-// Issue #301: a tall building on a wedge/sliver parcel (an 11-floor tower
-// with a 0.8 m end wall on seed 618949235) rendered as a tapering, sheared
-// facade. Landmark towers need a compact footprint.
-void TestLandmarkTowersHaveCompactFootprints() {
+// Issue #301: on a sharp wedge (seed 618949235, urban-elevated, a warehouse
+// with a ~6 degree tip) one long wall's rectangle stuck out through the
+// other's face, so the front wall read as sunken. No wall, roof slab, parapet
+// or roof fixture may leave its building's footprint, and the walls must
+// still close every corner.
+void TestBuildingGeometryStaysWithinFootprint() {
   std::vector<Scene> scenes;
   for (const char* kind : {"urban", "urban-elevated"}) {
     scenes.push_back(GenerateMapByKind(618949235u, kind));
   }
   for (uint32_t seed : kSeeds) scenes.push_back(GenerateUrbanMap(seed, FlatConfig()));
   for (const Scene& scene : scenes) {
-    for (const Building& b : scene.buildings) {
-      if (b.kind != BuildingKind::Civic || b.floorCount <= 3 || b.obstacle < 0) continue;
-      // A roof-access tower's `obstacle` is one piece of its split slab; the
-      // full outline is the building's own footprint.
-      const std::vector<glm::vec2> fp =
+    for (size_t bi = 0; bi < scene.buildings.size(); ++bi) {
+      const Building& b = scene.buildings[bi];
+      if (b.simplified) continue;  // Bare off-map boxes (issue #398): no thin walls.
+      std::vector<glm::vec2> fp =
           b.footprint.empty() ? ObstacleFootprint(scene.obstacles[b.obstacle]) : b.footprint;
-      float minWidth = 1e9f, minEdge = 1e9f;
-      for (size_t i = 0; i < fp.size(); ++i) {
-        const glm::vec2 a = fp[i], c = fp[(i + 1) % fp.size()];
-        const float len = glm::distance(a, c);
-        minEdge = std::min(minEdge, len);
-        const glm::vec2 d = (c - a) / len;
-        float far = 0.0f;
-        for (const glm::vec2& p : fp) far = std::max(far, std::fabs(d.x * (p - a).y - d.y * (p - a).x));
-        minWidth = std::min(minWidth, far);
+      if (PolygonSignedArea(fp) < 0.0f) std::reverse(fp.begin(), fp.end());
+      // Distance `p` pokes out past the worst footprint edge.
+      const auto outside = [&](glm::vec2 p) {
+        float worst = 0.0f;
+        for (size_t i = 0; i < fp.size(); ++i) {
+          const glm::vec2 a = fp[i], c = fp[(i + 1) % fp.size()];
+          const glm::vec2 d = glm::normalize(c - a);
+          worst = std::max(worst, d.y * (p - a).x - d.x * (p - a).y);
+        }
+        return worst;
+      };
+      constexpr float kSlack = 0.011f;  // Near-right corners are left untrimmed.
+      for (const Obstacle& o : scene.obstacles) {
+        if (o.building != static_cast<int>(bi)) continue;
+        // A solid prism of the outline itself (a few are not even convex).
+        if (o.footprint == b.footprint || (b.footprint.empty() && static_cast<int>(&o - scene.obstacles.data()) == b.obstacle)) continue;
+        for (const glm::vec2& p : ObstacleFootprint(o)) CHECK(outside(p) <= kSlack);
       }
-      CHECK(minWidth >= 3.0f - 1e-3f);
-      CHECK(minEdge >= 2.0f - 1e-3f);
+      for (const MassingDetail& m : scene.massing) {
+        if (m.building != static_cast<int>(bi) || m.kind == MassingDetail::Kind::Awning) continue;
+        for (const glm::vec2& p : m.footprint) CHECK(outside(p) <= kSlack);
+      }
+      if (!b.enterable) continue;
+      // Just inside each corner, at knee height, there is wall.
+      glm::vec2 centre(0.0f);
+      for (const glm::vec2& v : fp) centre += v / static_cast<float>(fp.size());
+      for (size_t i = 0; i < fp.size(); ++i) {
+        const glm::vec2 v = fp[i];
+        const glm::vec2 probe = v + glm::normalize(centre - v) * 0.05f;
+        if (outside(probe) > 0.0f) continue;
+        bool walled = false;
+        for (const Obstacle& o : scene.obstacles) {
+          walled |= o.building == static_cast<int>(bi) && o.kind == ObstacleKind::Wall &&
+                    o.bounds.min.y < b.baseY + 0.5f && o.bounds.max.y > b.baseY + 0.5f &&
+                    PointInConvexPolygon(probe, ObstacleFootprint(o), 1e-3f);
+        }
+        CHECK(walled);
+      }
     }
   }
+  // The tip of the wedge is two near-right corners around a 1.4 cm end; make
+  // sure the case that motivated this is still in the sample.
+  bool tip = false;
+  for (const Building& b : scenes[1].buildings) {
+    for (size_t i = 0; b.enterable && i < b.footprint.size(); ++i) {
+      tip |= glm::distance(b.footprint[i], b.footprint[(i + 1) % b.footprint.size()]) < 0.05f;
+    }
+  }
+  CHECK(tip);
 }
 
 // Distant-city continuation (issues #397/#398): deterministic, strictly
@@ -4189,7 +4232,7 @@ void TestCutBuildingInsideStaysEnterable() {
 int main(int argc, char** argv) {
   const std::vector<TestCase> cases = {
       TBG_TEST(TestNavMeshIgnoresOverheadObstacles),
-      TBG_TEST(TestLandmarkTowersHaveCompactFootprints),
+      TBG_TEST(TestBuildingGeometryStaysWithinFootprint),
       TBG_TEST(TestEnterableBuildingsHaveDoorways),
       TBG_TEST(TestAllBuildingsEnterableAcrossSeeds),
       TBG_TEST(TestWindowsAreWallCutouts),

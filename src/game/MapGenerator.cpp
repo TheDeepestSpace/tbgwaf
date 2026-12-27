@@ -3283,34 +3283,6 @@ struct SkylineField {
   }
 };
 
-// Narrowest width (min over edges of the farthest vertex's distance from the
-// edge line) and shortest edge of a convex parcel footprint. A wedge or sliver
-// parcel with a very short end reads as a tapering, sheared facade once built
-// tall (issue #301), so landmark towers are kept off such parcels.
-struct ParcelShape {
-  float minWidth = 0.0f, minEdge = 0.0f;
-};
-ParcelShape MeasureParcelShape(const std::vector<glm::vec2>& fp) {
-  ParcelShape shape{std::numeric_limits<float>::infinity(), std::numeric_limits<float>::infinity()};
-  for (size_t i = 0; i < fp.size(); ++i) {
-    const glm::vec2 a = fp[i], b = fp[(i + 1) % fp.size()];
-    const float len = glm::distance(a, b);
-    shape.minEdge = std::min(shape.minEdge, len);
-    if (len < 1e-4f) continue;
-    const glm::vec2 d = (b - a) / len;
-    float far = 0.0f;
-    for (const glm::vec2& p : fp) far = std::max(far, std::fabs(d.x * (p - a).y - d.y * (p - a).x));
-    shape.minWidth = std::min(shape.minWidth, far);
-  }
-  return shape;
-}
-constexpr float kTallMinWidth = 3.0f;  // Narrowest a tall building's footprint may be.
-constexpr float kTallMinEdge = 2.0f;   // Shortest wall a tall building may have.
-bool SuitableForTall(const std::vector<glm::vec2>& fp) {
-  const ParcelShape shape = MeasureParcelShape(fp);
-  return shape.minWidth >= kTallMinWidth && shape.minEdge >= kTallMinEdge;
-}
-
 // Kind, floors, facade variant per parcel, then the landmark
 // towers (Civic, from the layout rng exactly where the old tower pick drew).
 std::vector<Building> PlanBuildings(const std::vector<Parcel>& parcels,
@@ -3385,17 +3357,7 @@ std::vector<Building> PlanBuildings(const std::vector<Parcel>& parcels,
   for (int i = 0; i < towers && !candidates.empty(); ++i) {
     const size_t pick =
         static_cast<size_t>(layoutRng->Int(0, static_cast<int>(candidates.size()) - 1));
-    // A tower needs a compact parcel: advance to the next one that is (no
-    // extra rng draw, so seeds whose pick is already fine are unchanged).
-    size_t chosen = pick;
-    for (size_t k = 0; k < candidates.size(); ++k) {
-      const size_t cand = (pick + k) % candidates.size();
-      if (SuitableForTall(parcels[candidates[cand]].footprint)) {
-        chosen = cand;
-        break;
-      }
-    }
-    Building& b = buildings[candidates[chosen]];
+    Building& b = buildings[candidates[pick]];
     const float height = layoutRng->Float(c.towerMinHeight, c.towerMaxHeight);
     b.kind = BuildingKind::Civic;
     b.style = static_cast<int>(b.kind) * 2 + (b.style & 1);
@@ -3406,7 +3368,7 @@ std::vector<Building> PlanBuildings(const std::vector<Parcel>& parcels,
     // under its ceiling slab, or a lobby so tall the stair flight no longer
     // fit an interior wall and the tower lost its upper floors.
     b.groundFloorHeight = b.floorHeight;
-    candidates.erase(candidates.begin() + chosen);
+    candidates.erase(candidates.begin() + pick);
   }
   return buildings;
 }
@@ -5080,6 +5042,79 @@ void SplitParcelsAtCircle(std::vector<Parcel>* parcels, float r) {
   }
 }
 
+constexpr float kWallThickness = 0.3f;  // Thin walls of hollow buildings.
+
+// The stretch [lo, hi] of footprint edge `e` (distances from fp[e]) where a
+// kWallThickness-deep wall rectangle stays inside the convex, CCW footprint.
+// At an acute corner a rectangle running all the way to the corner would
+// stick out through the neighbouring wall's face. `loEdge` / `hiEdge` (-1 when
+// that end is untrimmed) name the edge it would have stuck out through.
+struct WallSpan {
+  float lo, hi;
+  int loEdge = -1, hiEdge = -1;
+};
+WallSpan WallSpanOf(const std::vector<glm::vec2>& fp, size_t e) {
+  constexpr float kMinTrim = 0.01f;  // Near-right corners keep the full wall.
+  const size_t n = fp.size();
+  const float len = glm::distance(fp[e], fp[(e + 1) % n]);
+  const glm::vec2 d = (fp[(e + 1) % n] - fp[e]) / len;
+  const glm::vec2 inner = fp[e] + glm::vec2(-d.y, d.x) * kWallThickness;
+  WallSpan span{0.0f, len};
+  float lo = kMinTrim, hi = len - kMinTrim;
+  for (size_t g = 0; g < n; ++g) {
+    if (g == e) continue;
+    const glm::vec2 gd = glm::normalize(fp[(g + 1) % n] - fp[g]);
+    const glm::vec2 gin(-gd.y, gd.x);
+    const float k = glm::dot(gin, d);
+    if (std::fabs(k) < 1e-4f) continue;
+    const float s = -glm::dot(gin, inner - fp[g]) / k;  // Inner face meets edge g.
+    if (k > 0.0f && s > lo) {
+      lo = span.lo = s;
+      span.loEdge = static_cast<int>(g);
+    } else if (k < 0.0f && s < hi) {
+      hi = span.hi = s;
+      span.hiEdge = static_cast<int>(g);
+    }
+  }
+  return span;
+}
+
+// The corners the trimmed wall rectangles leave open: the footprint beyond the
+// ends of both walls meeting there, one convex polygon per corner. Not split
+// into triangles: the navmesh pads footprints outwards, and slivers spike.
+std::vector<std::vector<glm::vec2>> CornerFills(const std::vector<glm::vec2>& fp) {
+  const size_t n = fp.size();
+  std::vector<WallSpan> spans;
+  for (size_t e = 0; e < n; ++e) spans.push_back(WallSpanOf(fp, e));
+  // The part of `poly` past the trimmed end of wall `e`.
+  const auto past = [&](const std::vector<glm::vec2>& poly, size_t e, bool atLo) {
+    const glm::vec2 d = glm::normalize(fp[(e + 1) % n] - fp[e]);
+    const float u = glm::dot(d, fp[e]) + (atLo ? spans[e].lo : spans[e].hi);
+    return atLo ? KeepSide(poly, -d, -u) : KeepSide(poly, d, u);
+  };
+  std::vector<std::vector<glm::vec2>> fills;
+  std::vector<std::pair<size_t, size_t>> done;
+  for (size_t e = 0; e < n; ++e) {
+    if (spans[e].lo >= spans[e].hi) continue;  // No wall here to close up to.
+    for (const bool atLo : {true, false}) {
+      const int g = atLo ? spans[e].loEdge : spans[e].hiEdge;
+      if (g < 0) continue;
+      const size_t other = static_cast<size_t>(g);
+      const std::pair<size_t, size_t> key = std::minmax(e, other);
+      if (std::find(done.begin(), done.end(), key) != done.end()) continue;
+      done.push_back(key);
+      std::vector<glm::vec2> corner = past(fp, e, atLo);
+      if (spans[other].lo < spans[other].hi) {
+        if (spans[other].loEdge == static_cast<int>(e)) corner = past(corner, other, true);
+        if (spans[other].hiEdge == static_cast<int>(e)) corner = past(corner, other, false);
+      }
+      SimplifyPolygon(&corner);
+      fills.push_back(std::move(corner));
+    }
+  }
+  return fills;
+}
+
 // Hollow building (issue #157): one thin wall Obstacle per footprint edge,
 // the frontage wall split around a doorway (like SplitRun's alleys) with the
 // lintel as a wall piece starting at kDoorHeight, plus a roof slab over the
@@ -5107,7 +5142,6 @@ void SplitParcelsAtCircle(std::vector<Parcel>* parcels, float r) {
 bool EmitHollowBuilding(Scene* scene, const Parcel& parcel, const std::vector<Parcel>& parcels,
                         float height, int index, const GroundY& groundY, bool halfClosed,
                         bool rearOpen, const RoofAccessDraw& roofDraw, Building* b) {
-  constexpr float kWallThickness = 0.3f;
   constexpr float kRoofThickness = 0.3f;
   constexpr float kCeilingThickness = 0.5f;  // Slab under an upper floor (the walk surface's 0.45 sits inside it).
   constexpr float kCeilingGap = 0.01f;       // Ceiling top just under the walkable floor: no coplanar faces.
@@ -5146,6 +5180,12 @@ bool EmitHollowBuilding(Scene* scene, const Parcel& parcel, const std::vector<Pa
   if (shuttered) doorHeight = std::max(constants::kUnitHeight, 0.5f * doorHeight);
   for (size_t e = 0; e < n; ++e) {
     if (glm::distance(fp[e], fp[(e + 1) % n]) < 1e-3f) return false;
+  }
+  // The doorway must lie in the wall, not in a solid sharp corner.
+  const WallSpan doorSpan = WallSpanOf(fp, door);
+  if (0.5f * (doorEdgeLen - doorWidth) < doorSpan.lo ||
+      0.5f * (doorEdgeLen + doorWidth) > doorSpan.hi) {
+    return false;
   }
 
   // Frame along footprint edge e: P(u, v) = fp[e] + d * u + in * v, `in` the
@@ -5295,6 +5335,10 @@ bool EmitHollowBuilding(Scene* scene, const Parcel& parcel, const std::vector<Pa
       const glm::vec2 a = fp[e], q = fp[(e + 1) % n];
       const float len = glm::distance(a, q);
       if (len < kRearDoorWidth + 2.0f * kEndMargin) continue;
+      const WallSpan span = WallSpanOf(fp, e);
+      if (0.5f * (len - kRearDoorWidth) < span.lo || 0.5f * (len + kRearDoorWidth) > span.hi) {
+        continue;
+      }
       const glm::vec2 d = (q - a) / len;
       const glm::vec2 out(d.y, -d.x);
       const float facing = -glm::dot(out, frontOut);
@@ -5317,7 +5361,12 @@ bool EmitHollowBuilding(Scene* scene, const Parcel& parcel, const std::vector<Pa
     }
   }
   constexpr float kMinPiece = 0.01f;
-  const auto addWall = [&](glm::vec2 a, glm::vec2 q, float u0, float u1, float lift, float h) {
+  const auto addWall = [&](size_t e, float u0, float u1, float lift, float h) {
+    const WallSpan span = WallSpanOf(fp, e);
+    u0 = std::max(u0, span.lo);
+    u1 = std::min(u1, span.hi);
+    if (u1 - u0 < kMinPiece) return;
+    const glm::vec2 a = fp[e], q = fp[(e + 1) % n];
     const glm::vec2 d = glm::normalize(q - a);
     const glm::vec2 in(-d.y, d.x);
     const glm::vec2 p0 = a + d * u0, p1 = a + d * u1;
@@ -5332,22 +5381,28 @@ bool EmitHollowBuilding(Scene* scene, const Parcel& parcel, const std::vector<Pa
     if (static_cast<int>(e) == rearEdge) {
       const float rearHeight = std::min(kRearDoorHeight, b->groundFloorHeight - 0.15f);
       const float r0 = 0.5f * (len - kRearDoorWidth), r1 = r0 + kRearDoorWidth;
-      addWall(a, q, 0.0f, r0, 0.0f, height);
-      addWall(a, q, r1, len, 0.0f, height);
-      addWall(a, q, r0, r1, rearHeight, height - rearHeight);
+      addWall(e, 0.0f, r0, 0.0f, height);
+      addWall(e, r1, len, 0.0f, height);
+      addWall(e, r0, r1, rearHeight, height - rearHeight);
       b->rearEdge = rearEdge;
       b->rearU0 = r0;
       b->rearU1 = r1;
       continue;
     }
     if (e != door) {
-      addWall(a, q, 0.0f, len, 0.0f, height);
+      addWall(e, 0.0f, len, 0.0f, height);
       continue;
     }
     const float u0 = 0.5f * (len - doorWidth), u1 = u0 + doorWidth;
-    addWall(a, q, 0.0f, u0, 0.0f, height);
-    addWall(a, q, u1, len, 0.0f, height);
-    addWall(a, q, u0, u1, doorHeight, height - doorHeight);  // Lintel.
+    addWall(e, 0.0f, u0, 0.0f, height);
+    addWall(e, u1, len, 0.0f, height);
+    addWall(e, u0, u1, doorHeight, height - doorHeight);  // Lintel.
+  }
+  // Solid sharp corners, after the walls: the first wall piece of a building
+  // must be a rectangle (the renderer reads the wall thickness off it).
+  for (std::vector<glm::vec2>& fill : CornerFills(fp)) {
+    const int piece = AddPolygonBuilding(scene, std::move(fill), 0.0f, height, index, groundY, 1e-4f);
+    if (piece >= 0) scene->obstacles[piece].kind = ObstacleKind::Wall;
   }
 
   // Upper floors and the stair (roadmap 5.4/5.5).
@@ -6633,6 +6688,10 @@ void EmitFacades(Scene* scene, const CityPlan& city, const std::vector<Parcel>& 
           if (floor == 0 && doorSpan.y > doorSpan.x && u1 > doorSpan.x - kDoorClearance &&
               u0 < doorSpan.y + kDoorClearance) {
             continue;  // The entrance takes this bay.
+          }
+          if (b.enterable) {
+            const WallSpan span = WallSpanOf(fp, e);
+            if (u0 < span.lo || u1 > span.hi) continue;  // Solid sharp corner.
           }
           scene->facadeOpenings.push_back(FacadeOpening{
               FacadeOpening::Kind::Window, static_cast<int>(bi), b.obstacle,

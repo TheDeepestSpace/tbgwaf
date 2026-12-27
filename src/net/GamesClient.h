@@ -1,5 +1,6 @@
 #pragma once
 
+#include <deque>
 #include <string>
 #include <vector>
 
@@ -26,6 +27,8 @@ class GamesClient {
     bool ctf = false;
     // Last committed state for the thumbnail: unit poses and the world log.
     Json units, world;
+    // Hash of everything the thumbnail shows: same key, same picture.
+    std::size_t stateKey = 0;
   };
 
   explicit GamesClient(std::string token) : token_(std::move(token)) {}
@@ -33,9 +36,15 @@ class GamesClient {
   void OnOpen();   // Asks for the list.
   // Asks the server to drop this device's seat in game `id`; the answer is
   // the refreshed list (OnMessage). Queued until the next TakeOutgoing().
+  // The entry leaves entries() at once, without waiting for that answer.
   void Delete(const std::string& id);
-  void OnClose() { open_ = false; }
-  // True if `text` was the games list (then loaded() and entries() are fresh).
+  // Puts back every delete the server never answered. True if entries() changed.
+  bool OnClose();
+  // A delete of `id` is still waiting for the server's answer.
+  bool DeletePending(const std::string& id) const;
+  bool AnyDeletePending() const { return !pending_.empty(); }
+  // True if `text` changed entries(): the games list (then loaded()), or a
+  // refused delete, whose entry is put back (lastError() says why).
   bool OnMessage(const std::string& text);
   std::vector<std::string> TakeOutgoing();
 
@@ -54,6 +63,13 @@ class GamesClient {
   std::vector<Entry> entries_;
   std::vector<std::string> outgoing_;
   std::string error_;
+  // Deletes in flight, oldest first: the server answers each one in order.
+  struct Pending {
+    std::size_t index;  // Where the entry was, to restore it.
+    Entry entry;
+  };
+  std::deque<Pending> pending_;
+  void Restore(const Pending& pending);
 };
 
 }  // namespace tactics::net

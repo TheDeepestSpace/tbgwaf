@@ -254,8 +254,7 @@ struct Actor {
   bool notOpen = false;  // Renders the "app not open yet" card.
   // My games card thumbnails (GL textures), one per list row, re-rendered
   // when the row's id / round / finished flag changes.
-  std::vector<GLuint> thumbs;
-  std::vector<std::string> thumbKeys;
+  tactics::ui::ThumbnailCache thumbs;
   ui::HudLayout hud;
   tactics::ui::MenuLayout menu;
   // Per-frame samples (index = global frame).
@@ -583,7 +582,7 @@ class Recorder : public RunnerHooks {
     actor.lastGameMs = -1.0;
     const double sceneStart = nowMs();
     const bool inMatch = !actor.notOpen && a.screen == flow::State::Gameplay && a.remote && a.remote->team() &&
-                         !a.game.GetScene().units.empty();
+                         !a.remote->resumeLoading() && !a.game.GetScene().units.empty();
     if (inMatch) {
       const GameLogic& game = a.game;
       const Team team = *a.remote->team();
@@ -649,6 +648,8 @@ class Recorder : public RunnerHooks {
         if (!playing || a.remote->peerAway()) {
           Banner(a.remote->peerAway() && playing ? "Opponent is away" : a.remote->StatusText());
         }
+      } else if (a.screen == flow::State::Gameplay && a.remote && a.remote->resumeLoading()) {
+        tactics::ui::DrawResumeLoading(w, h, 0, "Resuming...");
       } else if (a.screen == flow::State::Gameplay) {
         // In a match but nothing to draw yet (waiting for the opponent).
         std::string text = a.remote ? a.remote->StatusText() : "Connecting...";
@@ -660,24 +661,24 @@ class Recorder : public RunnerHooks {
         for (const auto& e : a.games.entries()) {
           games.rows.push_back({e.id, tactics::net::GamesClient::Title(e), e.finished});
         }
-        const auto& entries = a.games.entries();
-        if (actor.thumbs.size() != entries.size()) {
-          for (GLuint t : actor.thumbs) glDeleteTextures(1, &t);
-          actor.thumbs.assign(entries.size(), 0);
-          actor.thumbKeys.assign(entries.size(), "");
-        }
-        for (size_t i = 0; i < entries.size() && a.screen == flow::State::MyGames; ++i) {
-          const std::string key = entries[i].id + "/" + std::to_string(entries[i].round) + "/" +
-                                  (entries[i].finished ? "f" : "a");
-          if (actor.thumbKeys[i] != key) {
-            gfx::RenderDebugOptions options = debug_;
-            options.stats = nullptr;
-            tactics::ui::RenderGameThumbnail(renderer_, entries[i], &actor.thumbs[i], options);
-            actor.thumbKeys[i] = key;
-            glBindFramebuffer(GL_FRAMEBUFFER, 0);
-            glViewport(0, 0, w, h);
-          }
-          games.rows[i].thumbnailTexture = actor.thumbs[i];
+        if (a.screen == flow::State::MyGames) {
+          const auto& entries = a.games.entries();
+          actor.thumbs.Prune(a.games, [](unsigned texture) {
+            const GLuint id = texture;
+            glDeleteTextures(1, &id);
+          });
+          actor.thumbs.Update(
+              entries, 0, static_cast<int>(entries.size()),
+              [&](const tactics::net::GamesClient::Entry& entry, unsigned* texture) {
+                gfx::RenderDebugOptions options = debug_;
+                options.stats = nullptr;
+                GLuint id = *texture;
+                tactics::ui::RenderGameThumbnail(renderer_, entry, &id, options);
+                *texture = id;
+                glBindFramebuffer(GL_FRAMEBUFFER, 0);
+                glViewport(0, 0, w, h);
+              });
+          for (auto& row : games.rows) row.thumbnailTexture = actor.thumbs.Texture(row.id);
         }
         tactics::ui::RoomForm room;
         room.fill = actor.typing ? *actor.typing : a.typedCode;

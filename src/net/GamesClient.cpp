@@ -1,6 +1,8 @@
 #include "net/GamesClient.h"
 
+#include <algorithm>
 #include <cstdio>
+#include <functional>
 
 #include "net/Json.h"
 
@@ -21,6 +23,29 @@ void GamesClient::Delete(const std::string& id) {
   ask.Set("game", id);
   ask.Set("token", token_);
   outgoing_.push_back(ask.Dump());
+  for (std::size_t i = 0; i < entries_.size(); ++i) {
+    if (entries_[i].id != id) continue;
+    pending_.push_back({i, entries_[i]});
+    entries_.erase(entries_.begin() + static_cast<std::ptrdiff_t>(i));
+    break;
+  }
+}
+
+void GamesClient::Restore(const Pending& pending) {
+  const std::size_t at = std::min(pending.index, entries_.size());
+  entries_.insert(entries_.begin() + static_cast<std::ptrdiff_t>(at), pending.entry);
+}
+
+bool GamesClient::OnClose() {
+  open_ = false;
+  const bool changed = !pending_.empty();
+  for (; !pending_.empty(); pending_.pop_back()) Restore(pending_.back());
+  return changed;
+}
+
+bool GamesClient::DeletePending(const std::string& id) const {
+  return std::any_of(pending_.begin(), pending_.end(),
+                     [&](const Pending& p) { return p.entry.id == id; });
 }
 
 std::vector<std::string> GamesClient::TakeOutgoing() {
@@ -34,9 +59,13 @@ bool GamesClient::OnMessage(const std::string& text) {
   if (!Json::Parse(text, &m) || !m["t"].IsString()) return false;
   if (m["t"].AsString() == "error") {
     error_ = m["error"].AsString();
-    return false;
+    if (pending_.empty()) return false;
+    Restore(pending_.front());
+    pending_.pop_front();
+    return true;
   }
   if (m["t"].AsString() != "games") return false;
+  if (!pending_.empty()) pending_.pop_front();  // This list answers the oldest delete.
   entries_.clear();
   for (const Json& g : m["games"].AsArray()) {
     Entry e;
@@ -52,7 +81,12 @@ bool GamesClient::OnMessage(const std::string& text) {
     e.ctf = g["ctf"].AsBool();
     e.units = g["units"];
     e.world = g["world"];
-    if (!e.id.empty()) entries_.push_back(std::move(e));
+    e.stateKey = std::hash<std::string>{}(
+        g["status"].AsString() + '|' + e.team + '|' + std::to_string(e.round) + '|' +
+        std::to_string(e.seed) + '|' + e.map + '|' + (e.ctf ? "ctf" : "") + '|' + e.units.Dump() +
+        e.world.Dump());
+    // Later deletes the server hasn't reached yet stay hidden.
+    if (!e.id.empty() && !DeletePending(e.id)) entries_.push_back(std::move(e));
   }
   loaded_ = true;
   error_.clear();

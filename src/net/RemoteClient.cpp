@@ -124,6 +124,7 @@ void RemoteClient::OnMessage(const std::string& text) {
     HandlePlans(m);
   } else if (type == "state") {
     if (!playback_) ApplyState(m);
+    if (status_ == Status::Playing) synced_ = true;
   } else if (type == "round") {
     HandleRound(m);
   } else if (type == "world") {
@@ -188,6 +189,7 @@ void RemoteClient::HandleStart(const Json& m) {
     ApplySquadsFrom(m["squads"], &scene);  // Each team's chosen guns (default if absent).
     game_->Reset(scene);
   }
+  synced_ = false;
   finishedStart_.reset();
   if (gameFinished_) finishedStart_ = game_->ExportState();
   playback_.reset();

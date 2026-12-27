@@ -248,6 +248,7 @@ struct Scenario {
   //   npr: false (default) | true -- screen-space ink outlines on top of the
   //     AO view (RenderDebugOptions::npr), including the see-through pass's
   //     outlines of faded buildings and their window edges.
+  //   diorama: true -- lit world with tilt-shift blur and vignette instead of AO.
   //   squad_panel: false (default) | true -- draw each pane's squad profile
   //     cards panel (issue #425). Off by default so pre-panel goldens stay
   //     unchanged (the decorative-trees treatment).
@@ -262,6 +263,7 @@ struct Scenario {
   bool thermal = false;
   bool thermalBlackHot = true;
   bool npr = false;
+  bool diorama = false;
   bool squadPanel = false;
   bool squadPanelCollapsed = false;
   std::optional<int> squadHoverUnit;

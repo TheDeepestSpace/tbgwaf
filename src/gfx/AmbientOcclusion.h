@@ -1,5 +1,6 @@
 #pragma once
 
+#include "gfx/Diorama.h"
 #include "gfx/Shader.h"
 
 namespace gfx {
@@ -42,16 +43,19 @@ inline NprSettings DefaultAppNprSettings() {
   return s;
 }
 
-// Pane-local, screen-space ambient occlusion for the thermal world. Capture
-// opaque color, world normals and depth; composite before translucent geometry
-// and sensor processing. Uses only core GLES3/WebGL2 attachment formats.
+// Pane-local screen-space passes for thermal, NPR and lit diorama views.
+// Capture opaque color, world normals and depth, then composite before
+// translucent geometry. Uses only core GLES3/WebGL2 attachment formats.
 // Targets grow to the largest pane seen and are shared by every pane; a
 // smaller pane uses their lower-left corner.
 class AmbientOcclusion {
  public:
   bool Init();
   void Destroy();
-  bool Begin(int width, int height, float background);
+  bool Begin(int width, int height, const glm::vec3& background, bool diorama = false);
+  // Lit world only. Restores opaque depth before figures and overlays.
+  void CompositeDiorama(GLuint target, int x, int y, const glm::mat4& projection,
+                        float orbitDistance, const DioramaSettings& settings);
   void Composite(GLuint target, int x, int y, const glm::mat4& view,
                  const glm::mat4& projection, bool blackHot,
                  const AmbientOcclusionSettings& settings,
@@ -77,6 +81,9 @@ class AmbientOcclusion {
 
  private:
   Shader occlusionShader_, compositeShader_, nprShader_, fadedOutlineShader_;
+  Shader discBlurShader_, dioramaShader_;
+  // Lazily allocated half-resolution colour targets for downsampling and blur.
+  GLuint reducedFbo_ = 0, blurFbo_ = 0, reduced_ = 0, blur_ = 0;
   GLuint sceneFbo_ = 0, occlusionFbo_ = 0, vao_ = 0;
   GLuint color_ = 0, normal_ = 0, depth_ = 0, occlusion_ = 0;
   glm::vec2 haze_{0.0f};

@@ -2715,15 +2715,7 @@ int main() {
       if (bombPanel.placed) bombPanel.position = game.GetDebugBomb()->position;
     }
     const bool wasDarkMode = darkMode;
-    ui::DrawDebugPanel(debugOptions.disableFov, debugOptions.coverView,
-                       debugOptions.disableShadows, debugOptions.thermal,
-                       debugOptions.thermalBlackHot, darkMode, debugOptions.thermalFovAlpha,
-                       debugOptions.thermalWhiteHotGray, debugOptions.thermalWhiteHotContrast,
-                       debugOptions.thermalAo.radius,
-                       debugOptions.thermalAo.strength, debugOptions.thermalAo.quality,
-                       debugOptions.thermalAo.softness,
-                       debugOptions.disableOcclusionFade, debugOptions.npr,
-                       debugOptions.nprSettings, showFps, showRotationDome,
+    ui::DrawDebugPanel(debugOptions, darkMode, showFps, showRotationDome,
                        showServerMemory, smoothedFps, frameMs, fovMs, frameStats, &bombPanel,
                        roundPanelBottom + 6.0f, wasmHeapBytes);
     if (darkMode != wasDarkMode) gfx::ApplyThermalProfile(darkMode, &debugOptions);

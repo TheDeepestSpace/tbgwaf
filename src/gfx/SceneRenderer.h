@@ -36,7 +36,7 @@ bool IsUnitVisibleForRender(const tactics::Unit& unit, tactics::Team viewingTeam
                             const tactics::Scene& scene);
 
 // Local-only rendering toggles for the interactive app's debug panel. Not
-// game state: never synced. Defaults render normally (visual runner never sets it).
+// game state: never synced. Visual scenarios opt in to individual settings.
 struct RenderDebugOptions {
   // Existing golden suites pin the undecorated map; live rendering defaults on.
   bool disableTrees = false;
@@ -77,6 +77,9 @@ struct RenderDebugOptions {
   // `thermal` (the AO view) on, only the outlines are layered on top of it.
   bool npr = false;
   NprSettings nprSettings;
+  // Lit view only. Figures, targets and overlays stay in focus at every zoom.
+  bool diorama = false;
+  DioramaSettings dioramaSettings;
   // Simplified urban continuation (issues #397/#398): the scene's
   // distantCity prisms (the real street grid, blocks, parcels and overpass
   // continuing past the playable square; see BuildDistantCity) drawn through

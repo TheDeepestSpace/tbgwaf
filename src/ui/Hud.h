@@ -18,9 +18,12 @@
 #include "game/GameLogic.h"
 #include "game/TurnTimeline.h"
 #include "game/Types.h"
-#include "gfx/AmbientOcclusion.h"
 #include "gfx/Camera.h"
 #include "gfx/Mesh.h"
+
+namespace gfx {
+struct RenderDebugOptions;
+}
 
 namespace ui {
 
@@ -272,10 +275,7 @@ struct BombPanelState {
 
 // `wasmHeapBytes` is the WASM linear-memory size (nullopt on native builds,
 // shown as N/A). WASM memory never shrinks, so this is also the peak.
-void DrawDebugPanel(bool& disableFov, bool& coverView, bool& disableShadows, bool& thermal, bool& thermalBlackHot,
-                    bool& darkMode, float& thermalFovAlpha, float& whiteHotGray, float& whiteHotContrast,
-                    float& aoRadius, float& aoStrength, int& aoQuality, int& aoSoftness,
-                    bool& disableOcclusionFade, bool& npr, gfx::NprSettings& nprSettings,
+void DrawDebugPanel(gfx::RenderDebugOptions& debug, bool& darkMode,
                     bool& showFps, bool& showRotationDome, bool& showServerMemory,
                     float fps, float frameMs,
                     float fovMs, const gfx::RenderFrameStats& stats, BombPanelState* bomb,

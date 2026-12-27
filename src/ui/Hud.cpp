@@ -14,6 +14,7 @@
 #include "game/Unit.h"
 #include "gfx/FigureRig.h"
 #include "gfx/RotationDome.h"
+#include "gfx/SceneRenderer.h"
 
 using tactics::GameLogic;
 using tactics::InputMode;
@@ -1356,10 +1357,7 @@ TimelineActions DrawTimeline(const tactics::TurnTimeline& timeline,
   return actions;
 }
 
-void DrawDebugPanel(bool& disableFov, bool& coverView, bool& disableShadows, bool& thermal, bool& thermalBlackHot,
-                    bool& darkMode, float& thermalFovAlpha, float& whiteHotGray, float& whiteHotContrast,
-                    float& aoRadius, float& aoStrength, int& aoQuality, int& aoSoftness,
-                    bool& disableOcclusionFade, bool& npr, gfx::NprSettings& nprSettings,
+void DrawDebugPanel(gfx::RenderDebugOptions& debug, bool& darkMode,
                     bool& showFps, bool& showRotationDome, bool& showServerMemory,
                     float fps, float frameMs,
                     float fovMs, const gfx::RenderFrameStats& stats, BombPanelState* bomb,
@@ -1370,42 +1368,65 @@ void DrawDebugPanel(bool& disableFov, bool& coverView, bool& disableShadows, boo
   ImGui::SetNextWindowCollapsed(true, ImGuiCond_Once);
   ImGui::Begin("Debug", nullptr,
                ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove);
-  ImGui::Checkbox("Disable FOV cones", &disableFov);
-  ImGui::Checkbox("Cover view", &coverView);
-  ImGui::Checkbox("Disable shadows", &disableShadows);
-  ImGui::Checkbox("AO", &thermal);
-  if (thermal) {
+  ImGui::Checkbox("Disable FOV cones", &debug.disableFov);
+  ImGui::Checkbox("Cover view", &debug.coverView);
+  ImGui::Checkbox("Disable shadows", &debug.disableShadows);
+  // AO and NPR can be combined. Diorama uses the regular lit world.
+  if (ImGui::Checkbox("Diorama", &debug.diorama) && debug.diorama) {
+    debug.thermal = debug.npr = false;
+  }
+  if (ImGui::IsItemHovered()) ImGui::SetTooltip("Uses the lit view and turns off AO and NPR");
+  if (debug.diorama) {
+    auto& settings = debug.dioramaSettings;
+    ImGui::PushItemWidth(130.0f);
+    int mode = settings.screenBand ? 1 : 0;
+    if (ImGui::Combo("Focus mode", &mode, "Depth\0Screen band\0")) settings.screenBand = mode == 1;
+    if (settings.screenBand) {
+      ImGui::SliderFloat("Band width", &settings.screenBandWidth, 0.0f, 1.0f, "%.2f");
+    } else {
+      ImGui::SliderFloat("Focus offset", &settings.focusOffset, -30.0f, 30.0f, "%.1f m");
+      ImGui::SliderFloat("Band width", &settings.bandWidth, 0.0f, 30.0f, "%.1f m");
+    }
+    ImGui::SliderFloat("Max blur px", &settings.maxBlurPx, 0.0f, 12.0f, "%.1f");
+    ImGui::SliderFloat("Vignette strength", &settings.vignetteStrength, 0.0f, 1.0f, "%.2f");
+    ImGui::SliderFloat("Vignette radius", &settings.vignetteRadius, 0.0f, 1.0f, "%.2f");
+    ImGui::SliderFloat("Vignette softness", &settings.vignetteSoftness, 0.01f, 1.0f, "%.2f");
+    ImGui::PopItemWidth();
+  }
+  if (ImGui::Checkbox("AO", &debug.thermal) && debug.thermal) debug.diorama = false;
+  if (debug.thermal) {
     // Polarity toggle, like the white-hot/black-hot switch on a real FLIR.
     ImGui::SameLine();
-    ImGui::Checkbox("Black hot", &thermalBlackHot);
+    ImGui::Checkbox("Black hot", &debug.thermalBlackHot);
     // Look profile: the caller applies its parameter set (polarity, tones,
     // AO, outlines) when this flips; the sliders below then tune from there.
     ImGui::Checkbox("Dark mode", &darkMode);
     // Team FOV tint opacity over the thermal world (normal view: 0.15).
     ImGui::SetNextItemWidth(130.0f);
-    ImGui::SliderFloat("FOV opacity", &thermalFovAlpha, 0.0f, 1.0f, "%.2f");
-    if (!thermalBlackHot) {
+    ImGui::SliderFloat("FOV opacity", &debug.thermalFovAlpha, 0.0f, 1.0f, "%.2f");
+    if (!debug.thermalBlackHot) {
       // White-hot tone tuning: overall gray level and tonal spread.
       ImGui::SetNextItemWidth(130.0f);
-      ImGui::SliderFloat("Gray level", &whiteHotGray, -0.30f, 0.30f, "%.2f");
+      ImGui::SliderFloat("Gray level", &debug.thermalWhiteHotGray, -0.30f, 0.30f, "%.2f");
       ImGui::SetNextItemWidth(130.0f);
-      ImGui::SliderFloat("Gray contrast", &whiteHotContrast, 0.0f, 2.0f, "%.2f");
+      ImGui::SliderFloat("Gray contrast", &debug.thermalWhiteHotContrast, 0.0f, 2.0f, "%.2f");
     }
     // Contact-shading tuning: radius is the world-space reach of the
     // shadow, strength its darkness, quality the samples per ray, softness
     // the blur half-width.
     ImGui::SetNextItemWidth(130.0f);
-    ImGui::SliderFloat("AO radius", &aoRadius, 0.5f, 6.0f, "%.1f");
+    ImGui::SliderFloat("AO radius", &debug.thermalAo.radius, 0.5f, 6.0f, "%.1f");
     ImGui::SetNextItemWidth(130.0f);
-    ImGui::SliderFloat("AO strength", &aoStrength, 0.0f, 10.0f, "%.1f");
+    ImGui::SliderFloat("AO strength", &debug.thermalAo.strength, 0.0f, 10.0f, "%.1f");
     ImGui::SetNextItemWidth(130.0f);
-    ImGui::SliderInt("AO quality", &aoQuality, 1, 20);
+    ImGui::SliderInt("AO quality", &debug.thermalAo.quality, 1, 20);
     ImGui::SetNextItemWidth(130.0f);
-    ImGui::SliderInt("AO softness", &aoSoftness, 0, 10);
+    ImGui::SliderInt("AO softness", &debug.thermalAo.softness, 0, 10);
   }
   // Grayscale NPR look; with the AO view on, only its outlines are layered on top.
-  ImGui::Checkbox("NPR", &npr);
-  if (npr) {
+  if (ImGui::Checkbox("NPR", &debug.npr) && debug.npr) debug.diorama = false;
+  auto& nprSettings = debug.nprSettings;
+  if (debug.npr) {
     ImGui::SetNextItemWidth(130.0f);
     ImGui::SliderFloat("Outline px", &nprSettings.outlineThickness, 0.0f, 4.0f, "%.1f");
     ImGui::SetNextItemWidth(130.0f);
@@ -1415,7 +1436,7 @@ void DrawDebugPanel(bool& disableFov, bool& coverView, bool& disableShadows, boo
     ImGui::SetNextItemWidth(130.0f);
     ImGui::SliderFloat("Outline LOD", &nprSettings.detailSize, 0.0f, 0.5f, "%.2f");
   }
-  if (npr && !thermal) {
+  if (debug.npr && !debug.thermal) {
     ImGui::SetNextItemWidth(130.0f);
     ImGui::SliderInt("Cel bands", &nprSettings.celBands, 2, 8);
     ImGui::SetNextItemWidth(130.0f);
@@ -1481,7 +1502,7 @@ void DrawDebugPanel(bool& disableFov, bool& coverView, bool& disableShadows, boo
       ImGui::Text("%d queued: launches on commit", bomb->queuedCameraGrenades);
     }
   }
-  ImGui::Checkbox("Disable occlusion fade", &disableOcclusionFade);
+  ImGui::Checkbox("Disable occlusion fade", &debug.disableOcclusionFade);
   ImGui::Checkbox("Rotation dome", &showRotationDome);
   ImGui::Checkbox("Server memory graph", &showServerMemory);
   ImGui::Checkbox("Show FPS", &showFps);

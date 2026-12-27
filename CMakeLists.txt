@@ -602,6 +602,14 @@ else()
         TIMEOUT 120
         ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;SDL_VIDEODRIVER=x11"
       )
+      add_executable(tactics_diorama_render_tests tests/visual/diorama_render_tests.cpp)
+      target_link_libraries(tactics_diorama_render_tests PRIVATE tactics_gfx PkgConfig::SDL2
+                                                               PkgConfig::EGL)
+      add_test(NAME diorama_render_tests
+        COMMAND ${XVFB_RUN_EXECUTABLE} --auto-servernum $<TARGET_FILE:tactics_diorama_render_tests>)
+      set_tests_properties(diorama_render_tests PROPERTIES
+        TIMEOUT 120
+        ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;SDL_VIDEODRIVER=x11")
       # Issue #461: see-through occluder set for a roof-standing figure in
       # move mode (loads tests/scenarios, so it runs from the source dir).
       add_executable(tactics_see_through_roof_tests tests/visual/see_through_roof_tests.cpp)

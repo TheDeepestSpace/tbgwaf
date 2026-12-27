@@ -3846,7 +3846,7 @@ bool SceneRenderer::Init() {
     return false;
   }
   if (!thermalOcclusion_.Init()) {
-    std::fprintf(stderr, "Failed to compile the thermal ambient occlusion shaders\n");
+    std::fprintf(stderr, "Failed to compile the scene post-processing shaders\n");
     return false;
   }
   cubeMesh_.Init();
@@ -4773,10 +4773,11 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   // NPR on its own replaces the lit look; with the AO (thermal) view on it
   // layers screen-space outlines over that view instead.
   const bool npr = debug.npr && !debug.thermal;
-  const bool thermalAo = debug.thermal
-      ? thermalOcclusion_.Begin(width, height, debug.thermalBlackHot ? 0.86f : whiteHotVoid)
-      : (npr && thermalOcclusion_.Begin(width, height, 0.10f));
-  if ((debug.thermal || npr) && !thermalAo) {
+  const bool diorama = debug.diorama && !debug.thermal && !npr;
+  const bool postProcess = debug.thermal || npr || diorama;
+  const bool captured = postProcess && thermalOcclusion_.Begin(
+      width, height, npr ? glm::vec3(0.10f) : voidColor, diorama);
+  if (postProcess && !captured) {
     glBindFramebuffer(GL_FRAMEBUFFER, targetFramebuffer);
     glViewport(x, y, width, height);
     glScissor(x, y, width, height);
@@ -5165,7 +5166,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   litShader_.SetInt("uThermalBlackHot", debug.thermalBlackHot ? 1 : 0);
   litShader_.SetVec2("uWhiteHotTone", glm::vec2(debug.thermalWhiteHotGray,
                                                 std::max(debug.thermalWhiteHotContrast, 0.0f)));
-  const bool nprActive = npr && thermalAo;
+  const bool nprActive = npr && captured;
   litShader_.SetInt("uNpr", nprActive ? 1 : 0);
   litShader_.SetInt("uCelBands", std::clamp(debug.nprSettings.celBands, 2, 16));
   litShader_.SetFloat("uCelSoftness", std::clamp(debug.nprSettings.celSoftness, 0.0f, 1.0f));
@@ -5408,6 +5409,16 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
                    glm::vec4(kObstacleColor * 0.82f, 1.0f));
     }
   }
+  // Composite before drawing any figures, flags or grenades. They still
+  // depth-test against the world, and cannot bleed into nearby blurred pixels.
+  if (captured && diorama) {
+    thermalOcclusion_.CompositeDiorama(targetFramebuffer, x, y, proj,
+                                       glm::length(camera.Position() - camera.target),
+                                       debug.dioramaSettings);
+    litShader_.Use();
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, shadowDepthTex_);
+  }
   thermalMaterial(ThermalMaterial::Figure);
   litShader_.SetVec3("uBoundary", glm::vec3(0.0f));  // The line paints the world, not figures.
   for (const Unit& unit : game.GetScene().units) {
@@ -5432,7 +5443,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   }
   litShader_.SetVec3("uBoundary", boundaryLine);
 
-  if (thermalAo) {
+  if (captured && !diorama) {
     if (nprActive) {
       thermalOcclusion_.CompositeNpr(targetFramebuffer, x, y, view, proj, debug.nprSettings);
     } else {
@@ -5582,7 +5593,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     litShader_.SetInt("uDisableShadows", 1);
     // Outlines apply to the see-through blocks in both the NPR view and the
     // NPR-over-AO view.
-    const bool fadedOutlines = thermalAo && debug.npr;
+    const bool fadedOutlines = captured && debug.npr;
     // The faded pieces are not drawn one by one (a mesh upload and a draw
     // call each, thousands per frame once the movement frontier fades the
     // enterable buildings around it, issue #400): each list is merged into

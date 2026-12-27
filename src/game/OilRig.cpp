@@ -204,7 +204,7 @@ struct Platform {
     for (float x : {-26.8f, -7.2f}) {
       for (float z : {-17.8f, -4.2f}) Box({x, z}, {0.5f, 0.5f}, kMain, 12, id);
     }
-    // The outer posts need kMinBearingArea, or the stair landings bear on nothing.
+    // The landing posts stand alone, so each needs kMinBearingArea to carry.
     Box({-26.55f, -1.45f}, {0.9f, 0.9f}, kMain, 8, id);
     Box({-11.45f, -1.45f}, {0.9f, 0.9f}, kMain, 12, id);
     for (int f = 0; f < 3; ++f) {

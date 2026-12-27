@@ -473,6 +473,7 @@ jobs:
       cancel-in-progress: false
       queue: max
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     container:
       image: ghcr.io/thedeepestspace/tbgwaf-dev:pr-${{ github.event.pull_request.number }}
       options: --user root
@@ -534,6 +535,7 @@ jobs:
       cancel-in-progress: false
       queue: max
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     container:
       image: ghcr.io/thedeepestspace/tbgwaf-dev:pr-${{ github.event.pull_request.number }}
       options: --user root
@@ -570,6 +572,7 @@ jobs:
       cancel-in-progress: false
       queue: max
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     container:
       image: ghcr.io/thedeepestspace/tbgwaf-dev:pr-${{ github.event.pull_request.number }}
       options: --user root

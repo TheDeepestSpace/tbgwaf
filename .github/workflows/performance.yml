@@ -14,8 +14,13 @@ permissions:
   contents: write
   packages: read
 
-# Measuring runs outside the gh-pages lock. The `publish` job takes the lock and
-# publishes serially, which keeps every observation in the gh-pages history.
+# Serial runs keep every observation in the gh-pages history.
+# Orders this workflow's runs; only the publish job takes the gh-pages lock.
+concurrency:
+  group: performance-master
+  cancel-in-progress: false
+  queue: max
+
 jobs:
   measure:
     runs-on: ubuntu-latest

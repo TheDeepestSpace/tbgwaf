@@ -268,7 +268,7 @@ void RemoteClient::ApplyWorldUpTo(Playback* pb, float clock) {
   }
 }
 
-void RemoteClient::ApplyState(const Json& state) {
+void RemoteClient::ApplyState(const Json& state, bool roundEnded) {
   if (state.Has("world")) ApplyWorldList(state["world"]);  // Full log: join/reconnect/spectate.
   GameSnapshot snap = game_->ExportState();
   for (auto& u : snap.units) {
@@ -323,8 +323,22 @@ void RemoteClient::ApplyState(const Json& state) {
     snap.mode = InputMode::AwaitingSelection;
     snap.winner = -1;
   }
+  // The round consumed the plans it ran. The mirror never simulates it, so
+  // without this it would keep every chain's already-walked leg, anchored at
+  // the pre-round position (issue #470): the server's post-round plans were
+  // then re-planned one figure at a time against the teammates' stale legs,
+  // and a refused one rolled back to the stale chain, which SyncPlans()
+  // shipped to the server as a fresh plan.
+  if (roundEnded) game_->AdvancePlansPastRound(&snap);
   game_->ImportState(snap);
   NormalizeEnemyPlans();
+  if (roundEnded && team_ && !spectate_) {
+    // That is what the server holds now too (its "plans" echo follows and
+    // corrects any difference); there is nothing to send for it.
+    for (const Unit& u : game_->GetScene().units) {
+      if (u.team == *team_) syncedPlan_[u.id] = Signature(PlanToAction(u));
+    }
+  }
 }
 
 RemoteClient::Playback RemoteClient::ParseRound(const Json& m) const {
@@ -407,7 +421,7 @@ void RemoteClient::HandleRound(const Json& m) {
   commitPending_ = false;  // The round ran; planning reopens afterwards.
   if (pb.frames.empty()) {
     ApplyWorldUpTo(&pb, std::numeric_limits<float>::infinity());
-    ApplyState(pb.finalState);
+    ApplyState(pb.finalState, /*roundEnded=*/true);
     return;
   }
   playback_ = std::move(pb);
@@ -426,7 +440,7 @@ void RemoteClient::AdvancePlayback(float dt) {
     ApplyWorldUpTo(&pb, std::numeric_limits<float>::infinity());
     const Json finalState = pb.finalState;
     playback_.reset();
-    ApplyState(finalState);
+    ApplyState(finalState, /*roundEnded=*/true);
     if (pendingPlans_) {
       const Json plans = *pendingPlans_;
       pendingPlans_.reset();

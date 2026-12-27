@@ -126,7 +126,20 @@ void CheckNetAssertion(const Scenario& scenario, Rig& rig, const Json& dump,
   truth.rememberedByTeam.reset();
   truth.remembered.reset();
   truth.ghostAlpha.reset();
+  truth.marker.reset();  // Client-side preview; checked on the mirrors below.
   scenario::CheckAssertion(oracle, truth, step, &result);
+
+  if (a.marker) {
+    // The marker lives only on the planning player's mirror.
+    const Team planner =
+        rig.For(Team::Red).game.MovePreviewEnd() ? Team::Red : Team::Blue;
+    ScenarioAssertion preview;
+    preview.marker = a.marker;
+    preview.tolerance = a.tolerance;
+    ScenarioResult mirrorResult;
+    scenario::CheckAssertion(rig.For(planner).game, preview, step, &mirrorResult);
+    for (auto& f : mirrorResult.failures) result.failures.push_back("client " + f);
+  }
 
   if (a.unit) {
     // 2. The server's fog computation must match the oracle's recomputation.

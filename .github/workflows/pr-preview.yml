@@ -239,6 +239,7 @@ jobs:
       cancel-in-progress: false
       queue: max
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -469,6 +470,7 @@ jobs:
       cancel-in-progress: false
       queue: max
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     container:
       image: ghcr.io/thedeepestspace/tbgwaf-dev:pr-${{ github.event.pull_request.number }}
       options: --user root
@@ -520,6 +522,7 @@ jobs:
       cancel-in-progress: false
       queue: max
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     container:
       image: ghcr.io/thedeepestspace/tbgwaf-dev:pr-${{ github.event.pull_request.number }}
       options: --user root
@@ -556,6 +559,7 @@ jobs:
       cancel-in-progress: false
       queue: max
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     container:
       image: ghcr.io/thedeepestspace/tbgwaf-dev:pr-${{ github.event.pull_request.number }}
       options: --user root

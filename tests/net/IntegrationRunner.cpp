@@ -1,5 +1,7 @@
 #include "IntegrationRunner.h"
 
+#include "game/MapGenerator.h"
+
 #include <signal.h>
 
 #include <algorithm>
@@ -38,6 +40,30 @@ bool Runner::StartServer() {
   return true;
 }
 
+namespace {
+
+// Enough of the generated map to tell two apart.
+std::string MapFingerprint(const Scene& scene) {
+  std::string out = std::to_string(scene.mapHalfExtent) + "/" + std::to_string(scene.obstacles.size());
+  for (size_t i = 0; i < scene.obstacles.size() && i < 8; ++i) {
+    const glm::vec3 p = scene.obstacles[i].bounds.Center();
+    out += "/" + std::to_string(p.x) + "," + std::to_string(p.z);
+  }
+  return out;
+}
+
+}  // namespace
+
+// Whenever the app would draw the scene of a resumed game, it must be that
+// game's map. (Scenario matches destroy nothing, so the geometry is pristine.)
+void Runner::CheckResumedMap(App& a) {
+  if (a.resumeMap.empty() || !a.remote || a.remote->resumeLoading()) return;
+  if (MapFingerprint(a.game.GetScene()) != a.resumeMap) {
+    Fail(a.name + ": a different map was shown after Resume");
+  }
+  a.resumeMap.clear();
+}
+
 void Runner::Send(App& a, const std::string& text) {
   a.bytesOut += text.size();
   a.ws.Send(text);
@@ -56,7 +82,11 @@ void Runner::Dispatch(App& a, const std::string& text) {
   a.bytesIn += text.size();
   if (std::getenv("NETDBG")) std::fprintf(stderr, "[%s] %.200s\n", a.name.c_str(), text.c_str());
   if (a.wsIsGames) {
-    a.games.OnMessage(text);
+    if (a.games.OnMessage(text)) {
+      a.thumbnails.Prune(a.games, [](unsigned) {});
+      a.thumbnails.Update(a.games.entries(), 0, static_cast<int>(a.games.entries().size()),
+                          [](const net::GamesClient::Entry&, unsigned* texture) { *texture = 1; });
+    }
     return;
   }
   Json m;
@@ -73,11 +103,13 @@ void Runner::Dispatch(App& a, const std::string& text) {
     else if (type == "plans" && a.barrierAcked) a.barrierDone = true;
   }
   if (a.remote) a.remote->OnMessage(text);
+  CheckResumedMap(a);
 }
 
 // Receives what is pending on every open socket (waits up to `ms` on the
 // first). True if any message arrived.
 bool Runner::Pump(int ms) {
+  for (auto& [name, a] : apps_) CheckResumedMap(*a);  // Frames between messages too.
   bool any = false;
   for (auto& [name, a] : apps_) {
     if (!a->wsOpen) continue;
@@ -255,10 +287,22 @@ bool Runner::Click(App& a, const std::string& button, int row) {
     }
     hooks_->OnMenuClick(a, button, row);
     const size_t before = a.games.entries().size();
-    a.games.Delete(a.games.entries()[row].id);
+    const int renders = a.thumbnails.renders();
+    const std::string id = a.games.entries()[row].id;
+    a.games.Delete(id);
+    // The card goes on confirm, not when the server gets around to answering.
+    if (a.games.entries().size() + 1 != before) {
+      return Fail(a.name + ": row " + std::to_string(row) + " still listed after Confirm delete");
+    }
     SendOutgoing(a);
-    if (!PumpUntil([&] { return a.games.entries().size() != before; })) {
-      return Fail(a.name + ": deleting row " + std::to_string(row) + " never took effect");
+    if (!PumpUntil([&] { return !a.games.DeletePending(id); })) {
+      return Fail(a.name + ": the server never answered deleting row " + std::to_string(row));
+    }
+    if (a.games.entries().size() + 1 != before) {
+      return Fail(a.name + ": deleting row " + std::to_string(row) + " was refused");
+    }
+    if (a.thumbnails.renders() != renders) {
+      return Fail(a.name + ": deleting row " + std::to_string(row) + " redrew other cards");
     }
     return true;
   }
@@ -314,9 +358,14 @@ bool Runner::Click(App& a, const std::string& button, int row) {
       break;
     }
     case flow::Event::OpenGame: {
-      const std::string id = a.games.entries()[row].id;
+      const net::GamesClient::Entry entry = a.games.entries()[row];
+      const std::string id = entry.id;
       Disconnect(a);
       a.fromResume = true;
+      a.remote.reset();
+      // The page still holds some other map at this point (a fresh load: a random one).
+      a.game.Reset(GenerateMapByKind(entry.seed + 1, entry.map));
+      a.resumeMap = MapFingerprint(GameLogic(GenerateMapByKind(entry.seed, entry.map)).GetScene());
       auto client = std::make_unique<net::RemoteClient>(&a.game, "", "", false);
       client->SetResume(id);
       if (!StartMatchClient(a, std::move(client), /*waitForMatch=*/true)) return false;
@@ -341,6 +390,8 @@ bool Runner::Click(App& a, const std::string& button, int row) {
 bool Runner::Reload(App& a) {
   Disconnect(a);
   a.remote.reset();
+  a.thumbnails = ui::ThumbnailCache();
+  a.resumeMap.clear();
   a.screen = flow::kInitialState;
   a.typedCode.clear();
   a.error.clear();
@@ -410,6 +461,11 @@ bool Runner::Assert(const YAML::Node& node) {
     check(static_cast<int>(a->games.entries().size()) == node["games_total"].as<int>(),
           "games_total " + node["games_total"].as<std::string>() + ", got " +
               std::to_string(a->games.entries().size()));
+  }
+  if (node["thumbnails_rendered"]) {
+    check(a->thumbnails.renders() == node["thumbnails_rendered"].as<int>(),
+          "thumbnails_rendered " + node["thumbnails_rendered"].as<std::string>() + ", got " +
+              std::to_string(a->thumbnails.renders()));
   }
   auto countStatus = [&](bool finished) {
     int n = 0;
@@ -678,6 +734,7 @@ StepText DescribeStep(const YAML::Node& step) {
       else if (key == "same_as") checks.push_back("same as \"" + value + "\"");
       else if (key == "game_id_differs_from") checks.push_back("a different game than " + value + "'s");
       else if (key == "games_total") checks.push_back("My games lists " + value);
+      else if (key == "thumbnails_rendered") checks.push_back(value + " thumbnails drawn so far");
       else if (key.rfind("games_", 0) == 0) checks.push_back(value + " " + key.substr(6));
       else checks.push_back(key + " is " + value);
     }

@@ -99,4 +99,10 @@ std::optional<tbgwaf_flow::Event> DrawMenu(tbgwaf_flow::State state, int windowW
                                            GamesMenu* games = nullptr,
                                            MenuLayout* layout = nullptr);
 
+// Shown after Resume / Replay until the server's state is in, instead of the
+// scene: the card's thumbnail (0 = plain backdrop) and `message`. True when
+// Back is pressed.
+bool DrawResumeLoading(int windowWidth, int windowHeight, unsigned thumbnailTexture,
+                       const char* message);
+
 }  // namespace tactics::ui

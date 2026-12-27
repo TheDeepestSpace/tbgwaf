@@ -18,7 +18,11 @@ A scenario is `name`, `description`, optional `round_limit: N` (the server ends 
 | `reload: app` | the app is killed / the tab closed: socket dropped, back to the splash (token and last game stay) |
 | `snapshot: {app, name}` | remember the app's visible state |
 | `screenshot: {app, name}` | the app's picture must match `tests/integration_goldens/<scenario>/<name>.png` (checked by `integration_visual_tests`; the headless suite ignores it) |
-| `assert: {app, ...}` | `screen`, `status`, `round`, `self_ready`, `peer_ready`, `peer_away`, `game_over`, `has_reveal`, `error`, `games_total/active/finished`, `same_as` (a snapshot), `game_id_differs_from` (another app) |
+| `assert: {app, ...}` | `screen`, `status`, `round`, `self_ready`, `peer_ready`, `peer_away`, `game_over`, `has_reveal`, `error`, `games_total/active/finished`, `same_as` (a snapshot), `game_id_differs_from` (another app), `thumbnails_rendered` (My games cards drawn since the app loaded) |
+
+Every Delete also checks that the card leaves the list before the server
+answers and that no other card is redrawn; every Resume / Replay checks that
+no other map is ever on screen.
 
 ## Filmed review page
 

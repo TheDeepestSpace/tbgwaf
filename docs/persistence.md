@@ -62,7 +62,11 @@ The Splash (online only) has **My games** (list: Resume for active, Replay for
 finished, plus Delete with a confirm step). Delete (`delete_game`) blanks
 only the caller's seat token, so the opponent keeps the game; once no device
 holds a seat (or the other seat is Jev) the game's rows are erased, and a
-room still in memory plays on unstored. Flow:
+room still in memory plays on unstored. The card is removed on confirm and
+put back if the server refuses or never answers. Thumbnails are cached by game
+id and state (`ui::ThumbnailCache`) and drawn at most one per frame. After
+Resume / Replay a loading screen replaces the scene until the server's state is
+applied (`RemoteClient::resumeLoading`). Flow:
 `flow/app_flow.yaml` (`my_games` state); logic: `net::GamesClient`,
 `RemoteClient::SetToken/SetResume`.
 

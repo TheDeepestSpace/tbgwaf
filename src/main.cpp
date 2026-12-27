@@ -52,6 +52,7 @@
 #include "ui/BuilderPanel.h"
 #include "ui/Hud.h"
 #include "ui/GameThumbnail.h"
+#include "ui/ThumbnailCache.h"
 #include "ui/Menu.h"
 #ifndef __EMSCRIPTEN__
 #include "tools/HudTestDriver.h"
@@ -1009,8 +1010,9 @@ int main() {
   bool gamesAttempted = false;   // One fetch per visit to My games (no reconnect loop).
   Uint32 gamesOpenedAt = 0;
   tactics::ui::GamesMenu gamesMenu;
-  std::vector<GLuint> gameThumbnails;       // One per gamesMenu row (0 = not rendered yet).
-  std::vector<bool> gameThumbnailDirty;
+  tactics::ui::ThumbnailCache gameThumbnails;  // Kept across visits and list refreshes.
+  bool gamesListChanged = false;  // Show the new list once before drawing thumbnails.
+  unsigned resumeThumbnail = 0;   // The resumed card's picture, for the loading screen.
 #ifdef __EMSCRIPTEN__
   {
     char* tokenRaw = tbgwaf_device_token();
@@ -1053,6 +1055,13 @@ int main() {
   }
 #endif
   tactics::net::GamesClient gamesClient(deviceToken);
+  auto syncGameRows = [&]() {
+    gamesMenu.rows.clear();
+    for (const auto& entry : gamesClient.entries()) {
+      gamesMenu.rows.push_back({entry.id, tactics::net::GamesClient::Title(entry), entry.finished});
+    }
+    gamesListChanged = true;
+  };
   bool remoteMode = remote != nullptr;
   const bool networked = fixedTeam.has_value();
   // The Blue instance (or the lone native window) simulates rounds; the Red
@@ -1483,26 +1492,24 @@ int main() {
           gamesClient.OnOpen();
           for (const std::string& frame : gamesClient.TakeOutgoing()) tbgwaf_ws_send(frame.c_str());
         } else if (event == "C") {
-          gamesClient.OnClose();
+          if (gamesClient.OnClose()) {
+            syncGameRows();
+            gamesMenu.status = "Disconnected: reopen My games to check the delete.";
+          }
           gamesSocketOpen = false;
           if (!gamesMenu.loaded) gamesMenu.status = "Could not reach the server.";
         } else if (event.size() > 1 && event[0] == 'M') {
           if (gamesClient.OnMessage(event.substr(1))) {
-            gamesMenu.loaded = true;
-            gamesMenu.rows.clear();
+            gamesMenu.loaded = gamesClient.loaded();
             gamesMenu.confirmDeleteId.clear();
-            for (GLuint texture : gameThumbnails) {
-              if (texture != 0) glDeleteTextures(1, &texture);
-            }
-            gameThumbnails.assign(gamesClient.entries().size(), 0);
-            gameThumbnailDirty.assign(gamesClient.entries().size(), true);
-            for (const auto& entry : gamesClient.entries()) {
-              gamesMenu.rows.push_back(
-                  {entry.id, tactics::net::GamesClient::Title(entry), entry.finished});
-            }
-          } else if (!gamesClient.lastError().empty()) {
-            gamesMenu.status = "Server: " + gamesClient.lastError();
+            syncGameRows();
+            gameThumbnails.Prune(gamesClient, [](unsigned texture) {
+              const GLuint id = texture;
+              glDeleteTextures(1, &id);
+            });
           }
+          gamesMenu.status =
+              gamesClient.lastError().empty() ? "" : "Server: " + gamesClient.lastError();
         }
       }
       if (wantGamesSocket && gamesSocketOpen && !gamesMenu.loaded &&
@@ -1818,6 +1825,39 @@ int main() {
     ImGui_ImplSDL2_NewFrame();
     ImGui::NewFrame();
 
+    // Resume / Replay: until the server's state is in, the local game still
+    // holds whatever map was there before, so none of the scene is drawn.
+    if (screen == tbgwaf_flow::State::Gameplay && remoteMode && remote->resumeLoading()) {
+      const bool lost = remote->status() == tactics::net::RemoteClient::Status::Disconnected;
+      const bool back = tactics::ui::DrawResumeLoading(
+          windowWidth, windowHeight, resumeThumbnail,
+          lost ? "Could not reach the server." : "Resuming...");
+#ifdef __EMSCRIPTEN__
+      for (const std::string& frame : remote->TakeOutgoing()) tbgwaf_ws_send(frame.c_str());
+      if (back) {
+        tbgwaf_ws_close();
+        remote.reset();
+        remoteMode = false;
+        isSimulator = true;
+        connectedFromMenu = false;
+        connectedFromResume = false;
+        fixedTeam = Team::Blue;
+        screen = tbgwaf_flow::State::MyGames;
+      }
+#else
+      static_cast<void>(back);
+#endif
+      for (auto& camera : cameras) camera.Update(1.0e3f);  // No glide from the old map.
+      lastFrameTicks = SDL_GetTicks();  // Waiting is not round-playback time.
+      glViewport(0, 0, windowWidth, windowHeight);
+      glClearColor(0.08f, 0.09f, 0.11f, 1.0f);
+      glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+      ImGui::Render();
+      ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+      SDL_GL_SwapWindow(window);
+      return;
+    }
+
     // --- Builder editor (builder_edit): the scene being built, rendered
     // full-height left of the side panel, with its own camera. ---
     if (screen == tbgwaf_flow::State::BuilderEdit && !builderEditing) {
@@ -1948,19 +1988,19 @@ int main() {
         builderMenu.lastLogAvailable = reproRecorder.Started();
         builderMenu.status = builderStatus;
       }
-      if (screen == tbgwaf_flow::State::MyGames && gamesMenu.loaded &&
-          gameThumbnails.size() == gamesMenu.rows.size() &&
-          gameThumbnails.size() == gamesClient.entries().size()) {
+      if (screen == tbgwaf_flow::State::MyGames && gamesMenu.loaded) {
         gfx::RenderDebugOptions thumbnailOptions = debugOptions;
         thumbnailOptions.stats = nullptr;
-        for (size_t i = 0; i < gameThumbnails.size(); ++i) {
-          if (gameThumbnailDirty[i]) {
-            RenderGameThumbnail(renderer, gamesClient.entries()[i], &gameThumbnails[i],
-                                thumbnailOptions);
-            gameThumbnailDirty[i] = false;
-          }
-          gamesMenu.rows[i].thumbnailTexture = gameThumbnails[i];
-        }
+        // One card per frame: rendering them all at once froze the page.
+        gameThumbnails.Update(
+            gamesClient.entries(), darkMode ? 1 : 0, gamesListChanged ? 0 : 1,
+            [&](const tactics::net::GamesClient::Entry& entry, unsigned* texture) {
+              GLuint id = *texture;
+              RenderGameThumbnail(renderer, entry, &id, thumbnailOptions);
+              *texture = id;
+            });
+        gamesListChanged = false;
+        for (auto& row : gamesMenu.rows) row.thumbnailTexture = gameThumbnails.Texture(row.id);
       }
       std::optional<tbgwaf_flow::Event> flowEvent =
           tactics::ui::DrawMenu(screen, windowWidth, windowHeight, &mapSeed,
@@ -1977,6 +2017,8 @@ int main() {
         if (gamesSocketOpen) {
           gamesClient.Delete(gamesMenu.rows[gamesMenu.deleteIndex].id);
           for (const std::string& frame : gamesClient.TakeOutgoing()) tbgwaf_ws_send(frame.c_str());
+          gamesMenu.status.clear();
+          syncGameRows();  // The card goes now, not when the server answers.
         } else {
           gamesMenu.status = "Not connected: reopen My games and try again.";
         }
@@ -2067,6 +2109,7 @@ int main() {
           remote = std::make_unique<tactics::net::RemoteClient>(&game, "", "", false);
           remote->SetToken(deviceToken);
           remote->SetResume(gameId);
+          resumeThumbnail = gameThumbnails.Texture(gameId);
           connectedFromResume = true;
           remoteMode = true;
           isSimulator = false;

@@ -101,6 +101,11 @@ class RemoteClient {
   // The stored match this client plays (from the server's "start"); empty if
   // the match is not persisted.
   const std::string& game_id() const { return gameId_; }
+  // The server's state for the current match has been applied: until then the
+  // local game holds some other (or a not yet restored) map.
+  bool synced() const { return synced_; }
+  // Resume / Replay still waiting for that state: the host must not draw the scene.
+  bool resumeLoading() const { return !resumeGame_.empty() && !synced_; }
   // The resumed game had already finished (only the reveal is available).
   bool gameFinished() const { return gameFinished_; }
   // The opponent's connection dropped; their seat is held until they resume.
@@ -216,6 +221,7 @@ class RemoteClient {
   std::string resumeGame_;
   std::string gameId_;
   bool gameFinished_ = false;
+  bool synced_ = false;
   // A finished match's opening state, captured at "start" (before the final
   // "state" overwrites it): the replay's Start tick (TakeRevealedHistory).
   std::optional<tactics::GameSnapshot> finishedStart_;

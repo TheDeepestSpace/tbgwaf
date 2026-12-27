@@ -19,6 +19,7 @@
 #include "game/GameLogic.h"
 #include "net/GamesClient.h"
 #include "net/RemoteClient.h"
+#include "ui/ThumbnailCache.h"
 #include "ui/MenuButtons.h"
 
 namespace tactics::testing::integration {
@@ -87,6 +88,10 @@ struct App {
   int barrierSeq = 0;
   bool barrierAcked = false, barrierDone = false;
   bool fromResume = false;
+  // Which My games cards the app would have drawn by now (no GL here).
+  ui::ThumbnailCache thumbnails;
+  // Fingerprint of the stored game's map while resuming it: nothing else may be shown.
+  std::string resumeMap;
   // WebSocket payload bytes this app sent / received so far (all sockets).
   uint64_t bytesOut = 0, bytesIn = 0;
 
@@ -162,6 +167,7 @@ class Runner {
   }
   void Send(App& a, const std::string& text);
   void Dispatch(App& a, const std::string& text);
+  void CheckResumedMap(App& a);
   void SendOutgoing(App& a);
   bool Connect(App& a, bool games);
   void Disconnect(App& a);

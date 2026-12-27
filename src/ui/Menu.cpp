@@ -298,4 +298,23 @@ std::optional<Event> DrawMenu(State state, int windowWidth, int windowHeight,
   return fired;
 }
 
+bool DrawResumeLoading(int windowWidth, int windowHeight, unsigned thumbnailTexture,
+                       const char* message) {
+  const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                                 ImGuiWindowFlags_NoSavedSettings |
+                                 ImGuiWindowFlags_AlwaysAutoResize;
+  ImGui::SetNextWindowPos(ImVec2(windowWidth * 0.5f, windowHeight * 0.5f), ImGuiCond_Always,
+                          ImVec2(0.5f, 0.5f));
+  ImGui::Begin("##resuming", nullptr, flags);
+  if (thumbnailTexture != 0) {
+    // Offscreen renders come out bottom-up; flip the V axis.
+    ImGui::Image(static_cast<ImTextureID>(static_cast<std::uintptr_t>(thumbnailTexture)),
+                 ImVec2(320.0f, 180.0f), ImVec2(0.0f, 1.0f), ImVec2(1.0f, 0.0f));
+  }
+  ImGui::TextUnformatted(message);
+  const bool back = ImGui::Button(kButtonBack, ImVec2(100.0f, 0.0f));
+  ImGui::End();
+  return back;
+}
+
 }  // namespace tactics::ui

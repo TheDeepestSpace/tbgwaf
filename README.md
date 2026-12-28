@@ -243,6 +243,49 @@ camera-faded building's walls, floors and window frames are outlined.
 The AO sliders in the debug panel tune the contact shading: radius (default
 6.0), strength (1.0), quality (4 samples per ray) and softness (3 px blur).
 
+**Voxel AO hybrid (issue #447).** On top of the screen-space term, the AO
+view can march world-space hemisphere rays through a coarse occupancy grid
+baked from the static scene (buildings, massing, decks, terrain), adding the
+long-reach darkening in streets and courtyards that screen-space AO cannot
+see; destruction re-bakes only the grid chunks around the changed geometry.
+Quality comes in presets -- `Mobile` (12 rays, 2-unit voxels, 8-unit reach,
+half-res AO buffer), `Desktop` (48 rays, 1-unit voxels, 16-unit reach, warm
+bounce tint) and `Ultra` (128 rays, 0.5-unit voxels, 24-unit reach) -- picked
+in the debug panel's **AO preset** combo, by `?ao=off|mobile|desktop|ultra`
+on the web (plus numeric overrides `aoRays`, `aoGrid`, `aoDist`,
+`aoStrength`, `aoScale`, and 0/1 `aoVoxel`/`aoSsao`/`aoBounce`), or by the
+matching `TBGWAF_AO_PRESET` / `TBGWAF_AO_*` env vars natively. Unpinned,
+the default Dark mode starts on a tuned `mobile` tier everywhere (4 rays,
+~2-unit voxels, 15-unit reach, 0.55 strength, full-res AO buffer); in light
+mode the web page defaults mobile browsers (coarse pointer) to `mobile` and
+desktops to `desktop`. When no preset is pinned, the app steps the tier down whenever
+frame time stays over a 40 ms budget. Scenario YAML pins it with
+`render: {ao_preset: desktop, ao_mode: hybrid}` (`ao_mode` selects
+`ssao` / `voxel` / `hybrid`), and the visual runner's `--ao-preset` /
+`--ao-mode` flags override it for screenshot or profiling sweeps; the
+`voxel_ao_hybrid_desktop` scenario pins the desktop hybrid look, and
+`voxel_ao_render_tests` covers the combine, bounce tint, half-res path and
+the post-destruction re-bake. Camera-faded (see-through) geometry is
+excluded from that pane's grid -- a still-sealed voxel interior would
+darken everything seen through the cutaway to the occlusion cap -- and the
+see-through redraw itself is shaded by the occlusion the composite applied
+to the backdrop, so the ghost stays in the same tonal range as the world
+behind it instead of reading as flat white patches that flip with the
+camera angle (PR #448 review).
+
+**Soft block edges (issue #448).** Building and obstacle blocks shade with a
+small edge bevel: within a constant world-space radius of a block edge the
+fragment normal turns toward the adjacent face, following a rounded-edge
+falloff, so edges catch light, shadow and AO softly instead of ending in
+hard cube seams (the geometry itself stays a hard prism -- silhouettes are
+unchanged). It applies in both the normal and the AO view; figures, spheres
+and torn fracture pieces are untouched. The debug panel's **Edge bevel**
+checkbox (on by default via the AO quality presets) carries a radius slider
+(default 0.06 m, up to 0.25 m) and a strength slider; off restores the
+legacy hard-edge output bit-exactly. The visual runner's `--bevel on|off`
+flag overrides it for before/after sweeps, and the `edge_bevel_corner`
+scenario pins a building-corner close-up of the default-on look.
+
 ### Flag objective (CTF part 1)
 
 A scene (or scenario YAML `flag:` block) can enable a neutral flag at the map
@@ -364,6 +407,10 @@ captured as one PNG per team per turn, then diffed against the checked-in
 goldens under `tests/goldens/` with a pixelmatch-style tolerance
 (per-channel threshold + max differing-pixel fraction, so driver/AA noise
 doesn't fail the build but object-sized changes do).
+
+CI runs this suite split across the `visual-test-shard` matrix jobs
+(`tactics_visual_tests --shard i/N`); the `visual_tests` ctest target still
+runs every scenario.
 
 When a visual change is *intentional*, regenerate and commit the goldens:
 
@@ -488,7 +535,8 @@ empty-mag clip dumps the whole magazine at the weapon's own fire interval,
 each bullet leaving its own scattered tracer line (drag to orbit,
 scroll to zoom, play/pause and scrub the loop) — and a turntable for every
 street fixture model the urban map places (sedan, SUV, pickup, coach bus,
-bench, newsstand, planter, dumpster, trash bin), each at its in-game size, plus one
+bench, newsstand, planter, dumpster, trash bin, fire hydrant, parking meter),
+each at its in-game size, plus one
 item per building kind (residential, mixed-use, office, commercial hall, civic tower,
 parking garage): a real generated building cut out of its city
 (`src/gallery/BuildingShowcase.*`) and drawn by the game's own renderer, the camera
@@ -496,6 +544,16 @@ circling it once per loop. The catalog, framing, and
 renderer live in `src/gallery/GalleryScene.*`, shared verbatim between the
 web viewer (`src/gallery/gallery_main.cpp` + `web/gallery.html`) and a
 native interactive build, `build/tactics_gallery_app` (left/right switch item, space pauses).
+
+### Beta tester (game fuzzer)
+
+A scheduled, no-LLM fuzzer (`build/tactics_beta_fuzzer`, issue #458) plays
+random-valid and adversarial rounds on random maps, in-process and through
+the networked server rig, and checks for crashes/hangs, ReproLog replay
+determinism, server/client desync, `no_floating` after collapses and rule
+invariants. Findings are shrunk to a scenario YAML + ReproLog, filmed, shown
+on the [Beta tester page](https://thedeepestspace.github.io/tbgwaf/beta/) and
+filed as `beta-tester` issues. See [docs/beta-tester.md](docs/beta-tester.md).
 
 ### PR scenario review page
 

@@ -234,6 +234,12 @@ struct Scenario {
   // figures overlap (issue #267) for scenarios that deliberately race figures
   // onto one spot or share a zipline.
   bool rejectFigureOverlap = true;
+  // `lenient: true` (beta-tester fuzzer repros, issue #458): an action step
+  // the game refuses (unreachable move, invalid target, commit with figures
+  // unplanned, ...) is not a scenario failure -- the runner backs the
+  // player out to selection (RecoverToSelection) and carries on, the way a
+  // player shrugs off a rejected click. Assertions still fail as usual.
+  bool lenient = false;
   // `shot_rolls: [0.1, 0.9, ...]`: pins the shot RNG for deterministic
   // outcomes -- rolls are consumed in resolution order and the list repeats
   // when exhausted. Empty keeps the default seeded RNG.
@@ -256,6 +262,14 @@ struct Scenario {
   //   npr: false (default) | true -- screen-space ink outlines on top of the
   //     AO view (RenderDebugOptions::npr), including the see-through pass's
   //     outlines of faded buildings and their window edges.
+  //   ao_preset: "off" | "mobile" | "desktop" | "ultra" -- voxel AO quality
+  //     preset (issue #447; gfx::ApplyAoQualityPreset), which also applies
+  //     that tier's soft-lighting look (PR #448 follow-up;
+  //     gfx::ApplyLightingPreset). Empty (default) keeps the pre-#447
+  //     SSAO-only look all existing goldens pin.
+  //   ao_mode: "ssao" | "voxel" | "hybrid" -- which AO terms stay on, applied
+  //     after ao_preset (the screenshot matrix: SSAO only / voxel only /
+  //     both). Empty keeps the preset's own flags.
   //   squad_panel: false (default) | true -- draw each pane's squad profile
   //     cards panel (issue #425). Off by default so pre-panel goldens stay
   //     unchanged (the decorative-trees treatment).
@@ -270,6 +284,8 @@ struct Scenario {
   bool thermal = false;
   bool thermalBlackHot = true;
   bool npr = false;
+  std::string aoPreset;
+  std::string aoMode;
   bool squadPanel = false;
   bool squadPanelCollapsed = false;
   std::optional<int> squadHoverUnit;
@@ -375,5 +391,11 @@ bool ExecuteAction(GameLogic& game, const Scene& scene, const ScenarioAction& ac
                    int stepIndex, ScenarioResult* result, const PlaybackHooks& hooks = {});
 void CheckAssertion(const GameLogic& game, const ScenarioAssertion& assertion, int stepIndex,
                     ScenarioResult* result);
+
+// Cancels out of any half-finished planning flow (move frontier, aiming,
+// throw placement, action menu) back to AwaitingSelection, the way a player
+// backs out of a rejected click. Bounded; leaves other modes alone. Used by
+// `lenient` scenarios after a refused action step.
+void RecoverToSelection(GameLogic& game);
 
 }  // namespace tactics::scenario

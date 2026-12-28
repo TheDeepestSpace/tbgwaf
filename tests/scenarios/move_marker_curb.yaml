@@ -1,0 +1,38 @@
+name: move_marker_curb
+tags: [movement]
+description: >
+  PR #394: the next-position marker on the road right against a raised
+  sidewalk drapes up over the curb instead of being cut off by it; the
+  placed leg ends keep the same strike mark, numbered.
+
+camera:
+  target: [3, -22]
+  zoom: -175
+
+map:
+  generate:
+    type: urban
+    seed: 7
+    elevated: false
+    features: {terrain: off, furniture: off}
+    extra_arteries: 0
+
+units:
+  - {id: 0, team: blue, position: [9, 0, -15], facing_degrees: -135}
+  - {id: 1, team: red, position: [60, 0, 20], facing_degrees: 180}
+
+script:
+  - action: begin_move
+    actor: 0
+    drag:
+      - [5, 0, -19]
+      - [2.25, 0, -21.6]
+    comment: Marker astride the curb edge.
+  - action: cancel
+    actor: 0
+  - action: begin_move
+    actor: 0
+    waypoints:
+      - [2.25, 0, -21.6]
+      - [4.5, 0, -27]
+    comment: Two placed legs, the first ending astride the curb.

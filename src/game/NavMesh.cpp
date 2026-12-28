@@ -758,11 +758,11 @@ ReachField NavMesh::ComputeReachField(const glm::vec3& start, float budget, floa
     const size_t i = static_cast<size_t>(std::max(0L, std::lround(t / blockers->dt)));
     return traj[std::min(i, traj.size() - 1)];
   };
-  const auto blockedAt = [&](const glm::vec3& p, float distance) {
+  const auto blockedAt = [&](const glm::vec3& p, float distance, float margin = 0.0f) {
     for (const auto& traj : blockers->trajectories) {
       if (traj.empty()) continue;
       const glm::vec3 s = blockerSampleAt(traj, distance);
-      if (glm::length(glm::vec2(p.x - s.x, p.z - s.z)) < blockers->radius &&
+      if (glm::length(glm::vec2(p.x - s.x, p.z - s.z)) < blockers->radius + margin &&
           std::fabs(p.y - s.y) < blockers->height) {
         return true;
       }
@@ -985,10 +985,39 @@ ReachField NavMesh::ComputeReachField(const glm::vec3& start, float budget, floa
         }
       }
     }
+    // True when the grid step from -> to is walkable.
+    const auto stepClear = [&](const glm::vec3& from, const glm::vec3& to) {
+      // Sheer faces (stair/ramp/level sides) are not walkable.
+      const float run = std::hypot(to.x - from.x, to.z - from.z);
+      const float midY = ground_.HeightAt(0.5f * (from.x + to.x), 0.5f * (from.z + to.z));
+      const float half = constants::kMaxWalkSlope * 0.5f * run + 1e-3f;
+      if (std::fabs(midY - from.y) > half || std::fabs(to.y - midY) > half) return false;
+      if (!polygonMode_) return LineOfSightClear(from, to, paddedFootprints_);
+      const glm::vec2 a(from.x, from.z), b(to.x, to.z);
+      return !anyPolygonNear(glm::min(a, b), glm::max(a, b),
+                             [&](const std::vector<glm::vec2>& polygon) {
+                               return SegmentEntersConvexPolygon(a, b, polygon);
+                             });
+    };
+    // Space-time gate: a step must keep clear of every moving figure both at
+    // its end and midpoint, at the times the mover is there.
+    const auto stepMeetsFigure = [&](const glm::vec3& from, const glm::vec3& to, float d,
+                                     float nd) {
+      if (!blockers) return false;
+      const float midY = ground_.HeightAt(0.5f * (from.x + to.x), 0.5f * (from.z + to.z));
+      const glm::vec3 mid(0.5f * (from.x + to.x), midY, 0.5f * (from.z + to.z));
+      return blockedAt(to, nd) || blockedAt(mid, 0.5f * (d + nd));
+    };
+    // Grid steps overstate the walking distance by up to a few percent off
+    // the move directions, so search that far past the budget and let the
+    // straightening pass below settle what is really in reach.
+    const float searchLimit = budget * 1.03f;
+    std::vector<int> settled;  // In grid-distance order, predecessors first.
     while (!open.empty()) {
       const auto [d, idx] = open.top();
       open.pop();
       if (d > field.dist[idx]) continue;
+      settled.push_back(idx);
       const int ix = idx % field.nx, iz = idx / field.nx;
       const glm::vec3 from = nodeWorld(ix, iz);
       for (const auto& m : kMoves) {
@@ -996,34 +1025,117 @@ ReachField NavMesh::ComputeReachField(const glm::vec3& start, float budget, floa
         if (jx < 0 || jz < 0 || jx >= field.nx || jz >= field.nz) continue;
         if (!nodeWalkable(jx, jz)) continue;
         const glm::vec3 to = nodeWorld(jx, jz);
-        // Sheer faces (stair/ramp/level sides) are not walkable.
-        const float run = std::hypot(to.x - from.x, to.z - from.z);
-        const float midY = ground_.HeightAt(0.5f * (from.x + to.x), 0.5f * (from.z + to.z));
-        const float half = constants::kMaxWalkSlope * 0.5f * run + 1e-3f;
-        if (std::fabs(midY - from.y) > half || std::fabs(to.y - midY) > half) continue;
         const float nd = d + glm::distance(from, to);
         const int jdx = jz * field.nx + jx;
-        if (nd > budget || nd >= field.dist[jdx]) continue;
-        bool clear = true;
-        if (polygonMode_) {
-          const glm::vec2 a(from.x, from.z), b(to.x, to.z);
-          clear = !anyPolygonNear(glm::min(a, b), glm::max(a, b),
-                                  [&](const std::vector<glm::vec2>& polygon) {
-                                    return SegmentEntersConvexPolygon(a, b, polygon);
-                                  });
-        } else {
-          clear = LineOfSightClear(from, to, paddedFootprints_);
-        }
-        if (!clear) continue;
-        if (blockers) {
-          // Space-time gate: the step must keep clear of every moving figure
-          // both at its end and midpoint, at the times the mover is there.
-          const glm::vec3 mid(0.5f * (from.x + to.x), midY, 0.5f * (from.z + to.z));
-          if (blockedAt(to, nd) || blockedAt(mid, 0.5f * (d + nd))) continue;
-        }
+        if (nd > searchLimit || nd >= field.dist[jdx]) continue;
+        if (!stepClear(from, to)) continue;
+        if (stepMeetsFigure(from, to, d, nd)) continue;
         field.dist[jdx] = nd;
         field.parent[jdx] = idx;
         open.push({nd, jdx});
+      }
+    }
+    // Any-angle straightening (Theta*, one visibility test per node): a node
+    // is priced straight from its predecessor's predecessor whenever that
+    // whole segment is walkable. Without it the frontier was drawn short of
+    // where the figure can really go.
+    // Returns the distance along a -> b starting at `d0`, or infinity when
+    // the segment is obstructed, too steep, over `limit`, or meets a blocker.
+    const auto straightDist = [&](const glm::vec3& a, const glm::vec3& b, float d0, float limit) {
+      const glm::vec2 a2(a.x, a.z), b2(b.x, b.z);
+      const float run = glm::distance(a2, b2);
+      if (d0 + run >= limit) return inf;
+      const int n = std::max(1, static_cast<int>(std::ceil(run / step)));
+      float d = d0;
+      glm::vec3 prev = a;
+      for (int k = 1; k <= n; ++k) {
+        glm::vec3 p = glm::mix(a, b, static_cast<float>(k) / n);
+        p.y = ground_.HeightAt(p.x, p.z);
+        const float midY = ground_.HeightAt(0.5f * (prev.x + p.x), 0.5f * (prev.z + p.z));
+        const float half = constants::kMaxWalkSlope * 0.5f * run / n + 1e-3f;
+        if (std::fabs(midY - prev.y) > half || std::fabs(p.y - midY) > half) return inf;
+        const float next = d + glm::distance(prev, p);
+        // A shortcut has no detour left to fall back on in the planner's
+        // finer sweep, so it must clear figures by the sampling error too.
+        if (blockers && (blockedAt(p, next, 0.5f * step) ||
+                         blockedAt(0.5f * (prev + p), 0.5f * (d + next), 0.5f * step))) {
+          return inf;
+        }
+        d = next;
+        prev = p;
+      }
+      if (d >= limit) return inf;
+      if (polygonMode_) {
+        // Piecewise, so the broadphase only visits cells along the segment.
+        const int pieces = std::max(1, static_cast<int>(std::ceil(run / gridCell)));
+        for (int k = 0; k < pieces; ++k) {
+          const glm::vec2 u = glm::mix(a2, b2, static_cast<float>(k) / pieces);
+          const glm::vec2 v = glm::mix(a2, b2, static_cast<float>(k + 1) / pieces);
+          if (anyPolygonNear(glm::min(u, v), glm::max(u, v),
+                             [&](const std::vector<glm::vec2>& polygon) {
+                               return SegmentEntersConvexPolygon(u, v, polygon);
+                             })) {
+            return inf;
+          }
+        }
+      } else if (!LineOfSightClear(a, b, paddedFootprints_)) {
+        return inf;
+      }
+      return d;
+    };
+    // Every node's distance is rewritten to the length of the route its
+    // parent chain now describes, so arrival times stay true to it.
+    std::vector<char> done(field.dist.size(), 0);
+    for (const int idx : settled) {
+      done[idx] = 1;
+      const int p = field.parent[idx];
+      if (p < 0) continue;  // The source, or a seed from a walk surface.
+      const int ix = idx % field.nx, iz = idx / field.nx;
+      const glm::vec3 to = nodeWorld(ix, iz);
+      const int anchor = field.parent[p];
+      if (anchor >= 0) {
+        // Ties too, so the next node can anchor this far back.
+        const float direct = straightDist(nodeWorld(anchor % field.nx, anchor / field.nx), to,
+                                          field.dist[anchor], field.dist[idx] + 1e-3f);
+        if (direct < inf) {
+          field.dist[idx] = direct;
+          field.parent[idx] = anchor;
+          continue;
+        }
+      }
+      // No shortcut: the grid step from the predecessor, or, where the
+      // earlier arrival now meets a figure, from whichever finished
+      // neighbour still gets here.
+      const auto viaStep = [&](int q) {
+        const glm::vec3 from = nodeWorld(q % field.nx, q / field.nx);
+        const float nd = field.dist[q] + glm::distance(from, to);
+        return stepMeetsFigure(from, to, field.dist[q], nd) ? inf : nd;
+      };
+      float best = viaStep(p);
+      int bestParent = p;
+      if (best == inf) {
+        for (const auto& m : kMoves) {
+          const int qx = ix + m[0], qz = iz + m[1];
+          if (qx < 0 || qz < 0 || qx >= field.nx || qz >= field.nz) continue;
+          const int q = qz * field.nx + qx;
+          if (!done[q] || field.dist[q] == inf ||
+              !stepClear(nodeWorld(qx, qz), to)) {
+            continue;
+          }
+          const float nd = viaStep(q);
+          if (nd < best) {
+            best = nd;
+            bestParent = q;
+          }
+        }
+      }
+      field.dist[idx] = best;
+      field.parent[idx] = best < inf ? bestParent : -1;
+    }
+    for (size_t i = 0; i < field.dist.size(); ++i) {
+      if (field.dist[i] > budget) {
+        field.dist[i] = inf;
+        field.parent[i] = -1;
       }
     }
   }

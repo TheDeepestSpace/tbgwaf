@@ -836,6 +836,15 @@ std::vector<FrontierOutline> TraceFrontierOutline(const tactics::ReachField& fie
         if (!sameLayer(j, v.out) && !sameLayer(j, v.in)) continue;
         outDist = std::min(outDist, field.dist[j] + step * std::hypot(static_cast<float>(m[0]),
                                                                     static_cast<float>(m[1])));
+        // Same any-angle pricing as the field: straight on from the
+        // neighbour's predecessor.
+        const int par = field.parent.size() == total ? field.parent[j] : -1;
+        if (par >= 0 && !(haveElevated && field.elevated[j])) {
+          const float rise = haveY ? field.surfaceY[v.out] - field.surfaceY[par] : 0.0f;
+          const glm::vec2 run = pout - nodeXZ(par);
+          outDist = std::min(outDist,
+                             field.dist[par] + glm::length(glm::vec3(run.x, rise, run.y)));
+        }
       }
       const int outX = v.out % nx, outZ = v.out / nx;
       if (field.Reached(outX, outZ)) {

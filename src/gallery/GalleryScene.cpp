@@ -103,6 +103,10 @@ const FixtureEntry kFixtures[] = {
      {0.22f, 0.42f, 0.30f, 1.0f}},
     {tactics::StreetFixtureModel::TrashBin, "trash_bin", "Trash bin",
      {0.36f, 0.38f, 0.40f, 1.0f}},
+    {tactics::StreetFixtureModel::FireHydrant, "fire_hydrant", "Fire hydrant",
+     {0.78f, 0.14f, 0.09f, 1.0f}},
+    {tactics::StreetFixtureModel::ParkingMeter, "parking_meter", "Parking meter",
+     {0.38f, 0.44f, 0.45f, 1.0f}},
 };
 
 glm::vec4 FixtureColor(tactics::StreetFixtureModel model) {

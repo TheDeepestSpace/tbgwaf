@@ -285,6 +285,47 @@ int main(int argc, char** argv) {
       cases.push_back(std::move(closeup));
     }
   }
+  // The hydrant is only 26 cm across. Frame it from the street so the
+  // pumper cap and the smaller side caps are visible in both render modes.
+  for (uint32_t seed : {1u, 7u}) {
+    MapCase closeup{"city_fire_hydrant_seed_" + std::to_string(seed),
+                    tactics::GenerateUrbanMap(seed, furnitureConfig), -15.0f,
+                    /*showNavMesh=*/false, /*pitchOffset=*/-0.55f};
+    const auto& obstacles = closeup.scene.obstacles;
+    const auto item = std::find_if(obstacles.begin(), obstacles.end(), [](const auto& o) {
+      return o.fixtureModel == tactics::StreetFixtureModel::FireHydrant;
+    });
+    if (item == obstacles.end()) {
+      std::fprintf(stderr, "Missing fire hydrant in seed %u\n", seed);
+      return 1;
+    }
+    closeup.thermal = seed == 7;
+    closeup.yawOffset = item->fixtureYaw - (closeup.thermal ? 0.55f : 0.0f);
+    closeup.cameraTarget = item->bounds.Center();
+    cases.push_back(std::move(closeup));
+  }
+  // Stand on the sidewalk facing the meter dial. Leave room for the 3 m
+  // camera orbit between the meter and the buildings in these close-ups.
+  auto meterConfig = furnitureConfig;
+  meterConfig.sidewalkWidth = 3.5f;
+  for (uint32_t seed : {1u, 42u}) {
+    const bool outlines = seed == 1;  // Against a parked SUV.
+    MapCase closeup{"city_parking_meter_seed_" + std::to_string(seed),
+                    tactics::GenerateUrbanMap(seed, meterConfig), -15.0f,
+                    /*showNavMesh=*/false, /*pitchOffset=*/outlines ? -0.71f : -0.40f};
+    const auto& obstacles = closeup.scene.obstacles;
+    const auto item = std::find_if(obstacles.begin(), obstacles.end(), [](const auto& o) {
+      return o.fixtureModel == tactics::StreetFixtureModel::ParkingMeter;
+    });
+    if (item == obstacles.end()) {
+      std::fprintf(stderr, "Missing parking meter in seed %u\n", seed);
+      return 1;
+    }
+    closeup.npr = closeup.thermal = outlines;
+    closeup.yawOffset = item->fixtureYaw + (outlines ? 2.8f : 1.94f);
+    closeup.cameraTarget = item->bounds.Center();
+    cases.push_back(std::move(closeup));
+  }
   // A coach bus stopped mid-street (seed 1 draws one): pins that it stands
   // square in the lane with parked vehicles kept clear of it.
   {

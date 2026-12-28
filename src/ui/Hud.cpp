@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cfloat>
 #include <cmath>
 #include <cstdio>
 #include <initializer_list>
@@ -1357,91 +1358,52 @@ TimelineActions DrawTimeline(const tactics::TurnTimeline& timeline,
   return actions;
 }
 
-void DrawDebugPanel(gfx::RenderDebugOptions& debug, bool& darkMode,
+void DrawDebugPanel(gfx::RenderDebugOptions& debug, int& aoQualityPreset, bool& lightingReset,
+                    bool& darkMode,
                     bool& showFps, bool& showRotationDome, bool& showServerMemory,
                     float fps, float frameMs,
                     float fovMs, const gfx::RenderFrameStats& stats, BombPanelState* bomb,
                     float top,
                     std::optional<size_t> wasmHeapBytes) {
+  bool& disableFov = debug.disableFov;
+  bool& coverView = debug.coverView;
+  bool& disableShadows = debug.disableShadows;
+  bool& thermal = debug.thermal;
+  bool& thermalBlackHot = debug.thermalBlackHot;
+  float& thermalFovAlpha = debug.thermalFovAlpha;
+  float& whiteHotGray = debug.thermalWhiteHotGray;
+  float& whiteHotContrast = debug.thermalWhiteHotContrast;
+  float& aoRadius = debug.thermalAo.radius;
+  float& aoStrength = debug.thermalAo.strength;
+  int& aoQuality = debug.thermalAo.quality;
+  int& aoSoftness = debug.thermalAo.softness;
+  gfx::VoxelAoSettings& voxelAo = debug.voxelAo;
+  gfx::LightingSettings& lighting = debug.lighting;
+  float& shadowVisibility = debug.thermalShadowVisibility;
+  float& shadowDarkness = debug.thermalShadowDarkness;
+  bool& disableOcclusionFade = debug.disableOcclusionFade;
+  bool& npr = debug.npr;
+  gfx::NprSettings& nprSettings = debug.nprSettings;
   ImGui::SetNextWindowPos(ImVec2(10.0f, top), ImGuiCond_Always);
   // Once per run (not FirstUseEver) so a saved imgui.ini can't reopen it at startup.
   ImGui::SetNextWindowCollapsed(true, ImGuiCond_Once);
+  // Two columns keep it short; still cap it to the space below `top` (small
+  // windows / mobile) and scroll past that.
+  const float maxHeight = std::max(ImGui::GetIO().DisplaySize.y - top - 10.0f, 120.0f);
+  ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f), ImVec2(FLT_MAX, maxHeight));
   ImGui::Begin("Debug", nullptr,
                ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove);
-  ImGui::Checkbox("Disable FOV cones", &debug.disableFov);
-  ImGui::Checkbox("Cover view", &debug.coverView);
-  ImGui::Checkbox("Disable shadows", &debug.disableShadows);
-  ImGui::Checkbox("Diorama", &debug.diorama);
-  if (debug.diorama) {
-    auto& settings = debug.dioramaSettings;
-    ImGui::PushItemWidth(130.0f);
-    int mode = settings.screenBand ? 1 : 0;
-    if (ImGui::Combo("Focus mode", &mode, "Depth\0Screen band\0")) settings.screenBand = mode == 1;
-    if (settings.screenBand) {
-      ImGui::SliderFloat("Band width", &settings.screenBandWidth, 0.0f, 1.0f, "%.2f");
-    } else {
-      ImGui::SliderFloat("Focus offset", &settings.focusOffset, -30.0f, 30.0f, "%.1f m");
-      ImGui::SliderFloat("Band width", &settings.bandWidth, 0.0f, 30.0f, "%.1f m");
-    }
-    ImGui::SliderFloat("Max blur px", &settings.maxBlurPx, 0.0f, 12.0f, "%.1f");
-    ImGui::SliderFloat("Vignette strength", &settings.vignetteStrength, 0.0f, 1.0f, "%.2f");
-    ImGui::SliderFloat("Vignette radius", &settings.vignetteRadius, 0.0f, 1.0f, "%.2f");
-    ImGui::SliderFloat("Vignette softness", &settings.vignetteSoftness, 0.01f, 1.0f, "%.2f");
-    ImGui::PopItemWidth();
+  // Functional (gameplay/tools/stats) on the left, visual (look) on the right.
+  if (!ImGui::BeginTable("##debug_columns", 2,
+                         ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_BordersInnerV)) {
+    ImGui::End();
+    return;
   }
-  ImGui::Checkbox("AO", &debug.thermal);
-  if (debug.thermal) {
-    // Polarity toggle, like the white-hot/black-hot switch on a real FLIR.
-    ImGui::SameLine();
-    ImGui::Checkbox("Black hot", &debug.thermalBlackHot);
-    // Look profile: the caller applies its parameter set (polarity, tones,
-    // AO, outlines) when this flips; the sliders below then tune from there.
-    ImGui::Checkbox("Dark mode", &darkMode);
-    // Team FOV tint opacity over the thermal world (normal view: 0.15).
-    ImGui::SetNextItemWidth(130.0f);
-    ImGui::SliderFloat("FOV opacity", &debug.thermalFovAlpha, 0.0f, 1.0f, "%.2f");
-    if (!debug.thermalBlackHot) {
-      // White-hot tone tuning: overall gray level and tonal spread.
-      ImGui::SetNextItemWidth(130.0f);
-      ImGui::SliderFloat("Gray level", &debug.thermalWhiteHotGray, -0.30f, 0.30f, "%.2f");
-      ImGui::SetNextItemWidth(130.0f);
-      ImGui::SliderFloat("Gray contrast", &debug.thermalWhiteHotContrast, 0.0f, 2.0f, "%.2f");
-    }
-    // Contact-shading tuning: radius is the world-space reach of the
-    // shadow, strength its darkness, quality the samples per ray, softness
-    // the blur half-width.
-    ImGui::SetNextItemWidth(130.0f);
-    ImGui::SliderFloat("AO radius", &debug.thermalAo.radius, 0.5f, 6.0f, "%.1f");
-    ImGui::SetNextItemWidth(130.0f);
-    ImGui::SliderFloat("AO strength", &debug.thermalAo.strength, 0.0f, 10.0f, "%.1f");
-    ImGui::SetNextItemWidth(130.0f);
-    ImGui::SliderInt("AO quality", &debug.thermalAo.quality, 1, 20);
-    ImGui::SetNextItemWidth(130.0f);
-    ImGui::SliderInt("AO softness", &debug.thermalAo.softness, 0, 10);
-  }
-  // Grayscale NPR look; with the AO view on, only its outlines are layered on top.
-  ImGui::Checkbox("NPR", &debug.npr);
-  auto& nprSettings = debug.nprSettings;
-  if (debug.npr) {
-    ImGui::SetNextItemWidth(130.0f);
-    ImGui::SliderFloat("Outline px", &nprSettings.outlineThickness, 0.0f, 4.0f, "%.1f");
-    ImGui::SetNextItemWidth(130.0f);
-    ImGui::SliderFloat("Outline strength", &nprSettings.outlineStrength, 0.0f, 1.0f, "%.2f");
-    // Distance LOD: edges on features smaller than this (world units) fade
-    // out from afar instead of aliasing into dotted lines. 0 disables.
-    ImGui::SetNextItemWidth(130.0f);
-    ImGui::SliderFloat("Outline LOD", &nprSettings.detailSize, 0.0f, 0.5f, "%.2f");
-  }
-  if (debug.npr && !debug.thermal) {
-    ImGui::SetNextItemWidth(130.0f);
-    ImGui::SliderInt("Cel bands", &nprSettings.celBands, 2, 8);
-    ImGui::SetNextItemWidth(130.0f);
-    ImGui::SliderFloat("Cel softness", &nprSettings.celSoftness, 0.0f, 1.0f, "%.2f");
-    ImGui::SetNextItemWidth(130.0f);
-    ImGui::SliderFloat("NPR AO radius", &nprSettings.ao.radius, 0.5f, 6.0f, "%.1f");
-    ImGui::SetNextItemWidth(130.0f);
-    ImGui::SliderFloat("NPR AO strength", &nprSettings.ao.strength, 0.0f, 3.0f, "%.2f");
-  }
+  ImGui::TableNextColumn();
+  ImGui::TextDisabled("Functional");
+  ImGui::Checkbox("Disable FOV cones", &disableFov);
+  ImGui::Checkbox("Cover view", &coverView);
+  ImGui::Checkbox("Disable occlusion fade", &disableOcclusionFade);
   // Debug bomb (issue #350): a movable explosive for exercising the
   // destructible world. Its position is typed / dragged as world coordinates
   // (a marker in the 3D view shows where that is once placed); Detonate
@@ -1498,7 +1460,6 @@ void DrawDebugPanel(gfx::RenderDebugOptions& debug, bool& darkMode,
       ImGui::Text("%d queued: launches on commit", bomb->queuedCameraGrenades);
     }
   }
-  ImGui::Checkbox("Disable occlusion fade", &debug.disableOcclusionFade);
   ImGui::Checkbox("Rotation dome", &showRotationDome);
   ImGui::Checkbox("Server memory graph", &showServerMemory);
   ImGui::Checkbox("Show FPS", &showFps);
@@ -1512,6 +1473,150 @@ void DrawDebugPanel(gfx::RenderDebugOptions& debug, bool& darkMode,
   } else {
     ImGui::TextUnformatted("WASM heap: N/A (native)");
   }
+
+  ImGui::TableNextColumn();
+  ImGui::TextDisabled("Visual");
+  ImGui::Checkbox("Disable shadows", &disableShadows);
+  ImGui::Checkbox("Diorama", &debug.diorama);
+  if (debug.diorama) {
+    auto& settings = debug.dioramaSettings;
+    ImGui::PushItemWidth(130.0f);
+    int mode = settings.screenBand ? 1 : 0;
+    if (ImGui::Combo("Focus mode", &mode, "Depth\0Screen band\0")) settings.screenBand = mode == 1;
+    if (settings.screenBand) {
+      ImGui::SliderFloat("Band width", &settings.screenBandWidth, 0.0f, 1.0f, "%.2f");
+    } else {
+      ImGui::SliderFloat("Focus offset", &settings.focusOffset, -30.0f, 30.0f, "%.1f m");
+      ImGui::SliderFloat("Band width", &settings.bandWidth, 0.0f, 30.0f, "%.1f m");
+    }
+    ImGui::SliderFloat("Max blur px", &settings.maxBlurPx, 0.0f, 12.0f, "%.1f");
+    ImGui::SliderFloat("Vignette strength", &settings.vignetteStrength, 0.0f, 1.0f, "%.2f");
+    ImGui::SliderFloat("Vignette radius", &settings.vignetteRadius, 0.0f, 1.0f, "%.2f");
+    ImGui::SliderFloat("Vignette softness", &settings.vignetteSoftness, 0.01f, 1.0f, "%.2f");
+    ImGui::PopItemWidth();
+  }
+  // Soft block-edge bevel (issue #448), in both the normal and the AO view;
+  // on by default via the AO quality presets. Off = legacy hard cube edges.
+  ImGui::Checkbox("Edge bevel", &lighting.bevel);
+  if (lighting.bevel) {
+    ImGui::SetNextItemWidth(130.0f);
+    ImGui::SliderFloat("Bevel radius", &lighting.bevelRadius, 0.0f, 0.25f, "%.2f m");
+    ImGui::SetNextItemWidth(130.0f);
+    ImGui::SliderFloat("Bevel strength", &lighting.bevelStrength, 0.0f, 1.0f, "%.2f");
+  }
+  ImGui::Checkbox("AO", &thermal);
+  if (thermal) {
+    // Polarity toggle, like the white-hot/black-hot switch on a real FLIR.
+    ImGui::SameLine();
+    ImGui::Checkbox("Black hot", &thermalBlackHot);
+    // Look profile: the caller applies its parameter set (polarity, tones,
+    // AO, outlines) when this flips; the sliders below then tune from there.
+    ImGui::Checkbox("Dark mode", &darkMode);
+    // Team FOV tint opacity over the thermal world (normal view: 0.15).
+    ImGui::SetNextItemWidth(130.0f);
+    ImGui::SliderFloat("FOV opacity", &thermalFovAlpha, 0.0f, 1.0f, "%.2f");
+    if (!thermalBlackHot) {
+      // White-hot tone tuning: overall gray level and tonal spread.
+      ImGui::SetNextItemWidth(130.0f);
+      ImGui::SliderFloat("Gray level", &whiteHotGray, -0.30f, 0.30f, "%.2f");
+      ImGui::SetNextItemWidth(130.0f);
+      ImGui::SliderFloat("Gray contrast", &whiteHotContrast, 0.0f, 2.0f, "%.2f");
+    }
+    // Sun shadows under the AO view (PR #448 review): visibility 0 = off.
+    if (!disableShadows) {
+      ImGui::SetNextItemWidth(130.0f);
+      ImGui::SliderFloat("Shadow visibility", &shadowVisibility, 0.0f, 1.0f, "%.2f");
+      ImGui::SetNextItemWidth(130.0f);
+      ImGui::SliderFloat("Shadow darkness", &shadowDarkness, 0.0f, 1.0f, "%.2f");
+    }
+    // Contact-shading tuning: radius is the world-space reach of the
+    // shadow, strength its darkness, quality the samples per ray, softness
+    // the blur half-width.
+    ImGui::SetNextItemWidth(130.0f);
+    ImGui::SliderFloat("AO radius", &aoRadius, 0.5f, 6.0f, "%.1f");
+    ImGui::SetNextItemWidth(130.0f);
+    ImGui::SliderFloat("AO strength", &aoStrength, 0.0f, 10.0f, "%.1f");
+    ImGui::SetNextItemWidth(130.0f);
+    ImGui::SliderInt("AO quality", &aoQuality, 1, 20);
+    ImGui::SetNextItemWidth(130.0f);
+    ImGui::SliderInt("AO softness", &aoSoftness, 0, 10);
+    // Voxel AO (issue #447): preset combo plus the per-knob tunables. The
+    // caller re-applies the preset's parameter set when the combo changes;
+    // a slider moved afterwards tunes from there.
+    ImGui::SetNextItemWidth(130.0f);
+    const char* aoPresets[] = {"Off (SSAO only)", "Mobile", "Desktop", "Ultra"};
+    aoQualityPreset = std::clamp(aoQualityPreset, 0, 3);
+    ImGui::Combo("AO preset", &aoQualityPreset, aoPresets, 4);
+    // Restore the active preset's whole look (lighting, voxel AO, contact
+    // AO, shadow sliders); edits made since are kept per preset otherwise.
+    if (ImGui::Button("Reset to preset")) lightingReset = true;
+    // Soft lighting (PR #448 follow-up): hemisphere ambient and the knobs
+    // layered on it. Hemisphere off = the legacy flat-tone look; the other
+    // sliders then have nothing to act on and are hidden.
+    ImGui::Checkbox("Hemisphere light", &lighting.hemisphere);
+    if (lighting.hemisphere) {
+      ImGui::ColorEdit3("Sky color", &lighting.skyColor.x, ImGuiColorEditFlags_NoInputs);
+      ImGui::SetNextItemWidth(130.0f);
+      ImGui::SliderFloat("Ambient intensity", &lighting.ambientIntensity, 0.0f, 2.0f, "%.2f");
+      ImGui::ColorEdit3("Ground color", &lighting.groundColor.x, ImGuiColorEditFlags_NoInputs);
+      ImGui::SetNextItemWidth(130.0f);
+      ImGui::SliderFloat("Sun intensity", &lighting.sunIntensity, 0.0f, 1.5f, "%.2f");
+      // 1 = AO darkens only the ambient share of a pixel's light (sunlit
+      // surfaces keep their light); 0 = the legacy whole-pixel darkening.
+      ImGui::SetNextItemWidth(130.0f);
+      ImGui::SliderFloat("AO ambient only", &lighting.aoAmbientOnly, 0.0f, 1.0f, "%.2f");
+      ImGui::SetNextItemWidth(130.0f);
+      ImGui::SliderFloat("Albedo variation", &lighting.albedoVariation, 0.0f, 1.0f, "%.2f");
+      ImGui::Checkbox("Colored bounce", &lighting.colorBounce);
+      if (lighting.colorBounce) {
+        ImGui::SetNextItemWidth(130.0f);
+        ImGui::SliderFloat("Bounce strength", &lighting.colorBounceStrength, 0.0f, 2.0f, "%.2f");
+      }
+      ImGui::SetNextItemWidth(130.0f);
+      ImGui::SliderFloat("Exposure", &lighting.exposure, 0.5f, 2.0f, "%.2f");
+      ImGui::SetNextItemWidth(130.0f);
+      ImGui::SliderFloat("Contrast", &lighting.contrast, 0.5f, 2.0f, "%.2f");
+    }
+    ImGui::Checkbox("Voxel AO", &voxelAo.enabled);
+    if (voxelAo.enabled) {
+      ImGui::SameLine();
+      ImGui::Checkbox("SSAO", &voxelAo.ssao);
+      ImGui::SetNextItemWidth(130.0f);
+      ImGui::SliderInt("Voxel rays", &voxelAo.rayCount, 4, 160);
+      ImGui::SetNextItemWidth(130.0f);
+      ImGui::SliderFloat("Voxel reach", &voxelAo.maxDistance, 2.0f, 48.0f, "%.0f");
+      ImGui::SetNextItemWidth(130.0f);
+      ImGui::SliderFloat("Voxel size", &voxelAo.voxelSize, 0.5f, 4.0f, "%.2f");
+      ImGui::SetNextItemWidth(130.0f);
+      ImGui::SliderFloat("Voxel strength", &voxelAo.strength, 0.0f, 3.0f, "%.2f");
+      ImGui::Checkbox("Bounce tint", &voxelAo.bounce);
+      ImGui::SetNextItemWidth(130.0f);
+      ImGui::SliderFloat("AO resolution", &voxelAo.resolutionScale, 0.25f, 1.0f, "%.2f");
+    }
+  }
+  // Grayscale NPR look; with the AO view on, only its outlines are layered on top.
+  ImGui::Checkbox("NPR", &npr);
+  if (npr) {
+    ImGui::SetNextItemWidth(130.0f);
+    ImGui::SliderFloat("Outline px", &nprSettings.outlineThickness, 0.0f, 4.0f, "%.1f");
+    ImGui::SetNextItemWidth(130.0f);
+    ImGui::SliderFloat("Outline strength", &nprSettings.outlineStrength, 0.0f, 1.0f, "%.2f");
+    // Distance LOD: edges on features smaller than this (world units) fade
+    // out from afar instead of aliasing into dotted lines. 0 disables.
+    ImGui::SetNextItemWidth(130.0f);
+    ImGui::SliderFloat("Outline LOD", &nprSettings.detailSize, 0.0f, 0.5f, "%.2f");
+  }
+  if (npr && !thermal) {
+    ImGui::SetNextItemWidth(130.0f);
+    ImGui::SliderInt("Cel bands", &nprSettings.celBands, 2, 8);
+    ImGui::SetNextItemWidth(130.0f);
+    ImGui::SliderFloat("Cel softness", &nprSettings.celSoftness, 0.0f, 1.0f, "%.2f");
+    ImGui::SetNextItemWidth(130.0f);
+    ImGui::SliderFloat("NPR AO radius", &nprSettings.ao.radius, 0.5f, 6.0f, "%.1f");
+    ImGui::SetNextItemWidth(130.0f);
+    ImGui::SliderFloat("NPR AO strength", &nprSettings.ao.strength, 0.0f, 3.0f, "%.2f");
+  }
+  ImGui::EndTable();
   ImGui::End();
 }
 

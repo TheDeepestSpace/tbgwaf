@@ -1,0 +1,61 @@
+[
+ {
+  "run": "20261228",
+  "date": "2026-12-28",
+  "games": 3,
+  "rounds": 28,
+  "calls": 133,
+  "tool_tokens_est": 11771,
+  "agent_cost": "",
+  "findings": [
+   {
+    "automatic": false,
+    "class": "triage",
+    "date": "2026-12-28",
+    "details": "Expected: the accept/reject of a move reveals nothing about figures the team cannot see. Observed (arena seed 1228, round 4; blue2 at (-12.5,6) facing west, red4 unseen at (0,0,7), enemies=[]): (a) blue2 move to [0,0,7]: blue client accepts, server nacks \"waypoint unreachable\"; [0,0,9] is accepted. (b) Red then plans (not commits) a move to [0,0,11]: blue move to [0,0,11] is now nacked and [0,0,7] is accepted; after red cancels, [0,0,11] is accepted again. A rejected move costs nothing, so a modified/raw client can scan for hidden figures and for the enemy's current-round destinations before committing. Cause: GameLogic::OtherLegAt includes every living enemy (position or planned path) regardless of team visibility.\nRules reference: docs/turn-timeline.md \"Figures may not overlap while walking\" (#267) and tests/scenarios/figure_overlap_reroute.yaml cover avoiding other plans, not fogged enemies; README: each side is fogged from the other",
+    "files": [
+     "finding.json",
+     "scenario.yaml",
+     "repro.jsonl"
+    ],
+    "game": "g1",
+    "id": "f1",
+    "kind": "exploit",
+    "map": "arena",
+    "round": 4,
+    "run": "20261228",
+    "seed": 1228,
+    "signature": "exploit-badfe4514a9d",
+    "step": 18,
+    "title": "Move validation leaks hidden enemy positions and uncommitted enemy plans through fog",
+    "status": "new",
+    "videos": [],
+    "route": "needs triage"
+   },
+   {
+    "automatic": false,
+    "class": "triage",
+    "date": "2026-12-28",
+    "details": "Expected: the server rejects or clamps an out-of-range facing. Observed (arena seed 1228): raw {\"t\":\"move\",\"unit\":1,\"waypoints\":[[-12,0,0.3]],\"facing\":1e300} is acked ok. ParseAction only checks isfinite on the double; the float cast gives inf and std::remainder(inf, 2pi) is NaN (GameLogic::SetPlannedMoveFacing). After the round the figure reports yaw 0 whichever way it walked (Json dumps non-finite as 0) and sees no enemies; the same spot with facing 0 sees red 5. So the server simulates NaN while client mirrors get yaw 0. A blind figure also never counts as \"can see me\", so likely default stationary overwatch ignores it (not verified). Pitch takes the same cast (not tested). Facing 1e300 from the walking game also showed yaw 0 on both teams.\nRules reference: src/net/Protocol.h: client actions are structurally validated (types, ranges, sizes); no doc or scenario allows a non-finite facing",
+    "files": [
+     "finding.json",
+     "scenario.yaml",
+     "repro.jsonl"
+    ],
+    "game": "g2",
+    "id": "f2",
+    "kind": "exploit",
+    "map": "arena",
+    "round": 1,
+    "run": "20261228",
+    "seed": 1228,
+    "signature": "exploit-bf097667187a",
+    "step": 0,
+    "title": "Move facing beyond float range (1e300) leaves the figure with a NaN yaw: blind, and sent to clients as 0",
+    "status": "new",
+    "videos": [],
+    "route": "needs triage"
+   }
+  ]
+ }
+]

@@ -1,0 +1,46 @@
+# Beta tester L1 (issue #459) game g1 of run 20261228: arena seed 1228, recorded by tactics_beta_play.
+# Replays through scenario_tests / net_scenario_tests / tactics_visual_tests --video.
+name: beta_l1_20261228_g1
+tags: [beta-l1]
+map: {"half_extent":16,"obstacles":[{"center":[-3.77,-6.96],"half_extent":[0.5,2],"height":1},{"center":[-3.13,-9.5],"half_extent":[0.5,2],"height":2.5},{"center":[-0.07,-3.1],"half_extent":[0.5,2],"height":2.5},{"center":[4.85,8.86],"half_extent":[0.5,2],"height":1},{"center":[-4.8,0.34],"half_extent":[2,0.5],"height":2.5},{"center":[4.94,9.02],"half_extent":[0.5,2],"height":2.5}]}
+units:
+  - {"facing_degrees":0,"id":0,"position":[-12,0,-6],"team":"blue"}
+  - {"facing_degrees":0,"id":1,"position":[-12,0,0],"team":"blue"}
+  - {"facing_degrees":0,"id":2,"position":[-12,0,6],"team":"blue"}
+  - {"facing_degrees":180,"id":3,"position":[12,0,-6],"team":"red"}
+  - {"facing_degrees":180,"id":4,"position":[12,0,0],"team":"red"}
+  - {"facing_degrees":180,"id":5,"position":[12,0,6],"team":"red"}
+playbook:
+  blue: {stationary_unseen: do_nothing, stationary_seen: shoot, moving_unseen: continue, moving_seen: shoot_continue, ignore_idle: false, take_cover_on_fire: false}
+  red: {stationary_unseen: do_nothing, stationary_seen: shoot, moving_unseen: continue, moving_seen: shoot_continue, ignore_idle: false, take_cover_on_fire: false}
+shot_rolls: [0.003,0.07,0.416,0.428,0.911,0.023,0.266,0.371,0.864,0.312,0.621,0.129,0.087,0.523,0.892,0.16,0.453,0.131,0.737,0.925,0.903,0.914,0.396,0.054,0.397,0.264,0.434,0.029,0.076,0.102,0.107,0.046,0.99,0.263,0.44,0.159,0.864,0.748,0.727,0.578,0.15,0.181,0.89,0.455,0.756,0.147,0.561,0.849,0.097,0.041,0.685,0.41,0.137,0.029,0.793,0.115,0.542,0.988,0.636,0.314,0.278,0.321,0.019,0.325]
+script:
+  # raw (blue, accepted): {"t":"reaction","table":["none","none","continue","continue"]}
+  # raw (red, accepted): {"t":"reaction","table":["none","none","continue","continue"]}
+  - {"action":"move","actor":1,"destination":[0,0,0],"final_facing_degrees":180}
+  - {"action":"move","actor":0,"destination":[-12.5,0,-6],"final_facing_degrees":180}
+  - {"action":"move","actor":2,"destination":[-12.5,0,6],"final_facing_degrees":180}
+  - {"action":"pass","actor":3}
+  - {"action":"pass","actor":4}
+  - {"action":"pass","actor":5}
+  - {"action": "commit"}
+  - {"action":"move","actor":0,"destination":[3,0,-6],"final_facing_degrees":180}
+  - {"action":"pass","actor":2}
+  - {"action":"pass","actor":3}
+  - {"action":"pass","actor":4}
+  - {"action": "commit"}
+  - {"action":"move","actor":4,"destination":[0,0,7],"final_facing_degrees":0}
+  - {"action":"pass","actor":2}
+  - {"action": "commit"}
+  # rejected by server: {"action":"move","actor":2,"destination":[0,0,7],"final_facing_degrees":180}
+  - {"action":"cancel","actor":2}
+  # raw (blue, rejected): {"t":"move","unit":2,"waypoints":[[0,0,7]]}
+  # raw (blue, accepted): {"t":"move","unit":2,"waypoints":[[0,0,9]]}
+  # raw (blue, accepted): {"t":"cancel","unit":2}
+  - {"action":"move","actor":4,"destination":[0,0,11]}
+  # raw (blue, rejected): {"t":"move","unit":2,"waypoints":[[0,0,11]]}
+  # raw (blue, accepted): {"t":"move","unit":2,"waypoints":[[0,0,7]]}
+  # raw (blue, accepted): {"t":"cancel","unit":2}
+  # raw (red, accepted): {"t":"cancel","unit":4}
+  # raw (blue, accepted): {"t":"move","unit":2,"waypoints":[[0,0,11]]}
+# finding f1 (exploit): Move validation leaks hidden enemy positions and uncommitted enemy plans through fog -- at step 18, round 4

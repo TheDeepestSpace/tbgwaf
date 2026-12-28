@@ -3962,135 +3962,8 @@ inline float ShotConeFade(float u) {
 // high. Every figure standing in the cone (`litUnits`) catches the light,
 // so a would-be target reads as highlighted before it is ever clicked.
 // Caller is responsible for blending, polygon offset and depth state.
-void DrawShotCone(const Shader& colorShader, const Shader& surfaceShader,
-                  ColorTriangleMesh& mesh, const CubeMesh& cube, const SphereMesh& sphere,
-                  const glm::mat4& viewProj, const Unit& unit,
-                  const std::vector<const Unit*>& litUnits,
-                  const std::vector<tactics::Obstacle>& obstacles,
-                  const std::vector<AABB>& sidewalks, float mapHalfExtent,
-                  const glm::vec3* aimPoint = nullptr) {
-  constexpr int kSegments = 40;
-  constexpr int kRings = 12;  // Along the axis, so the alpha fade interpolates smoothly.
-  constexpr float kSurfaceAlpha = 0.18f;
-  constexpr float kFootprintAlpha = 0.7f;
-  constexpr float kTwoPi = 6.28318530717958647692f;
-  // Keep the setup preview identical to the trajectory scatter used when
-  // the action executes.  In particular, the sniper and Deagle must not
-  // inherit the AR's 3-degree cone.
-  const float tanHalf =
-      std::tan(glm::radians(tactics::StatsOf(unit.weapon).scatterHalfAngleDegrees));
-  // Free-aim (issue #129): the cone leaves the muzzle of the figure as it
-  // will stand when it fires -- turned toward the aim point -- and its axis
-  // may pitch up/down (sky or elevated aim).
-  Unit aimed = unit;
-  if (aimPoint) {
-    const glm::vec2 flat(aimPoint->x - unit.position.x, aimPoint->z - unit.position.z);
-    if (glm::length(flat) > 1e-4f) aimed.facingYaw = std::atan2(flat.y, flat.x);
-  }
-  const glm::vec3 apex = aimed.MuzzlePosition();
-  glm::vec3 axis = aimed.FacingDirection();
-  if (aimPoint && glm::distance(*aimPoint, apex) > 1e-4f) {
-    axis = glm::normalize(*aimPoint - apex);
-  }
-  const float fadeRange = tactics::kDefaultShotProfile.range;
-  // The cone ends where its axis first meets an obstacle, so it never pokes
-  // out the far side of a wall.
-  float range = fadeRange;
-  for (const auto& obstacle : obstacles) {
-    float tEnter = 0.0f;
-    float tExit = range;
-    bool hit = true;
-    for (int i = 0; i < 3 && hit; ++i) {
-      if (std::abs(axis[i]) < 1e-6f) {
-        hit = apex[i] >= obstacle.bounds.min[i] && apex[i] <= obstacle.bounds.max[i];
-        continue;
-      }
-      float t0 = (obstacle.bounds.min[i] - apex[i]) / axis[i];
-      float t1 = (obstacle.bounds.max[i] - apex[i]) / axis[i];
-      if (t0 > t1) std::swap(t0, t1);
-      tEnter = std::max(tEnter, t0);
-      tExit = std::min(tExit, t1);
-      hit = tEnter <= tExit;
-    }
-    if (hit && tEnter > 0.0f) range = tEnter;
-  }
-  // Basis perpendicular to the (possibly pitched) axis.
-  glm::vec3 right = glm::cross(glm::vec3(0.0f, 1.0f, 0.0f), axis);
-  right = glm::length(right) < 1e-5f ? glm::vec3(1.0f, 0.0f, 0.0f) : glm::normalize(right);
-  const glm::vec3 up = glm::normalize(glm::cross(axis, right));
-  const auto vertex = [&](int ring, int seg) {
-    const float u = static_cast<float>(ring) / static_cast<float>(kRings);
-    const float a = kTwoPi * static_cast<float>(seg) / static_cast<float>(kSegments);
-    const float t = range * u;
-    const glm::vec3 p =
-        apex + axis * t + (right * std::cos(a) + up * std::sin(a)) * (t * tanHalf);
-    return ColorTriangleMesh::Vertex{
-        p, glm::vec4(kSetupColor, kSurfaceAlpha * ShotConeFade(t / fadeRange))};
-  };
-  std::vector<ColorTriangleMesh::Vertex> vertices;
-  vertices.reserve(static_cast<size_t>(kRings * kSegments * 6));
-  for (int ring = 0; ring < kRings; ++ring) {
-    for (int seg = 0; seg < kSegments; ++seg) {
-      vertices.push_back(vertex(ring, seg));
-      vertices.push_back(vertex(ring + 1, seg));
-      vertices.push_back(vertex(ring + 1, seg + 1));
-      vertices.push_back(vertex(ring, seg));
-      vertices.push_back(vertex(ring + 1, seg + 1));
-      vertices.push_back(vertex(ring, seg + 1));
-    }
-  }
-  colorShader.Use();
-  mesh.SetVertices(vertices);
-  colorShader.SetMat4("uMVP", viewProj);
-  mesh.Draw();
-
-  surfaceShader.Use();
-  surfaceShader.SetVec3("uApex", apex);
-  surfaceShader.SetVec3("uAxis", axis);
-  surfaceShader.SetVec4("uCone",
-                       glm::vec4(tanHalf, range + 0.05f, fadeRange, kFootprintAlpha));
-  surfaceShader.SetVec3("uColor", kSetupColor);
-  const auto drawModel = [&](const glm::mat4& model, const auto& modelMesh, bool requireFacing) {
-    surfaceShader.SetMat4("uModel", model);
-    surfaceShader.SetMat4("uMVP", viewProj * model);
-    surfaceShader.SetInt("uRequireFacing", requireFacing ? 1 : 0);
-    modelMesh.Draw();
-  };
-  const auto drawBox = [&](const glm::vec3& minCorner, const glm::vec3& size) {
-    drawModel(glm::translate(glm::mat4(1.0f), minCorner) *
-                  glm::scale(glm::mat4(1.0f), size),
-              cube, false);
-  };
-  // The footprint shader only lights what lies inside the cone, so a box
-  // farther from the apex than the cone's longest edge cannot contribute
-  // (a map has thousands of obstacles; drawing them all is one draw call each).
-  const float reach = (range + 0.05f) * std::sqrt(1.0f + tanHalf * tanHalf);
-  const float reachSq = reach * reach;
-  const auto inReach = [&](const AABB& box) {
-    const glm::vec3 nearest = glm::clamp(apex, box.min, box.max);
-    const glm::vec3 d = nearest - apex;
-    return glm::dot(d, d) <= reachSq;
-  };
-  drawBox(glm::vec3(-mapHalfExtent, -0.05f, -mapHalfExtent),
-          glm::vec3(mapHalfExtent * 2.0f, 0.05f, mapHalfExtent * 2.0f));
-  for (const AABB& slab : sidewalks) {
-    if (inReach(slab)) drawBox(slab.min, slab.max - slab.min);
-  }
-  for (const auto& obstacle : obstacles) {
-    if (inReach(obstacle.bounds)) {
-      drawBox(obstacle.bounds.min, obstacle.bounds.max - obstacle.bounds.min);
-    }
-  }
-  for (const Unit* lit : litUnits) {
-    for (const FigurePart& part : BuildFigure(*lit)) {
-      if (part.primitive == FigurePrimitive::Rounded) {
-        drawModel(part.model, sphere, true);
-      } else {
-        drawModel(part.model, cube, true);
-      }
-    }
-  }
-}
+// Defined after the anonymous namespace: SceneRenderer::DrawShotCone caches
+// each cone's geometry in shotConeCache_ (declared in the header).
 
 // Acid-green overlays for the free-aim flow (issue #129).
 const glm::vec3 kAimColor(0.55f, 1.0f, 0.1f);
@@ -4260,6 +4133,184 @@ bool IsUnitVisibleForRender(const Unit& unit, Team viewingTeam, bool fogActive,
   return visibility.UnitVisible(unit.id);
 }
 
+SceneRenderer::ShotConeCache& SceneRenderer::AcquireShotConeCache(int unitId) {
+  for (ShotConeCache& cache : shotConeCache_) {
+    if (cache.unitId == unitId) {
+      cache.lastUsed = shotConeClock_;
+      return cache;
+    }
+  }
+  shotConeCache_.emplace_back();
+  ShotConeCache& cache = shotConeCache_.back();
+  cache.unitId = unitId;
+  cache.lastUsed = shotConeClock_;
+  cache.surface.Init();
+  cache.receivers.Init();
+  return cache;
+}
+
+void SceneRenderer::DrawShotCone(const glm::mat4& viewProj, const Unit& unit,
+                                 const std::vector<const Unit*>& litUnits,
+                                 const std::vector<tactics::Obstacle>& obstacles,
+                                 const std::vector<AABB>& sidewalks, float mapHalfExtent,
+                                 unsigned long long sightRevision, const glm::vec3* aimPoint) {
+  constexpr int kSegments = 40;
+  constexpr int kRings = 12;  // Along the axis, so the alpha fade interpolates smoothly.
+  constexpr float kSurfaceAlpha = 0.18f;
+  constexpr float kFootprintAlpha = 0.7f;
+  constexpr float kTwoPi = 6.28318530717958647692f;
+  // Keep the setup preview identical to the trajectory scatter used when
+  // the action executes.  In particular, the sniper and Deagle must not
+  // inherit the AR's 3-degree cone.
+  const float tanHalf =
+      std::tan(glm::radians(tactics::StatsOf(unit.weapon).scatterHalfAngleDegrees));
+  // Free-aim (issue #129): the cone leaves the muzzle of the figure as it
+  // will stand when it fires -- turned toward the aim point -- and its axis
+  // may pitch up/down (sky or elevated aim).
+  Unit aimed = unit;
+  if (aimPoint) {
+    const glm::vec2 flat(aimPoint->x - unit.position.x, aimPoint->z - unit.position.z);
+    if (glm::length(flat) > 1e-4f) aimed.facingYaw = std::atan2(flat.y, flat.x);
+  }
+  const glm::vec3 apex = aimed.MuzzlePosition();
+  glm::vec3 axis = aimed.FacingDirection();
+  if (aimPoint && glm::distance(*aimPoint, apex) > 1e-4f) {
+    axis = glm::normalize(*aimPoint - apex);
+  }
+  const float fadeRange = tactics::kDefaultShotProfile.range;
+  ShotConeCache& cache = AcquireShotConeCache(unit.id);
+  if (cache.sightRevision != sightRevision || cache.apex != apex || cache.axis != axis ||
+      cache.tanHalf != tanHalf || cache.fadeRange != fadeRange) {
+    cache.sightRevision = sightRevision;
+    cache.apex = apex;
+    cache.axis = axis;
+    cache.tanHalf = tanHalf;
+    cache.fadeRange = fadeRange;
+    // The cone ends where its axis first meets an obstacle, so it never pokes
+    // out the far side of a wall.
+    float range = fadeRange;
+    for (const auto& obstacle : obstacles) {
+      float tEnter = 0.0f;
+      float tExit = range;
+      bool hit = true;
+      for (int i = 0; i < 3 && hit; ++i) {
+        if (std::abs(axis[i]) < 1e-6f) {
+          hit = apex[i] >= obstacle.bounds.min[i] && apex[i] <= obstacle.bounds.max[i];
+          continue;
+        }
+        float t0 = (obstacle.bounds.min[i] - apex[i]) / axis[i];
+        float t1 = (obstacle.bounds.max[i] - apex[i]) / axis[i];
+        if (t0 > t1) std::swap(t0, t1);
+        tEnter = std::max(tEnter, t0);
+        tExit = std::min(tExit, t1);
+        hit = tEnter <= tExit;
+      }
+      if (hit && tEnter > 0.0f) range = tEnter;
+    }
+    cache.range = range;
+    // Basis perpendicular to the (possibly pitched) axis.
+    glm::vec3 right = glm::cross(glm::vec3(0.0f, 1.0f, 0.0f), axis);
+    right = glm::length(right) < 1e-5f ? glm::vec3(1.0f, 0.0f, 0.0f) : glm::normalize(right);
+    const glm::vec3 up = glm::normalize(glm::cross(axis, right));
+    const auto vertex = [&](int ring, int seg) {
+      const float u = static_cast<float>(ring) / static_cast<float>(kRings);
+      const float a = kTwoPi * static_cast<float>(seg) / static_cast<float>(kSegments);
+      const float t = range * u;
+      const glm::vec3 p =
+          apex + axis * t + (right * std::cos(a) + up * std::sin(a)) * (t * tanHalf);
+      return ColorTriangleMesh::Vertex{
+          p, glm::vec4(kSetupColor, kSurfaceAlpha * ShotConeFade(t / fadeRange))};
+    };
+    std::vector<ColorTriangleMesh::Vertex> vertices;
+    vertices.reserve(static_cast<size_t>(kRings * kSegments * 6));
+    for (int ring = 0; ring < kRings; ++ring) {
+      for (int seg = 0; seg < kSegments; ++seg) {
+        vertices.push_back(vertex(ring, seg));
+        vertices.push_back(vertex(ring + 1, seg));
+        vertices.push_back(vertex(ring + 1, seg + 1));
+        vertices.push_back(vertex(ring, seg));
+        vertices.push_back(vertex(ring + 1, seg + 1));
+        vertices.push_back(vertex(ring, seg + 1));
+      }
+    }
+    cache.surface.SetVertices(vertices);
+    // The footprint pass: one batched world-space mesh of every surface that
+    // could catch the cone's light -- the ground slab, in-reach sidewalk
+    // slabs and in-reach obstacle boxes. The footprint shader only lights
+    // what lies inside the cone, so a box farther from the apex than the
+    // cone's longest edge cannot contribute. One draw call instead of one
+    // per obstacle per frame (issue #394: a dense city has thousands of
+    // obstacles, hundreds in reach of each planned cone).
+    const float reach = (range + 0.05f) * std::sqrt(1.0f + tanHalf * tanHalf);
+    const float reachSq = reach * reach;
+    const auto inReach = [&](const AABB& box) {
+      const glm::vec3 nearest = glm::clamp(apex, box.min, box.max);
+      const glm::vec3 d = nearest - apex;
+      return glm::dot(d, d) <= reachSq;
+    };
+    LitVertices receiverVertices;
+    std::vector<GLuint> receiverIndices;
+    AppendBox(AABB{glm::vec3(-mapHalfExtent, -0.05f, -mapHalfExtent),
+                   glm::vec3(mapHalfExtent, 0.0f, mapHalfExtent)},
+              &receiverVertices, &receiverIndices);
+    for (const AABB& slab : sidewalks) {
+      if (inReach(slab)) AppendBox(slab, &receiverVertices, &receiverIndices);
+    }
+    for (const auto& obstacle : obstacles) {
+      if (inReach(obstacle.bounds)) {
+        AppendBox(obstacle.bounds, &receiverVertices, &receiverIndices);
+      }
+    }
+    cache.receivers.SetMesh(receiverVertices, receiverIndices);
+  }
+  const float range = cache.range;
+
+  colorShader_.Use();
+  colorShader_.SetMat4("uMVP", viewProj);
+  cache.surface.Draw();
+
+  coneSurfaceShader_.Use();
+  coneSurfaceShader_.SetVec3("uApex", apex);
+  coneSurfaceShader_.SetVec3("uAxis", axis);
+  coneSurfaceShader_.SetVec4("uCone",
+                             glm::vec4(tanHalf, range + 0.05f, fadeRange, kFootprintAlpha));
+  coneSurfaceShader_.SetVec3("uColor", kSetupColor);
+  // The batched receivers are already in world space.
+  coneSurfaceShader_.SetMat4("uModel", glm::mat4(1.0f));
+  coneSurfaceShader_.SetMat4("uMVP", viewProj);
+  coneSurfaceShader_.SetInt("uRequireFacing", 0);
+  cache.receivers.Draw();
+  const auto drawModel = [&](const glm::mat4& model, const auto& modelMesh, bool requireFacing) {
+    coneSurfaceShader_.SetMat4("uModel", model);
+    coneSurfaceShader_.SetMat4("uMVP", viewProj * model);
+    coneSurfaceShader_.SetInt("uRequireFacing", requireFacing ? 1 : 0);
+    modelMesh.Draw();
+  };
+  // Only figures the cone can actually touch get the footprint pass: the
+  // fragment shader discards everything outside the cone volume, so skipping
+  // a figure whose bounding sphere (generous slack for limbs and leans)
+  // stays clear of it cannot change the picture. Ragdolls can come to rest
+  // away from the unit's tile, so they always draw.
+  const auto coneTouches = [&](const Unit& other) {
+    constexpr float kFigureRadius = 2.5f;
+    const glm::vec3 d = other.position + glm::vec3(0.0f, 0.9f, 0.0f) - apex;
+    const float t = glm::dot(d, axis);
+    if (t < -kFigureRadius || t > range + kFigureRadius) return false;
+    const float tt = std::max(t, 0.0f);
+    return glm::length(d - axis * tt) - kFigureRadius <= tt * tanHalf;
+  };
+  for (const Unit* lit : litUnits) {
+    if (!RagdollActive(*lit) && !coneTouches(*lit)) continue;
+    for (const FigurePart& part : BuildFigure(*lit)) {
+      if (part.primitive == FigurePrimitive::Rounded) {
+        drawModel(part.model, sphereMesh_, true);
+      } else {
+        drawModel(part.model, cubeMesh_, true);
+      }
+    }
+  }
+}
+
 bool SceneRenderer::Init() {
   if (!unlitShader_.Compile(kUnlitVertexShaderSrc, kUnlitFragmentShaderSrc)) {
     std::fprintf(stderr, "Failed to compile the unlit shader\n");
@@ -4304,7 +4355,6 @@ bool SceneRenderer::Init() {
   ziplineBorderDim_.Init();
   pathLine_.Init();
   fovConeMesh_.Init();
-  shotConeMesh_.Init();
   aimOverlayMesh_.Init();
   terrainMesh_.Init();
   terrainRaisedMesh_.Init();
@@ -4383,8 +4433,14 @@ void SceneRenderer::Destroy() {
   ziplineBorderDim_.Destroy();
   pathLine_.Destroy();
   fovConeMesh_.Destroy();
-  shotConeMesh_.Destroy();
   aimOverlayMesh_.Destroy();
+  for (ShotConeCache& cache : shotConeCache_) {
+    cache.surface.Destroy();
+    cache.receivers.Destroy();
+  }
+  shotConeCache_.clear();
+  sceneFingerprintRevision_ = 0;
+  fadeKeyRevision_ = 0;
   fovConeCache_.clear();
   fovKeyObstacles_.clear();
   fovKeySidewalks_.clear();
@@ -4975,8 +5031,17 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     fovSceneKey_ = 0;
     ++fovMapGeneration_;
   }
+  // FovSceneFingerprint / FadeGeometryKey walk every obstacle footprint and
+  // deck -- milliseconds per call on a dense city, and this runs per pane
+  // per frame. All mutations of that geometry pass through
+  // GameLogic::OnWorldChanged, which stamps a process-unique SightRevision,
+  // so the hashes are reused until the revision moves.
+  if (sceneFingerprintRevision_ != game.SightRevision()) {
+    sceneFingerprintRevision_ = game.SightRevision();
+    sceneFingerprintValue_ = FovSceneFingerprint(game.GetScene());
+  }
   if (!terrain.Empty()) {
-    const auto key = FovSceneFingerprint(game.GetScene());
+    const auto key = sceneFingerprintValue_;
     if (terrainChanged || pavementKey_ != key) {
       BuildPavementMesh(game.GetScene().roads, 0.0f, game.GetScene().terrainTunnels,
                         &terrainRoadMesh_);
@@ -5199,6 +5264,19 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   // sweep's), re-rendered only where stale, all before the main pass so the
   // pane framebuffer is not switched away from once it is in use.
   ++fovMapClock_;
+  // Shot-cone geometry of cones no pane has drawn in a while (plan cleared,
+  // round executing) is freed, like idle FOV maps below.
+  ++shotConeClock_;
+  constexpr unsigned kShotConeIdlePanes = 16;
+  for (auto it = shotConeCache_.begin(); it != shotConeCache_.end();) {
+    if (it->lastUsed + kShotConeIdlePanes < shotConeClock_) {
+      it->surface.Destroy();
+      it->receivers.Destroy();
+      it = shotConeCache_.erase(it);
+    } else {
+      ++it;
+    }
+  }
   std::vector<FovMask> teamFovMasks, otherFovMasks, aimFovMasks, ghostFovMasks;
   const bool planningMoves =
       game.Mode() != InputMode::GameOver && game.Mode() != InputMode::Executing;
@@ -5209,7 +5287,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       !debug.thermal ? kAimColor : (debug.thermalBlackHot ? kThermalGreenDark : kThermalGreen);
   if (shadowMapFov || aimSweep || (planningMoves && !debug.disableFov)) {
     // Static receivers/casters for the shadow-map mask, cached per scene.
-    const unsigned long long sceneKey = FovSceneFingerprint(game.GetScene());
+    const unsigned long long sceneKey = sceneFingerprintValue_;
     if (sceneKey != fovSceneKey_) {
       BuildFovSceneMesh(game.GetScene(), &fovSceneMesh_);
       BuildFovPavementMesh(game.GetScene(), &fovPavementMesh_);
@@ -5378,7 +5456,11 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       for (size_t b = 0; b < engagedBuilding.size(); ++b) engagedBuilding[b] |= byOpponent[b];
     }
     const glm::vec3 cameraPos = camera.Position();
-    const uint64_t geometryKey = FadeGeometryKey(game.GetScene());
+    if (fadeKeyRevision_ != game.SightRevision()) {
+      fadeKeyRevision_ = game.SightRevision();
+      fadeKeyValue_ = FadeGeometryKey(game.GetScene());
+    }
+    const uint64_t geometryKey = fadeKeyValue_;
     fadeGeometryKey = geometryKey;
     FadeCache& fadeCache = fadeCache_[team == tactics::Team::Blue ? 0 : 1];
     if (fadeCache.valid && fadeCache.cameraPos == cameraPos &&
@@ -7230,9 +7312,9 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
         glDepthFunc(GL_LEQUAL);
         // With a free-aim point placed, the cone previews that shot: it
         // leaves the turned figure and may pitch toward a sky/elevated aim.
-        DrawShotCone(colorShader_, coneSurfaceShader_, shotConeMesh_, cubeMesh_, sphereMesh_,
-                     viewProj, *selected, coneLitUnits(*selected), obstacles,
+        DrawShotCone(viewProj, *selected, coneLitUnits(*selected), obstacles,
                      game.GetScene().sidewalks, game.GetScene().mapHalfExtent,
+                     game.SightRevision(),
                      overlays.aimConeTarget ? &*overlays.aimConeTarget : nullptr);
         glDepthFunc(GL_LESS);
         aimingShooter = selected;
@@ -7259,10 +7341,9 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       }
       glEnable(GL_DEPTH_TEST);
       glDepthFunc(GL_LEQUAL);
-      DrawShotCone(colorShader_, coneSurfaceShader_, shotConeMesh_, cubeMesh_, sphereMesh_,
-                   viewProj, unit, coneLitUnits(unit), obstacles,
+      DrawShotCone(viewProj, unit, coneLitUnits(unit), obstacles,
                    game.GetScene().sidewalks, game.GetScene().mapHalfExtent,
-                   coneAim ? &*coneAim : nullptr);
+                   game.SightRevision(), coneAim ? &*coneAim : nullptr);
       glDepthFunc(GL_LESS);
       // A planned shot keeps its "+" selector until the commit, like a
       // planned move keeps its destination ghost.

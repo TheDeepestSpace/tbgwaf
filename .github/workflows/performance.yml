@@ -14,9 +14,10 @@ permissions:
   contents: write
   packages: read
 
-# Publishing serially keeps every observation in the gh-pages history.
+# Serial runs keep every observation in the gh-pages history.
+# Orders this workflow's runs; only the publish job takes the gh-pages lock.
 concurrency:
-  group: gh-pages-deploy
+  group: performance-master
   cancel-in-progress: false
   queue: max
 
@@ -74,6 +75,26 @@ jobs:
           name: performance-${{ github.run_id }}-${{ github.run_attempt }}
           path: performance-output/results.json
           retention-days: 90
+
+  publish:
+    needs: measure
+    concurrency:
+      group: gh-pages-deploy
+      cancel-in-progress: false
+      queue: max
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout requested ref
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+
+      - name: Download raw measurements
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: performance-${{ github.run_id }}-${{ github.run_attempt }}
+          path: performance-output
 
       - name: Checkout published site
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

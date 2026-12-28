@@ -82,6 +82,12 @@ constexpr int kFocusGlideFrames = 60;
 // only): a ring contracting onto the click point, then a brief hold.
 constexpr int kClickFrames = 12;
 
+// Cap on one round's playback length in --server recordings (issue #474): a
+// playback that never finishes (dropped connection, stuck animation) fails
+// after this much video instead of rendering 40000 frames (~35-40 min of
+// wall clock under llvmpipe). Generous: whole scenarios median ~2 min.
+constexpr int kMaxRoundPlaybackSeconds = 150;
+
 // Pane 0 is the left half (Blue), pane 1 the right half (Red) -- same
 // arbitrary-but-fixed assignment as the interactive app.
 using ui::PaneTeam;
@@ -105,6 +111,10 @@ struct Options {
   int pixelThreshold = 25;       // Max per-channel delta still considered "same".
   double maxDiffFraction = 0.002;  // Max fraction of differing pixels still passing.
   std::vector<fs::path> scenarios;
+  // --shard i/N: run every N-th scenario, starting at the i-th (CI splits
+  // the suite this way).
+  int shardIndex = 0;
+  int shardCount = 1;
 };
 
 // One ffmpeg process fed raw RGB frames over a pipe, encoding a browser-
@@ -638,7 +648,17 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
       return result;
     }
     tactics::testing::Rig rig(net->server.gamePort, &net->control);
-    auto drawFrame = [&] { writePaneFrames({&rig.Blue().game, &rig.Red().game}, nullptr); };
+    rig.maxPlayoutFrames = kMaxRoundPlaybackSeconds * kVideoFps;
+    // Every recorded frame services the sockets first, as the live app's
+    // frame loop does. Under software rendering a frame can take seconds;
+    // without this the server's ping goes unanswered during long planning
+    // holds or round playbacks and it drops the connection as idle after
+    // 60 s -- the "server stopped answering" hangs of issue #474.
+    auto drawMarkerFrame = [&](const ClickMarker* marker) {
+      rig.Pump(0);
+      writePaneFrames({&rig.Blue().game, &rig.Red().game}, marker);
+    };
+    auto drawFrame = [&] { drawMarkerFrame(nullptr); };
     // Advance both mirrors one frame the way main.cpp's loop does: a client
     // skips GameLogic::Update while a round plays back (snapshots pose it;
     // Rig::PlayOut), and runs it every other frame -- so planning-time
@@ -698,7 +718,7 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
           const float progress =
               std::min(1.0f, static_cast<float>(i + 1) / (kClickFrames * 0.7f));
           const ClickMarker marker{team, worldPoint, progress};
-          writePaneFrames({&rig.Blue().game, &rig.Red().game}, &marker);
+          drawMarkerFrame(&marker);
         }
       };
       serverHooks.onMenuClick = [&](const GameLogic&, Team team, const char* button) {
@@ -707,7 +727,7 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
           marker.team = team;
           marker.progress = std::min(1.0f, static_cast<float>(i + 1) / (kClickFrames * 0.7f));
           marker.button = button;
-          writePaneFrames({&rig.Blue().game, &rig.Red().game}, &marker);
+          drawMarkerFrame(&marker);
         }
       };
     }
@@ -879,7 +899,15 @@ bool ParseArgs(int argc, char** argv, Options* options) {
       }
       return argv[++i];
     };
-    if (arg == "--goldens-dir") {
+    if (arg == "--shard") {
+      const char* v = NextValue("--shard");
+      if (!v) return false;
+      if (std::sscanf(v, "%d/%d", &options->shardIndex, &options->shardCount) != 2 ||
+          options->shardIndex < 0 || options->shardIndex >= options->shardCount) {
+        std::fprintf(stderr, "bad --shard (want i/N, 0 <= i < N)\n");
+        return false;
+      }
+    } else if (arg == "--goldens-dir") {
       const char* v = NextValue("--goldens-dir");
       if (!v) return false;
       options->goldensDir = v;
@@ -912,7 +940,7 @@ bool ParseArgs(int argc, char** argv, Options* options) {
     } else if (arg == "--help" || arg == "-h") {
       std::printf(
           "usage: tactics_visual_tests [--update-baselines] [--skip-goldens] [--video]\n"
-          "         [--server tbgwaf_server_testctl]\n"
+          "         [--server tbgwaf_server_testctl] [--shard i/N]\n"
           "         [--fov-shadow-map] [--profile]\n"
           "         [--goldens-dir DIR] [--out-dir DIR] [--pixel-threshold N]\n"
           "         [--max-diff-fraction F] [scenario.yaml ...]\n"
@@ -943,6 +971,11 @@ bool ParseArgs(int argc, char** argv, Options* options) {
     }
     std::sort(options->scenarios.begin(), options->scenarios.end());
   }
+  std::vector<fs::path> shard;
+  for (size_t i = options->shardIndex; i < options->scenarios.size(); i += options->shardCount) {
+    shard.push_back(options->scenarios[i]);
+  }
+  options->scenarios = std::move(shard);
   if (options->scenarios.empty()) {
     std::fprintf(stderr, "no scenario YAML files to run\n");
     return false;

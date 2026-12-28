@@ -2,7 +2,7 @@
   "gate_workflow": "ci.yml",
   "gate_job": "ci-gate",
   "external": {
-    "pr-preview.yml": ["ci_image", "dev_image", "build_runner", "plan_shards", "scenario_shard", "performance", "hud_browser", "hud_native"]
+    "pr-preview.yml": ["ci_image", "dev_image", "build_runner", "build_preview", "plan_shards", "scenario_shard", "performance", "hud_browser", "hud_native"]
   },
   "excluded": {
     "pr-preview.yml:preview": "Deploys the PR preview to GitHub Pages; not a test.",

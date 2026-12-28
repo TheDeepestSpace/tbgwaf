@@ -13,6 +13,7 @@
 #include "game/Weapon.h"
 #include "gfx/FigureRig.h"
 #include "gfx/StreetFixtureMesh.h"
+#include "gallery/BuildingShowcase.h"
 
 using tactics::Unit;
 using tactics::WeaponType;
@@ -22,6 +23,8 @@ namespace {
 
 constexpr float kTwoPi = 6.28318530717958647692f;
 constexpr float kTurntableSeconds = 8.0f;
+// Buildings are big: circle them slower so the facades read.
+constexpr float kBuildingOrbitSeconds = 16.0f;
 // One full gait cycle at the game's default run: walkPhase advances 2*pi per
 // kWalkStrideLength world units covered at kMoveSpeed.
 constexpr float kRunCycleSeconds =
@@ -100,6 +103,8 @@ const FixtureEntry kFixtures[] = {
      {0.22f, 0.42f, 0.30f, 1.0f}},
     {tactics::StreetFixtureModel::TrashBin, "trash_bin", "Trash bin",
      {0.36f, 0.38f, 0.40f, 1.0f}},
+    {tactics::StreetFixtureModel::FireHydrant, "fire_hydrant", "Fire hydrant",
+     {0.78f, 0.14f, 0.09f, 1.0f}},
 };
 
 glm::vec4 FixtureColor(tactics::StreetFixtureModel model) {
@@ -245,6 +250,15 @@ const std::vector<GalleryItem>& Catalog() {
       GalleryItem item{f.slug, f.label, ItemKind::StreetFixture, WeaponType::DesertEagle,
                        AnimKind::Idle, kTurntableSeconds};
       item.fixture = f.model;
+      v.push_back(item);
+    }
+    for (int k = 0; k < tactics::kBuildingKindCount; ++k) {
+      const auto kind = static_cast<tactics::BuildingKind>(k);
+      char* id = new char[64];  // Leaked once at startup, like the animation ids.
+      std::snprintf(id, 64, "building_%s", BuildingShowcaseSlug(kind));
+      GalleryItem item{id, BuildingShowcaseLabel(kind), ItemKind::Building,
+                       WeaponType::DesertEagle, AnimKind::Idle, kBuildingOrbitSeconds};
+      item.building = kind;
       v.push_back(item);
     }
     return v;
@@ -440,6 +454,7 @@ void GalleryRenderer::Render(int itemIndex, double t, const ViewState& view, int
   litShader_.SetVec3("uViewPos", view.Position());
 
   gfx::FigureParts parts;
+  if (item.kind == ItemKind::Building) return;  // Drawn by MapView::RenderBuilding.
   if (item.kind == ItemKind::StreetFixture) {
     // Turntable like the weapons, with the stage floor sized to the model's
     // footprint; the mesh is the game's own batched fixture geometry.

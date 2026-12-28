@@ -183,6 +183,7 @@ std::optional<Event> DrawMenu(State state, int windowWidth, int windowHeight,
     if (ImGui::Button("Urban", button)) fired = Event::SelectUrban;
     if (ImGui::Button("Urban x4", button)) fired = Event::SelectUrbanX4;
     if (ImGui::Button("Hills", button)) fired = Event::SelectHills;
+    if (ImGui::Button("Oil Rig", button)) fired = Event::SelectOilRig;
     ImGui::Spacing();
     if (ImGui::Button("Back", ImVec2(100.0f, 0.0f))) fired = Event::Back;
     ImGui::End();

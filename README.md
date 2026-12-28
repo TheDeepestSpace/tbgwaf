@@ -375,6 +375,10 @@ goldens under `tests/goldens/` with a pixelmatch-style tolerance
 (per-channel threshold + max differing-pixel fraction, so driver/AA noise
 doesn't fail the build but object-sized changes do).
 
+CI runs this suite split across the `visual-test-shard` matrix jobs
+(`tactics_visual_tests --shard i/N`); the `visual_tests` ctest target still
+runs every scenario.
+
 When a visual change is *intentional*, regenerate and commit the goldens:
 
 ```sh
@@ -498,7 +502,8 @@ empty-mag clip dumps the whole magazine at the weapon's own fire interval,
 each bullet leaving its own scattered tracer line (drag to orbit,
 scroll to zoom, play/pause and scrub the loop) — and a turntable for every
 street fixture model the urban map places (sedan, SUV, pickup, coach bus,
-bench, newsstand, planter, dumpster, trash bin), each at its in-game size, plus one
+bench, newsstand, planter, dumpster, trash bin, fire hydrant), each at its
+in-game size, plus one
 item per building kind (residential, mixed-use, office, commercial hall, civic tower,
 parking garage): a real generated building cut out of its city
 (`src/gallery/BuildingShowcase.*`) and drawn by the game's own renderer, the camera
@@ -506,6 +511,16 @@ circling it once per loop. The catalog, framing, and
 renderer live in `src/gallery/GalleryScene.*`, shared verbatim between the
 web viewer (`src/gallery/gallery_main.cpp` + `web/gallery.html`) and a
 native interactive build, `build/tactics_gallery_app` (left/right switch item, space pauses).
+
+### Beta tester (game fuzzer)
+
+A scheduled, no-LLM fuzzer (`build/tactics_beta_fuzzer`, issue #458) plays
+random-valid and adversarial rounds on random maps, in-process and through
+the networked server rig, and checks for crashes/hangs, ReproLog replay
+determinism, server/client desync, `no_floating` after collapses and rule
+invariants. Findings are shrunk to a scenario YAML + ReproLog, filmed, shown
+on the [Beta tester page](https://thedeepestspace.github.io/tbgwaf/beta/) and
+filed as `beta-tester` issues. See [docs/beta-tester.md](docs/beta-tester.md).
 
 ### PR scenario review page
 

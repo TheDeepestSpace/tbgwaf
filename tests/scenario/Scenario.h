@@ -155,6 +155,14 @@ struct ScenarioAssertion {
   // Paired with `unit`: the figure has (true) / lacks (false) a plan for the
   // round -- e.g. false once a collapse invalidated its queued route.
   std::optional<bool> planned;
+  // Paired with `unit` (issue #470): the figure's remaining move plan, as
+  // its leg ends in order (the leg armed for this round first, then one per
+  // later round). The route must also be anchored where the figure stands:
+  // the armed leg starts at its position and every later leg where the one
+  // before ends -- no leg left over from an earlier round. `[]` = no move
+  // planned. The networked runner checks it on the owning client's mirror
+  // and against the server's plan.
+  std::optional<std::vector<glm::vec3>> planLegs;
   float tolerance = 0.05f;
 
   std::optional<Team> visibleToTeam;  // Paired with `visible`.

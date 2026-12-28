@@ -122,6 +122,55 @@ float EndFacing(const std::vector<Obstacle>& obstacles, const std::vector<glm::v
   return FinalYaw(path, fallback);
 }
 
+// How far a figure may stand from the start of its next chained leg and
+// still walk it (wire rounding on a mirror; the sim ends a leg exactly on
+// its last point).
+constexpr float kLegAnchorTolerance = 0.1f;
+
+// Round end for a multi-round route (issue #470): `plan` holds what is left
+// of it (queued legs only; the leg that just ran is gone) and the next leg
+// becomes the figure's move. Legs are planned end to end, so the next one
+// starts where the last one was meant to finish: a figure that is not
+// standing there (its walk was cut short -- a playbook stop, a lost
+// zipline, a collapsed floor) cannot walk it, and the whole rest of the
+// route is dropped for re-planning rather than armed from a stale start.
+// Returns true when a leg was armed.
+bool ArmNextLeg(const std::vector<Obstacle>& sightObstacles, const glm::vec3& position,
+                float facingYaw, bool alive, PlannedAction* plan) {
+  if (plan->queuedLegs.empty()) return false;
+  const std::vector<glm::vec3>& next = plan->queuedLegs.front();
+  if (!alive || next.empty() || glm::distance(next.front(), position) > kLegAnchorTolerance) {
+    *plan = PlannedAction{};
+    return false;
+  }
+  plan->type = PlannedActionType::Move;
+  plan->queuedLegRides.resize(plan->queuedLegs.size());
+  plan->movePath = std::move(plan->queuedLegs.front());
+  plan->moveRides = std::move(plan->queuedLegRides.front());
+  plan->queuedLegs.erase(plan->queuedLegs.begin());
+  plan->queuedLegRides.erase(plan->queuedLegRides.begin());
+  plan->endFacingYaw = EndFacing(sightObstacles, plan->movePath, facingYaw);
+  // Like the facing, the armed leg's look resets to the default (level);
+  // the owner re-tilts it before committing if wanted (issue #370).
+  plan->endFacingPitch = 0.0f;
+  return true;
+}
+
+void StorePlan(const PlannedAction& plan, GameSnapshot::UnitState* u) {
+  u->planType = plan.type;
+  u->planShootTargetId = plan.shootTargetId;
+  u->planHasAimPoint = plan.hasAimPoint;
+  u->planAimPoint = plan.aimPoint;
+  u->planShots = plan.shots;
+  u->planPeekSide = plan.peekSide;
+  u->planPath = plan.movePath;
+  u->planQueuedLegs = plan.queuedLegs;
+  u->planRides = plan.moveRides;
+  u->planQueuedLegRides = plan.queuedLegRides;
+  u->planEndFacingYaw = plan.endFacingYaw;
+  u->planEndFacingPitch = plan.endFacingPitch;
+}
+
 }  // namespace
 
 std::optional<Team> CheckWinner(const std::vector<Unit>& units) {
@@ -517,18 +566,7 @@ GameSnapshot GameLogic::ExportState() const {
     u.facingYaw = unit.facingYaw;
     u.turnLag = unit.turnLag;
     u.alive = unit.alive;
-    u.planType = unit.plan.type;
-    u.planShootTargetId = unit.plan.shootTargetId;
-    u.planHasAimPoint = unit.plan.hasAimPoint;
-    u.planAimPoint = unit.plan.aimPoint;
-    u.planShots = unit.plan.shots;
-    u.planPeekSide = unit.plan.peekSide;
-    u.planPath = unit.plan.movePath;
-    u.planQueuedLegs = unit.plan.queuedLegs;
-    u.planRides = unit.plan.moveRides;
-    u.planQueuedLegRides = unit.plan.queuedLegRides;
-    u.planEndFacingYaw = unit.plan.endFacingYaw;
-    u.planEndFacingPitch = unit.plan.endFacingPitch;
+    StorePlan(unit.plan, &u);
     u.facingPitch = unit.facingPitch;
     u.knockdownAxis = unit.knockdownAxis;
     u.knockdownElapsed = unit.knockdownElapsed;
@@ -991,6 +1029,20 @@ void ApplyPlan(const GameSnapshot::UnitState& u, Unit* unit) {
 }
 
 }  // namespace
+
+void GameLogic::AdvancePlansPastRound(GameSnapshot* snap) const {
+  for (auto& u : snap->units) {
+    // What CommitRound leaves of a plan (only a move's queued legs)...
+    PlannedAction rest;
+    if (u.planType == PlannedActionType::Move) {
+      rest.queuedLegs = std::move(u.planQueuedLegs);
+      rest.queuedLegRides = std::move(u.planQueuedLegRides);
+    }
+    // ...and what FinishRound then arms of it.
+    ArmNextLeg(sightObstacles_, u.position, u.facingYaw, u.alive, &rest);
+    StorePlan(rest, &u);
+  }
+}
 
 void GameLogic::ClearAllPlans() {
   RecordScope record(this, InputEvent{InputEvent::Op::ClearAllPlans});
@@ -4213,25 +4265,13 @@ void GameLogic::FinishRound() {
   mode_ = InputMode::AwaitingSelection;
 
   // Auto-arm the next leg of any multi-round route; the player can still
-  // replan (which clears the queue) before committing.
+  // replan (which clears the queue) before committing. A figure whose walk
+  // was cut short is not at the next leg's start: its route is dropped.
   std::vector<int> armedLegs;
   for (auto& unit : scene_.units) {
-    if (unit.plan.queuedLegs.empty()) continue;
-    if (!unit.alive) {
-      unit.plan = PlannedAction{};
-      continue;
+    if (ArmNextLeg(sightObstacles_, unit.position, unit.facingYaw, unit.alive, &unit.plan)) {
+      armedLegs.push_back(unit.id);
     }
-    unit.plan.type = PlannedActionType::Move;
-    unit.plan.queuedLegRides.resize(unit.plan.queuedLegs.size());
-    unit.plan.movePath = std::move(unit.plan.queuedLegs.front());
-    unit.plan.moveRides = std::move(unit.plan.queuedLegRides.front());
-    unit.plan.queuedLegs.erase(unit.plan.queuedLegs.begin());
-    unit.plan.queuedLegRides.erase(unit.plan.queuedLegRides.begin());
-    unit.plan.endFacingYaw = EndFacing(sightObstacles_, unit.plan.movePath, unit.facingYaw);
-    // Like the facing, the armed leg's look resets to the default (level);
-    // the owner re-tilts it before committing if wanted (issue #370).
-    unit.plan.endFacingPitch = 0.0f;
-    armedLegs.push_back(unit.id);
   }
   // Queued legs were planned rounds ago against other positions, so an armed
   // leg can now run into another figure and stall the round (Commit Round

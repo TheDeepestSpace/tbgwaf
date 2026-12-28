@@ -460,7 +460,41 @@ void TestRagdollRestsOnStandingFigure() {
   gfx::SetRagdollFigures({});
 }
 
+// A figure shot off a balcony on a rotated building falls to the street: the
+// storey prism's bounding box (far wider than the diamond footprint) is not
+// an invisible floor beside the wall.
+void TestFallsOffBalconyOfRotatedBuilding() {
+  tactics::Obstacle storey;  // Square rotated 45 degrees, top at y = 3.
+  storey.footprint = {{0.0f, -5.0f}, {5.0f, 0.0f}, {0.0f, 5.0f}, {-5.0f, 0.0f}};
+  storey.bounds = tactics::AABB{glm::vec3(-5.0f, 0.0f, -5.0f), glm::vec3(5.0f, 3.0f, 5.0f)};
+  const glm::vec2 face(2.5f, 2.5f), out = glm::normalize(glm::vec2(1.0f, 1.0f));
+  const glm::vec2 along(-out.y, out.x);
+  const glm::vec2 o0 = face + out * 0.95f - along * 0.6f, o1 = face + out * 0.95f + along * 0.6f;
+  const glm::vec2 i1 = face - out * 0.4f + along * 0.6f, i0 = face - out * 0.4f - along * 0.6f;
+  tactics::WalkSurface balcony;  // CCW from above.
+  balcony.vertices = {{o0.x, 3.0f, o0.y}, {o1.x, 3.0f, o1.y}, {i1.x, 3.0f, i1.y}, {i0.x, 3.0f, i0.y}};
+  gfx::SetRagdollObstacles({storey});
+  gfx::SetRagdollGround({balcony}, tactics::HeightField{});
+  for (int id = 1; id <= 6; ++id) {
+    tactics::Unit u = Downed(id, tactics::constants::kKnockdownMaxSeconds);
+    const glm::vec2 at = face + out * 0.5f;
+    u.position = glm::vec3(at.x, 3.0f, at.y);
+    u.knockdownAxis = glm::vec3(out.y, 0.0f, -out.x);  // Shot travels along `out`.
+    const gfx::RagdollPose end = gfx::SampleRagdoll(u);
+    for (const glm::vec3& p : end) CHECK(p.y < 0.5f);  // On the street, not mid-air.
+    for (int s = 0; s <= gfx::kRagdollSteps; ++s) {
+      for (const glm::vec3& p : gfx::SampleRagdollStep(u, s)) {
+        // Never inside the building.
+        CHECK(!(std::fabs(p.x) + std::fabs(p.z) < 5.0f - 0.1f && p.y < 2.9f));
+      }
+    }
+  }
+  gfx::SetRagdollObstacles({});
+  gfx::SetRagdollGround({}, tactics::HeightField{});
+}
+
 int main() {
+  TestFallsOffBalconyOfRotatedBuilding();
   TestViolentJerkNextToWallStaysStable();
   TestRagdollRestsOnStandingFigure();
   TestRiderFallsToGroundBelowCable();

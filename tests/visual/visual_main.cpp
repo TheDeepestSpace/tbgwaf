@@ -82,6 +82,12 @@ constexpr int kFocusGlideFrames = 60;
 // only): a ring contracting onto the click point, then a brief hold.
 constexpr int kClickFrames = 12;
 
+// Cap on one round's playback length in --server recordings (issue #474): a
+// playback that never finishes (dropped connection, stuck animation) fails
+// after this much video instead of rendering 40000 frames (~35-40 min of
+// wall clock under llvmpipe). Generous: whole scenarios median ~2 min.
+constexpr int kMaxRoundPlaybackSeconds = 150;
+
 // Pane 0 is the left half (Blue), pane 1 the right half (Red) -- same
 // arbitrary-but-fixed assignment as the interactive app.
 using ui::PaneTeam;
@@ -638,7 +644,17 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
       return result;
     }
     tactics::testing::Rig rig(net->server.gamePort, &net->control);
-    auto drawFrame = [&] { writePaneFrames({&rig.Blue().game, &rig.Red().game}, nullptr); };
+    rig.maxPlayoutFrames = kMaxRoundPlaybackSeconds * kVideoFps;
+    // Every recorded frame services the sockets first, as the live app's
+    // frame loop does. Under software rendering a frame can take seconds;
+    // without this the server's ping goes unanswered during long planning
+    // holds or round playbacks and it drops the connection as idle after
+    // 60 s -- the "server stopped answering" hangs of issue #474.
+    auto drawMarkerFrame = [&](const ClickMarker* marker) {
+      rig.Pump(0);
+      writePaneFrames({&rig.Blue().game, &rig.Red().game}, marker);
+    };
+    auto drawFrame = [&] { drawMarkerFrame(nullptr); };
     // Advance both mirrors one frame the way main.cpp's loop does: a client
     // skips GameLogic::Update while a round plays back (snapshots pose it;
     // Rig::PlayOut), and runs it every other frame -- so planning-time
@@ -698,7 +714,7 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
           const float progress =
               std::min(1.0f, static_cast<float>(i + 1) / (kClickFrames * 0.7f));
           const ClickMarker marker{team, worldPoint, progress};
-          writePaneFrames({&rig.Blue().game, &rig.Red().game}, &marker);
+          drawMarkerFrame(&marker);
         }
       };
       serverHooks.onMenuClick = [&](const GameLogic&, Team team, const char* button) {
@@ -707,7 +723,7 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
           marker.team = team;
           marker.progress = std::min(1.0f, static_cast<float>(i + 1) / (kClickFrames * 0.7f));
           marker.button = button;
-          writePaneFrames({&rig.Blue().game, &rig.Red().game}, &marker);
+          drawMarkerFrame(&marker);
         }
       };
     }

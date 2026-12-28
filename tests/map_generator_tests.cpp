@@ -2767,6 +2767,7 @@ void TestFurnitureHugsSidewalksAndRespectsClearances() {
   const MapGeneratorConfig on = FurnitureConfig(FeatureMode::On);
   const MapGeneratorConfig off = FurnitureConfig(FeatureMode::Off);
   int hydrants = 0;
+  int meters = 0;
   for (uint32_t seed : kSeeds) {
     const Scene bare = GenerateUrbanMap(seed, off);
     const Scene scene = GenerateUrbanMap(seed, on);
@@ -2797,11 +2798,15 @@ void TestFurnitureHugsSidewalksAndRespectsClearances() {
       if (signalPost) continue;
       const float halfOut = 0.5f * std::max(size.x, size.z);
       const bool hydrant = o.fixtureModel == StreetFixtureModel::FireHydrant;
-      if (hydrant) {
-        ++hydrants;
+      const bool meter = o.fixtureModel == StreetFixtureModel::ParkingMeter;
+      if (hydrant || meter) {
+        hydrants += hydrant;
+        meters += meter;
+        const float height = meter ? 1.35f : 0.70f;
+        const float width = meter ? 0.22f : 0.26f;
         CHECK(std::fabs(o.fixtureBaseY - o.bounds.min.y - 0.12f) < kEps);
-        CHECK(std::fabs(o.bounds.max.y - o.fixtureBaseY - 0.70f) < kEps);
-        CHECK(std::fabs(size.x - 0.26f) < kEps && std::fabs(size.z - 0.26f) < kEps);
+        CHECK(std::fabs(o.bounds.max.y - o.fixtureBaseY - height) < kEps);
+        CHECK(std::fabs(size.x - width) < kEps && std::fabs(size.z - width) < kEps);
       }
       bool onSidewalk = false;
       for (const UrbanBlock& block : blocks) {
@@ -2813,8 +2818,8 @@ void TestFurnitureHugsSidewalksAndRespectsClearances() {
                                               block.vertices[(e + 1) % block.vertices.size()]));
         }
         onSidewalk |= edgeDistance <= on.sidewalkWidth;
-        if (hydrant) {
-          // Following the large outlet (local -Z) must reach the nearest curb.
+        if (hydrant || meter) {
+          // The hydrant outlet (-Z) faces the curb, the meter dial (+Z) the sidewalk.
           const glm::vec2 outward(std::sin(o.fixtureYaw), -std::cos(o.fixtureYaw));
           CHECK(DistanceToConvexPolygon(center + outward * (edgeDistance + 0.1f),
                                         block.vertices) > 0.099f);
@@ -2833,6 +2838,7 @@ void TestFurnitureHugsSidewalksAndRespectsClearances() {
   }
 
   CHECK(hydrants > 0);
+  CHECK(meters > 0);
   // Auto is unconditional: it matches the forced-On scene for every seed.
   for (uint32_t seed = 1; seed <= 12; ++seed) {
     MapGeneratorConfig base = OldSizeConfig();

@@ -85,7 +85,7 @@ jobs:
     if: needs.plan_shards.outputs.count != '0'
     runs-on: ubuntu-latest
     # Keep in sync with scenario_shard in pr-preview.yml (same timeout and SCENARIO_* knobs).
-    timeout-minutes: 90
+    timeout-minutes: 120
     container:
       image: ghcr.io/thedeepestspace/tbgwaf-dev:latest
       options: --user root

@@ -1,0 +1,26 @@
+name: edge_bevel_corner
+tags: [other, rendering]
+description: >
+  Close-up of a building corner under the desktop hybrid preset (issue #448
+  follow-up): the soft block-edge bevel turns the normal toward the adjacent
+  face within ~6 cm of every block edge, so roofline and corner edges catch
+  light, shadow and AO softly instead of ending in hard cube seams.
+
+map:
+  generate: {seed: 7, type: urban, elevated: false, features: {terrain: off}}
+
+units:
+  - {id: 0, team: blue, position: [-3, 0, 3], facing_degrees: 180}
+  - {id: 1, team: red, position: [0, 0, 3], facing_degrees: 150}
+
+camera:
+  target: [8, -16]
+  zoom: -150
+
+render:
+  thermal: true
+  ao_preset: desktop
+  ao_mode: hybrid
+
+script:
+  - assert: {unit: 0, position: [-3, 0, 3], tolerance: 0.05}

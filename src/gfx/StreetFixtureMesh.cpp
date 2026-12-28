@@ -330,6 +330,43 @@ void AppendStreetFixture(const tactics::Obstacle& obstacle, LitVertices* vertice
         box(c - glm::vec3(.025f, .31f, .025f), c + glm::vec3(.025f, .31f, .025f));
       }
       break;
+    case Model::ParkingMeter: {
+      // Post, collar and tapered coin vault. Keep the head within a half-unit
+      // radius in XZ so even a diagonal curb fits the axis-aligned box.
+      cylinder({0, .36f, 0}, {.15f, .36f, .15f}, true);
+      cylinder({0, .72f, 0}, {.21f, .02f, .21f}, true);
+      prism({{-.17f, .74f}, {.17f, .74f}, {.28f, .85f}, {-.28f, .85f}}, -.23f, .28f);
+      cylinder({0, .765f, .30f}, {.06f, .01f, .02f}, false);  // Vault lock.
+
+      // Round timer with a raised half-rim, scale and needle facing the
+      // sidewalk (+Z). Compensate for the tall box to keep the dial circular.
+      const float aspect = size.x / size.y;
+      const float dialY = 1.0f - .42f * aspect;
+      cylinder({0, dialY, 0}, {.42f, .42f * aspect, .21f}, false);
+      const auto dial = [&](int tick, float radius) {
+        const float angle = glm::pi<float>() * tick / 8;
+        return glm::vec2(radius * std::cos(angle), dialY + radius * aspect * std::sin(angle));
+      };
+      for (int i = 0; i < 8; ++i) {
+        prism({dial(i, .34f), dial(i, .42f), dial(i + 1, .42f), dial(i + 1, .34f)}, .21f, .26f);
+      }
+      for (int i = 1; i < 8; ++i) {
+        const glm::vec3 tick(dial(i, .285f), .225f);
+        const glm::vec3 half(.016f, .004f, .015f);
+        box(tick - half, tick + half);
+      }
+      prism({{-.02f, dialY}, {.02f, dialY}, {.065f, dialY + .04f}}, .21f, .25f);
+
+      // Coin slot and winding handle below the dial.
+      box({-.28f, .85f, -.24f}, {.28f, dialY, .34f});
+      box({-.30f, dialY - .009f, .32f}, {.30f, dialY, .38f});
+      for (float x : {-.19f, -.12f}) {
+        box({x - .02f, .877f, .34f}, {x + .02f, .912f, .38f});
+      }
+      cylinder({.055f, .89f, .37f}, {.11f, .018f, .03f}, false);
+      box({.02f, .865f, .40f}, {.09f, .915f, .48f});
+      break;
+    }
     case Model::FireHydrant: {
       // Turn a (height, radius) profile about Y, then orient the casting.
       // A zero radius closes a cap with a fan instead of degenerate quads.

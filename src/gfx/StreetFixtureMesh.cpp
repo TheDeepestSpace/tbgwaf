@@ -1,6 +1,7 @@
 #include "gfx/StreetFixtureMesh.h"
 
 #include <cmath>
+#include <initializer_list>
 
 #include <glm/gtc/constants.hpp>
 #include <glm/gtc/matrix_transform.hpp>
@@ -329,6 +330,53 @@ void AppendStreetFixture(const tactics::Obstacle& obstacle, LitVertices* vertice
         box(c - glm::vec3(.025f, .31f, .025f), c + glm::vec3(.025f, .31f, .025f));
       }
       break;
+    case Model::FireHydrant: {
+      // Turn a (height, radius) profile about Y, then orient the casting.
+      // A zero radius closes a cap with a fan instead of degenerate quads.
+      const auto revolve = [&](int sides, std::initializer_list<glm::vec2> profile, auto orient) {
+        for (int i = 0; i < sides; ++i) {
+          const float a = glm::two_pi<float>() * i / sides;
+          const float b = glm::two_pi<float>() * ((i + 1) % sides) / sides;
+          const auto ring = [&](glm::vec2 p, float angle) {
+            return orient(p.y * std::cos(angle), p.x, -p.y * std::sin(angle));
+          };
+          for (auto p = profile.begin() + 1; p != profile.end(); ++p) {
+            const glm::vec2 lo = *(p - 1), hi = *p;
+            if (lo.y > 0) triangle(ring(lo, a), ring(lo, b), ring(hi, b));
+            if (hi.y > 0) triangle(ring(lo, a), ring(hi, b), ring(hi, a));
+          }
+        }
+      };
+      // Foot flange, barrel, bonnet flange, dome and operating nut.
+      revolve(12, {{0, 0}, {0, .46f}, {.06f, .46f}, {.08f, .30f},
+                   {.70f, .30f}, {.70f, .48f}, {.76f, .48f}, {.76f, .34f},
+                   {.83f, .32f}, {.89f, .25f}, {.94f, .13f}, {.94f, 0}},
+              [](float x, float y, float z) { return glm::vec3(x, y, z); });
+      for (int i = 0; i < 6; ++i) {
+        const float a = glm::two_pi<float>() * i / 6;
+        const glm::vec3 bolt(.405f * std::cos(a), .77f, .405f * std::sin(a));
+        box(bolt - glm::vec3(.035f, .01f, .035f), bolt + glm::vec3(.035f, .01f, .035f));
+      }
+      box({-.075f, .94f, -.075f}, {.075f, 1.0f, .075f});
+
+      // The pumper cap faces the street (-Z). Smaller hose caps face along
+      // the curb. Compensate for the tall box so all three stay round.
+      const float aspect = size.x / size.y;
+      revolve(12, {{.16f, .21f}, {.33f, .21f}, {.33f, .235f}, {.40f, .235f},
+                   {.43f, .19f}, {.43f, 0}},
+              [&](float x, float y, float z) { return glm::vec3(x, .51f + z * aspect, -y); });
+      box({-.07f, .485f, -.49f}, {.07f, .535f, -.43f});
+      for (float side : {-1.0f, 1.0f}) {
+        revolve(8, {{.23f, .14f}, {.35f, .14f}, {.35f, .16f}, {.42f, .16f},
+                    {.45f, .12f}, {.45f, 0}},
+                [&](float x, float y, float z) {
+                  return glm::vec3(side * y, .51f - side * x * aspect, z);
+                });
+        const glm::vec3 nut(side * .47f, .51f, 0);
+        box(nut - glm::vec3(.025f, .02f, .05f), nut + glm::vec3(.025f, .02f, .05f));
+      }
+      break;
+    }
     case Model::Newsstand:
       box({-.44f, 0, -.40f}, {.44f, .12f, .40f});
       box({-.39f, .12f, .27f}, {.39f, .88f, .40f});

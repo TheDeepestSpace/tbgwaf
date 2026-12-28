@@ -138,12 +138,12 @@ figures' already-prepared movements in space **and time**:
   figure.
 - **Chained legs across rounds (issue #470).** When a round ends, each
   route's next leg is armed only if the figure stands at that leg's start; a
-  figure whose walk was cut short (playbook stop, lost zipline, collapsed
+  figure whose walk was cut short (a take-cover dive, lost zipline, collapsed
   floor) has the rest of its route dropped for re-planning. A net client
   never simulates the round, so `RemoteClient` advances its mirrored plans
   the same way (`GameLogic::AdvancePlansPastRound`) before the server's
   `plans` echo arrives, instead of keeping the legs already walked.
   Scenarios: `multi_target_remaining_plan_after_commit`,
-  `multi_target_halted_walk_drops_chain` (assertion `plan_legs`).
+  `multi_target_take_cover_drops_chain` (assertion `plan_legs`).
 - Tests/scenarios that deliberately collide use
   `SetFigureOverlapCheckEnabled(false)` / `figure_overlap: false`.

@@ -208,7 +208,8 @@ class RemoteClient {
   std::optional<Json> reveal_;
   std::optional<Json> pendingPlans_;  // Arrived mid-playback; applied once it ends.
   std::map<int, std::string> syncedPlan_;   // Unit id -> last plan signature the server has.
-  std::optional<tactics::SquadPlaybook> syncedPlaybook_;
+  // Unit id -> reactions the server last confirmed (own figures only).
+  std::map<int, tactics::Reactions> syncedReactions_;
   bool selfReady_ = false;
   bool peerReady_ = false;
   bool matchStarted_ = false;

@@ -1082,7 +1082,8 @@ void TestWorldChangeSentInRoundOnce() {
   // 6: OpeningRemoved; 7: debris pose tracks and rubble bodies.
   // 8: round frame rows carry the in-place peek beat (PR #371).
   // 9: ZiplineRemoved + delayed `at` stamps (collapse, issue #351).
-  CHECK(net::kProtocolVersion == 9);
+  // 10: per-figure reactions replace the squad playbook (issue #492).
+  CHECK(net::kProtocolVersion == 10);
 }
 
 // Thin full-height wall between the two figures, for bomb tests.

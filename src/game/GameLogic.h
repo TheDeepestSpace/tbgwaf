@@ -52,7 +52,7 @@ struct InputEvent {
     PlaceAimPoint,    // point, team
     ConfirmAim,       // team
     SetShotCount,     // count, team
-    SetPlaybook,      // team, playbook
+    SetReactions,     // unit, reactions (unit = -1: every figure of team; legacy logs)
     SetFriendlyFire,  // flag
     CommitRound,
     ClearAllPlans,
@@ -67,7 +67,7 @@ struct InputEvent {
   float value = 0.0f;
   int count = 0;
   bool flag = false;
-  SquadPlaybook playbook;
+  Reactions reactions;
   std::string text;
 };
 
@@ -119,6 +119,8 @@ struct Tracer {
   // Seconds since the bullet was fired (only ticks while the game updates);
   // the renderer flashes fresh tracers so each shot of a burst reads on its own.
   float age = 0.0f;
+  // The figure that fired it (-1 = unknown, e.g. a pre-#492 snapshot).
+  int shooterId = -1;
 };
 
 // One grenade detonation of the current/last round (issue #349). Kept like
@@ -218,7 +220,13 @@ struct GameSnapshot {
   std::vector<Tracer> tracers;
   std::vector<Grenade> grenades;      // In-flight grenades of the executing round.
   std::vector<Explosion> explosions;  // This round's detonations.
-  SquadPlaybook playbooks[2];  // Indexed by Team.
+  // Per-figure standing reactions, keyed by unit id; only figures whose
+  // toggles differ from the defaults (Reactions{}) are listed.
+  std::map<int, Reactions> reactions;
+  // Set only when parsing a snapshot that predates per-figure reactions:
+  // that team's old squad playbook, mapped (see DeserializeSnapshot) and
+  // applied to every figure of the team by ImportState.
+  std::optional<Reactions> legacyTeamReactions[2];
   InputMode mode = InputMode::AwaitingSelection;
   int roundNumber = 1;
   float executionElapsed = 0.0f;
@@ -299,7 +307,7 @@ class GameLogic {
   // callers that plan many moves (Jev) turn it off. On by default.
   void SetMoveFrontierEnabled(bool enabled) { moveFrontierEnabled_ = enabled; }
   // Figure-overlap rejection (issue #267) is on by default; tests that
-  // deliberately walk figures through each other (playbook / zipline-queue
+  // deliberately walk figures through each other (reactions / zipline-queue
   // scenarios) turn it off.
   void SetFigureOverlapCheckEnabled(bool enabled) { overlapCheckEnabled_ = enabled; }
   std::optional<int> SelectedUnitId() const { return selectedUnitId_; }
@@ -787,7 +795,7 @@ class GameLogic {
   bool DebugQueueGrenade(const glm::vec3& origin, const glm::vec3& direction);
   size_t DebugQueuedGrenades() const { return debugGrenades_.size(); }
   // Seed half of the explosion record; set by whoever generated the map
-  // (defaults to 0 for hand-authored scenes). Survives Reset like playbooks.
+  // (defaults to 0 for hand-authored scenes). Survives Reset like reactions.
   void SetMatchSeed(uint32_t seed) { matchSeed_ = seed; }
   uint32_t MatchSeed() const { return matchSeed_; }
   // Follower side: applies a change received from the authority. Changes
@@ -811,9 +819,14 @@ class GameLogic {
   // the executing round (figures from both teams can be animating at once).
   bool IsUnitMoving(int unitId) const;
 
-  // Squad-wide standing reaction table for `team` (see SquadPlaybook).
-  const SquadPlaybook& Playbook(Team team) const { return playbooks_[static_cast<int>(team)]; }
-  void SetPlaybook(Team team, const SquadPlaybook& playbook);
+  // Per-figure standing reactions (issue #492, see Reactions). Defaults
+  // for a figure never configured. A config edit outside the turn economy:
+  // it survives Reset() and holds across rounds until changed.
+  const Reactions& ReactionsOf(int unitId) const;
+  void SetReactions(int unitId, const Reactions& reactions);
+  // Every figure back to the defaults. Session setup (like seeding the shot
+  // RNG), not a recorded input.
+  void ResetReactions() { reactions_.clear(); }
 
   // Probabilistic hit resolution, applied immediately: if the shot passes
   // the hard gates (cone, LOS) it is fired (shooter animates) and a
@@ -821,7 +834,7 @@ class GameLogic {
   // Returns true on a hit. If `fired` is non-null it is set to whether a
   // shot was actually taken (gates passed), hit or miss. Exposed directly so
   // it can be unit tested without going through the click flow; also the
-  // playbook reaction path.
+  // standing reaction path.
   bool ResolveShot(Unit& shooter, Unit& target, bool* fired = nullptr);
 
   // Hit probability in [0,1]; 0 for out-of-cone or LOS-blocked
@@ -882,10 +895,15 @@ class GameLogic {
   };
   // Advances/finishes every active peek at the current execution clock.
   void AdvancePeeks();
-  // Take cover on return fire (issue #291): dives every figure queued by
-  // this tick's resolved shots (fired at, survived, playbook flag on) to
-  // the nearest reachable cover tile -- or stops it if already on one.
-  void ApplyTakeCoverReactions();
+  // "Being fired at" reactions (issue #492): every living figure an enemy
+  // bullet of this tick was fired near (kReactionHearingRadius) or flew
+  // past (kReactionNearMissRadius) returns fire on the shooter (returnFire,
+  // shooter in its FOV+LOS) and/or dives to the nearest reachable cover
+  // tile -- or holds if already on one (takeCover). With both on and the
+  // shooter visible the dive waits until the return-fire burst ends.
+  void ApplyFiredAtReactions();
+  // Dives `unit` to cover (or holds its tile); at most once per round.
+  void TakeCover(Unit& unit);
   // Route `unit` to the nearest cover tile reachable within `budget` and
   // replace/install its ActiveMove. False when no cover tile is in reach.
   bool DivertToNearestCover(Unit& unit, float budget);
@@ -910,9 +928,9 @@ class GameLogic {
     bool started = false;    // Gates passed; the schedule below is armed.
     float startTime = 0.0f;  // Execution-clock time of the burst's shot 0.
     int shotsFired = 0;
-    // Standing-reaction burst (shoot-on-sight): spends the whole magazine at
-    // the normal hit odds while the target stays in view; see
-    // ApplyPlaybookReactions.
+    // Standing-reaction burst (shoot on sight / return fire): spends the
+    // whole magazine at the normal hit odds while the target stays in view;
+    // see ApplySightReactions / ApplyFiredAtReactions.
     bool reaction = false;
   };
 
@@ -953,7 +971,7 @@ class GameLogic {
   void KnockDown(Unit& target, const glm::vec3& dir, bool blast = false);
 
   float RollShot();
-  // Applies a taken playbook-reaction shot: shooter animation, tracer, plus
+  // Applies a taken reaction shot: shooter animation, tracer, plus
   // knockdown if `hit`.
   void ApplyShot(Unit& shooter, Unit& target, bool hit);
 
@@ -1037,13 +1055,15 @@ class GameLogic {
                     size_t roundsAhead = 0);
   void ClearMoveOverlays();
 
-  // Squad-playbook pass, run once per executing tick after every mover has
-  // advanced: for each living figure with a living enemy in its FOV+LOS,
-  // looks up its team's table by (moving?, any sighted enemy sees it back?)
-  // and shoots the nearest sighted enemy and/or cuts the figure's move short.
-  // All reactions are judged against the same snapshot, then applied, so
-  // mutual shots both land.
-  void ApplyPlaybookReactions(bool roundStart = false);
+  // Shoot-on-sight pass, run once per executing tick after every mover has
+  // advanced: drops reaction bursts whose target left view, then every
+  // living figure with shootOnSight and a living enemy in its FOV+LOS opens
+  // fire on the nearest one. Moving figures keep walking. All reactions are
+  // judged against the same snapshot, then applied, so mutual shots both
+  // land.
+  void ApplySightReactions(bool roundStart = false);
+  // True while `unitId` is firing a reaction burst.
+  bool HasReactionBurst(int unitId) const;
   // Opens a magazine-long burst at `target` unless `shooter` is already
   // firing a reaction burst or has no rounds left this round.
   void StartReactionBurst(const Unit& shooter, const Unit& target);
@@ -1075,7 +1095,7 @@ class GameLogic {
   int recordDepth_ = 0;
 
   Scene scene_;
-  SquadPlaybook playbooks_[2];  // Indexed by Team; survives Reset().
+  std::map<int, Reactions> reactions_;  // Non-default only; survives Reset().
   // Range-scoped: covers only [origin +/- (MoveBudget + margin)],
   // clipped to the map, not the whole map. Cached per (unit id, position).
   NavMesh navMesh_;
@@ -1214,9 +1234,18 @@ class GameLogic {
   std::vector<ActiveGrenade> activeGrenades_;  // Simulator only; empty on a follower.
   std::vector<GameSnapshot::Grenade> grenadeViews_;  // What Grenades() returns.
   std::vector<Explosion> explosions_;
-  // Unit ids a burst opened fire on this tick (take-cover trigger queue)
-  // and the ids already diverted this round (one dive per figure per round).
-  std::vector<int> underFireThisTick_;
+  // Every bullet fired this tick (the "being fired at" trigger input,
+  // consumed by ApplyFiredAtReactions), the figures waiting to dive until
+  // their return-fire burst ends, and the ids already diverted this round
+  // (one dive per figure per round).
+  struct FiredBullet {
+    int shooterId = -1;
+    Team team = Team::Blue;
+    glm::vec3 from{0.0f};
+    glm::vec3 to{0.0f};
+  };
+  std::vector<FiredBullet> bulletsThisTick_;
+  std::vector<int> pendingCoverDives_;
   std::vector<int> tookCoverThisRound_;
   // Rounds left in each figure's magazine for reaction fire this round.
   std::map<int, int> reactionAmmo_;

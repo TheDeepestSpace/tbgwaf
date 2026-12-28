@@ -117,30 +117,10 @@ const char* PlanName(PlannedActionType t) {
   return "?";
 }
 
-const char* ReactionYamlName(ReactionAction a) {
-  switch (a) {
-    case ReactionAction::DoNothing: return "do_nothing";
-    case ReactionAction::Shoot: return "shoot";
-    case ReactionAction::Stop: return "stop";
-    case ReactionAction::Continue: return "continue";
-    case ReactionAction::ShootStop: return "shoot_stop";
-    case ReactionAction::ShootContinue: return "shoot_continue";
-  }
-  return "do_nothing";
-}
-
-std::string PlaybookYaml(const SquadPlaybook& pb) {
-  std::string out = "{stationary_unseen: ";
-  out += ReactionYamlName(pb.At(false, false));
-  out += ", stationary_seen: ";
-  out += ReactionYamlName(pb.At(false, true));
-  out += ", moving_unseen: ";
-  out += ReactionYamlName(pb.At(true, false));
-  out += ", moving_seen: ";
-  out += ReactionYamlName(pb.At(true, true));
-  out += std::string(", ignore_idle: ") + (pb.ignoreIdle ? "true" : "false");
-  out += std::string(", take_cover_on_fire: ") + (pb.takeCoverOnFire ? "true" : "false") + "}";
-  return out;
+std::string ReactionsYaml(const Reactions& r) {
+  return std::string("{shoot_on_sight: ") + (r.shootOnSight ? "true" : "false") +
+         ", return_fire: " + (r.returnFire ? "true" : "false") +
+         ", take_cover: " + (r.takeCover ? "true" : "false") + "}";
 }
 
 bool WriteFile(const fs::path& path, const std::string& text) {
@@ -652,16 +632,16 @@ Json BetaSession::NewGame(const Json& args) {
     return Error(why);
   }
 
-  // Shadow: same scene, rolls and playbooks, recorded.
+  // Shadow: same scene, rolls and reactions, recorded.
   game_->shadow = GameLogic(s.scene);
   game_->shadow.SetShotRollSource(RollSource(s.shotRolls));
   game_->recorder.Start(game_->shadow, "beta:" + game_->map + ":" + std::to_string(seed), seed,
                         NowStamp("%Y-%m-%dT%H:%M:%SZ"));
   game_->shadow.SetInputRecorder(&game_->recorder);
-  for (Team team : {Team::Blue, Team::Red}) {
-    const SquadPlaybook pb = game_->rig->For(team).game.Playbook(team);
-    s.playbooks[static_cast<int>(team)] = pb;
-    game_->shadow.SetPlaybook(team, pb);
+  for (const Unit& u : s.scene.units) {
+    const Reactions r = game_->rig->For(u.team).game.ReactionsOf(u.id);
+    s.unitReactions[u.id] = r;
+    game_->shadow.SetReactions(u.id, r);
   }
 
   std::ostringstream y;
@@ -673,10 +653,9 @@ Json BetaSession::NewGame(const Json& args) {
     << "map: " << spec["map"].Dump() << "\n"
     << "units:\n";
   for (const Json& u : spec["units"].AsArray()) y << "  - " << u.Dump() << "\n";
-  y << "playbook:\n"
-    << "  blue: " << PlaybookYaml(s.playbooks[0]) << "\n"
-    << "  red: " << PlaybookYaml(s.playbooks[1]) << "\n"
-    << "shot_rolls: " << rolls.Dump() << "\n"
+  y << "reactions:\n";
+  for (const auto& [id, r] : s.unitReactions) y << "  " << id << ": " << ReactionsYaml(r) << "\n";
+  y << "shot_rolls: " << rolls.Dump() << "\n"
     << "script:\n";
   game_->yamlHeader = y.str();
 

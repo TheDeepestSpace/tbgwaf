@@ -20,8 +20,8 @@ namespace tactics {
 // whole action: the figure stays planted on its tile, turns its torso toward
 // the wall and leans its head out past the corner, holds there exposed
 // (seeing -- and being seen/shot -- around the wall; whether it opens fire
-// on what it sights is its squad playbook's stationary row, so a peek is
-// recon or attack by configuration), and pulls back automatically.
+// on what it sights is its Reactions toggles -- shoot on sight / return
+// fire -- so a peek is recon or attack by configuration), and pulls back automatically.
 enum class PlannedActionType { None, Move, Shoot, Pass, Throw, Peek };
 
 // A traverse step inside a move path: the segment path[segment] ->
@@ -67,66 +67,35 @@ struct PlannedAction {
   int peekSide = 0;
 };
 
-// What a figure does, on its own, on a tick where at least one living enemy
-// is inside its FOV+LOS. A persistent config set outside the turn economy
-// it stays in force across rounds
-// until the player changes it. Stop/Continue/ShootStop/ShootContinue only
-// mean something to a moving figure -- "continue" just keeps executing the
-// already-committed path this round; for a stationary figure they behave as
-// DoNothing / Shoot.
-enum class ReactionAction { DoNothing, Shoot, Stop, Continue, ShootStop, ShootContinue };
+// Per-figure standing reactions (issue #492; formerly the squad-wide
+// "playbook"): what a figure does on its own while a round executes. A
+// persistent config set outside the turn economy -- it stays in force across
+// rounds until the player changes it. Moving figures never stop on contact:
+// they keep following their path, firing while they walk if a toggle fires.
+//
+//   shootOnSight  fire at the nearest enemy in my FOV+LOS, whether or not
+//                 it can see me.
+//   returnFire    when I am fired at (see constants::kReactionHearingRadius
+//                 / kReactionNearMissRadius), fire back at the shooter if it
+//                 is in my FOV+LOS.
+//   takeCover     on the same trigger, dive to the nearest reachable cover
+//                 tile (or hold if already on one). With returnFire on and
+//                 the shooter visible the figure fires back first and dives
+//                 once that burst ends.
+struct Reactions {
+  bool shootOnSight = false;
+  bool returnFire = true;
+  bool takeCover = false;
 
-inline bool ReactionShoots(ReactionAction a) {
-  return a == ReactionAction::Shoot || a == ReactionAction::ShootStop ||
-         a == ReactionAction::ShootContinue;
-}
-inline bool ReactionStops(ReactionAction a) {
-  return a == ReactionAction::Stop || a == ReactionAction::ShootStop;
-}
-
-// Squad-wide reaction lookup: (moving | stationary) x (some sighted enemy can
-// see me back | none can) -> action. One table per team, shared by all of its
-// figures.
-struct SquadPlaybook {
-  ReactionAction table[2][2] = {
-      // [moving][canSeeMe]
-      {ReactionAction::DoNothing, ReactionAction::Shoot},          // Stationary.
-      {ReactionAction::Continue, ReactionAction::ShootContinue},   // Moving.
-  };
-
-  // When true, a stationary figure ignores visible enemies that are idle
-  // (not mid-move) and only reacts to ones moving into view.
-  bool ignoreIdle = false;
-
-  // Take cover on return fire (issue #291): when true, a figure a burst
-  // opens fire on (targeted, not merely hit -- a hit already knocks it
-  // down) scrambles mid-round to the nearest cover tile it can still reach
-  // in the round's remaining window, or just stops if it is already on one.
-  // Shots already due on the triggering tick still resolve against the
-  // tick-start snapshot; the dive begins on the next tick. At most one dive
-  // per figure per round. Cover is enemy-agnostic (any wall).
-  bool takeCoverOnFire = false;
-
-  // All-neutral table (never shoots or stops); for tests/scenarios that
+  // All-off (never fires or dives on its own); for tests/scenarios that
   // aren't about reactions.
-  static SquadPlaybook Passive() {
-    SquadPlaybook pb;
-    pb.table[0][0] = pb.table[0][1] = ReactionAction::DoNothing;
-    pb.table[1][0] = pb.table[1][1] = ReactionAction::Continue;
-    return pb;
-  }
+  static Reactions Passive() { return Reactions{false, false, false}; }
 
-  ReactionAction& At(bool moving, bool canSeeMe) { return table[moving ? 1 : 0][canSeeMe ? 1 : 0]; }
-  ReactionAction At(bool moving, bool canSeeMe) const {
-    return table[moving ? 1 : 0][canSeeMe ? 1 : 0];
+  bool operator==(const Reactions& o) const {
+    return shootOnSight == o.shootOnSight && returnFire == o.returnFire &&
+           takeCover == o.takeCover;
   }
-  bool operator==(const SquadPlaybook& o) const {
-    for (int m = 0; m < 2; ++m)
-      for (int s = 0; s < 2; ++s)
-        if (table[m][s] != o.table[m][s]) return false;
-    return ignoreIdle == o.ignoreIdle && takeCoverOnFire == o.takeCoverOnFire;
-  }
-  bool operator!=(const SquadPlaybook& o) const { return !(*this == o); }
+  bool operator!=(const Reactions& o) const { return !(*this == o); }
 };
 
 struct Unit {

@@ -7,13 +7,9 @@ description: >
   from Blue and vice versa. Blue spends its round's action on a peek: staying planted on
   its tile, it turns its torso and leans its head out past the wall's end, holds there
   exposed (recon -- both sides sight each other and remember the glimpse), and pulls
-  back to its original facing before the round ends. Nobody fires: both playbooks are
-  passive. Out in the open, Red has no corner to peek around, so the same action is
+  back to its original facing before the round ends. Nobody fires: every
+  figure's reactions are off. Out in the open, Red has no corner to peek around, so the same action is
   refused for it.
-
-playbook:
-  blue: {stationary_seen: do_nothing, stationary_unseen: do_nothing}
-  red: {stationary_seen: do_nothing, stationary_unseen: do_nothing}
 
 map:
   obstacles:

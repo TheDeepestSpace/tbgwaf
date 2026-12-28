@@ -72,8 +72,7 @@ void InitDemoGame(const DemoScene& scene, GameLogic* game) {
   // header implies.
   game->SetInputRecorder(nullptr);
   game->SetShotRollSource({});
-  game->SetPlaybook(Team::Blue, SquadPlaybook{});
-  game->SetPlaybook(Team::Red, SquadPlaybook{});
+  game->ResetReactions();
   game->SetFriendlyFireEnabled(constants::kFriendlyFireDefault);
   game->SeedShotRng(scene.seed);
   game->Reset(scene.build());

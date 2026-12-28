@@ -50,7 +50,9 @@ RunFingerprint Fingerprint(const tactics::scenario::Scenario& scenario) {
 
 bool NeedsDeterminismCheck(const tactics::scenario::Scenario& scenario) {
   return std::find_if(scenario.tags.begin(), scenario.tags.end(), [](const std::string& tag) {
-           return tag == "destruction" || tag == "collapse";
+           // Reactions (issue #492) trigger off the simulated round itself
+           // (sightings, heard shots, near misses): re-run to prove it repeats.
+           return tag == "destruction" || tag == "collapse" || tag == "reactions";
          }) != scenario.tags.end();
 }
 

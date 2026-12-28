@@ -66,6 +66,7 @@ CATEGORIES = [
     ("combat", "Combat"),
     ("movement", "Movement"),
     ("cover", "Cover"),
+    ("reactions", "Reactions"),
     ("visibility", "Visibility"),
     ("game-modes", "Game modes"),
     ("physics", "Physics & destruction"),
@@ -802,6 +803,10 @@ def _assert_text(check: dict, units: dict) -> str:
             parts.append(f"{subject} is {'alive' if check.pop('alive') else 'down'}")
         if "grenades" in check:
             parts.append(f"{subject} has {_fmt_value(check.pop('grenades'))} grenade(s) left")
+        if "fired" in check:
+            parts.append(f"{subject} {'fired' if check.pop('fired') else 'did not fire'}")
+        if "on_cover" in check:
+            parts.append(f"{subject} is {'on' if check.pop('on_cover') else 'not on'} a cover tile")
         if "position" in check:
             parts.append(f"{subject} is at {_fmt_point(check.pop('position'))}")
         if "cover_pose" in check:
@@ -834,7 +839,7 @@ def _note(text: str) -> str:
 
 def _setup_html(doc: dict) -> list[str]:
     """Non-interactive prose for the setup the board itself doesn't make
-    obvious (camera, squad playbooks). Units and obstacles are deliberately omitted: they are visible in
+    obvious (camera, figure reactions). Units and obstacles are deliberately omitted: they are visible in
     the video."""
     out: list[str] = []
     camera = doc.get("camera")
@@ -844,14 +849,15 @@ def _setup_html(doc: dict) -> list[str]:
         if "zoom" in camera:
             text += f", zoom {_fmt_value(camera['zoom'])}"
         out.append(f'<div class="detail">{text}{_fmt_extras(camera, {"target", "zoom"})}</div>')
-    playbook = doc.get("playbook")
-    if isinstance(playbook, dict):
-        for team, rules in playbook.items():
-            if not isinstance(rules, dict):
+    reactions = doc.get("reactions")
+    if isinstance(reactions, dict):
+        for who, toggles in reactions.items():
+            if not isinstance(toggles, dict):
                 continue
-            slots = ", ".join(f"{html.escape(str(slot).replace('_', ' '))}: {_fmt_value(action)}"
-                              for slot, action in rules.items())
-            out.append(f'<div class="detail">Playbook ({html.escape(str(team))}): '
+            label = f"figure {who}" if isinstance(who, int) or str(who).isdigit() else str(who)
+            slots = ", ".join(f"{html.escape(str(k).replace('_', ' '))}: {_fmt_value(v)}"
+                              for k, v in toggles.items())
+            out.append(f'<div class="detail">Reactions ({html.escape(label)}): '
                        f'{slots}</div>')
     return out
 

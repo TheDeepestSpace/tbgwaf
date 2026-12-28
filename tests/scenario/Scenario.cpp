@@ -13,6 +13,7 @@
 #include "game/Support.h"
 #include "game/WorldChange.h"
 #include "net/SceneSpec.h"
+#include "game/Cover.h"
 #include "game/GameLogic.h"
 #include "game/TurnTimeline.h"
 
@@ -54,42 +55,78 @@ glm::vec2 ParseVec2(const YAML::Node& node, const std::string& context) {
   return glm::vec2(node[0].as<float>(), node[1].as<float>());
 }
 
-ReactionAction ParseReaction(const std::string& name) {
-  if (name == "do_nothing") return ReactionAction::DoNothing;
-  if (name == "shoot") return ReactionAction::Shoot;
-  if (name == "stop") return ReactionAction::Stop;
-  if (name == "continue") return ReactionAction::Continue;
-  if (name == "shoot_stop") return ReactionAction::ShootStop;
-  if (name == "shoot_continue") return ReactionAction::ShootContinue;
-  throw std::runtime_error("unknown playbook action '" + name + "'");
+// One reactions entry: {shoot_on_sight, return_fire, take_cover} bools on
+// top of `base`.
+Reactions ParseReactionsEntry(const YAML::Node& node, Reactions base, const std::string& context) {
+  if (!node.IsMap()) throw std::runtime_error(context + " must be a map of toggles");
+  for (const auto& slot : node) {
+    const std::string key = slot.first.as<std::string>();
+    const bool on = slot.second.as<bool>();
+    if (key == "shoot_on_sight") base.shootOnSight = on;
+    else if (key == "return_fire") base.returnFire = on;
+    else if (key == "take_cover") base.takeCover = on;
+    else throw std::runtime_error("unknown " + context + " toggle '" + key + "'");
+  }
+  return base;
 }
 
-// playbook: {blue: {moving_seen: stop, stationary_unseen: shoot, ...}}
-void ParsePlaybooks(const YAML::Node& root, SquadPlaybook (&out)[2]) {
-  const YAML::Node node = root["playbook"];
+// reactions: {blue: {shoot_on_sight: true}, 2: {return_fire: true}, ...}
+void ParseReactions(const YAML::Node& root, Scenario* scenario) {
+  if (root["playbook"]) {
+    throw std::runtime_error(
+        "`playbook` was replaced by per-figure `reactions` (issue #492): "
+        "reactions: {blue: {shoot_on_sight: true}, 2: {return_fire: true}}");
+  }
+  const YAML::Node node = root["reactions"];
   if (!node) return;
-  for (const auto& teamEntry : node) {
-    const Team team = ParseTeam(teamEntry.first.as<std::string>(), "playbook");
-    SquadPlaybook& pb = out[static_cast<int>(team)];
-    for (const auto& slot : teamEntry.second) {
-      const std::string key = slot.first.as<std::string>();
-      if (key == "ignore_idle") {
-        pb.ignoreIdle = slot.second.as<bool>();
-        continue;
-      }
-      if (key == "take_cover_on_fire") {
-        pb.takeCoverOnFire = slot.second.as<bool>();
-        continue;
-      }
-      const ReactionAction action = ParseReaction(slot.second.as<std::string>());
-      if (key == "moving_seen") pb.At(true, true) = action;
-      else if (key == "moving_unseen") pb.At(true, false) = action;
-      else if (key == "stationary_seen") pb.At(false, true) = action;
-      else if (key == "stationary_unseen") pb.At(false, false) = action;
-      else throw std::runtime_error("unknown playbook slot '" + key + "'");
+  if (!node.IsMap()) throw std::runtime_error("reactions must be a map");
+  // Team entries first, so a figure's own entry builds on its team's.
+  for (const auto& entry : node) {
+    const std::string key = entry.first.as<std::string>();
+    if (key != "blue" && key != "red") continue;
+    const Team team = ParseTeam(key, "reactions");
+    scenario->teamReactions[static_cast<int>(team)] =
+        ParseReactionsEntry(entry.second, Reactions::Passive(), "reactions." + key);
+  }
+  for (const auto& entry : node) {
+    const std::string key = entry.first.as<std::string>();
+    if (key == "blue" || key == "red") continue;
+    int id = -1;
+    try {
+      size_t used = 0;
+      id = std::stoi(key, &used);
+      if (used != key.size()) id = -1;
+    } catch (const std::exception&) {
     }
+    const Unit* unit = nullptr;
+    for (const Unit& u : scenario->scene.units) {
+      if (u.id == id) unit = &u;
+    }
+    if (!unit) {
+      throw std::runtime_error("reactions key '" + key + "' is neither a team nor a figure id");
+    }
+    scenario->unitReactions[id] =
+        ParseReactionsEntry(entry.second, scenario->teamReactions[static_cast<int>(unit->team)],
+                            "reactions." + key);
   }
 }
+
+}  // namespace
+
+Reactions ScenarioReactionsFor(const Scenario& scenario, int unitId, Team team) {
+  const auto it = scenario.unitReactions.find(unitId);
+  return it != scenario.unitReactions.end() ? it->second
+                                            : scenario.teamReactions[static_cast<int>(team)];
+}
+
+void ApplyScenarioReactions(const Scenario& scenario, GameLogic* game, std::optional<Team> team) {
+  for (const Unit& unit : game->GetScene().units) {
+    if (team && unit.team != *team) continue;
+    game->SetReactions(unit.id, ScenarioReactionsFor(scenario, unit.id, unit.team));
+  }
+}
+
+namespace {
 
 // Generic YAML -> JSON, so the scene description can be handed to
 // net::SceneFromSpec (the same builder the server's control tap uses).
@@ -280,6 +317,8 @@ ScenarioAssertion ParseAssertion(const YAML::Node& node) {
   if (node["unit"]) assertion.unit = node["unit"].as<int>();
   if (node["alive"]) assertion.alive = node["alive"].as<bool>();
   if (node["grenades"]) assertion.grenades = node["grenades"].as<int>();
+  if (node["fired"]) assertion.fired = node["fired"].as<bool>();
+  if (node["on_cover"]) assertion.onCover = node["on_cover"].as<bool>();
   if (node["position"]) assertion.position = ParseVec3(node["position"], "assert.position");
   if (node["facing_degrees"]) assertion.facingDegrees = node["facing_degrees"].as<float>();
   if (node["cover_pose"]) {
@@ -354,11 +393,11 @@ ScenarioAssertion ParseAssertion(const YAML::Node& node) {
     assertion.expectedWinner = raw == "none" ? std::optional<Team>() : ParseTeam(raw, "assert.winner");
   }
 
-  if ((assertion.alive || assertion.grenades || assertion.position || assertion.facingDegrees ||
+  if ((assertion.alive || assertion.grenades || assertion.fired || assertion.onCover || assertion.position || assertion.facingDegrees ||
        assertion.coverPose || assertion.planned || assertion.planLegs || assertion.visible ||
        assertion.remembered || assertion.ghostAlpha) && !assertion.unit) {
     throw std::runtime_error(
-        "assert checking alive/grenades/position/facing_degrees/cover_pose/planned/plan_legs/visible/remembered/ghost_alpha requires 'unit'");
+        "assert checking alive/grenades/fired/on_cover/position/facing_degrees/cover_pose/planned/plan_legs/visible/remembered/ghost_alpha requires 'unit'");
   }
   if ((assertion.remembered || assertion.ghostAlpha) && !assertion.rememberedByTeam) {
     throw std::runtime_error("assert 'remembered'/'ghost_alpha' require 'remembered_by'");
@@ -449,7 +488,7 @@ bool ExecuteActionImpl(GameLogic& game, const Scene& scene, const ScenarioAction
   }
 
   if (action.kind == ScenarioAction::Kind::NewGame) {
-    // Same call the UI's new-game paths make (playbooks survive it). The
+    // Same call the UI's new-game paths make (reactions survive it). The
     // timeline restarts with the match, as in main.cpp (issue #143).
     NotifyMenuClick(Team::Blue, "New Match");
     game.Reset(scene);
@@ -800,6 +839,22 @@ void CheckAssertionImpl(const GameLogic& game, const ScenarioAssertion& a, int s
         Fail("unit " + std::to_string(*a.unit) + " expected grenades=" +
              std::to_string(*a.grenades) + " but has " + std::to_string(unit->grenades));
       }
+      if (a.fired) {
+        const bool fired = std::any_of(game.Tracers().begin(), game.Tracers().end(),
+                                       [&](const Tracer& t) { return t.shooterId == unit->id; });
+        if (fired != *a.fired) {
+          Fail("unit " + std::to_string(*a.unit) + " expected fired=" +
+               (*a.fired ? "true" : "false") + " but " + (fired ? "fired" : "did not fire"));
+        }
+      }
+      if (a.onCover) {
+        const bool on = ClassifyCover(game.SightObstacles(), unit->position).kind != CoverKind::None;
+        if (on != *a.onCover) {
+          Fail("unit " + std::to_string(*a.unit) + " expected on_cover=" +
+               (*a.onCover ? "true" : "false") + " but is " + (on ? "on" : "off") +
+               " a cover tile at " + ToString(unit->position));
+        }
+      }
       if (a.position) {
         const float dist = glm::distance(unit->position, *a.position);
         if (dist > a.tolerance) {
@@ -1097,7 +1152,7 @@ Scenario LoadScenarioFromFile(const std::string& path) {
   if (!net::SceneFromSpec(scenario.sceneSpec, &scenario.scene, &sceneError)) {
     throw std::runtime_error(path + ": " + sceneError);
   }
-  ParsePlaybooks(root, scenario.playbooks);
+  ParseReactions(root, &scenario);
   if (root["figure_overlap"]) scenario.rejectFigureOverlap = root["figure_overlap"].as<bool>();
   if (root["friendly_fire"]) scenario.friendlyFire = root["friendly_fire"].as<bool>();
   if (root["lenient"]) scenario.lenient = root["lenient"].as<bool>();
@@ -1178,8 +1233,7 @@ Scenario LoadScenarioFromFile(const std::string& path) {
 ScenarioResult RunScenario(const Scenario& scenario, const PlaybackHooks& callerHooks) {
   ScenarioResult result;
   GameLogic game(scenario.scene);
-  game.SetPlaybook(Team::Blue, scenario.playbooks[0]);
-  game.SetPlaybook(Team::Red, scenario.playbooks[1]);
+  ApplyScenarioReactions(scenario, &game);
   game.SetFriendlyFireEnabled(scenario.friendlyFire);
   game.SetFigureOverlapCheckEnabled(scenario.rejectFigureOverlap);
   // Pinned rolls make probabilistic shots deterministic: consumed in

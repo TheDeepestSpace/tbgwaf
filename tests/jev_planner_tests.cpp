@@ -187,7 +187,8 @@ void TestMapGhostsAndTacticalMovesAreCommunicated() {
   CHECK(request->json.find("\"grid\":[") != std::string::npos);
   CHECK(request->json.find("\"obstacles\":[{\"id\":0") != std::string::npos);
   CHECK(request->json.find("\"ghosts\":[{\"id\":1") != std::string::npos);
-  CHECK(request->json.find("\"playbook\"") != std::string::npos);
+  CHECK(request->json.find("\"reactions\":{\"shoot_on_sight\":false,\"return_fire\":true") !=
+        std::string::npos);
   CHECK(request->json.find("visible_enemies\":[]") != std::string::npos);
   bool hunt = false;
   for (const auto& c : request->candidates) hunt |= c.id == "f0_hunt_1";
@@ -387,7 +388,7 @@ void TestPlayerVsAiTurnAutomaticallyBecomesCommittable() {
   game.CommitRound();
   game.Update(10.0f);  // Bursts are paced in real time; fast-forward the round.
   CHECK(game.Mode() == InputMode::GameOver);
-  // Blue passed, but the default playbook lets an idle figure return fire, so
+  // Blue passed, but the default reactions let an idle figure return fire, so
   // the duel may end in mutual elimination (no winner) -- never a Blue win.
   CHECK(game.Winner() != Team::Blue);
   CHECK(!game.FindUnit(0)->alive);

@@ -1,5 +1,7 @@
 #include "server/GameSession.h"
 
+#include <algorithm>
+
 #include <cmath>
 
 #include "game/MapGenerator.h"
@@ -295,7 +297,7 @@ Json GameSession::StateBody(std::optional<Team> viewer) const {
     list.Push(std::move(j));
   }
   body.Set("units", std::move(list));
-  if (viewer) body.Set("playbook", net::EncodePlaybook(game_.Playbook(team)));
+  if (viewer) body.Set("reactions", net::EncodeTeamReactions(game_, team));
   return body;
 }
 
@@ -326,6 +328,10 @@ Json GameSession::DumpState() const {
     // The plan as the clients are told it (leg ends), so a test can compare
     // a client's mirrored plan with the authoritative one (issue #470).
     j.Set("plan", net::EncodeAction(net::PlanToAction(u)));
+    // Whether it fired this (or the last) round, from its tracers -- so a
+    // test oracle can check scenario `fired` assertions (issue #492).
+    j.Set("fired", Json(std::any_of(game_.Tracers().begin(), game_.Tracers().end(),
+                                    [&](const Tracer& t) { return t.shooterId == u.id; })));
     units.Push(std::move(j));
   }
   dump.Set("units", std::move(units));
@@ -397,7 +403,7 @@ Json GameSession::PlansMessage(Team team) const {
     list.Push(net::EncodeAction(net::PlanToAction(u)));
   }
   msg.Set("plans", std::move(list));
-  msg.Set("playbook", net::EncodePlaybook(game_.Playbook(team)));
+  msg.Set("reactions", net::EncodeTeamReactions(game_, team));
   return msg;
 }
 

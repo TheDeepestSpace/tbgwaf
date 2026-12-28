@@ -85,6 +85,14 @@ GameLogic OracleFromDump(const Scenario& scenario, const Json& dump) {
       u.coverYaw = static_cast<float>(e["cover_yaw"].AsNumber(0));
       u.coverBlend = static_cast<float>(e["cover_blend"].AsNumber(0));
       u.knockdownElapsed = u.alive ? -1.0f : constants::kKnockdownDuration;
+      // A stand-in tracer for a figure the server says fired, so `fired`
+      // assertions (issue #492) see it.
+      if (e["fired"].AsBool(false)) {
+        Tracer t;
+        t.from = t.to = u.position;
+        t.shooterId = u.id;
+        snap.tracers.push_back(t);
+      }
     }
   }
   snap.roundNumber = static_cast<int>(dump["round"].AsNumber(1));
@@ -233,11 +241,11 @@ std::vector<std::string> RunNetScenario(const Scenario& scenario, int index, Ser
     if (!testing::LoadRoom(control, scenario, room, &error)) return {error};
   }
   if (!rig.Join(scenario, room)) return rig.failures;
-  // Scenarios default to passive playbooks (the live default reacts); set
+  // Scenarios default to passive reactions (the live default returns fire); set
   // them the way a player would, through each client's own mirror.
   for (Team team : {Team::Blue, Team::Red}) {
     Player& p = rig.For(team);
-    p.game.SetPlaybook(team, scenario.playbooks[static_cast<int>(team)]);
+    scenario::ApplyScenarioReactions(scenario, &p.game, team);
     p.game.SetFigureOverlapCheckEnabled(scenario.rejectFigureOverlap);
     if (!rig.Sync(p)) return rig.failures;
   }

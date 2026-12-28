@@ -300,7 +300,7 @@ hides it (a carried one shows with its carrier). `round_limit: N` ends the
 match as a draw after N rounds with no winner. Flag state travels in the
 snapshot text protocol (`ExportState`/`ImportState`).
 
-### Cover phase 2: tactical peek & take cover on return fire
+### Cover phase 2: tactical peek & take cover
 
 Issue #291, on top of #290's cover detection. From a **tactical** cover tile
 (an open corner to lean around) the action menu offers **Peek L / Peek R**,
@@ -314,9 +314,9 @@ the eye/sight/aim points (`Unit::PeekLeanOffset`), so during the window the
 figure sees around the wall (recon -- sightings are recorded as ghosts) and
 its exposed head/torso is itself visible, lockable and hittable (bullet/aim
 rays also trace the leaned upper body, `Unit::PeekLeanBounds`). Whether the
-peek *attacks* is the squad playbook's stationary row: with "shoot when
-seen" (the default) the figure opens fire on what it sights around the
-corner; a passive row makes it pure recon. The beat is deterministic and
+peek *attacks* is the peeker's [Reactions](#reactions): with **Shoot on
+sight** on it opens fire on what it sights around the corner (and **Return
+fire** answers anyone shooting at it); with both off it is pure recon. The beat is deterministic and
 replay-safe: the schedule runs on the round's execution clock, the lean is
 re-derived from live geometry at commit (a corner no longer open degrades
 the plan to a hold), and the pose state
@@ -336,19 +336,46 @@ corner, feet included and straddling the stride, so the legs never shear
 off the torso; the step eases out and back with the lean itself. The sim
 facing (FOV, aim) and exposure are never capped -- only the drawn body.
 
-**Take cover on return fire** is a per-squad playbook checkbox (off by
-default). The trigger is being *targeted*: a locked-on or reaction burst
-opening fire on the figure, hit or miss (a hit already knocks it down; the
-shots due on the trigger tick still resolve against the tick-start
-snapshot). From the next tick the figure dives: if it already stands on a
-cover tile it stops and holds it; otherwise it routes to the nearest cover
-tile reachable within the round's remaining window and runs there,
-replacing whatever was left of its planned move (queued legs are dropped
-for re-planning). One dive per figure per round; cover is still
+**Take cover** is one of each figure's [Reactions](#reactions) (off by
+default). From the tick after it is fired at the figure dives: if it already
+stands on a cover tile it stops and holds it; otherwise it routes to the
+nearest cover tile reachable within the round's remaining window and runs
+there, replacing whatever was left of its planned move (queued legs are
+dropped for re-planning). One dive per figure per round; cover is still
 enemy-agnostic (any wall counts, even one that happens to face the wrong
-way). Free-aim area fire does not trigger it. Scenarios: `cover_peek_left`, `cover_peek_right`, `cover_peek_over_low_cover`,
-`cover_take_cover_on_fire`; playbook YAML keys `take_cover_on_fire`,
-protocol playbook list element 6.
+way). Scenarios: `cover_peek_left`, `cover_peek_right`,
+`cover_peek_over_low_cover`, `cover_take_cover_on_fire`.
+
+### Reactions
+
+Issue #492 (replacing the squad-wide playbook). Every figure carries three
+standing toggles, shown on its card in the squad panel and kept across rounds
+until changed (a config edit outside the turn economy: no re-commit needed):
+
+| Toggle | Default | While a round executes |
+|---|---|---|
+| **Shoot on sight** | off | Fires at the nearest enemy in its FOV + line of sight, whether or not that enemy can see it. |
+| **Return fire** | on | When fired at, fires back at the shooter if the shooter is in its FOV + line of sight. |
+| **Take cover** | off | When fired at, dives to the nearest reachable cover (or holds a cover tile it stands on). With Return fire on and the shooter in view it fires back first and dives once that burst ends. |
+
+"Fired at" is spatial and deterministic, judged from each enemy bullet's own
+muzzle/end points on the tick it leaves the barrel: a shot fired within
+`constants::kReactionHearingRadius` (15 m) of the figure, or one whose flight
+passes or lands within `constants::kReactionNearMissRadius` (2 m) of it from
+any distance. One shot usually kills, so the figure reacts to shots aimed its
+way rather than waiting to be hit. A reaction burst spends the magazine at
+the normal hit odds while its target stays in view. Moving figures never stop
+on contact: they keep following their path and shoot while they walk if a
+toggle fires; a zipline rider does not react.
+
+Toggles travel per figure: the `reaction` protocol action
+(`{"unit":id,"reactions":[s,r,c]}`) and the `plans` message, snapshots (an
+`R` block; pre-#492 snapshots and repro logs map the old squad playbook onto
+every figure of its team), repro logs (`set_reactions`) and scenario YAML
+(`reactions: {blue: {shoot_on_sight: true}, 3: {take_cover: true}}`; figures
+default to all-off in scenarios). Scenarios: the `Reactions` tab of the
+scenario review, including `reactions_combo_*` -- one per combination of
+the three toggles, generated by `scripts/gen_reaction_scenarios.py`.
 
 ### Builder
 
@@ -759,7 +786,10 @@ flowchart TD
   executes or a replay is showing (and on dead figures' cards) it stays
   visible but greyed out, so cards never change size. Clicking a card focuses the camera on the figure (the
   double-click treatment) and selects it for planning; hovering a card puts
-  a tracker box on the figure. Dead figures' cards grey out, but clicking
+  a tracker box on the figure. Under the order icons each card has three
+  tappable [Reactions](#reactions) toggles -- Shoot on sight, Return fire,
+  Take cover (lit = on) -- editable for a living figure whenever planning is
+  open. Dead figures' cards grey out, but clicking
   one still focuses the corpse. The title bar collapses the panel (handy on
   small/touch screens). Jev-driven squads and spectators get no panel.
 

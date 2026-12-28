@@ -84,7 +84,7 @@ bool ParseBuilderScene(const std::string& text, BuilderScene* out, std::string* 
 
 // Per-session setup of a Builder game, mirroring InitDemoGame: resets the
 // config a GameLogic carries across Reset() (recorder, shot-roll source,
-// playbooks, friendly fire), seeds the shot RNG with `seed`, then
+// reactions, friendly fire), seeds the shot RNG with `seed`, then
 // Reset(BuildScene(bs)).
 void InitBuilderGame(GameLogic* game, const BuilderScene& bs, uint32_t seed);
 

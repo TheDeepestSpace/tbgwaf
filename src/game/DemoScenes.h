@@ -37,7 +37,7 @@ const DemoScene* FindDemoScene(const std::string& id);
 
 // Builds the scene and a game on it with the seed applied: the state every
 // recording of that scene starts from. Also resets the per-session config a
-// GameLogic carries across Reset() (playbooks, friendly fire) to defaults so
+// GameLogic carries across Reset() (reactions, friendly fire) to defaults so
 // the log's header fully describes its starting point.
 void InitDemoGame(const DemoScene& scene, GameLogic* game);
 

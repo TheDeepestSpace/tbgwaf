@@ -8,11 +8,7 @@ description: >
   the blocker (recon -- both sides sight each other and remember the glimpse), then turns
   back and drops into the crouch again before the round ends. It never leaves its tile.
   Red, out in the open, has no cover to peek over, so the same action is refused for it.
-  Nobody fires: both playbooks are passive.
-
-playbook:
-  blue: {stationary_seen: do_nothing, stationary_unseen: do_nothing}
-  red: {stationary_seen: do_nothing, stationary_unseen: do_nothing}
+  Nobody fires: every figure's reactions are off.
 
 map:
   obstacles:

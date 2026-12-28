@@ -735,7 +735,7 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
     }
     for (Team team : {Team::Blue, Team::Red}) {
       tactics::testing::Player& p = rig.For(team);
-      p.game.SetPlaybook(team, scenario.playbooks[static_cast<int>(team)]);
+      tactics::scenario::ApplyScenarioReactions(scenario, &p.game, team);
       p.game.SetFigureOverlapCheckEnabled(scenario.rejectFigureOverlap);
       if (!rig.Sync(p)) {
         done();

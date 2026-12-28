@@ -173,7 +173,7 @@ void RemoteClient::HandleStart(const Json& m) {
   playback_.reset();
   pendingPlans_.reset();
   syncedPlan_.clear();
-  syncedPlaybook_.reset();
+  syncedReactions_.clear();
   selfReady_ = peerReady_ = false;
   commitPending_ = false;
   lastAckedSeq_ = lastSentSeq_;  // Anything still in flight is void now.
@@ -232,10 +232,14 @@ void RemoteClient::ApplyPlans(const Json& m) {
     }
     syncedPlan_[unit->id] = wanted;
   }
-  SquadPlaybook playbook;
-  if (DecodePlaybook(m["playbook"], &playbook)) {
-    game_->SetPlaybook(*team_, playbook);
-    syncedPlaybook_ = playbook;
+  std::vector<std::pair<int, Reactions>> reactions;
+  if (DecodeTeamReactions(m["reactions"], &reactions)) {
+    for (const auto& [id, r] : reactions) {
+      const Unit* unit = game_->FindUnit(id);
+      if (!unit || unit->team != *team_) continue;
+      if (game_->ReactionsOf(id) != r) game_->SetReactions(id, r);
+      syncedReactions_[id] = r;
+    }
   }
 }
 
@@ -769,13 +773,17 @@ void RemoteClient::SyncPlans() {
       syncedPlan_[u.id] = sig;
     }
   }
-  const SquadPlaybook& playbook = game_->Playbook(*team_);
-  if (playbook != syncedPlaybook_.value_or(SquadPlaybook{})) {
+  for (const Unit& unit : game_->GetScene().units) {
+    if (unit.team != *team_ || !unit.alive) continue;
+    const Reactions& r = game_->ReactionsOf(unit.id);
+    const auto known = syncedReactions_.find(unit.id);
+    if (r == (known == syncedReactions_.end() ? Reactions{} : known->second)) continue;
     Action reaction;
     reaction.kind = ActionKind::Reaction;
-    reaction.playbook = playbook;
+    reaction.unit = unit.id;
+    reaction.reactions = r;
     QueueAction(reaction);
-    syncedPlaybook_ = playbook;
+    syncedReactions_[unit.id] = r;
   }
 }
 

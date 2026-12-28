@@ -66,10 +66,17 @@ void TestParseAction() {
   CHECK(ok && a.target == 4);
   a = Parse(R"({"t":"commit"})", &ok);
   CHECK(ok && a.kind == ActionKind::Commit);
-  a = Parse(R"({"t":"reaction","table":["none","shoot","stop","shoot_continue"]})", &ok);
-  CHECK(ok && a.kind == ActionKind::Reaction && a.playbook.At(false, true) == ReactionAction::Shoot &&
-        a.playbook.At(true, true) == ReactionAction::ShootContinue &&
-        a.playbook.At(true, false) == ReactionAction::Stop);
+  a = Parse(R"({"t":"reaction","unit":3,"reactions":[true,false,true]})", &ok);
+  CHECK(ok && a.kind == ActionKind::Reaction && a.unit == 3 && a.reactions.shootOnSight &&
+        !a.reactions.returnFire && a.reactions.takeCover);
+  {
+    // Round trip through the encoder.
+    Json j;
+    CHECK(Json::Parse(net::EncodeAction(a).Dump(), &j));
+    Action back;
+    std::string e;
+    CHECK(net::ParseAction(j, &back, &e) && back.unit == 3 && back.reactions == a.reactions);
+  }
 
   // Structural validation.
   for (const char* bad : {
@@ -83,8 +90,10 @@ void TestParseAction() {
            R"({"t":"shoot","unit":1.5,"target":1})",                    // fractional id
            R"({"t":"pass"})",                                           // no unit
            R"({"t":"teleport","unit":1})",                              // unknown
-           R"({"t":"reaction","table":["nuke","none","none","none"]})",
-           R"({"t":"reaction","table":["none"]})",
+           R"({"t":"reaction","unit":1,"reactions":[true,false]})",      // two toggles
+           R"({"t":"reaction","unit":1,"reactions":[1,0,0]})",          // not bools
+           R"({"t":"reaction","reactions":[true,true,true]})",          // no unit
+           R"({"t":"reaction","unit":1,"table":["none","shoot","stop","continue"]})",  // old form
            R"({"unit":1})",
            R"([1,2])"}) {
     Parse(bad, &ok);

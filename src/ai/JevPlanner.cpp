@@ -66,17 +66,6 @@ const char* WeaponName(WeaponType type) {
   }
 }
 
-const char* ReactionName(ReactionAction action) {
-  switch (action) {
-    case ReactionAction::Shoot: return "shoot";
-    case ReactionAction::Stop: return "stop";
-    case ReactionAction::Continue: return "continue";
-    case ReactionAction::ShootStop: return "shoot_and_stop";
-    case ReactionAction::ShootContinue: return "shoot_while_moving";
-    default: return "do_nothing";
-  }
-}
-
 float XZDistance(const glm::vec3& a, const glm::vec3& b) {
   return std::hypot(a.x - b.x, a.z - b.z);
 }
@@ -977,13 +966,14 @@ std::string BuildVisibleState(const GameLogic& game, Team team,
       << ",\"grenade_fuse_s\":" << constants::kGrenadeFuseSeconds
       << ",\"grenade_blast_radius\":" << constants::kGrenadeBlastRadius
       << ",\"friendly_fire\":" << (game.FriendlyFireEnabled() ? "true" : "false")
-      << ",\"playbook\":{";
-  const SquadPlaybook& playbook = game.Playbook(team);
-  out << "\"stationary_unseen\":" << JsonString(ReactionName(playbook.At(false, false)))
-      << ",\"stationary_seen\":" << JsonString(ReactionName(playbook.At(false, true)))
-      << ",\"moving_unseen\":" << JsonString(ReactionName(playbook.At(true, false)))
-      << ",\"moving_seen\":" << JsonString(ReactionName(playbook.At(true, true)))
-      << "},\"map\":{\"half_extent\":" << game.GetScene().mapHalfExtent
+      << ",\"reactions_legend\":"
+      << JsonString("allies[].reactions are each figure's standing toggles while a round "
+                    "executes: shoot_on_sight fires at any enemy in its view; return_fire "
+                    "fires back at an enemy shooting near it (a shot within " +
+                    std::to_string(static_cast<int>(constants::kReactionHearingRadius)) +
+                    " m, or a near miss) when that shooter is in view; take_cover dives to "
+                    "the nearest cover when shot at. Moving figures keep walking.")
+      << ",\"map\":{\"half_extent\":" << game.GetScene().mapHalfExtent
       << ",\"grid_cells\":" << cells << ",\"cell_size\":"
       << 2.0f * game.GetScene().mapHalfExtent / static_cast<float>(cells)
       << ",\"grid_legend\":"
@@ -1031,7 +1021,11 @@ std::string BuildVisibleState(const GameLogic& game, Team team,
         << ",\"max_burst\":" << MaxShotsPerAction(unit.weapon, constants::kRoundDuration)
         << ",\"move_budget\":" << unit.MoveBudget()
         << ",\"grenades\":" << unit.grenades
-        << ",\"role\":" << JsonString(RoleName(RoleOf(game, team, unit.id)))
+        << ",\"reactions\":{\"shoot_on_sight\":"
+        << (game.ReactionsOf(unit.id).shootOnSight ? "true" : "false")
+        << ",\"return_fire\":" << (game.ReactionsOf(unit.id).returnFire ? "true" : "false")
+        << ",\"take_cover\":" << (game.ReactionsOf(unit.id).takeCover ? "true" : "false")
+        << "},\"role\":" << JsonString(RoleName(RoleOf(game, team, unit.id)))
         << ",\"planned\":"
         << (unit.plan.type == PlannedActionType::None ? "false" : "true") << "}";
   }

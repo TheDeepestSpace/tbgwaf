@@ -614,6 +614,14 @@ constexpr float kPeekReturnSeconds = 0.7f;  // Pull back into cover.
 constexpr float kPeekTotalSeconds = kPeekOutSeconds + kPeekHoldSeconds + kPeekReturnSeconds;
 static_assert(kPeekTotalSeconds < kRoundDuration,
               "a peek must finish inside its round's execution window");
+// Reactions "being fired at" trigger (issue #492). One shot usually kills,
+// so a figure reacts to shots aimed its way rather than to being hit: an
+// enemy bullet fired (muzzle) within kReactionHearingRadius of the figure,
+// or whose flight passes/lands within kReactionNearMissRadius of its body
+// from any distance. Judged on the simulating tick from the bullet's own
+// muzzle/end points, so every replay of the round reacts identically.
+constexpr float kReactionHearingRadius = 15.0f;
+constexpr float kReactionNearMissRadius = 2.0f;
 // Fixed step the headless simulators advance a round in (the server and the
 // in-process scenario runner), so reactions that trigger on the first tick
 // something is seen resolve identically in every test topology.

@@ -29,6 +29,8 @@
 
 #include <functional>
 #include <optional>
+#include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -149,6 +151,14 @@ struct ScenarioAssertion {
   std::optional<int> unit;
   std::optional<bool> alive;
   std::optional<int> grenades;  // Paired with `unit`: remaining grenade supply.
+  // Paired with `unit` (issue #492): the figure fired (true) / did not fire
+  // (false) at least one bullet in the current/last round -- any tracer it
+  // left (planned shot or reaction). Tracers clear when a round commits.
+  std::optional<bool> fired;
+  // Paired with `unit` (issue #492): the figure stands (true) / does not
+  // stand (false) on a cover tile (ClassifyCover) -- e.g. after a take-cover
+  // dive.
+  std::optional<bool> onCover;
   std::optional<glm::vec3> position;
   std::optional<std::string> coverPose;  // Paired with `unit`: none | stand (back to tall cover) | crouch.
   std::optional<float> facingDegrees;  // Paired with `unit`; degrees, atan2(dz, dx).
@@ -226,7 +236,16 @@ struct Scenario {
   std::string sourcePath;
   Scene scene;
   net::Json sceneSpec;  // Declarative form of `scene` (see net/SceneSpec.h).
-  SquadPlaybook playbooks[2] = {SquadPlaybook::Passive(), SquadPlaybook::Passive()};  // Indexed by Team; passive unless the YAML sets `playbook`.
+  // Per-figure standing reactions (issue #492). Every figure is passive
+  // (all three toggles off) unless the YAML's `reactions:` block says
+  // otherwise:
+  //   reactions:
+  //     blue: {shoot_on_sight: true}            # every blue figure
+  //     2: {return_fire: true, take_cover: true}  # figure 2 (starts from its
+  //                                              # team's entry)
+  // Unlisted toggles are off. Apply with ApplyScenarioReactions.
+  Reactions teamReactions[2] = {Reactions::Passive(), Reactions::Passive()};  // Indexed by Team.
+  std::map<int, Reactions> unitReactions;  // Figure id -> its own entry.
   // `friendly_fire: false` flips the single config flag that makes
   // same-team figures transparent to free-aim ballistic traces.
   bool friendlyFire = true;
@@ -293,6 +312,15 @@ struct Scenario {
 
 // Throws std::runtime_error with a descriptive message on malformed YAML.
 Scenario LoadScenarioFromFile(const std::string& path);
+
+// The scenario's reactions for figure `unitId` of `team` (see
+// Scenario::teamReactions / unitReactions).
+Reactions ScenarioReactionsFor(const Scenario& scenario, int unitId, Team team);
+// Sets every figure of `game` (or only `team`'s, when given) to its
+// scenario reactions through GameLogic::SetReactions, the recorded input a
+// player's card toggle makes.
+void ApplyScenarioReactions(const Scenario& scenario, GameLogic* game,
+                            std::optional<Team> team = std::nullopt);
 
 struct ScenarioResult {
   bool Passed() const { return failures.empty(); }

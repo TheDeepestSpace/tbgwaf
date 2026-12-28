@@ -14,8 +14,8 @@ map:
     - {center: [0, 5], half_extent: [6.0, 0.5], height: 3.0, climbable: false}
     - {center: [-5, -9], half_extent: [2.5, 2.5], height: 4.0, climbable: false}
 
-playbook:
-  blue: {moving_seen: shoot_continue, moving_unseen: shoot_continue, stationary_seen: shoot}
+reactions:
+  blue: {shoot_on_sight: true}
 
 # Every roll misses: the enemy must survive to hide behind the building.
 shot_rolls: [0.99]
@@ -40,7 +40,9 @@ script:
     comment: Withdraws behind the building, out of the walker's sight
   - action: commit
   - assert: {unit: 0, position: [0, 0, 4], tolerance: 0.05}
-  - assert: {unit: 0, facing_degrees: -90, tolerance: 0.5}
+  # Shoot on sight keeps firing after arrival (the enemy not looking back
+  # doesn't matter), so the figure ends on its last shot's aim.
+  - assert: {unit: 0, facing_degrees: -98.25, tolerance: 0.5}
   - assert: {unit: 1, alive: true}
   # Alive but hidden: no sighted threat is left, so the wall pose is taken.
   - assert: {unit: 1, visible_to: blue, visible: false}

@@ -69,9 +69,6 @@ struct HudActions {
   // Multi-shot bursts (issue #138): set when the player dragged the shot
   // bar to a new level this frame; route to GameLogic::SetPlannedShotCount.
   std::optional<int> shots;
-  // Set when the pane's Playbook view edited its team's squad-wide reaction
-  // table; a config edit, not a turn action.
-  std::optional<tactics::SquadPlaybook> playbook;
 };
 
 // Window-space centers of the HUD buttons actually drawn this frame, keyed
@@ -153,8 +150,17 @@ struct SquadCardAction {
   int peekSide = 0;  // Peek only: 0 left / 1 right / kPeekOver.
 };
 
+// A figure card's Reactions toggle was flipped (issue #492): the figure's
+// new toggles. A config edit outside the turn economy; route to
+// GameLogic::SetReactions.
+struct SquadReactionsEdit {
+  int unitId = -1;
+  tactics::Reactions reactions;
+};
+
 struct SquadPanelActions {
   std::optional<SquadCardAction> card;
+  std::optional<SquadReactionsEdit> reactions;
 };
 
 // Where the squad panel actually drew this frame, in window pixels, for
@@ -170,6 +176,12 @@ struct SquadPanelLayout {
     int unitId = -1;
     glm::vec2 min{0.0f}, max{0.0f};  // Card body (tap-to-focus area).
     std::vector<OrderButton> orders;  // Empty while the row is greyed out.
+    // Reactions toggles (shoot on sight, return fire, take cover), in that
+    // order; empty while they are greyed out.
+    struct Toggle {
+      glm::vec2 min{0.0f}, max{0.0f};
+    };
+    std::vector<Toggle> reactions;
   };
   std::vector<Card> cards;
   bool collapsed = false;

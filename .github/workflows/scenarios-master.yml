@@ -100,8 +100,8 @@ jobs:
     needs: [build_runner, plan_shards]
     if: needs.plan_shards.outputs.count != '0'
     runs-on: ubuntu-latest
-    # ~3 scenarios per shard; sized to the slowest scenario plus margin.
-    timeout-minutes: 45
+    # Keep in sync with scenario_shard in pr-preview.yml (same timeout and SCENARIO_* knobs).
+    timeout-minutes: 120
     container:
       image: ghcr.io/thedeepestspace/tbgwaf-dev:latest
       options: --user root

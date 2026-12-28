@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cstdint>
 #include <functional>
 #include <vector>
 
@@ -142,19 +143,34 @@ class LitTriangleMesh {
   // skip whole cells. `triangleGroups` (optional) tags each triangle with an
   // id (the obstacle or building it belongs to) that DrawVisible can leave
   // out; within a cell triangles are ordered by group, otherwise keeping
-  // their original order.
+  // their original order. Optional detail indices are sorted into a
+  // second grid after the main one so dropping them at distance still
+  // submits the entire base mesh in one contiguous range.
   void SetChunkedMesh(const std::vector<Vertex>& vertices, const std::vector<GLuint>& indices,
-                      int gridCells, const std::vector<int>* triangleGroups = nullptr);
+                      int gridCells, const std::vector<int>* triangleGroups = nullptr,
+                      size_t firstDetailIndex = SIZE_MAX);
   // Optional per-vertex bevel boxes (issue #448), parallel to the vertices
   // of the last SetMesh/SetChunkedMesh (which reorder only indices, never
   // vertices). Kept out of Vertex on purpose: only block meshes (obstacles,
   // the faded shells) pay the extra buffer, while terrain, pavement,
   // facades and every dynamic mesh stay at the compact layout, with
-  // attribute locations 2/3 disabled so the shader reads the all-zero
+  // attribute locations 5/6 disabled so the shader reads the all-zero
   // generic value = no bevel. Each SetMesh/SetChunkedMesh drops the bevel
   // data again, so a rebuilt mesh can never pair stale boxes with new
   // vertices. An empty vector just disables the attributes.
   void SetBevelBoxes(const std::vector<BevelBox>& boxes);
+  // Optional one-byte material per vertex, separate from the common
+  // position/normal buffer. Meshes without it read zero at location 2.
+  void SetMaterials(const std::vector<uint8_t>& materials);
+  // Optional masonry frame per vertex (locations 3 and 4), for geometry that
+  // moves off its wall (debris): the wall's tangent where the vertex now is,
+  // and the vertex's (u, y) on the wall it left, so the courses ride along.
+  // Meshes without it read a zero tangent: the shader projects in world space.
+  struct SurfaceFrame {
+    glm::vec3 tangent{0.0f};
+    glm::vec2 uv{0.0f};
+  };
+  void SetSurfaceFrames(const std::vector<SurfaceFrame>& frames);
   void Draw() const;
   // Draws one contiguous slice of the index buffer (a batch of merged pieces
   // sharing their shader state).
@@ -187,6 +203,8 @@ class LitTriangleMesh {
   GLuint ebo_ = 0;
   GLuint bevelVbo_ = 0;  // Lazily created by SetBevelBoxes.
   GLsizei indexCount_ = 0;
+  GLuint materials_ = 0;
+  GLuint frames_ = 0;
   std::vector<Chunk> chunks_;
   std::vector<GroupRange> groups_;
 };

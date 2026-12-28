@@ -290,6 +290,13 @@ ScenarioAssertion ParseAssertion(const YAML::Node& node) {
     }
   }
   if (node["planned"]) assertion.planned = node["planned"].as<bool>();
+  if (node["plan_legs"]) {
+    if (!node["plan_legs"].IsSequence()) throw std::runtime_error("assert.plan_legs must be a list");
+    assertion.planLegs.emplace();
+    for (const auto& leg : node["plan_legs"]) {
+      assertion.planLegs->push_back(ParseVec3(leg, "assert.plan_legs"));
+    }
+  }
   if (node["tolerance"]) assertion.tolerance = node["tolerance"].as<float>();
   if (node["visible_to"]) {
     assertion.visibleToTeam = ParseTeam(node["visible_to"].as<std::string>(), "assert.visible_to");
@@ -348,10 +355,10 @@ ScenarioAssertion ParseAssertion(const YAML::Node& node) {
   }
 
   if ((assertion.alive || assertion.grenades || assertion.position || assertion.facingDegrees ||
-       assertion.coverPose || assertion.planned || assertion.visible ||
+       assertion.coverPose || assertion.planned || assertion.planLegs || assertion.visible ||
        assertion.remembered || assertion.ghostAlpha) && !assertion.unit) {
     throw std::runtime_error(
-        "assert checking alive/grenades/position/facing_degrees/cover_pose/planned/visible/remembered/ghost_alpha requires 'unit'");
+        "assert checking alive/grenades/position/facing_degrees/cover_pose/planned/plan_legs/visible/remembered/ghost_alpha requires 'unit'");
   }
   if ((assertion.remembered || assertion.ghostAlpha) && !assertion.rememberedByTeam) {
     throw std::runtime_error("assert 'remembered'/'ghost_alpha' require 'remembered_by'");
@@ -817,6 +824,35 @@ void CheckAssertionImpl(const GameLogic& game, const ScenarioAssertion& a, int s
         if (actual != *a.planned) {
           Fail("unit " + std::to_string(*a.unit) + " expected planned=" +
                (*a.planned ? "true" : "false") + " but has " + (actual ? "a plan" : "no plan"));
+        }
+      }
+      if (a.planLegs) {
+        // The plan as executed: this round's leg, then the chained ones.
+        std::vector<const std::vector<glm::vec3>*> legs;
+        if (unit->plan.type == PlannedActionType::Move && !unit->plan.movePath.empty()) {
+          legs.push_back(&unit->plan.movePath);
+          for (const auto& leg : unit->plan.queuedLegs) legs.push_back(&leg);
+        }
+        const std::string who = "unit " + std::to_string(*a.unit);
+        if (legs.size() != a.planLegs->size()) {
+          std::string ends;
+          for (const auto* leg : legs) ends += (ends.empty() ? "" : ", ") + ToString(leg->back());
+          Fail(who + " expected a plan of " + std::to_string(a.planLegs->size()) +
+               " leg(s) but has " + std::to_string(legs.size()) + " (ending at: " + ends + ")");
+        } else {
+          glm::vec3 from = unit->position;
+          for (size_t i = 0; i < legs.size(); ++i) {
+            const std::string leg = who + " plan leg " + std::to_string(i + 1);
+            if (glm::distance(legs[i]->front(), from) > a.tolerance) {
+              Fail(leg + " starts at " + ToString(legs[i]->front()) + ", not at " +
+                   (i == 0 ? "the figure's position " : "the previous leg's end ") + ToString(from));
+            }
+            if (glm::distance(legs[i]->back(), (*a.planLegs)[i]) > a.tolerance) {
+              Fail(leg + " expected to end near " + ToString((*a.planLegs)[i]) + " but ends at " +
+                   ToString(legs[i]->back()));
+            }
+            from = legs[i]->back();
+          }
         }
       }
       if (a.coverPose) {

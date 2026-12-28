@@ -626,6 +626,13 @@ void GameLogic::OnWorldChanged() {
 }
 
 bool GameLogic::RubbleAtRestNow(const Obstacle& o) const {
+  // Game over leaves the round counter on the last round, which has played
+  // out: its chunks have landed. Without this a rebuilt cache (a snapshot
+  // import) sees through rubble the simulating side already blocks on.
+  if (mode_ == InputMode::GameOver && o.kind == ObstacleKind::Rubble &&
+      o.rubble.landRound <= roundNumber_) {
+    return true;
+  }
   return RubbleAtRest(o, roundNumber_, mode_ == InputMode::Executing, executionElapsed_);
 }
 

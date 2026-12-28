@@ -251,8 +251,9 @@ it farther away. **Band width** is in metres. **Screen band** instead
 keeps a horizontal strip sharp, with width measured as a fraction of the
 pane height. **Max blur px** sets the radius at normal zoom and eases down
 for close-ups. The vignette sliders control edge darkening, where it
-starts and how gradually it builds. Figures and gameplay overlays stay
-sharp. Scenarios can combine all three with
+starts and how gradually it builds. FOV cones, paths, tracers and blast
+spheres share the scene's blur and vignette. Figures, flags, flying grenades,
+aim markers and the HUD stay sharp. Scenarios can combine all three with
 `render: {thermal: true, npr: true, diorama: true}`. The `diorama_urban`
 scenario sets `thermal: false` for the lit view.
 

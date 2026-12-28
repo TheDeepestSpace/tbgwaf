@@ -1,9 +1,9 @@
 name: diorama_urban
 tags: [visibility, diorama]
 description: >
-  A street-level skirmish seen from the tactical orbit. The lit city falls
-  out of focus on either side of the street, with sharp figures, FOV masks,
-  squad trackers and HUD over the vignette.
+  A street-level skirmish seen from the tactical orbit. The lit city and
+  FOV masks fall out of focus on either side of the street. Figures, squad
+  trackers and the HUD stay sharp.
 map:
   generate: {seed: 7, type: urban, elevated: false, features: {terrain: off}}
 units:

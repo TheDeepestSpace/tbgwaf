@@ -78,7 +78,7 @@ struct RenderDebugOptions {
   // `thermal` (the AO view) on, only the outlines are layered on top of it.
   bool npr = false;
   NprSettings nprSettings;
-  // Tilt-shift and vignette in any view. Figures, targets and overlays stay sharp.
+  // Tilt-shift and vignette on the full 3D pane. Figures and aim selectors stay sharp.
   bool diorama = false;
   DioramaSettings dioramaSettings;
   // Simplified urban continuation (issues #397/#398): the scene's

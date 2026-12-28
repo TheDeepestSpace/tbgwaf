@@ -44,19 +44,21 @@ inline NprSettings DefaultAppNprSettings() {
 }
 
 // Pane-local screen-space passes for thermal, NPR and diorama views.
-// Capture opaque color, world normals and depth, then composite before
-// translucent geometry. Uses only core GLES3/WebGL2 attachment formats.
+// AO/NPR shade opaque geometry. Diorama filters the completed 3D pane.
+// Uses only core GLES3/WebGL2 attachment formats.
 // Targets grow to the largest pane seen and are shared by every pane; a
 // smaller pane uses their lower-left corner.
 class AmbientOcclusion {
  public:
   bool Init();
   void Destroy();
-  bool Begin(int width, int height, const glm::vec3& background, bool diorama = false);
-  // Lit capture, or the pane just shaded by Composite/CompositeNpr.
-  // Restores opaque depth before overlays.
+  bool Begin(int width, int height, const glm::vec3& background, bool diorama, bool shaded);
+  // The lit pane can keep drawing into the original capture. AO/NPR need
+  // a separate target because they sample it and reuse it for faded outlines.
+  GLuint DioramaTarget() const { return DioramaSource().fbo; }
+  static void SetMaskWrites(bool enabled);
   void CompositeDiorama(GLuint target, int x, int y, const glm::mat4& projection,
-                        float orbitDistance, const DioramaSettings& settings, bool shaded);
+                        float orbitDistance, const DioramaSettings& settings);
   void Composite(GLuint target, int x, int y, const glm::mat4& view,
                  const glm::mat4& projection, bool blackHot,
                  const AmbientOcclusionSettings& settings,
@@ -85,8 +87,17 @@ class AmbientOcclusion {
   Shader reduceShader_, discBlurShader_, dioramaShader_;
   // Lazily allocated half-resolution colour targets for downsampling and blur.
   GLuint reducedFbo_ = 0, blurFbo_ = 0, reduced_ = 0, blur_ = 0;
-  GLuint sceneFbo_ = 0, occlusionFbo_ = 0, vao_ = 0;
-  GLuint color_ = 0, normal_ = 0, depth_ = 0, occlusion_ = 0;
+  struct Capture {
+    // Attachment 1 holds normals and material tags in the scene, and only
+    // a blur mask after shading. The lit view reuses the normals' red channel.
+    GLuint fbo = 0, color = 0, attributes = 0, depth = 0;
+    bool Resize(int width, int height, bool normals);
+    void Destroy();
+  };
+  Capture scene_, shaded_;
+  bool useShaded_ = false;
+  const Capture& DioramaSource() const { return useShaded_ ? shaded_ : scene_; }
+  GLuint occlusionFbo_ = 0, occlusion_ = 0, vao_ = 0;
   glm::vec2 haze_{0.0f};
   int width_ = 0, height_ = 0;                    // Current pane.
   int allocatedWidth_ = 0, allocatedHeight_ = 0;  // Target textures.

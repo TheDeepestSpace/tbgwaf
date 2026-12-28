@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <stdexcept>
 #include <vector>
 
@@ -88,6 +89,59 @@ void CheckDiorama(gfx::SceneRenderer& renderer, bool ao, bool npr) {
   glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, outside);
   Require(outside[0] == 255 && outside[1] == 0 && outside[2] == 255, "Wrote outside the pane");
 
+  // Isolate the overlay contribution by subtracting the same scene with
+  // the effect hidden. A defocused edge spreads beyond its original pixels.
+  settings.focusOffset = 30.0f;
+  settings.maxBlurPx = 12.0f;
+  settings.vignetteStrength = 0.0f;
+  const auto blurred = render();
+  const auto checkOverlay = [&](const char* message) {
+    options.diorama = false;
+    const auto sharpOverlay = render();
+    options.diorama = true;
+    const auto softOverlay = render();
+    // A full-strength vignette should black out the overlay too.
+    const auto saved = settings;
+    settings.vignetteRadius = 0.0f;
+    settings.vignetteSoftness = 0.01f;
+    settings.vignetteStrength = 1.0f;
+    const auto vignette = render();
+    settings = saved;
+    int visible = 0, spread = 0, darkened = 0;
+    for (size_t i = 0; i < original.size(); i += 4) {
+      const auto delta = [i](const auto& a, const auto& b) {
+        int diff = 0;
+        for (int c = 0; c < 3; ++c) diff += std::abs(a[i + c] - b[i + c]);
+        return diff;
+      };
+      const int sharp = delta(sharpOverlay, original);
+      const int soft = delta(softOverlay, blurred);
+      if (sharp > 10 && soft > 10) {
+        ++visible;
+        if (vignette[i] + vignette[i + 1] + vignette[i + 2] == 0) ++darkened;
+      }
+      if (sharp == 0 && soft > 10) ++spread;
+    }
+    Require(visible > 100 && spread > 100 && darkened > visible / 2, message);
+  };
+  options.disableFov = false;
+  checkOverlay("Analytic FOV bypassed the diorama");
+  renderer.SetFovOverlayMode(gfx::FovOverlayMode::ShadowMap);
+  checkOverlay("Shadow-map FOV bypassed the diorama");
+  renderer.SetFovOverlayMode(gfx::FovOverlayMode::CpuAnalytic);
+  options.disableFov = true;
+  const std::vector<glm::vec3> path{{-3.0f, 0.1f, -3.0f}, {4.0f, 0.1f, -3.0f}};
+  overlays.movePreviewPath = &path;
+  checkOverlay("Move preview bypassed the diorama");
+  overlays.movePreviewPath = nullptr;
+  const auto originalState = game.ExportState();
+  auto blast = originalState;
+  blast.explosions.push_back({unit.team, {3.0f, 0.8f, 1.0f}, 1.5f, 0.0f, 0, 0.25f});
+  Require(game.ImportState(blast), "Could not stage the blast");
+  checkOverlay("Grenade blast sphere bypassed the diorama");
+  Require(game.ImportState(originalState), "Could not clear the blast");
+  settings = {};
+
   // Force both figures and the aim marker between them outside the focus
   // band. Compare the marker's silhouette because its translucent pixels
   // pick up some of the background color.
@@ -114,8 +168,13 @@ void CheckDiorama(gfx::SceneRenderer& renderer, bool ao, bool npr) {
       if (!selected && !enemy) continue;
       red += selected;
       blue += enemy;
-      Require(std::equal(before.begin() + i, before.begin() + i + 3, after.begin() + i),
-              "Diorama changed a figure pixel");
+      // The lit shader now rasterizes figures at the capture origin
+      // instead of the pane offset, which can round an RGB byte by one.
+      const int tolerance = ao || npr ? 0 : 1;
+      for (int c = 0; c < 3; ++c) {
+        Require(std::abs(before[i + c] - after[i + c]) <= tolerance,
+                "Diorama changed a figure pixel");
+      }
     }
     Require(red > 0 && blue > 0, "Missing selected figure or target at zoom limit");
     Require(green > 0, "No visible aim marker at zoom limit");

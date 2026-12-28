@@ -184,9 +184,13 @@ void main() {
 const char* kColorFragmentShaderSrc = R"(#version 300 es
 precision mediump float;
 in vec4 vColor;
-out vec4 FragColor;
+layout(location = 0) out vec4 FragColor;
+// Enabled only for the aim selector. Alpha 1 replaces the mask even
+// while the selector's colour blends over the scene.
+layout(location = 1) out vec4 BlurMask;
 void main() {
   FragColor = vColor;
+  BlurMask = vec4(0.0, 0.0, 0.0, 1.0);
 }
 )";
 
@@ -595,6 +599,9 @@ void main() {
     FragColor = WithBoundary(vec4(vec3(clamp(gray, 0.0, 1.0)), uColor.a));
     return;
   }
+  // The plain lit view needs no normals. Reuse attachment 1 for the
+  // same blur mask as the AO/NPR composite (red 0 keeps a target sharp).
+  WorldNormal = vec4(tag == 1.0 ? 1.0 : 0.0);
   vec3 base = paint;
   if (uMonochrome != 0) base = vec3(dot(base, vec3(0.299, 0.587, 0.114)));
   FragColor = WithBoundary(vec4(base * lit, uColor.a));
@@ -5000,7 +5007,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   const bool shade = debug.thermal || debug.npr;
   const bool postProcess = shade || debug.diorama;
   const bool captured = postProcess && thermalOcclusion_.Begin(
-      width, height, npr ? glm::vec3(0.10f) : voidColor, debug.diorama);
+      width, height, npr ? glm::vec3(0.10f) : voidColor, debug.diorama, shade);
   if (postProcess && !captured) {
     glBindFramebuffer(GL_FRAMEBUFFER, targetFramebuffer);
     glViewport(x, y, width, height);
@@ -5679,19 +5686,8 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
                    glm::vec4(kObstacleColor * 0.82f, 1.0f));
     }
   }
-  // The lit view can finish before figures. AO and NPR need them in the
-  // capture for contact shading, outlines and the later see-through pass.
-  const auto finishCapture = [&] {
-    if (debug.diorama) {
-      thermalOcclusion_.CompositeDiorama(targetFramebuffer, x, y, proj,
-                                         glm::length(camera.Position() - camera.target),
-                                         debug.dioramaSettings, shade);
-    }
-    litShader_.Use();
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, shadowDepthTex_);
-  };
-  if (captured && !shade) finishCapture();
+  const bool diorama = captured && debug.diorama;
+  if (diorama) litShader_.SetInt("uSurfaceMark", 5);
   thermalMaterial(ThermalMaterial::Figure);
   litShader_.SetVec3("uBoundary", glm::vec3(0.0f));  // The line paints the world, not figures.
   for (const Unit& unit : game.GetScene().units) {
@@ -5699,8 +5695,6 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     DrawUnit(litShader_, cubeMesh_, sphereMesh_, viewProj, lightSpaceMatrix_, unit);
   }
   thermalMaterial(ThermalMaterial::Metal);
-  const bool markTargets = captured && shade && debug.diorama;
-  if (markTargets) litShader_.SetInt("uSurfaceMark", 5);
   DrawPlantedFlag(litShader_, cubeMesh_, sphereMesh_, viewProj, lightSpaceMatrix_, game);
   // In-flight grenades (issue #349): a solid team-coloured sphere. Fogged like a
   // figure: an enemy's grenade only shows while inside this pane's FOV.
@@ -5716,18 +5710,25 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
         glm::scale(glm::mat4(1.0f), glm::vec3(tactics::constants::kGrenadeRadius));
     DrawLitModel(litShader_, sphereMesh_, viewProj, lightSpaceMatrix_, model, teamColor);
   }
-  if (markTargets) litShader_.SetInt("uSurfaceMark", 0);
+  if (diorama) litShader_.SetInt("uSurfaceMark", 0);
   litShader_.SetVec3("uBoundary", boundaryLine);
 
+  // Keep the whole 3D pane together until after FOV, tracers, blasts and
+  // plan previews. Only the final diorama composite uses the pane offset.
+  const GLuint sceneTarget = diorama ? thermalOcclusion_.DioramaTarget() : targetFramebuffer;
+  const int sceneX = diorama ? 0 : x, sceneY = diorama ? 0 : y;
   if (captured && shade) {
     if (nprActive) {
-      thermalOcclusion_.CompositeNpr(targetFramebuffer, x, y, view, proj, debug.nprSettings);
+      thermalOcclusion_.CompositeNpr(sceneTarget, sceneX, sceneY, view, proj, debug.nprSettings);
     } else {
-      thermalOcclusion_.Composite(targetFramebuffer, x, y, view, proj, debug.thermalBlackHot,
+      thermalOcclusion_.Composite(sceneTarget, sceneX, sceneY, view, proj, debug.thermalBlackHot,
                                   debug.thermalAo, debug.npr ? &debug.nprSettings : nullptr);
     }
-    finishCapture();
+    litShader_.Use();
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, shadowDepthTex_);
   }
+  if (diorama) AmbientOcclusion::SetMaskWrites(false);
 
   // Issue #136: alpha-blended re-draw of the occluders marked above, sorted
   // front-to-back and stencil-capped so each pixel is blended exactly once
@@ -6530,9 +6531,9 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       glStencilMask(0xFF);
       litShader_.SetInt("uSurfaceMark", 0);
       glDisable(GL_STENCIL_TEST);
-      glBindFramebuffer(GL_FRAMEBUFFER, targetFramebuffer);
-      glViewport(x, y, width, height);
-      glScissor(x, y, width, height);
+      glBindFramebuffer(GL_FRAMEBUFFER, sceneTarget);
+      glViewport(sceneX, sceneY, width, height);
+      glScissor(sceneX, sceneY, width, height);
       glDepthMask(GL_TRUE);
     }
     glEnable(GL_BLEND);
@@ -6558,13 +6559,13 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     glDepthMask(GL_TRUE);
     glDisable(GL_BLEND);
     if (fadedOutlines) {
-      thermalOcclusion_.CompositeFadedOutlines(targetFramebuffer, x, y, view, proj,
+      thermalOcclusion_.CompositeFadedOutlines(sceneTarget, sceneX, sceneY, view, proj,
                                                debug.nprSettings, kOccluderFadeOpacity,
                                                kInteriorFadeOpacity);
     }
   }
 
-  if (debug.thermal) ApplyThermalSensor(x, y, width, height);
+  if (debug.thermal) ApplyThermalSensor(sceneX, sceneY, width, height);
 
   // Navmesh boundary debug overlay (opaque lines, depth-tested like the
   // scene geometry so cells hidden behind obstacles/hills read correctly).
@@ -6743,6 +6744,11 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     }
     return lit;
   };
+  const auto drawSelector = [&](const glm::vec3& point) {
+    if (diorama) AmbientOcclusion::SetMaskWrites(true);
+    DrawAimMarker(colorShader_, aimOverlayMesh_, viewProj, point, aimColor);
+    if (diorama) AmbientOcclusion::SetMaskWrites(false);
+  };
   const Unit* aimingShooter = nullptr;
   if (overlays.selectionHighlight && overlays.showShotCone) {
     if (const Unit* selected = game.FindUnit(*game.SelectedUnitId())) {
@@ -6790,9 +6796,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       glDepthFunc(GL_LESS);
       // A planned shot keeps its "+" selector until the commit, like a
       // planned move keeps its destination ghost.
-      if (coneAim) {
-        DrawAimMarker(colorShader_, aimOverlayMesh_, viewProj, *coneAim, aimColor);
-      }
+      if (coneAim) drawSelector(*coneAim);
     }
   }
   // The unconfirmed "+" selector the aiming player has placed, acid green
@@ -6800,7 +6804,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   if (overlays.aimMarker) {
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LEQUAL);
-    DrawAimMarker(colorShader_, aimOverlayMesh_, viewProj, *overlays.aimMarker, aimColor);
+    drawSelector(*overlays.aimMarker);
     glDepthFunc(GL_LESS);
   }
   glDisable(GL_POLYGON_OFFSET_FILL);
@@ -7650,6 +7654,11 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       // target's torso (plus the "+" marker) is the whole preview, same as
       // a planned free-aim shot.
     }
+  }
+  if (diorama) {
+    thermalOcclusion_.CompositeDiorama(targetFramebuffer, x, y, proj,
+                                       glm::length(camera.Position() - camera.target),
+                                       debug.dioramaSettings);
   }
   glDisable(GL_SCISSOR_TEST);
 }

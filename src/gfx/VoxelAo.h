@@ -41,6 +41,11 @@ struct VoxelAoSettings {
 enum class AoQualityPreset { Off = 0, Mobile = 1, Desktop = 2, Ultra = 3 };
 
 void ApplyAoQualityPreset(AoQualityPreset preset, VoxelAoSettings* settings);
+// The app's "Dark mode" tuning of a preset (PR #448 review), applied on top
+// of ApplyAoQualityPreset: Mobile -- the dark-mode startup tier -- trades
+// rays for a full-res AO buffer, longer reach and a lighter voxel term.
+// Other presets are left as they are.
+void ApplyDarkModeVoxelAo(AoQualityPreset preset, VoxelAoSettings* settings);
 const char* AoQualityPresetName(AoQualityPreset preset);
 // "off" / "mobile" / "desktop" / "ultra"; false (and *out untouched) otherwise.
 bool ParseAoQualityPreset(const char* name, AoQualityPreset* out);

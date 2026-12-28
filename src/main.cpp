@@ -1181,10 +1181,12 @@ int main() {
   debugOptions.nprSettings = gfx::DefaultAppNprSettings();
   bool darkMode = true;
   gfx::ApplyThermalProfile(darkMode, &debugOptions);
-  // Voxel AO quality (issue #447): native defaults to Desktop; the web page
-  // resolves the `ao=` URL param or picks Mobile/Desktop from the platform.
-  // TBGWAF_AO_* env vars override everything (headless/scenario pinning).
-  // Any explicit pin disables the frame-budget auto-fallback in the loop.
+  // Voxel AO quality (issue #447): the `ao=` URL param or TBGWAF_AO_* env
+  // vars pin a preset (headless/scenario pinning); any explicit pin disables
+  // the frame-budget auto-fallback in the loop. Unpinned, Dark mode (the
+  // default look) starts on its tuned Mobile tier on every platform (PR #448
+  // review); light mode keeps the page's platform pick (Mobile/Desktop),
+  // Desktop natively.
   gfx::AoQualityPreset aoPreset = gfx::AoQualityPreset::Desktop;
   bool aoPinned = false;
 #ifdef __EMSCRIPTEN__
@@ -1201,7 +1203,9 @@ int main() {
                    presetEnv);
     }
   }
+  if (darkMode && !aoPinned) aoPreset = gfx::AoQualityPreset::Mobile;
   gfx::ApplyAoQualityPreset(aoPreset, &debugOptions.voxelAo);
+  if (darkMode) gfx::ApplyDarkModeVoxelAo(aoPreset, &debugOptions.voxelAo);
   int aoPresetIndex = static_cast<int>(aoPreset);
   int aoOverBudgetFrames = 0;
   // Fine-grained overrides on top of the preset, each pinning the quality.
@@ -1255,6 +1259,7 @@ int main() {
     look.shadowVisibility = base.thermalShadowVisibility;
     look.shadowDarkness = base.thermalShadowDarkness;
     gfx::ApplyAoQualityPreset(static_cast<gfx::AoQualityPreset>(index), &look.voxelAo);
+    if (dark) gfx::ApplyDarkModeVoxelAo(static_cast<gfx::AoQualityPreset>(index), &look.voxelAo);
     gfx::ApplyLightingPreset(static_cast<gfx::AoQualityPreset>(index), &look.lighting,
                              &look.contactAo, &look.shadowVisibility, &look.shadowDarkness);
     return look;

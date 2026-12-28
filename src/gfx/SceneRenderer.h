@@ -117,7 +117,7 @@ inline void ApplyThermalProfile(bool dark, RenderDebugOptions* options) {
   const NprSettings npr = DefaultAppNprSettings();
   options->thermalBlackHot = !dark;
   options->thermalFovAlpha = 0.25f;
-  options->thermalWhiteHotGray = dark ? -0.22f : 0.0f;
+  options->thermalWhiteHotGray = dark ? -0.15f : 0.0f;
   options->thermalWhiteHotContrast = dark ? 0.51f : 1.0f;
   options->thermalAo = AmbientOcclusionSettings{};
   options->thermalAo.strength = dark ? 2.1f : 1.0f;

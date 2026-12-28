@@ -44,6 +44,15 @@ void ApplyAoQualityPreset(AoQualityPreset preset, VoxelAoSettings* settings) {
   *settings = s;
 }
 
+void ApplyDarkModeVoxelAo(AoQualityPreset preset, VoxelAoSettings* settings) {
+  if (preset != AoQualityPreset::Mobile) return;
+  settings->rayCount = 4;
+  settings->maxDistance = 15.0f;
+  settings->voxelSize = 1.97f;
+  settings->strength = 0.55f;
+  settings->resolutionScale = 1.0f;
+}
+
 const char* AoQualityPresetName(AoQualityPreset preset) {
   switch (preset) {
     case AoQualityPreset::Off: return "off";

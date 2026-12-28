@@ -254,9 +254,11 @@ bounce tint) and `Ultra` (128 rays, 0.5-unit voxels, 24-unit reach) -- picked
 in the debug panel's **AO preset** combo, by `?ao=off|mobile|desktop|ultra`
 on the web (plus numeric overrides `aoRays`, `aoGrid`, `aoDist`,
 `aoStrength`, `aoScale`, and 0/1 `aoVoxel`/`aoSsao`/`aoBounce`), or by the
-matching `TBGWAF_AO_PRESET` / `TBGWAF_AO_*` env vars natively. The web page
-defaults mobile browsers (coarse pointer) to `mobile` and desktops to
-`desktop`; when no preset is pinned, the app steps the tier down whenever
+matching `TBGWAF_AO_PRESET` / `TBGWAF_AO_*` env vars natively. Unpinned,
+the default Dark mode starts on a tuned `mobile` tier everywhere (4 rays,
+~2-unit voxels, 15-unit reach, 0.55 strength, full-res AO buffer); in light
+mode the web page defaults mobile browsers (coarse pointer) to `mobile` and
+desktops to `desktop`. When no preset is pinned, the app steps the tier down whenever
 frame time stays over a 40 ms budget. Scenario YAML pins it with
 `render: {ao_preset: desktop, ao_mode: hybrid}` (`ao_mode` selects
 `ssao` / `voxel` / `hybrid`), and the visual runner's `--ao-preset` /

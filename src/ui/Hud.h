@@ -129,6 +129,21 @@ void DrawFigureTracker(const tactics::Unit& unit, FigureTrackerState state, bool
                        double time, const PaneRect& rect, int windowHeight,
                        const gfx::OrbitCamera& camera);
 
+// The exact screen rectangle (window pixels, the one DrawFigureTracker
+// draws: padded, floored, pixel-snapped, clamped to the pane) for `unit`.
+// False when the figure is behind the camera or entirely off the pane.
+bool FigureTrackerRect(const tactics::Unit& unit, const gfx::OrbitCamera& camera,
+                       const PaneRect& rect, int windowHeight, glm::vec2* outMin,
+                       glm::vec2* outMax);
+
+// Hit-test: the id of the figure in `units` whose drawn tracker rectangle
+// contains `point` (window pixels, edges inclusive), or -1. Callers filter
+// `units` to the figures actually shown. Overlap rule: the figure nearest
+// the camera wins; ties go to the rectangle whose centre is closest to the
+// point, then to the lowest id.
+int PickFigureByTracker(const std::vector<tactics::Unit>& units, const gfx::OrbitCamera& camera,
+                        const PaneRect& rect, int windowHeight, glm::vec2 point);
+
 // Trackers for `team`'s living figures in its own pane, plus a Pending box
 // over every seen living enemy figure (`visibility` is the pane team's
 // fog-of-war set; null means fog is off and every enemy is seen). The

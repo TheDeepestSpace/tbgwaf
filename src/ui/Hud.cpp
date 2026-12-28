@@ -898,10 +898,10 @@ FigureTrackerState TrackerStateFor(const GameLogic& game, const Unit& unit, bool
 
 }  // namespace
 
-void DrawFigureTracker(const Unit& unit, FigureTrackerState state, bool animate, double time,
-                       const PaneRect& rect, int windowHeight, const gfx::OrbitCamera& camera) {
+bool FigureTrackerRect(const Unit& unit, const gfx::OrbitCamera& camera, const PaneRect& rect,
+                       int windowHeight, glm::vec2* outMin, glm::vec2* outMax) {
   ImVec2 mn, mx;
-  if (!FigureScreenBox(unit, camera, rect, windowHeight, &mn, &mx)) return;
+  if (!FigureScreenBox(unit, camera, rect, windowHeight, &mn, &mx)) return false;
   constexpr float kBoxPad = 4.0f;  // Same framing as the card-hover tracker.
   mn = ImVec2(mn.x - kBoxPad, mn.y - kBoxPad);
   mx = ImVec2(mx.x + kBoxPad, mx.y + kBoxPad);
@@ -909,7 +909,7 @@ void DrawFigureTracker(const Unit& unit, FigureTrackerState state, bool animate,
   // Off-pane figures get no box (and none bleeds into the other pane).
   const ImVec2 clipMin(static_cast<float>(rect.x), 0.0f);
   const ImVec2 clipMax(static_cast<float>(rect.x + rect.width), static_cast<float>(windowHeight));
-  if (mx.x < clipMin.x || mn.x > clipMax.x || mx.y < clipMin.y || mn.y > clipMax.y) return;
+  if (mx.x < clipMin.x || mn.x > clipMax.x || mx.y < clipMin.y || mn.y > clipMax.y) return false;
   // A figure projected at a grazing angle (tiny positive clip w) can span
   // millions of pixels while still crossing the pane; drawing its dashes
   // would emit millions of segments. Everything beyond the pane is clipped
@@ -917,6 +917,49 @@ void DrawFigureTracker(const Unit& unit, FigureTrackerState state, bool animate,
   constexpr float kClampSlack = 64.0f;
   mn = ImVec2(std::max(mn.x, clipMin.x - kClampSlack), std::max(mn.y, clipMin.y - kClampSlack));
   mx = ImVec2(std::min(mx.x, clipMax.x + kClampSlack), std::min(mx.y, clipMax.y + kClampSlack));
+  *outMin = glm::vec2(mn.x, mn.y);
+  *outMax = glm::vec2(mx.x, mx.y);
+  return true;
+}
+
+int PickFigureByTracker(const std::vector<Unit>& units, const gfx::OrbitCamera& camera,
+                        const PaneRect& rect, int windowHeight, glm::vec2 point) {
+  // Only the part inside the pane is drawn, so only that part is hittable.
+  if (point.x < static_cast<float>(rect.x) || point.x > static_cast<float>(rect.x + rect.width) ||
+      point.y < 0.0f || point.y > static_cast<float>(windowHeight)) {
+    return -1;
+  }
+  const glm::vec3 eye = camera.Position();
+  int bestId = -1;
+  float bestDist = 0.0f, bestCentre = 0.0f;
+  for (const Unit& unit : units) {
+    if (!unit.alive) continue;
+    glm::vec2 mn, mx;
+    if (!FigureTrackerRect(unit, camera, rect, windowHeight, &mn, &mx)) continue;
+    if (point.x < mn.x || point.x > mx.x || point.y < mn.y || point.y > mx.y) continue;
+    const glm::vec3 d = unit.position - eye;
+    const float dist = glm::dot(d, d);
+    const glm::vec2 c = (mn + mx) * 0.5f;
+    const float centre = glm::dot(point - c, point - c);
+    const bool better = bestId < 0 || dist < bestDist ||
+                        (dist == bestDist && (centre < bestCentre ||
+                                              (centre == bestCentre && unit.id < bestId)));
+    if (better) {
+      bestId = unit.id;
+      bestDist = dist;
+      bestCentre = centre;
+    }
+  }
+  return bestId;
+}
+
+void DrawFigureTracker(const Unit& unit, FigureTrackerState state, bool animate, double time,
+                       const PaneRect& rect, int windowHeight, const gfx::OrbitCamera& camera) {
+  glm::vec2 boxMin, boxMax;
+  if (!FigureTrackerRect(unit, camera, rect, windowHeight, &boxMin, &boxMax)) return;
+  const ImVec2 mn(boxMin.x, boxMin.y), mx(boxMax.x, boxMax.y);
+  const ImVec2 clipMin(static_cast<float>(rect.x), 0.0f);
+  const ImVec2 clipMax(static_cast<float>(rect.x + rect.width), static_cast<float>(windowHeight));
   // Background list: over the 3D scene (so through walls), under HUD windows.
   ImDrawList* dl = ImGui::GetBackgroundDrawList();
   dl->PushClipRect(clipMin, clipMax, true);

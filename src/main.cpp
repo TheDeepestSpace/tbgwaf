@@ -2716,7 +2716,12 @@ int main() {
             pickableUnits.push_back(unit);
           }
         }
-        const int hitUnit = PickUnit(clickRay, pickableUnits);
+        // The whole drawn tracker rectangle is a hit target (nearest figure
+        // wins on overlap); the 3D bounding-box ray pick stays as a fallback.
+        int hitUnit = ui::PickFigureByTracker(
+            pickableUnits, cameras[clickPane], rect, windowHeight,
+            glm::vec2(static_cast<float>(leftClickX), static_cast<float>(leftClickY)));
+        if (hitUnit < 0) hitUnit = PickUnit(clickRay, pickableUnits);
         const Uint32 clickTicks = SDL_GetTicks();
         const bool doubleClick = hitUnit >= 0 && hitUnit == lastClickUnitId &&
                                  clickPane == lastClickPane &&

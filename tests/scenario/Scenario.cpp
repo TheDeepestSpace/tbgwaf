@@ -1100,6 +1100,7 @@ Scenario LoadScenarioFromFile(const std::string& path) {
   ParsePlaybooks(root, scenario.playbooks);
   if (root["figure_overlap"]) scenario.rejectFigureOverlap = root["figure_overlap"].as<bool>();
   if (root["friendly_fire"]) scenario.friendlyFire = root["friendly_fire"].as<bool>();
+  if (root["lenient"]) scenario.lenient = root["lenient"].as<bool>();
   if (const YAML::Node rolls = root["shot_rolls"]) {
     if (!rolls.IsSequence() || rolls.size() == 0) {
       throw std::runtime_error("shot_rolls must be a non-empty list of [0,1) rolls");
@@ -1134,6 +1135,23 @@ Scenario LoadScenarioFromFile(const std::string& path) {
     if (render["npr"]) scenario.npr = render["npr"].as<bool>();
     if (render["animate_occlusion_fade"]) {
       scenario.animateOcclusionFade = render["animate_occlusion_fade"].as<bool>();
+    }
+    if (render["ao_preset"]) {
+      const std::string preset = render["ao_preset"].as<std::string>();
+      if (preset != "off" && preset != "mobile" && preset != "desktop" && preset != "ultra") {
+        throw std::runtime_error(
+            "render.ao_preset must be 'off', 'mobile', 'desktop' or 'ultra', got '" + preset +
+            "'");
+      }
+      scenario.aoPreset = preset;
+    }
+    if (render["ao_mode"]) {
+      const std::string mode = render["ao_mode"].as<std::string>();
+      if (mode != "ssao" && mode != "voxel" && mode != "hybrid") {
+        throw std::runtime_error("render.ao_mode must be 'ssao', 'voxel' or 'hybrid', got '" +
+                                 mode + "'");
+      }
+      scenario.aoMode = mode;
     }
     if (render["squad_panel"]) scenario.squadPanel = render["squad_panel"].as<bool>();
     if (render["squad_panel_collapsed"]) {
@@ -1230,9 +1248,15 @@ ScenarioResult RunScenario(const Scenario& scenario, const PlaybackHooks& caller
   for (int i = 0; i < static_cast<int>(scenario.steps.size()); ++i) {
     const ScenarioStep& step = scenario.steps[i];
     if (step.action) {
+      const size_t failuresBefore = result.failures.size();
       if (!ExecuteActionImpl(game, scenario.scene, *step.action, i, hooks, timeline, playback,
                              &result)) {
-        break;  // The script's own preconditions were violated; state past this point is unreliable.
+        if (!scenario.lenient) {
+          break;  // The script's own preconditions were violated; state past this point is unreliable.
+        }
+        // Lenient (fuzzer repro): a refused action is part of the script.
+        result.failures.resize(failuresBefore);
+        RecoverToSelection(game);
       }
       SyncFollower();
       ++completedActions;
@@ -1293,5 +1317,16 @@ ScenarioResult RunScenario(const Scenario& scenario, const PlaybackHooks& caller
 }
 
 ScenarioResult RunScenario(const Scenario& scenario) { return RunScenario(scenario, {}); }
+
+void RecoverToSelection(GameLogic& game) {
+  for (int i = 0; i < 8; ++i) {
+    const InputMode mode = game.Mode();
+    if (mode == InputMode::AwaitingSelection || mode == InputMode::Executing ||
+        mode == InputMode::GameOver) {
+      return;
+    }
+    game.CancelAction();
+  }
+}
 
 }  // namespace tactics::scenario

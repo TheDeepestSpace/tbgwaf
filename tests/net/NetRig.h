@@ -283,10 +283,24 @@ class Rig {
   // Optional tap on every server message a client receives (before the
   // client handles it); the beta-tester tool turns these into events.
   std::function<void(Team, const std::string&)> onMessage;
+  // Iteration cap on a round's playback. The visual runner lowers it: with
+  // onFrame rendering each iteration under software GL, a playback that never
+  // finishes (e.g. after a dropped connection) would otherwise grind through
+  // 40000 rendered frames -- the 35-40 minute hangs of issue #474.
+  int maxPlayoutFrames = 40000;
   bool PlayOut() {
-    for (int i = 0; i < 40000; ++i) {
+    for (int i = 0; i < maxPlayoutFrames; ++i) {
       if (!Blue().client.playingBack() && !Red().client.playingBack()) return true;
+      // Service both sockets every frame, as the live app's loop does: pings
+      // get answered (the server drops connections silent for 60 s, issue
+      // #474) and a mid-playback disconnect is noticed here instead of after
+      // thousands of rendered frames.
+      Pump(0);
       for (Player* p : {&Blue(), &Red()}) {
+        if (!p->ws.open()) {
+          return Fail(std::string(net::TeamName(p->team)) +
+                      " connection closed during round playback");
+        }
         p->client.Update(playDt);
         p->game.UpdateSightingMemory(playDt);
       }

@@ -1,0 +1,750 @@
+{
+  "commit": "6a8cfaa9a2566a7e5a4f2b56202a02bdc8e41730",
+  "scenarios": {
+    "tests/scenarios/bomb_building_collapse_kills_figure.yaml": {
+      "stem": "bomb_building_collapse_kills_figure",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/bomb_collapse_forces_replan.yaml": {
+      "stem": "bomb_collapse_forces_replan",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/bomb_debris_knocks_out_figure.yaml": {
+      "stem": "bomb_debris_knocks_out_figure",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/bomb_no_floating_window_frames.yaml": {
+      "stem": "bomb_no_floating_window_frames",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/bomb_wall_hole_sight_and_path.yaml": {
+      "stem": "bomb_wall_hole_sight_and_path",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/burst_free_aim_point_target.yaml": {
+      "stem": "burst_free_aim_point_target",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/burst_mag_caps.yaml": {
+      "stem": "burst_mag_caps",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/burst_over_cap_and_min_clamp.yaml": {
+      "stem": "burst_over_cap_and_min_clamp",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/burst_stops_on_early_death.yaml": {
+      "stem": "burst_stops_on_early_death",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/city_terrain_cliff_blocked.yaml": {
+      "stem": "city_terrain_cliff_blocked",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/city_terrain_ramp_move.yaml": {
+      "stem": "city_terrain_ramp_move",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/climb_stairs_to_roof.yaml": {
+      "stem": "climb_stairs_to_roof",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/climb_stairs_to_roof_free_stair.yaml": {
+      "stem": "climb_stairs_to_roof_free_stair",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/collapse_tall_all_supports_destroyed.yaml": {
+      "stem": "collapse_tall_all_supports_destroyed",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/collapse_tall_figure_on_upper_floor.yaml": {
+      "stem": "collapse_tall_figure_on_upper_floor",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/collapse_tall_grenades_ground_floor.yaml": {
+      "stem": "collapse_tall_grenades_ground_floor",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/collapse_tall_one_side_supports_destroyed.yaml": {
+      "stem": "collapse_tall_one_side_supports_destroyed",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/cover_alley_and_cars.yaml": {
+      "stem": "cover_alley_and_cars",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/cover_crouch_on_arrival_mid_round.yaml": {
+      "stem": "cover_crouch_on_arrival_mid_round",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/cover_facing_corner.yaml": {
+      "stem": "cover_facing_corner",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/cover_facing_flat_wall.yaml": {
+      "stem": "cover_facing_flat_wall",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/cover_firefight_exposed_stays_standing.yaml": {
+      "stem": "cover_firefight_exposed_stays_standing",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/cover_firefight_protected_takes_cover.yaml": {
+      "stem": "cover_firefight_protected_takes_cover",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/cover_firefight_target_lost.yaml": {
+      "stem": "cover_firefight_target_lost",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/cover_firefight_target_neutralized.yaml": {
+      "stem": "cover_firefight_target_neutralized",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/cover_low_crouch.yaml": {
+      "stem": "cover_low_crouch",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/cover_peek_left.yaml": {
+      "stem": "cover_peek_left",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/cover_peek_over_low_cover.yaml": {
+      "stem": "cover_peek_over_low_cover",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/cover_peek_right.yaml": {
+      "stem": "cover_peek_right",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/cover_take_cover_on_fire.yaml": {
+      "stem": "cover_take_cover_on_fire",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/cover_too_low_stands_open.yaml": {
+      "stem": "cover_too_low_stands_open",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/cover_wall_and_building.yaml": {
+      "stem": "cover_wall_and_building",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/default_scene_shoot_rows.yaml": {
+      "stem": "default_scene_shoot_rows",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/demo_odd_ragdoll_repro.yaml": {
+      "stem": "demo_odd_ragdoll_repro",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/double_click_focus_camera.yaml": {
+      "stem": "double_click_focus_camera",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/elevated_highway_ramp.yaml": {
+      "stem": "elevated_highway_ramp",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/enemy_sighting_memory_trail.yaml": {
+      "stem": "enemy_sighting_memory_trail",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/figure_overlap_reroute.yaml": {
+      "stem": "figure_overlap_reroute",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/figure_trackers.yaml": {
+      "stem": "figure_trackers",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/finish_new_game_finish.yaml": {
+      "stem": "finish_new_game_finish",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/flag_carrier_killed_enemy_picks_up.yaml": {
+      "stem": "flag_carrier_killed_enemy_picks_up",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/flag_carrier_killed_teammate_picks_up.yaml": {
+      "stem": "flag_carrier_killed_teammate_picks_up",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/flag_carry_and_shoot.yaml": {
+      "stem": "flag_carry_and_shoot",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/flag_closer_team_wins_race.yaml": {
+      "stem": "flag_closer_team_wins_race",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/flag_fog_visible_to_both.yaml": {
+      "stem": "flag_fog_visible_to_both",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/flag_pass_through_grabs.yaml": {
+      "stem": "flag_pass_through_grabs",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/flag_round_limit_draw.yaml": {
+      "stem": "flag_round_limit_draw",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/flag_tie_lowest_id_wins.yaml": {
+      "stem": "flag_tie_lowest_id_wins",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/flag_walk_onto_wins.yaml": {
+      "stem": "flag_walk_onto_wins",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/fov_cone_bridge_deck.yaml": {
+      "stem": "fov_cone_bridge_deck",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/fov_gating_blocks_out_of_view_shot.yaml": {
+      "stem": "fov_gating_blocks_out_of_view_shot",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/fov_shadow_map_building_walls.yaml": {
+      "stem": "fov_shadow_map_building_walls",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/fov_shadow_map_elevated_highway_ramp.yaml": {
+      "stem": "fov_shadow_map_elevated_highway_ramp",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/free_aim_aiming_ui.yaml": {
+      "stem": "free_aim_aiming_ui",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/free_aim_area_denial.yaml": {
+      "stem": "free_aim_area_denial",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/free_aim_blind_fire_hit_reveals.yaml": {
+      "stem": "free_aim_blind_fire_hit_reveals",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/free_aim_blind_fire_miss_no_reveal.yaml": {
+      "stem": "free_aim_blind_fire_miss_no_reveal",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/free_aim_friendly_fire.yaml": {
+      "stem": "free_aim_friendly_fire",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/free_aim_friendly_fire_off.yaml": {
+      "stem": "free_aim_friendly_fire_off",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/free_aim_overwatch_facing.yaml": {
+      "stem": "free_aim_overwatch_facing",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/free_aim_surface_hit.yaml": {
+      "stem": "free_aim_surface_hit",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/free_aim_unit_precedence.yaml": {
+      "stem": "free_aim_unit_precedence",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/grenade_blast_cover.yaml": {
+      "stem": "grenade_blast_cover",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/grenade_bounce_off_wall.yaml": {
+      "stem": "grenade_bounce_off_wall",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/grenade_destroys_target_and_wall.yaml": {
+      "stem": "grenade_destroys_target_and_wall",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/grenade_off_raised_platform.yaml": {
+      "stem": "grenade_off_raised_platform",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/grenade_series_corner_junction.yaml": {
+      "stem": "grenade_series_corner_junction",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/grenade_series_doorway.yaml": {
+      "stem": "grenade_series_doorway",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/grenade_series_roof.yaml": {
+      "stem": "grenade_series_roof",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/grenade_series_single_exterior_wall.yaml": {
+      "stem": "grenade_series_single_exterior_wall",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/grenade_series_stacked_next_turn.yaml": {
+      "stem": "grenade_series_stacked_next_turn",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/grenade_series_through_window.yaml": {
+      "stem": "grenade_series_through_window",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/grenade_series_two_different_walls.yaml": {
+      "stem": "grenade_series_two_different_walls",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/grenade_series_two_same_turn_same_spot.yaml": {
+      "stem": "grenade_series_two_same_turn_same_spot",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/grenade_series_until_wall_gone.yaml": {
+      "stem": "grenade_series_until_wall_gone",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/grenade_series_upper_floor_wall_base.yaml": {
+      "stem": "grenade_series_upper_floor_wall_base",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/grenade_through_window.yaml": {
+      "stem": "grenade_through_window",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/hilly_terrain_move.yaml": {
+      "stem": "hilly_terrain_move",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/lock_on_staged_ui.yaml": {
+      "stem": "lock_on_staged_ui",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/move_and_climb_crate.yaml": {
+      "stem": "move_and_climb_crate",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/move_final_facing.yaml": {
+      "stem": "move_final_facing",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/move_frontier_stacked_floors.yaml": {
+      "stem": "move_frontier_stacked_floors",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/move_ray_frontier_upper_floor.yaml": {
+      "stem": "move_ray_frontier_upper_floor",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/move_ray_outside_frontier_rejected.yaml": {
+      "stem": "move_ray_outside_frontier_rejected",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/move_ray_skips_unreachable_floors.yaml": {
+      "stem": "move_ray_skips_unreachable_floors",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/multi_target_chained_legs_cross_traffic.yaml": {
+      "stem": "multi_target_chained_legs_cross_traffic",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/multi_target_crossing_single_turn.yaml": {
+      "stem": "multi_target_crossing_single_turn",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/multi_target_halted_walk_drops_chain.yaml": {
+      "stem": "multi_target_halted_walk_drops_chain",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/multi_target_remaining_plan_after_commit.yaml": {
+      "stem": "multi_target_remaining_plan_after_commit",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/occlusion_fade_building_interior.yaml": {
+      "stem": "occlusion_fade_building_interior",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/occlusion_fade_figure_behind_building.yaml": {
+      "stem": "occlusion_fade_figure_behind_building",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/occlusion_fade_figure_in_tunnel.yaml": {
+      "stem": "occlusion_fade_figure_in_tunnel",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/occlusion_fade_frontier_behind_overpass.yaml": {
+      "stem": "occlusion_fade_frontier_behind_overpass",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/occlusion_fade_urban_street_buildings.yaml": {
+      "stem": "occlusion_fade_urban_street_buildings",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/oil_rig_stairs.yaml": {
+      "stem": "oil_rig_stairs",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/overpass_deck_edge_sighting.yaml": {
+      "stem": "overpass_deck_edge_sighting",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/overpass_enter_ramp_down.yaml": {
+      "stem": "overpass_enter_ramp_down",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/overpass_enter_ramp_up.yaml": {
+      "stem": "overpass_enter_ramp_up",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/overpass_ramp_up_ramp_down.yaml": {
+      "stem": "overpass_ramp_up_ramp_down",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/overpass_through.yaml": {
+      "stem": "overpass_through",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/playbook_do_nothing_lets_enemy_pass.yaml": {
+      "stem": "playbook_do_nothing_lets_enemy_pass",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/playbook_ignore_idle_no_shots.yaml": {
+      "stem": "playbook_ignore_idle_no_shots",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/playbook_moving_continue_walks_through.yaml": {
+      "stem": "playbook_moving_continue_walks_through",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/playbook_moving_multi_enemy_seen.yaml": {
+      "stem": "playbook_moving_multi_enemy_seen",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/playbook_moving_shoot_continue.yaml": {
+      "stem": "playbook_moving_shoot_continue",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/playbook_moving_shoot_stop.yaml": {
+      "stem": "playbook_moving_shoot_stop",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/playbook_moving_stop_halts_mid_walk.yaml": {
+      "stem": "playbook_moving_stop_halts_mid_walk",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/playbook_moving_unseen_column.yaml": {
+      "stem": "playbook_moving_unseen_column",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/playbook_multi_leg_move.yaml": {
+      "stem": "playbook_multi_leg_move",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/playbook_shoot_nearest_first.yaml": {
+      "stem": "playbook_shoot_nearest_first",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/playbook_shoot_on_fov_entry.yaml": {
+      "stem": "playbook_shoot_on_fov_entry",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/playbook_sighting_memory_fades_out.yaml": {
+      "stem": "playbook_sighting_memory_fades_out",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/playbook_stationary_shoots_idle_enemy.yaml": {
+      "stem": "playbook_stationary_shoots_idle_enemy",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/ragdoll_free_fall_ghosts.yaml": {
+      "stem": "ragdoll_free_fall_ghosts",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/ragdoll_shot_off_wall.yaml": {
+      "stem": "ragdoll_shot_off_wall",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/roof_shooter_kills_then_is_killed.yaml": {
+      "stem": "roof_shooter_kills_then_is_killed",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/round_edge_shards_hit_circle.yaml": {
+      "stem": "round_edge_shards_hit_circle",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/round_edge_split_building_blast.yaml": {
+      "stem": "round_edge_split_building_blast",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/see_through_building_full_prism.yaml": {
+      "stem": "see_through_building_full_prism",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/see_through_building_outlines.yaml": {
+      "stem": "see_through_building_outlines",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/see_through_building_outlines_upper_floor.yaml": {
+      "stem": "see_through_building_outlines_upper_floor",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/see_through_camera_enter_building.yaml": {
+      "stem": "see_through_camera_enter_building",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/see_through_camera_orbit_roof_access.yaml": {
+      "stem": "see_through_camera_orbit_roof_access",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/see_through_move_mode_on_roof.yaml": {
+      "stem": "see_through_move_mode_on_roof",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/see_through_slab_under_slab.yaml": {
+      "stem": "see_through_slab_under_slab",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/see_through_stair_through_slabs.yaml": {
+      "stem": "see_through_stair_through_slabs",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/squad_panel_cards.yaml": {
+      "stem": "squad_panel_cards",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/squad_panel_collapsed.yaml": {
+      "stem": "squad_panel_collapsed",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/stairs_only_way_up_building.yaml": {
+      "stem": "stairs_only_way_up_building",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/thermal_night_vision.yaml": {
+      "stem": "thermal_night_vision",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/thermal_urban_black_hot.yaml": {
+      "stem": "thermal_urban_black_hot",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/thermal_urban_white_hot.yaml": {
+      "stem": "thermal_urban_white_hot",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/throw_range_and_supply.yaml": {
+      "stem": "throw_range_and_supply",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/timeline_new_game.yaml": {
+      "stem": "timeline_new_game",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/timeline_replay_start_after_game_over.yaml": {
+      "stem": "timeline_replay_start_after_game_over",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/timeline_scrub_replay.yaml": {
+      "stem": "timeline_scrub_replay",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/turn_animation_angles.yaml": {
+      "stem": "turn_animation_angles",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/window_attack_aim_gizmo.yaml": {
+      "stem": "window_attack_aim_gizmo",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/zipline_daisy_chain.yaml": {
+      "stem": "zipline_daisy_chain",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/zipline_frontier_generated_map.yaml": {
+      "stem": "zipline_frontier_generated_map",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/zipline_opposing_teams_opposite_directions.yaml": {
+      "stem": "zipline_opposing_teams_opposite_directions",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/zipline_opposing_teams_same_direction.yaml": {
+      "stem": "zipline_opposing_teams_same_direction",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/zipline_roof_access.yaml": {
+      "stem": "zipline_roof_access",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/zipline_shared_line.yaml": {
+      "stem": "zipline_shared_line",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/zipline_split_directions.yaml": {
+      "stem": "zipline_split_directions",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/zipline_two_frontiers.yaml": {
+      "stem": "zipline_two_frontiers",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/zipline_two_lines_available.yaml": {
+      "stem": "zipline_two_lines_available",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/zipline_two_way.yaml": {
+      "stem": "zipline_two_way",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/zipline_walk_ride_walk.yaml": {
+      "stem": "zipline_walk_ride_walk",
+      "ok": true,
+      "have_video": true
+    }
+  }
+}

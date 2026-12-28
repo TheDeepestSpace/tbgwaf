@@ -6,10 +6,15 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  # Publishing goes through a request artifact consumed by
+  # gh-pages-publisher.yml (issue #496), dispatched with `actions: write`;
+  # nothing here pushes to gh-pages.
+  contents: read
+  actions: write
   packages: read
 
-# Orders this workflow's runs; only the publish job takes the gh-pages lock.
+# Orders this workflow's runs; publishing itself is debounced and serialized
+# by gh-pages-publisher.yml.
 concurrency:
   group: pages-master
   cancel-in-progress: false
@@ -70,40 +75,37 @@ jobs:
 
   deploy:
     needs: build
-    # Lock held only for download + push; the WASM build runs outside it.
-    concurrency:
-      group: gh-pages-deploy
-      cancel-in-progress: false
-      queue: max
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
       - name: Download site
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: pages-site
           path: site
 
-      # Other workflows (pr-preview, performance) push to gh-pages too; retry on a lost race.
-      - name: Deploy to GitHub Pages
-        id: deploy
-        continue-on-error: true
-        uses: peaceiris/actions-gh-pages@84c30a85c19949d7eee79c4ff27748b70285e453 # v4.1.0
-        with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          publish_dir: ./site
-          publish_branch: gh-pages
-          # Preserve the pr-preview/pr-*/ subdirectories maintained by
-          # pr-preview.yml on this same branch.
-          keep_files: true
+      # Overlay the site root (never --replace: pr-preview/, scenarios/,
+      # performance/ and beta/ live on the same branch and must survive).
+      - name: Stage publish request
+        run: scripts/request_gh_pages_publish.sh pages-root . site
 
-      - name: Deploy to GitHub Pages (retry)
-        if: steps.deploy.outcome == 'failure'
-        uses: peaceiris/actions-gh-pages@84c30a85c19949d7eee79c4ff27748b70285e453 # v4.1.0
+      - name: Upload publish request
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          publish_dir: ./site
-          publish_branch: gh-pages
-          # Preserve the pr-preview/pr-*/ subdirectories maintained by
-          # pr-preview.yml on this same branch.
-          keep_files: true
+          name: gh-pages-request-pages-root
+          path: ${{ runner.temp }}/gh-pages-request
+          if-no-files-found: error
+          include-hidden-files: true
+          # A re-run attempt replaces its earlier request (newest wins anyway).
+          overwrite: true
+          retention-days: 2
+
+      - name: Nudge the gh-pages publisher
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run gh-pages-publisher.yml --repo "$GITHUB_REPOSITORY" ||
+            echo "::warning::dispatch failed; the publisher's scheduled sweep will pick this request up"

@@ -39,7 +39,11 @@ struct AABB {
 // Obstacle::rubble), so it collides and blocks sight like everything else;
 // drawn dynamically (it tumbles before it rests), so the static obstacle mesh
 // skips it. A later blast throws it again.
-enum class ObstacleKind { Generic, StreetFurniture, Pier, Cover, Wall, Rubble };
+// Interior: a partition or piece of furniture standing inside an enterable
+// building (Obstacle::building names it). Gameplay treats it like Generic;
+// the see-through view hides it with the building's plain translucent shell
+// and draws it with the floors once a figure or plan is inside.
+enum class ObstacleKind { Generic, StreetFurniture, Pier, Cover, Wall, Rubble, Interior };
 
 // Street fixtures the renderer batches as static geometry: post-sized furniture
 // and cover-sized street items (parked cars, planters, dumpsters, ...).
@@ -225,6 +229,11 @@ struct Building {
   std::vector<int> stairSurfaces;
   int stairEdge = -1;
   float stairU0 = 0.0f, stairU1 = 0.0f;
+  // Renderer hints from the facade pass. The courtyard edge must face
+  // open ground even when it has no rear door. -1 leaves the wall bare.
+  int frontageEdge = -1;
+  int courtyardEdge = -1;
+  uint32_t exteriorSeed = 0;
   // Very large multi-storey buildings get further straight stairs, each on
   // its own interior wall far from the others (one flight per storey gap,
   // bottom-up, like `stairSurfaces`), so vertical traversal is not chokepointed.
@@ -350,8 +359,12 @@ struct WalkSurface {
   // the rest of that building.
   int building = -1;
   // Convex XZ footprints standing on the patch (roof parapets, furniture)
-  // that a figure can't walk into. Honoured on single-patch routes only.
+  // that a figure can't walk into. Also used on through routes for furnished decks.
   std::vector<std::vector<glm::vec2>> blockers;
+  // Flat deck carrying solid obstacles at this elevation. Project the live
+  // obstacles into its navigation layer on every mesh build (including
+  // after a blast), and route around them even when crossing other patches.
+  bool furnished = false;
   // Removed or cut away by a world change: keeps its index but has no
   // vertices, neighbours or connections (every consumer skips such patches).
   bool dead = false;

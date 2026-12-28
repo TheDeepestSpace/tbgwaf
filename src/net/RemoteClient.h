@@ -43,7 +43,7 @@ class RemoteClient {
   // or, with `spectate`, "ai-v-ai" (watch two Jevs). Empty = a normal match.
   // Call before OnOpen().
   void SetBotMode(std::string mode) { botMode_ = std::move(mode); }
-  // Splash map ("urban"|"urban-x4"|"hills") and seed for the Jev room the
+  // Splash map ("urban"|"urban-x4"|"hills"|"oil-rig") and seed for the Jev room the
   // server opens; unset = the server's default random city.
   void SetMatchSetup(std::string mapKind, std::optional<uint32_t> seed, bool ctf = false) {
     ctf_ = ctf;
@@ -182,7 +182,9 @@ class RemoteClient {
   // Writes the pose of `pb` at pb.clock into `snap` (units, shots, tracers).
   void PosePlayback(GameSnapshot* snap, const Playback& pb, float dt);
   void ApplyPlans(const Json& m);
-  void ApplyState(const Json& state);
+  // `roundEnded`: `state` is where a round just finished, so the mirror's
+  // plans are advanced past it as the simulation's were (issue #470).
+  void ApplyState(const Json& state, bool roundEnded = false);
   // Applies every change of `list` (JSON) the local log does not have yet.
   void ApplyWorldList(const Json& list);
   void NoteWorldRejected(int id);

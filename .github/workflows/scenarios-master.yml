@@ -11,17 +11,22 @@ permissions:
   contents: write
   packages: read
 
-# Same group as pages.yml / performance.yml / pr-preview publishers: gh-pages
-# writes are serialized, none is dropped.
+# Recording is sharded like PR previews (plan -> record matrix -> collect); the
+# page is assembled from whatever shards succeeded. Rendering takes long and must NOT hold the gh-pages lock; a newer master
+# push supersedes an older render. Only the `publish` job takes gh-pages-deploy.
 concurrency:
-  group: gh-pages-deploy
-  cancel-in-progress: false
-  queue: max
+  group: scenarios-master
+  cancel-in-progress: true
+
+env:
+  # Same knobs as pr-preview.yml: scenarios per shard, and the shard cap.
+  SCENARIO_TARGET_PER_SHARD: "3"
+  SCENARIO_MAX_SHARDS: "18"
 
 jobs:
-  scenarios:
+  build_runner:
     runs-on: ubuntu-latest
-    timeout-minutes: 360
+    timeout-minutes: 60
     container:
       image: ghcr.io/thedeepestspace/tbgwaf-dev:latest
       options: --user root
@@ -35,28 +40,159 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Trust workspace for git
-        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-
       - name: Configure (native)
         run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 
       - name: Build visual scenario runner
         run: cmake --build build --target tactics_visual_tests tbgwaf_server_testctl
 
-      - name: Record scenarios and build page
+      - name: Upload runner
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: visual-runner
+          path: |
+            build/tactics_visual_tests
+            build/tbgwaf_server_testctl
+          if-no-files-found: error
+          retention-days: 1
+
+  # Sizes the shard matrix from the scenario count (master records everything).
+  plan_shards:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      count: ${{ steps.plan.outputs.count }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Plan shards
+        id: plan
+        run: |
+          matrix="$(python3 scripts/generate_scenario_review_page.py \
+            --master \
+            --head HEAD \
+            --plan \
+            --target-per-shard "$SCENARIO_TARGET_PER_SHARD" \
+            --max-shards "$SCENARIO_MAX_SHARDS")"
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo "count=$(jq -r .count <<<"$matrix")" >> "$GITHUB_OUTPUT"
+          echo "$matrix"
+
+  scenario_shard:
+    needs: [build_runner, plan_shards]
+    if: needs.plan_shards.outputs.count != '0'
+    runs-on: ubuntu-latest
+    # ~3 scenarios per shard; sized to the slowest scenario plus margin.
+    timeout-minutes: 45
+    container:
+      image: ghcr.io/thedeepestspace/tbgwaf-dev:latest
+      options: --user root
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      # One failing/hanging shard must not cancel the others.
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan_shards.outputs.matrix).shard }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Trust workspace for git
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Download runner
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: visual-runner
+          path: build
+
+      - name: Record shard
         env:
           LIBGL_ALWAYS_SOFTWARE: "1"
           SDL_VIDEODRIVER: x11
         run: |
+          chmod +x build/tactics_visual_tests build/tbgwaf_server_testctl
           xvfb-run --auto-servernum --server-args='-screen 0 1280x1024x24' \
             python3 scripts/generate_scenario_review_page.py \
               --master \
               --head HEAD \
               --runner build/tactics_visual_tests \
               --server build/tbgwaf_server_testctl \
-              --out site/scenarios \
-              --performance-url ../performance/
+              --out scenarios-out \
+              --shard ${{ matrix.shard }}/${{ strategy.job-total }}
+
+      - name: Upload shard
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: scenario-shard-${{ matrix.shard }}
+          path: scenarios-out
+          if-no-files-found: ignore
+          retention-days: 1
+
+  # Builds the full page from the shards that reported; scenarios from failed
+  # shards are listed as failed. Does not hold the gh-pages lock.
+  collect:
+    needs: [plan_shards, scenario_shard]
+    if: ${{ !cancelled() && needs.plan_shards.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download scenario shards
+        if: needs.plan_shards.outputs.count != '0'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: scenario-shard-*
+          path: site/scenarios
+          merge-multiple: true
+
+      - name: Generate scenario review page
+        run: |
+          mkdir -p site/scenarios
+          python3 scripts/generate_scenario_review_page.py \
+            --master \
+            --head HEAD \
+            --out site/scenarios \
+            --collect \
+            --allow-missing \
+            --performance-url ../performance/
+          rm -f site/scenarios/shard-*.json
+
+      - name: Upload scenario site
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: scenarios-master-site
+          path: site/scenarios
+          retention-days: 1
+
+  publish:
+    needs: collect
+    # Lock held only for download + push (same shape as pr-preview publishers).
+    concurrency:
+      group: gh-pages-deploy
+      cancel-in-progress: false
+      queue: max
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download scenario site
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: scenarios-master-site
+          path: site/scenarios
 
       # Replace scenarios/ wholesale so removed scenarios' media don't linger;
       # everything else on gh-pages (game, gallery, pr-preview, performance) is untouched.

@@ -795,6 +795,14 @@ class GameLogic {
   bool AcceptWorldChange(const WorldChange& change);
   bool ImportState(const GameSnapshot& snapshot);
   bool ImportTeamPlans(const GameSnapshot& snapshot, Team team);
+  // For a mirror that is shown a round instead of simulating it (the net
+  // client, issue #470): rewrites the plans in `snap` (this game's state,
+  // at the positions the round ended on) to what CommitRound + FinishRound
+  // leave of them -- every executed plan is consumed and each multi-round
+  // route arms its next leg, or is dropped when the figure is not standing
+  // at that leg's start. Without it the mirror keeps the legs already
+  // walked, anchored at the pre-round positions.
+  void AdvancePlansPastRound(GameSnapshot* snap) const;
   // Drops every figure's plan (incl. queued legs). The timeline replay uses
   // it so past turns don't show what was planned/armed next.
   void ClearAllPlans();
@@ -820,6 +828,10 @@ class GameLogic {
   // (the hard gates, unchanged). Otherwise ShotProfileHitChance of the
   // shooter's profile at the target's bearing/distance.
   float ShotHitChance(const Unit& shooter, const Unit& target) const;
+
+  // A locked burst also requires a clear muzzle-to-torso line. Chest-high
+  // cover can stop the shot even when the shooter sees over it.
+  float LockedShotHitChance(const Unit& shooter, const Unit& target) const;
 
   // Where `aimed`'s bullets leave: the muzzle, or the body's gun-height point
   // when the muzzle sits behind a blocker the figure is leaning on.
@@ -939,11 +951,6 @@ class GameLogic {
   static void PlayShootBeat(Unit& shooter, float aimYaw, float sinceShot = 0.0f);
   static bool IsFalling(const Unit& unit);  // Downed and still mid-fall.
   void KnockDown(Unit& target, const glm::vec3& dir, bool blast = false);
-
-  // Gate check only, no side effects (ShotHitChance > 0): "can this shooter
-  // take the shot at all". Split out so a tick's simultaneous shots can all
-  // be judged against the same snapshot before any of them is applied.
-  bool ShotConnects(const Unit& shooter, const Unit& target) const;
 
   float RollShot();
   // Applies a taken playbook-reaction shot: shooter animation, tracer, plus

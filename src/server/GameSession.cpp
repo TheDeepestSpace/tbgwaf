@@ -349,6 +349,9 @@ Json GameSession::DumpState() const {
     j.Set("chain", chainText.str());
     j.Set("carry", carryText.str());
     j.Set("peek", Json(Json::Array{Num(u.peekElapsed), Num(u.peekYaw), Num(u.peekLean)}));
+    // The plan as the clients are told it (leg ends), so a test can compare
+    // a client's mirrored plan with the authoritative one (issue #470).
+    j.Set("plan", net::EncodeAction(net::PlanToAction(u)));
     units.Push(std::move(j));
   }
   dump.Set("units", std::move(units));

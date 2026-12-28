@@ -3112,11 +3112,10 @@ bool FootprintSpan(const glm::vec3& eye, const glm::vec2& dir, const AABB& box, 
 }
 
 bool FootprintSpan(const glm::vec3& eye, const glm::vec2& dir,
-                   const tactics::Obstacle& obstacle, float* outEnter, float* outExit) {
-  const std::vector<glm::vec2> polygon = tactics::ObstacleFootprint(obstacle);
-  // A destroyed obstacle has no footprint; with no edges to clip against the
-  // ray would otherwise "cross" it from 0 to infinity and shadow everything.
-  if (obstacle.dead || polygon.size() < 3) return false;
+                   const std::vector<glm::vec2>& polygon, float* outEnter, float* outExit) {
+  // With no edges to clip against the ray would "cross" from 0 to infinity
+  // and shadow everything.
+  if (polygon.size() < 3) return false;
   float enter = 0.0f;
   float exit = std::numeric_limits<float>::max();
   const float orientation = tactics::PolygonSignedArea(polygon) >= 0.0f ? 1.0f : -1.0f;
@@ -3138,6 +3137,65 @@ bool FootprintSpan(const glm::vec3& eye, const glm::vec2& dir,
   *outEnter = enter;
   *outExit = exit;
   return true;
+}
+
+// An obstacle or deck prepared once per cone for the per-ray tests: its
+// footprint and the bearings (world yaw, centre +- halfWidth) it spans as seen from the eye,
+// so rays that cannot touch it skip it.
+struct SightOccluder {
+  std::vector<glm::vec2> polygon;
+  AABB bounds;
+  float bearing = 0.0f;
+  float halfWidth = 0.0f;
+};
+
+SightOccluder MakeSightOccluder(const glm::vec3& eye, std::vector<glm::vec2> polygon,
+                                const AABB& bounds) {
+  constexpr float kPi = 3.14159265358979323846f;
+  // Slack for float error: over-testing a ray is harmless, skipping is not.
+  constexpr float kSlack = 0.01f;
+  SightOccluder occluder{std::move(polygon), bounds};
+  float first = 0.0f;
+  float lo = 0.0f;
+  float hi = 0.0f;
+  for (size_t i = 0; i < occluder.polygon.size(); ++i) {
+    const glm::vec2& p = occluder.polygon[i];
+    const float angle = std::atan2(p.y - eye.z, p.x - eye.x);
+    if (i == 0) first = angle;
+    const float delta = std::remainder(angle - first, 2.0f * kPi);
+    lo = std::min(lo, delta);
+    hi = std::max(hi, delta);
+  }
+  occluder.bearing = first + 0.5f * (lo + hi);
+  // Half a turn or more means the eye may be inside (or on) the footprint.
+  occluder.halfWidth = hi - lo >= kPi - kSlack ? 2.0f * kPi : 0.5f * (hi - lo) + kSlack;
+  return occluder;
+}
+
+// For each ray (offsets from `yaw`, sorted), the indices in ascending order of
+// the occluders it may hit. Walking each occluder's own bearing range avoids
+// testing every ray against every occluder, which on urban maps is millions of
+// tests per cone.
+std::vector<std::vector<int>> OccludersPerRay(const std::vector<const SightOccluder*>& occluders,
+                                              const std::vector<float>& offsets, float yaw) {
+  constexpr float kTwoPi = 6.28318530717958647692f;
+  std::vector<std::vector<int>> perRay(offsets.size());
+  for (int i = 0; i < static_cast<int>(occluders.size()); ++i) {
+    const float centre = std::remainder(occluders[i]->bearing - yaw, kTwoPi);
+    const float halfWidth = occluders[i]->halfWidth;
+    if (halfWidth >= 0.5f * kTwoPi) {
+      for (auto& ray : perRay) ray.push_back(i);
+      continue;
+    }
+    // The range may wrap past +-180 degrees.
+    for (const float turn : {-kTwoPi, 0.0f, kTwoPi}) {
+      const auto begin =
+          std::lower_bound(offsets.begin(), offsets.end(), centre + turn - halfWidth);
+      const auto end = std::upper_bound(begin, offsets.end(), centre + turn + halfWidth);
+      for (auto it = begin; it != end; ++it) perRay[it - offsets.begin()].push_back(i);
+    }
+  }
+  return perRay;
 }
 
 // `range` clipped to where the ray leaves the playable map footprint (the
@@ -3172,13 +3230,12 @@ float ClipToMap(const glm::vec3& eye, const glm::vec2& dir, float range, float h
 // so the box hides the ground from its near face until the sightline over
 // its top far edge lands: t = exit * eye.y / (eye.y - top). A box whose top
 // reaches eye level hides everything behind it.
-bool GroundShadow(const glm::vec3& eye, const glm::vec2& dir,
-                  const tactics::Obstacle& obstacle, float range,
-                  GroundSpan* outShadow) {
+bool GroundShadow(const glm::vec3& eye, const glm::vec2& dir, const SightOccluder& occluder,
+                  float range, GroundSpan* outShadow) {
   float enter = 0.0f;
   float exit = 0.0f;
-  if (!FootprintSpan(eye, dir, obstacle, &enter, &exit)) return false;
-  const AABB& box = obstacle.bounds;
+  if (!FootprintSpan(eye, dir, occluder.polygon, &enter, &exit)) return false;
+  const AABB& box = occluder.bounds;
   if (box.min.y >= eye.y) return false;  // Sightlines only descend; a box above the eye never blocks.
   // A raised box bottom lets sightlines pass underneath: the shadow only
   // starts once the sightline through the bottom near edge lands.
@@ -3194,7 +3251,7 @@ bool GroundShadow(const glm::vec3& eye, const glm::vec2& dir,
 // the top plane. Thickness matches the gameplay LOS check (LineOfSightClear).
 struct DeckOccluder {
   const tactics::WalkSurface* surface = nullptr;
-  tactics::Obstacle footprint;
+  SightOccluder footprint;
   // The eye is above the deck's plane, so its top face is the one in view.
   bool topFacesEye = false;
 };
@@ -3211,7 +3268,7 @@ void DeckSpans(const glm::vec3& eye, const glm::vec2& dir, const DeckOccluder& d
   *hasTop = false;
   float enter = 0.0f;
   float exit = 0.0f;
-  if (!FootprintSpan(eye, dir, deck.footprint, &enter, &exit)) return;
+  if (!FootprintSpan(eye, dir, deck.footprint.polygon, &enter, &exit)) return;
   if (enter >= range) return;
   if (deck.topFacesEye) {
     *outTop = GroundSpan{enter, std::min(exit, range)};
@@ -3242,19 +3299,21 @@ struct DeckTop {
   GroundSpan span;
 };
 std::vector<GroundSpan> VisibleGroundSpans(const glm::vec3& eye, const glm::vec2& dir,
-                                           const std::vector<tactics::Obstacle>& obstacles,
-                                           const std::vector<DeckOccluder>& decks, float range,
+                                           const std::vector<SightOccluder>& occluders,
+                                           const std::vector<int>& rayOccluders,
+                                           const std::vector<DeckOccluder>& decks,
+                                           const std::vector<int>& rayDecks, float range,
                                            std::vector<DeckTop>* deckTops) {
   std::vector<GroundSpan> shadows;
-  for (const auto& obstacle : obstacles) {
+  for (const int i : rayOccluders) {
     GroundSpan shadow;
-    if (GroundShadow(eye, dir, obstacle, range, &shadow)) shadows.push_back(shadow);
+    if (GroundShadow(eye, dir, occluders[i], range, &shadow)) shadows.push_back(shadow);
   }
-  for (size_t i = 0; i < decks.size(); ++i) {
+  for (const int i : rayDecks) {
     GroundSpan top;
     bool hasTop = false;
     DeckSpans(eye, dir, decks[i], range, &shadows, &top, &hasTop);
-    if (hasTop) deckTops->push_back(DeckTop{static_cast<int>(i), top});
+    if (hasTop) deckTops->push_back(DeckTop{i, top});
   }
   std::sort(shadows.begin(), shadows.end(),
             [](const GroundSpan& a, const GroundSpan& b) { return a.begin < b.begin; });
@@ -3408,7 +3467,9 @@ std::vector<glm::vec3> BuildFovCone(const Unit& unit,
     if (clearance < 0.6f) continue;
     DeckOccluder deck;
     deck.surface = &surface;
-    for (const glm::vec3& v : surface.vertices) deck.footprint.footprint.emplace_back(v.x, v.z);
+    std::vector<glm::vec2> polygon;
+    for (const glm::vec3& v : surface.vertices) polygon.emplace_back(v.x, v.z);
+    deck.footprint = MakeSightOccluder(eye, std::move(polygon), AABB{});
     deck.topFacesEye = eye.y > tactics::SurfaceHeightAt(surface, eye.x, eye.z) + 1e-3f;
     decks.push_back(std::move(deck));
   }
@@ -3435,7 +3496,7 @@ std::vector<glm::vec3> BuildFovCone(const Unit& unit,
     }
   }
   for (const DeckOccluder& deck : decks) {
-    for (const glm::vec2& p : deck.footprint.footprint) {
+    for (const glm::vec2& p : deck.footprint.polygon) {
       const float delta =
           std::remainder(std::atan2(p.y - eye.z, p.x - eye.x) - unit.VisualYaw(), kTwoPi);
       for (const float nudged : {delta - kCornerEpsilon, delta, delta + kCornerEpsilon}) {
@@ -3445,19 +3506,37 @@ std::vector<glm::vec3> BuildFovCone(const Unit& unit,
   }
   std::sort(offsets.begin(), offsets.end());
 
+  std::vector<SightOccluder> occluders;
+  occluders.reserve(obstacles.size());
+  for (const auto& obstacle : obstacles) {
+    // Destroyed obstacles and ones wholly above the eye never cast a shadow.
+    if (obstacle.dead || obstacle.bounds.min.y >= eye.y) continue;
+    occluders.push_back(
+        MakeSightOccluder(eye, tactics::ObstacleFootprint(obstacle), obstacle.bounds));
+  }
+
+  std::vector<const SightOccluder*> occluderRefs;
+  for (const SightOccluder& occluder : occluders) occluderRefs.push_back(&occluder);
+  std::vector<const SightOccluder*> deckRefs;
+  for (const DeckOccluder& deck : decks) deckRefs.push_back(&deck.footprint);
+  const auto rayOccluders = OccludersPerRay(occluderRefs, offsets, unit.VisualYaw());
+  const auto rayDecks = OccludersPerRay(deckRefs, offsets, unit.VisualYaw());
+
   std::vector<glm::vec2> dirs;
   std::vector<std::vector<GroundSpan>> spansPerRay;
   std::vector<std::vector<DeckTop>> deckTopsPerRay;
   deckTopsPerRay.reserve(offsets.size());
   dirs.reserve(offsets.size());
   spansPerRay.reserve(offsets.size());
-  for (const float offset : offsets) {
+  for (size_t ray = 0; ray < offsets.size(); ++ray) {
+    const float offset = offsets[ray];
     const float angle = unit.VisualYaw() + offset;
     const glm::vec2 dir(std::cos(angle), std::sin(angle));
     dirs.push_back(dir);
     const float clippedRange = ClipToMap(eye, dir, range, mapHalfExtent, mapRadius);
     deckTopsPerRay.emplace_back();
-    spansPerRay.push_back(VisibleGroundSpans(eye, dir, obstacles, decks, clippedRange,
+    spansPerRay.push_back(VisibleGroundSpans(eye, dir, occluders, rayOccluders[ray], decks,
+                                             rayDecks[ray], clippedRange,
                                              &deckTopsPerRay.back()));
   }
 
@@ -4075,7 +4154,7 @@ void SceneRenderer::Destroy() {
   fovConeMesh_.Destroy();
   shotConeMesh_.Destroy();
   aimOverlayMesh_.Destroy();
-  terrainFovCache_.clear();
+  fovConeCache_.clear();
   fovKeyObstacles_.clear();
   fovKeySidewalks_.clear();
   fovKeyMapHalfExtent_ = 0.0f;
@@ -4676,8 +4755,8 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       pavementKey_ = key;
     }
   }
-  // Terrain clipping is more expensive than the flat fan. Reuse each unit's
-  // geometry while it stands still, invalidating on map contents rather
+  // Building a cone casts thousands of rays. Reuse each unit's geometry
+  // while it stands still, invalidating on map contents rather
   // than scene addresses (which can be reused between scenarios).
   const auto sameBox = [](const AABB& a, const AABB& b) {
     return a.min == b.min && a.max == b.max;
@@ -4689,7 +4768,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
                   }) ||
       !std::equal(sidewalks.begin(), sidewalks.end(), fovKeySidewalks_.begin(),
                   fovKeySidewalks_.end(), sameBox)) {
-    terrainFovCache_.clear();
+    fovConeCache_.clear();
     fovKeyObstacles_ = obstacles;
     fovKeySidewalks_ = sidewalks;
     fovKeyMapHalfExtent_ = mapHalfExtent;
@@ -6655,17 +6734,16 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       };
       for (const Unit& unit : game.GetScene().units) {
         if (debug.disableFov || !unit.alive || unit.team != fovTeam) continue;
-        if (terrain.Empty()) {
-          DrawFovCone(colorShader_, fovConeMesh_, viewProj, unit, build(unit), nullptr, fovAlpha);
-          continue;
-        }
-        auto cached = std::find_if(terrainFovCache_.begin(), terrainFovCache_.end(),
+        auto cached = std::find_if(fovConeCache_.begin(), fovConeCache_.end(),
                                    [&](const auto& entry) { return entry.unitId == unit.id; });
         const glm::vec3 eye = unit.EyePosition();
-        if (cached == terrainFovCache_.end()) {
-          terrainFovCache_.push_back({unit.id, eye, unit.VisualYaw(), build(unit)});
-          cached = terrainFovCache_.end() - 1;
-        } else if (cached->eye != eye || cached->facingYaw != unit.VisualYaw()) {
+        if (cached == fovConeCache_.end()) {
+          fovConeCache_.push_back(
+              {unit.id, eye, unit.VisualYaw(), game.SightRevision(), build(unit)});
+          cached = fovConeCache_.end() - 1;
+        } else if (cached->eye != eye || cached->facingYaw != unit.VisualYaw() ||
+                   cached->sightRevision != game.SightRevision()) {
+          cached->sightRevision = game.SightRevision();
           cached->eye = eye;
           cached->facingYaw = unit.VisualYaw();
           cached->points = build(unit);

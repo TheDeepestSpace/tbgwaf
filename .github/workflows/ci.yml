@@ -86,6 +86,7 @@ jobs:
           python3 -B tests/scripts/test_master_baseline_overlay.py
           python3 -B tests/scripts/test_scenario_pass_pills.py
           python3 -B tests/scripts/test_beta_route.py
+          python3 -B tests/scripts/test_scenario_reuse.py
           python3 -B tests/scripts/test_gh_pages_lock.py
           python3 -B tests/scripts/test_master_shards.py
           python3 scripts/check_gh_pages_lock.py

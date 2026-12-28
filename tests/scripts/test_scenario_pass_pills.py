@@ -43,7 +43,7 @@ class PillTests(unittest.TestCase):
     def entry(self, stem, ok=True, detail=""):
         info = {"stem": stem, "ok": ok, "have_video": True, "detail": detail}
         return page.scenario_entry(f"tests/scenarios/{stem}.yaml", info, None,
-                                   {"local": self.local, "network": self.network})
+                                   passes={"local": self.local, "network": self.network})
 
     def test_failure_lines_keeps_only_fail_blocks(self):
         lines = page.failure_lines(RUNNER_OUTPUT)
@@ -75,7 +75,7 @@ class PillTests(unittest.TestCase):
         self.assertIsNone(page.load_pass_results(None))
         self.assertIsNone(page.load_pass_results(Path(self.tmp.name) / "absent.json"))
         info = {"stem": "c", "ok": True, "have_video": False, "detail": ""}
-        html = page.scenario_entry("tests/scenarios/c.yaml", info, None, {})
+        html = page.scenario_entry("tests/scenarios/c.yaml", info, None, passes={})
         self.assertIn('class="pill notrun" data-pass="local"', html)
         self.assertIn('class="pill notrun" data-pass="network"', html)
         self.assertIn('class="pill pass" data-pass="recording"', html)

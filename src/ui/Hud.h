@@ -139,6 +139,17 @@ void DrawFigureTrackers(const tactics::GameLogic& game, tactics::Team team, bool
                         const PaneRect& rect, int windowHeight, const gfx::OrbitCamera& camera,
                         double time, const tactics::TeamVisibility* visibility = nullptr);
 
+// Warning triangles (issue #491): one screen-space icon per opponent figure at
+// its last-seen world position (GameLogic::OpponentWarnings), re-projected
+// every frame, fixed on-screen size, drawn into the background draw list so it
+// never takes input. A spot outside the pane is clamped to the pane edge
+// (inset by the icon size); a spot behind the camera is hidden.
+// `visibility` as for DrawFigureTrackers.
+void DrawOpponentWarnings(const tactics::GameLogic& game, tactics::Team team,
+                          const PaneRect& rect, int windowHeight,
+                          const gfx::OrbitCamera& camera,
+                          const tactics::TeamVisibility* visibility = nullptr);
+
 // Squad profile cards panel (issue #425): one press on a card this frame,
 // reported back for the caller to apply (like HudActions). `Focus` is a
 // click/tap on the card body: focus+orbit the camera on the figure (the

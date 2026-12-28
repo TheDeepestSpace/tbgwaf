@@ -976,6 +976,39 @@ void DrawFigureTrackers(const GameLogic& game, Team team, bool planning, const P
   }
 }
 
+void DrawOpponentWarnings(const GameLogic& game, Team team, const PaneRect& rect,
+                          int windowHeight, const gfx::OrbitCamera& camera,
+                          const tactics::TeamVisibility* visibility) {
+  constexpr float kSize = 22.0f;  // Triangle width/height in screen pixels.
+  const glm::mat4 viewProj =
+      camera.ProjectionMatrix(static_cast<float>(rect.width) / static_cast<float>(windowHeight)) *
+      camera.ViewMatrix();
+  const ImVec2 clipMin(static_cast<float>(rect.x), 0.0f);
+  const ImVec2 clipMax(static_cast<float>(rect.x + rect.width), static_cast<float>(windowHeight));
+  ImDrawList* dl = ImGui::GetBackgroundDrawList();
+  dl->PushClipRect(clipMin, clipMax, true);
+  for (const auto& w : game.OpponentWarnings(team, visibility)) {
+    // Hover just above the head height of a figure standing there.
+    const glm::vec3 world = w.position + glm::vec3(0.0f, tactics::constants::kUnitHeight, 0.0f);
+    if ((viewProj * glm::vec4(world, 1.0f)).w <= 1e-3f) continue;  // Behind the camera.
+    const glm::vec2 p = WorldToWindow(world, camera, rect, windowHeight);
+    const float half = kSize * 0.5f;
+    const float inset = half + 4.0f;  // Keeps the outline stroke inside the pane.
+    const float cx = std::clamp(p.x, clipMin.x + inset, clipMax.x - inset);
+    const float cy = std::clamp(p.y - half, clipMin.y + inset, clipMax.y - inset);
+    const auto col = [&](int r, int g, int b, float a) {
+      return IM_COL32(r, g, b, static_cast<int>(255.0f * a * w.alpha));
+    };
+    const ImVec2 top(cx, cy - half), left(cx - half, cy + half), right(cx + half, cy + half);
+    dl->AddTriangleFilled(top, right, left, col(255, 196, 0, 0.95f));
+    dl->AddTriangle(top, right, left, col(40, 24, 0, 1.0f), 2.0f);
+    dl->AddLine(ImVec2(cx, cy - half * 0.25f), ImVec2(cx, cy + half * 0.3f),
+                col(40, 24, 0, 1.0f), 2.5f);
+    dl->AddCircleFilled(ImVec2(cx, cy + half * 0.65f), 1.6f, col(40, 24, 0, 1.0f));
+  }
+  dl->PopClipRect();
+}
+
 SquadPanelActions DrawSquadPanel(const GameLogic& game, Team team, bool planning,
                                  const PaneRect& rect, int windowHeight,
                                  const gfx::OrbitCamera& camera,

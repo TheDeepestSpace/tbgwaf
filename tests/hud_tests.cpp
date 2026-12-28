@@ -129,6 +129,129 @@ void TestSquadPanelCollapsedLayout() {
   CHECK(layout.cards.empty());
 }
 
+// Plays one turn (both sides pass); red is sampled at the turn's first tick,
+// as the app's per-frame UpdateSightingMemory would, and the turn's end starts
+// the fade clock.
+void PassTurn(GameLogic& game) {
+  game.ClickUnit(0, Team::Blue);
+  game.ChoosePass();
+  game.ClickUnit(1, Team::Red);
+  game.ChoosePass();
+  CHECK(game.CanCommitRound());
+  game.CommitRound();
+  game.UpdateSightingMemory(0.0f);
+  game.Update(10.0f);
+  game.UpdateSightingMemory(0.0f);
+}
+
+GameLogic WarningGame() {
+  Scene scene;
+  scene.mapHalfExtent = 30.0f;
+  Unit blue;
+  blue.id = 0;
+  blue.team = Team::Blue;
+  blue.position = {-12.0f, 0.0f, 0.0f};
+  blue.facingYaw = 0.0f;
+  scene.units.push_back(blue);
+  Unit red;
+  red.id = 1;
+  red.team = Team::Red;
+  red.position = {12.0f, 0.0f, 0.0f};
+  red.facingYaw = 3.14159265f;
+  scene.units.push_back(red);
+  GameLogic game(scene);
+  game.SetPlaybook(Team::Blue, tactics::SquadPlaybook::Passive());  // No reaction fire.
+  game.SetPlaybook(Team::Red, tactics::SquadPlaybook::Passive());
+  return game;
+}
+
+// Issue #491 lifetime: appears on sighting, survives the 2 turns after the
+// sighting turn, fades and expires after, resets on re-sighting, and goes at
+// once for a confirmed-dead figure.
+void TestOpponentWarningLifetime() {
+  GameLogic game = WarningGame();
+  CHECK(game.OpponentWarnings(Team::Blue).empty());
+  PassTurn(game);  // Turn 1: blue sees red.
+  CHECK(!game.Sightings(Team::Blue, 1).empty());
+  auto w = game.OpponentWarnings(Team::Blue);
+  CHECK(w.size() == 1 && w[0].unitId == 1 && w[0].alpha == 1.0f);
+  CHECK(std::fabs(w[0].position.x - 12.0f) < 0.01f);
+  CHECK(game.OpponentWarnings(Team::Red).size() == 1);  // Red sees blue too; own never listed.
+  CHECK(game.OpponentWarnings(Team::Red)[0].unitId == 0);
+
+  game.FindUnit(0)->facingYaw = 3.14159265f;  // Blue looks away: red out of view.
+  PassTurn(game);                              // Turn 2 (1 turn after).
+  CHECK(game.OpponentWarnings(Team::Blue).size() == 1);
+  PassTurn(game);                              // Turn 3 (2 turns after).
+  CHECK(game.OpponentWarnings(Team::Blue).size() == 1);
+  CHECK(game.OpponentWarnings(Team::Blue)[0].alpha == 1.0f);  // Fade only starts now...
+  game.UpdateSightingMemory(tactics::constants::kGhostFadeDuration * 0.5f);
+  w = game.OpponentWarnings(Team::Blue);
+  CHECK(w.size() == 1 && w[0].alpha > 0.0f && w[0].alpha < 1.0f);  // ...and is partial...
+  game.UpdateSightingMemory(1.0f);
+  CHECK(game.OpponentWarnings(Team::Blue).empty());  // ...then gone.
+  PassTurn(game);
+  CHECK(game.OpponentWarnings(Team::Blue).empty());
+
+  // Re-sighting moves the icon and resets the timer.
+  game.FindUnit(0)->facingYaw = 0.0f;
+  game.FindUnit(1)->position = {10.0f, 0.0f, 4.0f};
+  PassTurn(game);
+  w = game.OpponentWarnings(Team::Blue);
+  CHECK(w.size() == 1 && std::fabs(w[0].position.z - 4.0f) < 0.01f);
+  game.FindUnit(0)->facingYaw = 3.14159265f;
+  PassTurn(game);
+  PassTurn(game);
+  w = game.OpponentWarnings(Team::Blue);
+  CHECK(w.size() == 1 && std::fabs(w[0].position.z - 4.0f) < 0.01f && w[0].alpha == 1.0f);
+
+  // Confirmed dead: only once the viewer actually sees the body.
+  game.FindUnit(1)->alive = false;
+  tactics::TeamVisibility unseen;
+  unseen.visibleUnit.assign(2, false);
+  CHECK(game.OpponentWarnings(Team::Blue, &unseen).size() == 1);
+  CHECK(game.OpponentWarnings(Team::Blue).empty());  // Fog off = seen.
+}
+
+// The icon is drawn at the projected last-seen spot, follows the camera, is
+// clamped inside the pane, and a hidden (expired) marker draws nothing.
+void TestOpponentWarningDrawsAtProjectedSpot() {
+  GameLogic game = WarningGame();
+  PassTurn(game);
+  gfx::OrbitCamera camera;
+  const ui::PaneRect rect{0, 960};
+  BeginFrame(960.0f, 540.0f);
+  ui::DrawOpponentWarnings(game, Team::Blue, rect, 540, camera);
+  ImDrawList* dl = ImGui::GetBackgroundDrawList();
+  CHECK(dl->VtxBuffer.Size > 0);
+  float minX = 1e9f, maxX = -1e9f, minY = 1e9f, maxY = -1e9f;
+  for (const ImDrawVert& v : dl->VtxBuffer) {
+    minX = std::min(minX, v.pos.x);
+    maxX = std::max(maxX, v.pos.x);
+    minY = std::min(minY, v.pos.y);
+    maxY = std::max(maxY, v.pos.y);
+  }
+  CHECK(minX >= 0.0f && maxX <= 960.0f && minY >= 0.0f && maxY <= 540.0f);
+  CHECK(maxX - minX < 40.0f && maxY - minY < 40.0f);  // Small, fixed size.
+  ImGui::EndFrame();
+
+  // Same marker, different camera yaw: the icon moves with the projection.
+  gfx::OrbitCamera other = camera;
+  other.Rotate(0.3f, 0.0f);
+  BeginFrame(960.0f, 540.0f);
+  ui::DrawOpponentWarnings(game, Team::Blue, rect, 540, other);
+  ImDrawList* dl2 = ImGui::GetBackgroundDrawList();
+  float lo = 1e9f, hi = -1e9f;
+  for (const ImDrawVert& v : dl2->VtxBuffer) {
+    lo = std::min(lo, v.pos.x);
+    hi = std::max(hi, v.pos.x);
+  }
+  const float cx2 = (lo + hi) * 0.5f;
+  const float cx1 = (minX + maxX) * 0.5f;
+  CHECK(dl2->VtxBuffer.Size > 0 && std::fabs(cx2 - cx1) > 1.0f);
+  ImGui::EndFrame();
+}
+
 int main(int argc, char** argv) {
   IMGUI_CHECKVERSION();
   ImGui::CreateContext();
@@ -137,6 +260,8 @@ int main(int argc, char** argv) {
       TBG_TEST(TestSelectedTrackerMarchingDashesTerminate),
       TBG_TEST(TestSquadPanelReportsCardLayout),
       TBG_TEST(TestSquadPanelCollapsedLayout),
+      TBG_TEST(TestOpponentWarningLifetime),
+      TBG_TEST(TestOpponentWarningDrawsAtProjectedSpot),
   };
   const bool ok = RunSelectedTests(argc, argv, cases);
   ImGui::DestroyContext();

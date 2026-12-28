@@ -392,8 +392,42 @@ void GameLogic::FoldSightingsIntoContacts() {
       m.position = s.position;
       m.moveDirection = s.moveDirection;
       m.round = round;
+      m.seenPosition = s.position;
+      m.seenRound = round;
+      m.seenDead = !s.alive;
     }
   }
+}
+
+std::vector<GameLogic::OpponentWarning> GameLogic::OpponentWarnings(
+    Team viewingTeam, const tactics::TeamVisibility* visibility) const {
+  std::vector<OpponentWarning> out;
+  const int t = static_cast<int>(viewingTeam);
+  const bool executing = mode_ == InputMode::Executing;
+  for (const Unit& unit : scene_.units) {
+    if (unit.team == viewingTeam || unit.id < 0 ||
+        static_cast<size_t>(unit.id) >= contacts_[t].size()) {
+      continue;
+    }
+    LastContact m = contacts_[t][unit.id];
+    const auto& samples = sightings_[t][unit.id];
+    if (!samples.empty()) {  // Live/last-turn sightings are newer than folded ones.
+      m.seenPosition = samples.back().position;
+      m.seenRound = executing ? roundNumber_ : roundNumber_ - 1;
+      m.seenDead = !samples.back().alive;
+    }
+    if (m.seenRound < 0 || m.seenDead) continue;
+    if (!unit.alive && (!visibility || visibility->UnitVisible(unit.id))) continue;
+    const int age = roundNumber_ - m.seenRound;
+    float alpha = 1.0f;
+    if (age > kWarningTurns) {
+      if (age > kWarningTurns + 1 || executing) continue;
+      alpha = 1.0f - std::clamp(fadeClock_ / constants::kGhostFadeDuration, 0.0f, 1.0f);
+      if (alpha <= 0.0f) continue;
+    }
+    out.push_back({unit.id, m.seenPosition, alpha});
+  }
+  return out;
 }
 
 std::optional<GameLogic::LastContact> GameLogic::LastKnownContact(Team viewingTeam,

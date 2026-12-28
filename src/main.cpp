@@ -2393,6 +2393,8 @@ int main() {
                              hudHumanPlanning && !replayActive[pane], paneRects[pane],
                              windowHeight, cameras[pane], ImGui::GetTime(),
                              fogActive ? &paneVisibility[pane] : nullptr);
+      ui::DrawOpponentWarnings(*paneGame[pane], paneTeam(pane), paneRects[pane], windowHeight,
+                               cameras[pane], fogActive ? &paneVisibility[pane] : nullptr);
       const ui::HudActions hud = ui::DrawHud(*paneGame[pane], paneTeam(pane), hudHumanPlanning && !replayActive[pane],
                                              paneRects[pane], windowHeight, cameras[pane],
                                              pane == 0 ? &hudLayout0 : nullptr,

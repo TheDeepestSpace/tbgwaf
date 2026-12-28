@@ -470,10 +470,30 @@ class GameLogic {
     int round = -1;
     bool firedAtUs = false;  // The enemy has shot at this team from around here.
     int firedRound = -1;     // Round of the latest such shot.
+    // Latest actual *sighting* (shots excluded), for the HUD warning marker.
+    glm::vec3 seenPosition{0.0f};
+    int seenRound = -1;
+    bool seenDead = false;  // The sighting showed the figure dead.
   };
   static constexpr int kContactMemoryRounds = 8;
   // Newest contact with `enemyId` no older than kContactMemoryRounds, if any.
   std::optional<LastContact> LastKnownContact(Team viewingTeam, int enemyId) const;
+
+  // HUD warning triangle at an opponent's last-seen spot (issue #491). One per
+  // opponent figure seen at least once. Turn counting: the turn it was seen in
+  // does not count; the marker stays through the end of the next
+  // kWarningTurns turns, then fades over kGhostFadeDuration and is dropped.
+  // A new sighting moves it and resets that timer. Dropped at once for a
+  // figure confirmed dead (seen dead, or dead while `visibility` shows it;
+  // null `visibility` = fog off, every figure counts as seen).
+  static constexpr int kWarningTurns = 2;
+  struct OpponentWarning {
+    int unitId = -1;
+    glm::vec3 position{0.0f};
+    float alpha = 1.0f;  // 0..1, < 1 while fading out.
+  };
+  std::vector<OpponentWarning> OpponentWarnings(
+      Team viewingTeam, const tactics::TeamVisibility* visibility = nullptr) const;
 
   // Opacity (0..1) of a ghost or tracer stamped `at` seconds into the turn.
   // Fully opaque while the turn executes; once it ends, each item fades over

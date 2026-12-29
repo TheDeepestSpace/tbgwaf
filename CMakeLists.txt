@@ -73,6 +73,7 @@ set(GAME_LOGIC_SOURCES
   src/game/Scene.cpp
   src/game/WorldChange.cpp
   src/game/Destruction.cpp
+  src/game/FacadeTrim.cpp
   src/game/DebrisPhysics.cpp
   src/game/Support.cpp
   src/game/Collapse.cpp
@@ -83,6 +84,7 @@ set(GAME_LOGIC_SOURCES
   src/game/Cover.cpp
   src/game/Raycast.cpp
   src/game/Visibility.cpp
+  src/game/ActionChain.cpp
   src/game/GameLogic.cpp
   src/game/Throw.cpp
   src/game/TurnTimeline.cpp
@@ -90,6 +92,7 @@ set(GAME_LOGIC_SOURCES
   src/game/ReproLog.cpp
   src/game/DemoScenes.cpp
   src/game/BuilderScene.cpp
+  src/game/VoxelOccupancy.cpp
 )
 
 # Repro logs (Builder and demo scenes) record which build made them. Resolved
@@ -138,8 +141,10 @@ set(APP_GFX_SOURCES
   src/gfx/FrontierField.cpp
   src/gfx/FigureRig.cpp
   src/gfx/AmbientOcclusion.cpp
+  src/gfx/VoxelAo.cpp
   src/gfx/Ragdoll.cpp
   src/gfx/SceneRenderer.cpp
+  src/gfx/BuildingExterior.cpp
   src/gfx/StreetFixtureMesh.cpp
   src/gfx/Trees.cpp
 )
@@ -201,11 +206,14 @@ if(EMSCRIPTEN)
     src/gallery/gallery_main.cpp
     src/gallery/GalleryScene.cpp
     src/gallery/MapView.cpp
+    src/gallery/BuildingShowcase.cpp
     src/gfx/Shader.cpp
     src/gfx/Mesh.cpp
     src/gfx/Camera.cpp
     src/gfx/AmbientOcclusion.cpp
+    src/gfx/VoxelAo.cpp
     src/gfx/SceneRenderer.cpp
+    src/gfx/BuildingExterior.cpp
     src/gfx/StreetFixtureMesh.cpp
     src/gfx/Trees.cpp
     src/gfx/FrontierField.cpp
@@ -253,6 +261,12 @@ else()
   target_include_directories(tactics_logic_tests PRIVATE src)
   target_link_libraries(tactics_logic_tests PRIVATE tactics_logic)
   add_test(NAME logic_tests COMMAND tactics_logic_tests)
+
+  # Voxel-AO occupancy bake (issue #447): CPU-side, no GL.
+  add_executable(tactics_voxel_occupancy_tests tests/voxel_occupancy_tests.cpp)
+  target_include_directories(tactics_voxel_occupancy_tests PRIVATE src)
+  target_link_libraries(tactics_voxel_occupancy_tests PRIVATE tactics_logic)
+  add_test(NAME voxel_occupancy_tests COMMAND tactics_voxel_occupancy_tests)
 
   add_executable(tactics_cover_tests tests/cover_tests.cpp)
   target_include_directories(tactics_cover_tests PRIVATE src)
@@ -344,6 +358,23 @@ else()
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
   )
 
+  # Multi-action turns (issue #399): budget, freeze/carry-over, protocol, Jev.
+  add_executable(tactics_action_chain_tests tests/action_chain_tests.cpp)
+  target_include_directories(tactics_action_chain_tests PRIVATE src tests)
+  target_link_libraries(tactics_action_chain_tests PRIVATE tactics_net tactics_logic)
+  add_test(NAME action_chain_tests COMMAND tactics_action_chain_tests)
+
+  # Beta tester L0 (issue #458): helpers of the no-LLM game fuzzer (built
+  # with the server below) and their unit tests.
+  add_library(tactics_beta_fuzz STATIC tests/beta/Fuzzer.cpp)
+  target_include_directories(tactics_beta_fuzz PUBLIC src tests)
+  target_link_libraries(tactics_beta_fuzz PUBLIC tactics_scenario)
+
+  add_executable(tactics_beta_fuzzer_tests tests/beta_fuzzer_tests.cpp)
+  target_include_directories(tactics_beta_fuzzer_tests PRIVATE src tests)
+  target_link_libraries(tactics_beta_fuzzer_tests PRIVATE tactics_beta_fuzz)
+  add_test(NAME beta_fuzzer_tests COMMAND tactics_beta_fuzzer_tests)
+
   add_executable(tactics_net_tests tests/net_tests.cpp)
   target_link_libraries(tactics_net_tests PRIVATE tactics_net)
   add_test(NAME net_tests COMMAND tactics_net_tests)
@@ -426,6 +457,16 @@ else()
       COMMAND tactics_beta_play_tests $<TARGET_FILE:tbgwaf_server_testctl> ${CMAKE_BINARY_DIR}/beta_play_tests_out
     )
 
+    # Beta tester L0 (issue #458): the scheduled no-LLM game fuzzer, run by
+    # .github/workflows/beta-tester.yml (not ctest). -rdynamic exports the
+    # game's symbols so crash backtraces -- and so finding signatures -- name
+    # functions instead of raw offsets.
+    add_executable(tactics_beta_fuzzer tests/beta/beta_fuzzer_main.cpp tests/net/WsClient.cpp)
+    target_include_directories(tactics_beta_fuzzer PRIVATE src tests tests/net)
+    target_link_libraries(tactics_beta_fuzzer PRIVATE tactics_beta_fuzz tactics_server_lib)
+    target_link_options(tactics_beta_fuzzer PRIVATE -rdynamic)
+    add_dependencies(tactics_beta_fuzzer tbgwaf_server_testctl)
+
     add_executable(tactics_server_tests tests/server_tests.cpp)
     target_link_libraries(tactics_server_tests PRIVATE tactics_server_lib)
     add_test(NAME server_tests COMMAND tactics_server_tests)
@@ -462,14 +503,20 @@ else()
       src/gfx/Camera.cpp
       src/gfx/FigureRig.cpp
       src/gfx/AmbientOcclusion.cpp
+      src/gfx/VoxelAo.cpp
       src/gfx/Ragdoll.cpp
       src/gfx/SceneRenderer.cpp
+      src/gfx/BuildingExterior.cpp
       src/gfx/StreetFixtureMesh.cpp
       src/gfx/Trees.cpp
       src/gfx/FrontierField.cpp
     )
     target_include_directories(tactics_gfx PUBLIC src)
     target_link_libraries(tactics_gfx PUBLIC tactics_logic PkgConfig::GLESV2 glm::glm)
+
+    add_executable(tactics_building_exterior_tests tests/building_exterior_tests.cpp)
+    target_link_libraries(tactics_building_exterior_tests PRIVATE tactics_gfx)
+    add_test(NAME building_exterior_tests COMMAND tactics_building_exterior_tests)
 
     # Per-team HUD (Turn panel, action menu, team label), shared by the
     # interactive app and the visual scenario runner.
@@ -480,7 +527,8 @@ else()
 
     # Asset & animation gallery (issue #126): shared catalog/renderer, a
     # native interactive viewer.
-    add_library(tactics_gallery STATIC src/gallery/GalleryScene.cpp src/gallery/MapView.cpp)
+    add_library(tactics_gallery STATIC src/gallery/GalleryScene.cpp src/gallery/MapView.cpp
+      src/gallery/BuildingShowcase.cpp)
     target_include_directories(tactics_gallery PUBLIC src)
     target_link_libraries(tactics_gallery PUBLIC tactics_gfx tactics_logic glm::glm)
 
@@ -565,6 +613,7 @@ else()
     add_executable(tactics_map_visual_tests tests/visual/map_visual_main.cpp)
     target_include_directories(tactics_map_visual_tests PRIVATE src tests ${stb_SOURCE_DIR})
     target_link_libraries(tactics_map_visual_tests PRIVATE
+      tactics_gallery
       tactics_logic
       tactics_gfx
       PkgConfig::SDL2
@@ -645,6 +694,20 @@ else()
       )
       set_tests_properties(npr_render_tests PROPERTIES
         TIMEOUT 120
+        ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;SDL_VIDEODRIVER=x11"
+      )
+      # Voxel AO hybrid (issue #447): toggle/determinism/bounce/re-bake
+      # assertions without goldens.
+      add_executable(tactics_voxel_ao_render_tests tests/visual/voxel_ao_render_tests.cpp)
+      target_link_libraries(tactics_voxel_ao_render_tests PRIVATE tactics_gfx PkgConfig::SDL2
+                                                               PkgConfig::EGL)
+      add_test(
+        NAME voxel_ao_render_tests
+        COMMAND ${XVFB_RUN_EXECUTABLE} --auto-servernum
+                $<TARGET_FILE:tactics_voxel_ao_render_tests>
+      )
+      set_tests_properties(voxel_ao_render_tests PROPERTIES
+        TIMEOUT 240
         ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;SDL_VIDEODRIVER=x11"
       )
       # Issue #461: see-through occluder set for a roof-standing figure in
@@ -732,9 +795,12 @@ else()
     else()
       add_test(NAME smoke_test COMMAND tactics_app)
     endif()
+    # The smoke tests pin the mobile AO preset: the native default (desktop)
+    # costs ~4x per frame under software GL (issue #447); mobile still runs
+    # the voxel path at about the SSAO-only cost.
     set_tests_properties(smoke_test PROPERTIES
       TIMEOUT 300
-      ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;SDL_VIDEODRIVER=x11;TBGWAF_SMOKE_TEST=1"
+      ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;SDL_VIDEODRIVER=x11;TBGWAF_SMOKE_TEST=1;TBGWAF_AO_PRESET=mobile"
     )
     # HUD input tests (PR #426): the real app frame loop driven by real SDL
     # input -- mouse taps, and mobile-style touch taps (finger events plus
@@ -778,7 +844,7 @@ else()
       )
       set_tests_properties(builder_smoke_test PROPERTIES
         TIMEOUT 600
-        ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;SDL_VIDEODRIVER=x11;TBGWAF_SMOKE_TEST=1;TBGWAF_SMOKE_BUILDER=1;TBGWAF_REPRO_OUT=${CMAKE_BINARY_DIR}/builder_smoke_repro.jsonl"
+        ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;SDL_VIDEODRIVER=x11;TBGWAF_SMOKE_TEST=1;TBGWAF_SMOKE_BUILDER=1;TBGWAF_AO_PRESET=mobile;TBGWAF_REPRO_OUT=${CMAKE_BINARY_DIR}/builder_smoke_repro.jsonl"
       )
     endif()
   endif()

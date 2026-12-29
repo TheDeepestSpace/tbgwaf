@@ -57,7 +57,8 @@ inline bool IsStreetFixture(ObstacleKind kind) {
 // middle of the street and, unlike every other cover item, is taller than a
 // standing eye.
 enum class StreetFixtureModel {
-  None, ParkedCar, Suv, Pickup, CoachBus, Bench, Newsstand, Planter, Dumpster, TrashBin
+  None, ParkedCar, Suv, Pickup, CoachBus, Bench, Newsstand, Planter, Dumpster, TrashBin, FireHydrant,
+  ParkingMeter
 };
 
 // Gameplay box of each fixture model: extent along its heading (local +X),
@@ -75,6 +76,8 @@ inline glm::vec3 StreetFixtureExtent(StreetFixtureModel model) {
     case StreetFixtureModel::Planter:   return {1.2f, 0.80f, 0.55f};
     case StreetFixtureModel::Dumpster:  return {1.2f, 1.20f, 1.8f};
     case StreetFixtureModel::TrashBin:  return {0.36f, 0.95f, 0.36f};
+    case StreetFixtureModel::FireHydrant: return {0.26f, 0.70f, 0.26f};
+    case StreetFixtureModel::ParkingMeter: return {0.22f, 1.35f, 0.22f};
     case StreetFixtureModel::None:      break;
   }
   return glm::vec3(0.0f);
@@ -229,6 +232,11 @@ struct Building {
   std::vector<int> stairSurfaces;
   int stairEdge = -1;
   float stairU0 = 0.0f, stairU1 = 0.0f;
+  // Renderer hints from the facade pass. The courtyard edge must face
+  // open ground even when it has no rear door. -1 leaves the wall bare.
+  int frontageEdge = -1;
+  int courtyardEdge = -1;
+  uint32_t exteriorSeed = 0;
   // Very large multi-storey buildings get further straight stairs, each on
   // its own interior wall far from the others (one flight per storey gap,
   // bottom-up, like `stairSurfaces`), so vertical traversal is not chokepointed.

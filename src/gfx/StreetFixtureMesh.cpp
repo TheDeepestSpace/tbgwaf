@@ -1,6 +1,7 @@
 #include "gfx/StreetFixtureMesh.h"
 
 #include <cmath>
+#include <initializer_list>
 
 #include <glm/gtc/constants.hpp>
 #include <glm/gtc/matrix_transform.hpp>
@@ -329,6 +330,90 @@ void AppendStreetFixture(const tactics::Obstacle& obstacle, LitVertices* vertice
         box(c - glm::vec3(.025f, .31f, .025f), c + glm::vec3(.025f, .31f, .025f));
       }
       break;
+    case Model::ParkingMeter: {
+      // Post, collar and tapered coin vault. Keep the head within a half-unit
+      // radius in XZ so even a diagonal curb fits the axis-aligned box.
+      cylinder({0, .36f, 0}, {.15f, .36f, .15f}, true);
+      cylinder({0, .72f, 0}, {.21f, .02f, .21f}, true);
+      prism({{-.17f, .74f}, {.17f, .74f}, {.28f, .85f}, {-.28f, .85f}}, -.23f, .28f);
+      cylinder({0, .765f, .30f}, {.06f, .01f, .02f}, false);  // Vault lock.
+
+      // Round timer with a raised half-rim, scale and needle facing the
+      // sidewalk (+Z). Compensate for the tall box to keep the dial circular.
+      const float aspect = size.x / size.y;
+      const float dialY = 1.0f - .42f * aspect;
+      cylinder({0, dialY, 0}, {.42f, .42f * aspect, .21f}, false);
+      const auto dial = [&](int tick, float radius) {
+        const float angle = glm::pi<float>() * tick / 8;
+        return glm::vec2(radius * std::cos(angle), dialY + radius * aspect * std::sin(angle));
+      };
+      for (int i = 0; i < 8; ++i) {
+        prism({dial(i, .34f), dial(i, .42f), dial(i + 1, .42f), dial(i + 1, .34f)}, .21f, .26f);
+      }
+      for (int i = 1; i < 8; ++i) {
+        const glm::vec3 tick(dial(i, .285f), .225f);
+        const glm::vec3 half(.016f, .004f, .015f);
+        box(tick - half, tick + half);
+      }
+      prism({{-.02f, dialY}, {.02f, dialY}, {.065f, dialY + .04f}}, .21f, .25f);
+
+      // Coin slot and winding handle below the dial.
+      box({-.28f, .85f, -.24f}, {.28f, dialY, .34f});
+      box({-.30f, dialY - .009f, .32f}, {.30f, dialY, .38f});
+      for (float x : {-.19f, -.12f}) {
+        box({x - .02f, .877f, .34f}, {x + .02f, .912f, .38f});
+      }
+      cylinder({.055f, .89f, .37f}, {.11f, .018f, .03f}, false);
+      box({.02f, .865f, .40f}, {.09f, .915f, .48f});
+      break;
+    }
+    case Model::FireHydrant: {
+      // Turn a (height, radius) profile about Y, then orient the casting.
+      // A zero radius closes a cap with a fan instead of degenerate quads.
+      const auto revolve = [&](int sides, std::initializer_list<glm::vec2> profile, auto orient) {
+        for (int i = 0; i < sides; ++i) {
+          const float a = glm::two_pi<float>() * i / sides;
+          const float b = glm::two_pi<float>() * ((i + 1) % sides) / sides;
+          const auto ring = [&](glm::vec2 p, float angle) {
+            return orient(p.y * std::cos(angle), p.x, -p.y * std::sin(angle));
+          };
+          for (auto p = profile.begin() + 1; p != profile.end(); ++p) {
+            const glm::vec2 lo = *(p - 1), hi = *p;
+            if (lo.y > 0) triangle(ring(lo, a), ring(lo, b), ring(hi, b));
+            if (hi.y > 0) triangle(ring(lo, a), ring(hi, b), ring(hi, a));
+          }
+        }
+      };
+      // Foot flange, barrel, bonnet flange, dome and operating nut.
+      revolve(12, {{0, 0}, {0, .46f}, {.06f, .46f}, {.08f, .30f},
+                   {.70f, .30f}, {.70f, .48f}, {.76f, .48f}, {.76f, .34f},
+                   {.83f, .32f}, {.89f, .25f}, {.94f, .13f}, {.94f, 0}},
+              [](float x, float y, float z) { return glm::vec3(x, y, z); });
+      for (int i = 0; i < 6; ++i) {
+        const float a = glm::two_pi<float>() * i / 6;
+        const glm::vec3 bolt(.405f * std::cos(a), .77f, .405f * std::sin(a));
+        box(bolt - glm::vec3(.035f, .01f, .035f), bolt + glm::vec3(.035f, .01f, .035f));
+      }
+      box({-.075f, .94f, -.075f}, {.075f, 1.0f, .075f});
+
+      // The pumper cap faces the street (-Z). Smaller hose caps face along
+      // the curb. Compensate for the tall box so all three stay round.
+      const float aspect = size.x / size.y;
+      revolve(12, {{.16f, .21f}, {.33f, .21f}, {.33f, .235f}, {.40f, .235f},
+                   {.43f, .19f}, {.43f, 0}},
+              [&](float x, float y, float z) { return glm::vec3(x, .51f + z * aspect, -y); });
+      box({-.07f, .485f, -.49f}, {.07f, .535f, -.43f});
+      for (float side : {-1.0f, 1.0f}) {
+        revolve(8, {{.23f, .14f}, {.35f, .14f}, {.35f, .16f}, {.42f, .16f},
+                    {.45f, .12f}, {.45f, 0}},
+                [&](float x, float y, float z) {
+                  return glm::vec3(side * y, .51f - side * x * aspect, z);
+                });
+        const glm::vec3 nut(side * .47f, .51f, 0);
+        box(nut - glm::vec3(.025f, .02f, .05f), nut + glm::vec3(.025f, .02f, .05f));
+      }
+      break;
+    }
     case Model::Newsstand:
       box({-.44f, 0, -.40f}, {.44f, .12f, .40f});
       box({-.39f, .12f, .27f}, {.39f, .88f, .40f});

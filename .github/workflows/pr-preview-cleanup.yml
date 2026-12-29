@@ -1,0 +1,42 @@
+name: Remove PR preview
+
+# pull_request_target, not pull_request: the latter does not run for a PR that
+# has merge conflicts, which left closed PRs' previews on gh-pages (#478).
+# Nothing from the PR is checked out or executed here.
+#
+# pull_request_target can be restricted and never fire (#496); the guaranteed
+# cleanup path is gh-pages-publisher.yml, which prunes previews of PRs that
+# are no longer open on every publish cycle and on its half-hourly sweep.
+# This workflow remains as the fast path (and it edits the PR comment).
+on:
+  pull_request_target:
+    types: [closed]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+# Same group as pr-preview.yml: closing cancels that PR's in-flight preview runs.
+concurrency:
+  group: pr-preview-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  remove:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    concurrency:
+      group: gh-pages-deploy
+      cancel-in-progress: false
+      queue: max
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout base branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Remove PR preview
+        uses: rossjrw/pr-preview-action@ffa7509e91a3ec8dfc2e5536c4d5c1acdf7a6de9 # v1.8.1
+        with:
+          preview-branch: gh-pages
+          umbrella-dir: pr-preview
+          action: remove

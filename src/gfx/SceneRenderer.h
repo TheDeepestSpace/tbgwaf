@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <unordered_map>
 #include <vector>
@@ -64,6 +65,24 @@ struct RenderDebugOptions {
   float thermalFovAlpha = 0.25f;
   // Contact-shading tunables for the thermal view's debug-panel sliders.
   AmbientOcclusionSettings thermalAo;
+  // Sun shadows under the AO (thermal) view (PR #448 review), which
+  // otherwise skips them. Visibility fades the cast-shadow layer in (0 =
+  // off, the shipped look, so goldens are unchanged); darkness is how far a
+  // fully shadowed surface is darkened at full visibility. "Disable
+  // shadows" still wins.
+  float thermalShadowVisibility = 0.0f;
+  float thermalShadowDarkness = 0.5f;
+  // Voxel AO (issue #447): world-space rays through a baked occupancy grid,
+  // layered under the screen-space term above. Off by default so the
+  // headless visual runner (and its goldens) is unchanged; the live app
+  // applies a quality preset (ApplyAoQualityPreset) per platform.
+  VoxelAoSettings voxelAo;
+  // Soft-lighting look for the AO view (PR #448 follow-up): hemisphere
+  // ambient, ambient-only AO, albedo variation, coloured bounce and
+  // exposure/contrast. Neutral defaults are an exact no-op (goldens); the
+  // live app and the runner's ao_preset scenarios apply
+  // ApplyLightingPreset alongside the AO quality preset.
+  LightingSettings lighting;
   // Issue #136: skip the camera-occlusion see-through pass (occluding
   // blocks/decks are then always drawn fully opaque).
   bool disableOcclusionFade = false;
@@ -98,7 +117,7 @@ inline void ApplyThermalProfile(bool dark, RenderDebugOptions* options) {
   const NprSettings npr = DefaultAppNprSettings();
   options->thermalBlackHot = !dark;
   options->thermalFovAlpha = 0.25f;
-  options->thermalWhiteHotGray = dark ? -0.22f : 0.0f;
+  options->thermalWhiteHotGray = dark ? -0.15f : 0.0f;
   options->thermalWhiteHotContrast = dark ? 0.51f : 1.0f;
   options->thermalAo = AmbientOcclusionSettings{};
   options->thermalAo.strength = dark ? 2.1f : 1.0f;
@@ -230,6 +249,11 @@ class SceneRenderer {
   Shader depthShader_;
   Shader thermalSensorShader_;
   AmbientOcclusion thermalOcclusion_;
+  // Voxel AO occupancy grids (issue #447), one per pane team: during
+  // timeline replay the two panes can render different worlds (separate
+  // GameLogic instances), and a shared grid would re-bake on every pane
+  // switch. Baked lazily, only while voxel AO is enabled.
+  VoxelAoGrid voxelAoGrids_[2];
   GLuint thermalSceneTex_ = 0;
   GLuint thermalSensorVao_ = 0;
   int thermalSceneWidth_ = 0;
@@ -241,14 +265,15 @@ class SceneRenderer {
   ColorTriangleMesh fovConeMesh_;
   ColorTriangleMesh shotConeMesh_;
   ColorTriangleMesh aimOverlayMesh_;  // "+" aim selector / free-aim markers.
-  // Reuse the terrain-clipped geometry until the unit or map changes.
-  struct TerrainFovCache {
+  // Reuse FOV cone geometry until the unit or map changes.
+  struct FovConeCache {
     int unitId = -1;
     glm::vec3 eye{0.0f};
     float facingYaw = 0.0f;
+    unsigned long long sightRevision = 0;
     std::vector<glm::vec3> points;
   };
-  std::vector<TerrainFovCache> terrainFovCache_;
+  std::vector<FovConeCache> fovConeCache_;
   std::vector<tactics::Obstacle> fovKeyObstacles_;
   std::vector<tactics::AABB> fovKeySidewalks_;
   float fovKeyMapHalfExtent_ = 0.0f;
@@ -412,9 +437,9 @@ class SceneRenderer {
   // change. Drawn in the shadow and lit passes only.
   LitTriangleMesh massingMesh_;
   unsigned long long massingKey_ = 0;
-  // Facade openings as pane extrusions (issue #152): one static mesh
-  // (frames, sills, mullions, niche reveals/backs; building color) rebuilt when the scene's opening records change. Drawn in the lit pass
-  // right after the building prisms. Recessed openings (doors, factory
+  // One static facade mesh for frames, recesses and near-camera exterior
+  // details. Rebuilt on scene change or damage. Only receives FOV tint,
+  // never casts. Recessed openings (doors, factory
   // windows) also cut holes into their wall faces: the rectangles per
   // obstacle/edge are cached alongside the meshes.
   LitTriangleMesh facadeMesh_;
@@ -446,6 +471,8 @@ class SceneRenderer {
   struct DebrisChunk {
     std::vector<LitTriangleMesh::Vertex> vertices;
     std::vector<GLuint> indices;
+    std::vector<uint8_t> materials;                     // Per vertex.
+    std::vector<LitTriangleMesh::SurfaceFrame> frames;  // Per vertex, posed.
     glm::vec3 min{0.0f}, max{0.0f};
   };
   std::vector<DebrisChunk> debrisChunks_;
@@ -456,6 +483,19 @@ class SceneRenderer {
   bool debrisMoving_ = false;
   unsigned long long debrisKey_ = 0;
   std::unordered_map<int, double> debrisStarted_;  // Change id -> local clock start.
+  // The facade each wall chunk took with it, at launch (AppendChunkExterior),
+  // keyed by Debris change id and piece. `prismMaterials` tag the chunk's
+  // own faces that were outer wall (AppendChunkWallMaterials); `frames`
+  // hold every vertex's masonry frame at launch, prism then trim, so the
+  // courses travel with the chunk instead of sliding over it.
+  struct DebrisTrim {
+    std::vector<LitTriangleMesh::Vertex> vertices;
+    std::vector<GLuint> indices;
+    std::vector<uint8_t> materials;
+    std::vector<uint8_t> prismMaterials;
+    std::vector<LitTriangleMesh::SurfaceFrame> frames;
+  };
+  std::unordered_map<unsigned long long, DebrisTrim> debrisTrim_;
   size_t debrisLogSeen_ = 0;
   std::vector<int> surfaceBuilding_;  // Roof slab -> building, see RoofBuildings.
   unsigned long long surfaceBuildingKey_ = 0;
@@ -471,7 +511,8 @@ class SceneRenderer {
   // as it found them.
   void DrawFovMasks(const std::vector<FovMask>& masks, const glm::vec4& color,
                     const glm::mat4& viewProj, bool drawTerrain, float mapHalfExtent,
-                    float mapRadius, bool drawTrees, const glm::vec4& color2 = glm::vec4(0.0f));
+                    float mapRadius, bool drawTrees, const std::function<bool(int)>& skipFacade,
+                    const glm::vec4& color2 = glm::vec4(0.0f));
   void DestroyFovMaps(FovMapSlot* slot);
 };
 

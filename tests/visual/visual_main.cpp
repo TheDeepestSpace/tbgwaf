@@ -82,6 +82,12 @@ constexpr int kFocusGlideFrames = 60;
 // only): a ring contracting onto the click point, then a brief hold.
 constexpr int kClickFrames = 12;
 
+// Cap on one round's playback length in --server recordings (issue #474): a
+// playback that never finishes (dropped connection, stuck animation) fails
+// after this much video instead of rendering 40000 frames (~35-40 min of
+// wall clock under llvmpipe). Generous: whole scenarios median ~2 min.
+constexpr int kMaxRoundPlaybackSeconds = 150;
+
 // Pane 0 is the left half (Blue), pane 1 the right half (Red) -- same
 // arbitrary-but-fixed assignment as the interactive app.
 using ui::PaneTeam;
@@ -102,6 +108,14 @@ struct Options {
   // include GPU time -- under llvmpipe that is CPU rasterization time).
   bool forceShadowMapFov = false;
   bool profile = false;
+  // Voxel AO overrides (issue #447), applied after any scenario `render:`
+  // settings -- the screenshot/benchmark matrix renders one scenario under
+  // every preset x mode without committing a golden per combination.
+  std::string aoPreset;  // "off" | "mobile" | "desktop" | "ultra"; empty = scenario's.
+  std::string aoMode;    // "ssao" | "voxel" | "hybrid"; empty = scenario's/preset's.
+  // Soft block-edge bevel (issue #448) override for A/B screenshots and
+  // profiling: "on" | "off"; empty keeps the preset's setting.
+  std::string bevel;
   int pixelThreshold = 25;       // Max per-channel delta still considered "same".
   double maxDiffFraction = 0.002;  // Max fraction of differing pixels still passing.
   std::vector<fs::path> scenarios;
@@ -110,6 +124,38 @@ struct Options {
   int shardIndex = 0;
   int shardCount = 1;
 };
+
+// Scenario/CLI AO quality settings -> render options (issue #447).
+void ApplyAoSettings(const std::string& preset, const std::string& mode,
+                     gfx::RenderDebugOptions* debug) {
+  if (!preset.empty()) {
+    gfx::AoQualityPreset parsed = gfx::AoQualityPreset::Off;
+    if (gfx::ParseAoQualityPreset(preset.c_str(), &parsed)) {
+      gfx::ApplyAoQualityPreset(parsed, &debug->voxelAo);
+      // A preset pins the whole look the live app ships at that tier (PR
+      // #448 follow-up): the soft-lighting settings plus the softened
+      // contact AO and the shadow sliders. Scenarios without ao_preset
+      // keep the legacy neutral defaults their goldens pin.
+      gfx::ApplyLightingPreset(parsed, &debug->lighting, &debug->thermalAo,
+                               &debug->thermalShadowVisibility, &debug->thermalShadowDarkness);
+    } else {
+      std::fprintf(stderr, "unknown AO preset '%s' (off/mobile/desktop/ultra)\n",
+                   preset.c_str());
+    }
+  }
+  if (mode == "ssao") {
+    debug->voxelAo.enabled = false;
+    debug->voxelAo.ssao = true;
+  } else if (mode == "voxel") {
+    debug->voxelAo.enabled = true;
+    debug->voxelAo.ssao = false;
+  } else if (mode == "hybrid") {
+    debug->voxelAo.enabled = true;
+    debug->voxelAo.ssao = true;
+  } else if (!mode.empty()) {
+    std::fprintf(stderr, "unknown AO mode '%s' (ssao/voxel/hybrid)\n", mode.c_str());
+  }
+}
 
 // One ffmpeg process fed raw RGB frames over a pipe, encoding a browser-
 // playable VP9 WebM (the PR review page embeds these directly). Realtime
@@ -309,6 +355,15 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
   // the default goldens pin the plain AO view.
   renderDebug.npr = scenario.npr;
   renderDebug.nprSettings = gfx::DefaultAppNprSettings();
+  // Voxel AO (issue #447): the scenario's `render:` settings, overridden by
+  // the --ao-preset/--ao-mode flags. The default stays the pre-#447
+  // SSAO-only look every existing golden pins.
+  ApplyAoSettings(options.aoPreset.empty() ? scenario.aoPreset : options.aoPreset,
+                  options.aoMode.empty() ? scenario.aoMode : options.aoMode, &renderDebug);
+  // --bevel on|off: force the soft block-edge bevel (issue #448) over the
+  // preset's setting, for before/after captures of one scenario.
+  if (options.bevel == "on") renderDebug.lighting.bevel = true;
+  if (options.bevel == "off") renderDebug.lighting.bevel = false;
   // --profile: per-pane RenderPane wall time (glFinish before and after)
   // and the number of own living units whose cones were drawn, so the cost
   // per pane and per unit can be read off.
@@ -642,7 +697,17 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
       return result;
     }
     tactics::testing::Rig rig(net->server.gamePort, &net->control);
-    auto drawFrame = [&] { writePaneFrames({&rig.Blue().game, &rig.Red().game}, nullptr); };
+    rig.maxPlayoutFrames = kMaxRoundPlaybackSeconds * kVideoFps;
+    // Every recorded frame services the sockets first, as the live app's
+    // frame loop does. Under software rendering a frame can take seconds;
+    // without this the server's ping goes unanswered during long planning
+    // holds or round playbacks and it drops the connection as idle after
+    // 60 s -- the "server stopped answering" hangs of issue #474.
+    auto drawMarkerFrame = [&](const ClickMarker* marker) {
+      rig.Pump(0);
+      writePaneFrames({&rig.Blue().game, &rig.Red().game}, marker);
+    };
+    auto drawFrame = [&] { drawMarkerFrame(nullptr); };
     // Advance both mirrors one frame the way main.cpp's loop does: a client
     // skips GameLogic::Update while a round plays back (snapshots pose it;
     // Rig::PlayOut), and runs it every other frame -- so planning-time
@@ -702,7 +767,7 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
           const float progress =
               std::min(1.0f, static_cast<float>(i + 1) / (kClickFrames * 0.7f));
           const ClickMarker marker{team, worldPoint, progress};
-          writePaneFrames({&rig.Blue().game, &rig.Red().game}, &marker);
+          drawMarkerFrame(&marker);
         }
       };
       serverHooks.onMenuClick = [&](const GameLogic&, Team team, const char* button) {
@@ -711,7 +776,7 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
           marker.team = team;
           marker.progress = std::min(1.0f, static_cast<float>(i + 1) / (kClickFrames * 0.7f));
           marker.button = button;
-          writePaneFrames({&rig.Blue().game, &rig.Red().game}, &marker);
+          drawMarkerFrame(&marker);
         }
       };
     }
@@ -911,6 +976,22 @@ bool ParseArgs(int argc, char** argv, Options* options) {
       options->video = true;
     } else if (arg == "--fov-shadow-map") {
       options->forceShadowMapFov = true;
+    } else if (arg == "--ao-preset") {
+      const char* v = NextValue("--ao-preset");
+      if (!v) return false;
+      options->aoPreset = v;
+    } else if (arg == "--ao-mode") {
+      const char* v = NextValue("--ao-mode");
+      if (!v) return false;
+      options->aoMode = v;
+    } else if (arg == "--bevel") {
+      const char* v = NextValue("--bevel");
+      if (!v) return false;
+      options->bevel = v;
+      if (options->bevel != "on" && options->bevel != "off") {
+        std::fprintf(stderr, "--bevel takes on or off\n");
+        return false;
+      }
     } else if (arg == "--profile") {
       options->profile = true;
     } else if (arg == "--pixel-threshold") {
@@ -926,6 +1007,8 @@ bool ParseArgs(int argc, char** argv, Options* options) {
           "usage: tactics_visual_tests [--update-baselines] [--skip-goldens] [--video]\n"
           "         [--server tbgwaf_server_testctl] [--shard i/N]\n"
           "         [--fov-shadow-map] [--profile]\n"
+          "         [--ao-preset off|mobile|desktop|ultra] [--ao-mode ssao|voxel|hybrid]\n"
+          "         [--bevel on|off]\n"
           "         [--goldens-dir DIR] [--out-dir DIR] [--pixel-threshold N]\n"
           "         [--max-diff-fraction F] [scenario.yaml ...]\n"
           "Runs all scenarios under tests/scenarios/ when none are listed.\n"

@@ -26,7 +26,8 @@
 //                                                  unfiltered state, both teams' plans and
 //                                                  unfiltered rounds; any other message is an error
 //   {"t":"join",...,"mode":"player-v-ai"|"ai-v-ai"[,"map":"urban"|"urban-x4"|"hills"|"oil-rig"][,"seed":N][,"ctf":true]}   optional map/seed for the new Jev room; start echoes "map" and "ctf"
-//   {"t":"join","room":"<name>","mode":"player-v-ai"}   Blue vs Jev: the server seats Jev as Red
+//   {"t":"join","room":"<name>","mode":"player-v-ai"}   Blue vs Jev: the server seats Jev as Red; with a
+//                                                  "token" the match is stored and resumable like a human one
 //   {"t":"join","room":"<name>","spectate":true,"mode":"ai-v-ai"}   Jev vs Jev: opens a room of two
 //                                                  server-side Jevs (starts paused) and watches it
 //                                                  (needs TBGWAF_JEV_ADAPTER_URL on the server)
@@ -37,10 +38,32 @@
 //                                                  run=false/true pauses/starts Jev vs Jev; retry
 //                                                  re-asks after an error; fallback=true switches to
 //                                                  the explicit deterministic (non-Jev) planner
+//   Stored matches (server started with a DB, see docs/persistence.md). "token" is the device's anonymous
+//   16-64 char [A-Za-z0-9_-] id; a two-player match whose players both joined with distinct tokens is stored:
+//   {"t":"join","room":"<name>","token":"<token>"}   as above, plus the token; start then carries "game":"<id>"
+//   {"t":"join","game":"<id>","token":"<token>"}     resume: reseats that token in its stored match (also
+//                                                  {"room":..,"token":..} for a room that holds one). Active
+//                                                  game: start (+"resumed":true), state, the latest resolved
+//                                                  round, plans (own commit flag in "ready"), peer. Finished
+//                                                  game: start (+"finished":true), plans, state, reveal
+//   {"t":"my_games","token":"<token>"}              -> {"t":"games","games":[{"id","status":"active"|"finished",
+//                                                  "team","round","winner"?,"room","seed","map"?,"ctf"?,
+//                                                  "units","world" (last committed state, for thumbnails),"created","updated"}]}  own games only,
+//                                                  newest first; usable without a join
+//   {"t":"delete_game","game":"<id>","token":"<token>"}  -> the refreshed {"t":"games",...} list. Drops the
+//                                                  token's seat only (the opponent keeps the game); the
+//                                                  game is erased once no device holds a seat. Usable
+//                                                  without a join; not one's own game: {"t":"error"}
+//   A dropped player's seat is held: the opponent gets {"t":"opponent_away"}, then {"t":"opponent_back"}.
 //   {"t":"move","unit":3,"waypoints":[[x,y,z],...],"facing":yaw,"pitch":p}   pitch: up/down look at an
 //                                                  attack destination (issue #370), optional
 //   {"t":"shoot","unit":3,"target":4}
 //   {"t":"pass","unit":3}
+//   {"t":"move"|"shoot"|"peek"|"throw",...,"then":[{"t":"shoot","target":4},{"t":"peek","side":"left"}]}
+//                                                     multi-action turn (issue #399): the listed actions
+//                                                     follow in order inside the 5 s budget; a chain that
+//                                                     cannot fit (an action starting at/after 5 s, a move
+//                                                     past the remaining range) is rejected whole
 //   {"t":"throw","unit":3,"aim":[x,y,z]}              grenade at that point; nacked if out of
 //                                                     range (kThrowRange) or the unit has no grenades
 //   {"t":"peek","unit":3,"side":"left"|"right"|"over"} tactical peek (issue #291); left/right only valid on a
@@ -124,6 +147,7 @@ namespace tactics::net {
 constexpr int kProtocolVersion = 9;
 constexpr size_t kMaxMessageBytes = 16 * 1024;
 constexpr size_t kMaxWaypoints = 32;
+constexpr size_t kMaxChainActions = 8;  // Follow-ups in one "then" list (issue #399).
 
 enum class ActionKind { Move, Shoot, Pass, Throw, Peek, Cancel, Focus, Reaction, Commit, NewMatch };
 
@@ -145,6 +169,11 @@ struct Action {
   std::optional<float> pitch;
   tactics::SquadPlaybook playbook;  // Reaction only.
   int seq = 0;
+  // Multi-action turns (issue #399), Move/Shoot/Peek/Throw: further actions
+  // of the same unit's turn, played after this one in order (each a
+  // move/shoot/peek/throw; no nesting, no unit of their own). The whole chain is
+  // validated atomically against the 5 s budget.
+  std::vector<Action> then;
 };
 
 // Parses and structurally validates a client action (types, ranges, sizes

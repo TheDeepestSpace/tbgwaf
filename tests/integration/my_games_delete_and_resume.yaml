@@ -1,0 +1,58 @@
+name: my_games_delete_and_resume
+description: >
+  Three stored games. Confirm delete drops the card at once and redraws no thumbnail; reopening an
+  unchanged list redraws none either; Resume never shows a map other than the stored game's.
+steps:
+  - server: start
+  - app: [alice, bob]
+  - click: {app: alice, button: New Game}
+  - click: {app: alice, button: Regular}
+  - click: {app: alice, button: Urban}
+  - click: {app: alice, button: Online (2 players)}
+  - click: {app: alice, button: New room}
+  - click: {app: bob, button: New Game}
+  - click: {app: bob, button: Regular}
+  - click: {app: bob, button: Urban}
+  - click: {app: bob, button: Online (2 players)}
+  - type_room_code: {app: bob, from: alice}
+  - click: {app: bob, button: Join}
+  - round: {apps: [alice, bob]}
+  - reload: alice
+  - reload: bob
+  - click: {app: alice, button: New Game}
+  - click: {app: alice, button: Regular}
+  - click: {app: alice, button: Urban}
+  - click: {app: alice, button: Online (2 players)}
+  - click: {app: alice, button: New room}
+  - click: {app: bob, button: New Game}
+  - click: {app: bob, button: Regular}
+  - click: {app: bob, button: Urban}
+  - click: {app: bob, button: Online (2 players)}
+  - type_room_code: {app: bob, from: alice}
+  - click: {app: bob, button: Join}
+  - round: {apps: [alice, bob]}
+  - reload: alice
+  - reload: bob
+  - click: {app: alice, button: New Game}
+  - click: {app: alice, button: Regular}
+  - click: {app: alice, button: Urban}
+  - click: {app: alice, button: Online (2 players)}
+  - click: {app: alice, button: New room}
+  - click: {app: bob, button: New Game}
+  - click: {app: bob, button: Regular}
+  - click: {app: bob, button: Urban}
+  - click: {app: bob, button: Online (2 players)}
+  - type_room_code: {app: bob, from: alice}
+  - click: {app: bob, button: Join}
+  - round: {apps: [alice, bob]}
+  - reload: alice
+  - reload: bob
+  - click: {app: alice, button: My games}
+  - assert: {app: alice, screen: my_games, games_total: 3, thumbnails_rendered: 3}
+  - click: {app: alice, button: Delete, row: 0}
+  - assert: {app: alice, games_total: 2, thumbnails_rendered: 3}
+  - click: {app: alice, button: Back}
+  - click: {app: alice, button: My games}
+  - assert: {app: alice, screen: my_games, games_total: 2, thumbnails_rendered: 3}
+  - click: {app: alice, button: Resume, row: 1}
+  - assert: {app: alice, screen: gameplay, status: playing, round: 2}

@@ -25,6 +25,11 @@ int64_t SteadyMs() {
 }  // namespace
 
 bool WsClient::Connect(uint16_t port, std::string* error) {
+  Close();
+  closed_ = false;
+  inbuf_.clear();
+  lastMessage_.clear();
+  closeInfo_.clear();
   fd_ = socket(AF_INET, SOCK_STREAM, 0);
   sockaddr_in addr{};
   addr.sin_family = AF_INET;
@@ -194,6 +199,7 @@ void WsClient::KeepAlive() {
 }
 
 void WsClient::Close() {
+  pending_.clear();
   if (fd_ >= 0) close(fd_);
   fd_ = -1;
 }

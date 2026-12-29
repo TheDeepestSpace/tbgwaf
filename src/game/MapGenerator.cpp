@@ -38,6 +38,7 @@ namespace {
 //   0x3a55196eu   massing          parapets, roof furniture, awnings
 //   0x51f0a3c9u   facades          door spots, stoops, rear platforms, window grids
 //   0x6c57f00du   furniture        feature presence, then curb-side item stations/kinds
+//   0x8a513d21u   parking meters   metered vs. plain posts per block edge
 //   0x4c0b3a7du   cover items    parked cars, bus stops, newsstands, planters, dumpsters
 //   0x9e41c7b3u   artery wrecks  artery/branch bus draw, then car clusters (EmitArteryWrecks)
 //   0x51674ea1u   traffic control  light-vs-sign draws per junction, street-name corners
@@ -52,6 +53,7 @@ constexpr uint32_t kPierFormStream = 0x7d3a94c5u;
 constexpr uint32_t kRampChannelStream = 0x6a09e667u;
 constexpr uint32_t kTunnelStream = 0x01567e11u;
 constexpr uint32_t kFurnitureStream = 0x6c57f00du;
+constexpr uint32_t kParkingMeterStream = 0x8a513d21u;
 constexpr uint32_t kTrafficStream = 0x51674ea1u;
 constexpr uint32_t kCoverStream = 0x4c0b3a7du;
 constexpr uint32_t kLongBlockStream = 0x4c4f4e47u;
@@ -6755,6 +6757,7 @@ struct FurnitureSpec {
   StreetFixtureModel model;
   glm::vec3 boxExtent{};  // Only for items without a fixture model.
 };
+enum FurnitureKind { kTrashBin, kBollard, kFireHydrant, kSignPost, kLampPost, kMailbox };
 constexpr FurnitureSpec kFurnitureSpecs[] = {
     {StreetFixtureModel::TrashBin},
     {StreetFixtureModel::None, {0.14f, 0.75f, 0.14f}},  // Bollard.
@@ -6763,6 +6766,7 @@ constexpr FurnitureSpec kFurnitureSpecs[] = {
     {StreetFixtureModel::None, {0.16f, 5.40f, 0.16f}},  // Lamp post.
     {StreetFixtureModel::None, {0.34f, 1.05f, 0.26f}},  // Mailbox.
 };
+constexpr FurnitureSpec kParkingMeter{StreetFixtureModel::ParkingMeter};
 constexpr int kFurnitureKinds = static_cast<int>(sizeof(kFurnitureSpecs) / sizeof(FurnitureSpec));
 
 // Street furniture, first batch (issue #150, roadmap 2.4): small obstacles
@@ -6777,6 +6781,7 @@ void EmitStreetFurniture(Scene* scene, const CityPlan& city, const MapGeneratorC
   Rng rng(seed ^ kFurnitureStream);
   rng.Chance(0.5f);  // Legacy presence draw, kept so the item layout stays stable.
   if (!FurnitureEnabled(c)) return;
+  Rng meters(seed ^ kParkingMeterStream);
 
   // Copies, not pointers: appending furniture reallocates scene->obstacles.
   // A generated building counts as its full outline (one entry per building):
@@ -6815,6 +6820,9 @@ void EmitStreetFurniture(Scene* scene, const CityPlan& city, const MapGeneratorC
       const glm::vec2 dir = (b - a) / length;
       glm::vec2 inward(-dir.y, dir.x);
       if (glm::dot(inward, centroid - a) < 0.0f) inward = -inward;
+      // Meter a whole frontage at a time. Only plain post stations change
+      // type, so other furniture keeps its original draws and spacing.
+      const bool metered = meters.Chance(0.5f);
       // Seeded stations along the curb. Every draw happens whether or not the
       // station passes its checks, so a rejected item never reshuffles the
       // rest of the seed's furniture.
@@ -6825,7 +6833,7 @@ void EmitStreetFurniture(Scene* scene, const CityPlan& city, const MapGeneratorC
         const bool skip = rng.Chance(0.35f);  // Density: some stretches stay bare.
         along += rng.Float(4.5f, 9.0f);
         if (skip) continue;
-        const FurnitureSpec& spec = kFurnitureSpecs[kind];
+        const FurnitureSpec& spec = metered && kind == kSignPost ? kParkingMeter : kFurnitureSpecs[kind];
         const glm::vec3 size = spec.model == StreetFixtureModel::None
                                    ? spec.boxExtent : StreetFixtureExtent(spec.model);
         const float halfOut = 0.5f * std::max(size.x, size.z);
@@ -6860,7 +6868,7 @@ void EmitStreetFurniture(Scene* scene, const CityPlan& city, const MapGeneratorC
           scene->obstacles.back().fixtureYaw = std::atan2(-inward.x, inward.y);
           scene->obstacles.back().fixtureBaseY = baseY + kSidewalkHeight;
         }
-        if (kind == 4) {
+        if (kind == kLampPost) {
           // The thin obstacle is the physical pole. Its visible arm is a
           // fixture aimed out from the curb so the lamp hangs over the road.
           const glm::vec2 outward = -inward;

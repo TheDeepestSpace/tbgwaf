@@ -243,6 +243,49 @@ camera-faded building's walls, floors and window frames are outlined.
 The AO sliders in the debug panel tune the contact shading: radius (default
 6.0), strength (1.0), quality (4 samples per ray) and softness (3 px blur).
 
+**Voxel AO hybrid (issue #447).** On top of the screen-space term, the AO
+view can march world-space hemisphere rays through a coarse occupancy grid
+baked from the static scene (buildings, massing, decks, terrain), adding the
+long-reach darkening in streets and courtyards that screen-space AO cannot
+see; destruction re-bakes only the grid chunks around the changed geometry.
+Quality comes in presets -- `Mobile` (12 rays, 2-unit voxels, 8-unit reach,
+half-res AO buffer), `Desktop` (48 rays, 1-unit voxels, 16-unit reach, warm
+bounce tint) and `Ultra` (128 rays, 0.5-unit voxels, 24-unit reach) -- picked
+in the debug panel's **AO preset** combo, by `?ao=off|mobile|desktop|ultra`
+on the web (plus numeric overrides `aoRays`, `aoGrid`, `aoDist`,
+`aoStrength`, `aoScale`, and 0/1 `aoVoxel`/`aoSsao`/`aoBounce`), or by the
+matching `TBGWAF_AO_PRESET` / `TBGWAF_AO_*` env vars natively. Unpinned,
+the default Dark mode starts on a tuned `mobile` tier everywhere (4 rays,
+~2-unit voxels, 15-unit reach, 0.55 strength, full-res AO buffer); in light
+mode the web page defaults mobile browsers (coarse pointer) to `mobile` and
+desktops to `desktop`. When no preset is pinned, the app steps the tier down whenever
+frame time stays over a 40 ms budget. Scenario YAML pins it with
+`render: {ao_preset: desktop, ao_mode: hybrid}` (`ao_mode` selects
+`ssao` / `voxel` / `hybrid`), and the visual runner's `--ao-preset` /
+`--ao-mode` flags override it for screenshot or profiling sweeps; the
+`voxel_ao_hybrid_desktop` scenario pins the desktop hybrid look, and
+`voxel_ao_render_tests` covers the combine, bounce tint, half-res path and
+the post-destruction re-bake. Camera-faded (see-through) geometry is
+excluded from that pane's grid -- a still-sealed voxel interior would
+darken everything seen through the cutaway to the occlusion cap -- and the
+see-through redraw itself is shaded by the occlusion the composite applied
+to the backdrop, so the ghost stays in the same tonal range as the world
+behind it instead of reading as flat white patches that flip with the
+camera angle (PR #448 review).
+
+**Soft block edges (issue #448).** Building and obstacle blocks shade with a
+small edge bevel: within a constant world-space radius of a block edge the
+fragment normal turns toward the adjacent face, following a rounded-edge
+falloff, so edges catch light, shadow and AO softly instead of ending in
+hard cube seams (the geometry itself stays a hard prism -- silhouettes are
+unchanged). It applies in both the normal and the AO view; figures, spheres
+and torn fracture pieces are untouched. The debug panel's **Edge bevel**
+checkbox (on by default via the AO quality presets) carries a radius slider
+(default 0.06 m, up to 0.25 m) and a strength slider; off restores the
+legacy hard-edge output bit-exactly. The visual runner's `--bevel on|off`
+flag overrides it for before/after sweeps, and the `edge_bevel_corner`
+scenario pins a building-corner close-up of the default-on look.
+
 ### Flag objective (CTF part 1)
 
 A scene (or scenario YAML `flag:` block) can enable a neutral flag at the map
@@ -364,6 +407,10 @@ captured as one PNG per team per turn, then diffed against the checked-in
 goldens under `tests/goldens/` with a pixelmatch-style tolerance
 (per-channel threshold + max differing-pixel fraction, so driver/AA noise
 doesn't fail the build but object-sized changes do).
+
+CI runs this suite split across the `visual-test-shard` matrix jobs
+(`tactics_visual_tests --shard i/N`); the `visual_tests` ctest target still
+runs every scenario.
 
 When a visual change is *intentional*, regenerate and commit the goldens:
 
@@ -488,8 +535,8 @@ empty-mag clip dumps the whole magazine at the weapon's own fire interval,
 each bullet leaving its own scattered tracer line (drag to orbit,
 scroll to zoom, play/pause and scrub the loop) — and a turntable for every
 street fixture model the urban map places (sedan, SUV, pickup, coach bus,
-bench, newsstand, planter, dumpster, trash bin, fire hydrant), each at its
-in-game size, plus one
+bench, newsstand, planter, dumpster, trash bin, fire hydrant, parking meter),
+each at its in-game size, plus one
 item per building kind (residential, mixed-use, office, commercial hall, civic tower,
 parking garage): a real generated building cut out of its city
 (`src/gallery/BuildingShowcase.*`) and drawn by the game's own renderer, the camera
@@ -530,8 +577,9 @@ recorded the same way: a plan job sizes the shard matrix
 (`--master --plan`), `scenario_shard` jobs record in parallel
 (`fail-fast: false`), and a `collect` job builds the page with
 `--collect --allow-missing`, so scenarios from a failed or hung shard are
-marked failed instead of losing the other shards' videos. Only `publish`
-holds `gh-pages-deploy`.
+marked failed instead of losing the other shards' videos. The `publish` job
+files a request with the debounced gh-pages publisher instead of pushing
+itself (see [docs/gh-pages-publishing.md](docs/gh-pages-publishing.md)).
 
 ## Online play (server)
 
@@ -545,6 +593,12 @@ cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DTBGWAF_BUILD_CLIENT=OFF
 cmake --build build
 ./build/tbgwaf_server --port 8080     # PORT env var also works; GET /health -> 200
 ```
+
+**Persistence:** `TBGWAF_DB_PATH=/path/games.db` (or `--db FILE`) stores two-player
+matches in SQLite so they survive reconnects and restarts; the menu gets
+**My games** (Resume / Replay). See [docs/persistence.md](docs/persistence.md).
+The `integration` scenario suite (`tests/integration/`, ctest `integration_tests`)
+exercises this against a real server.
 
 `-DTBGWAF_BUILD_CLIENT=OFF` skips the SDL2/GLES app and GL-based tests;
 `-DTBGWAF_BUILD_SERVER=OFF` skips the server. Both default to ON.
@@ -634,8 +688,11 @@ target to GitHub Pages automatically (`.github/workflows/pages.yml`).
 Pull requests also get their own preview build, published to a per-PR
 subdirectory (`pr-preview/pr-<number>/`) on the `gh-pages` branch
 (`.github/workflows/pr-preview.yml`) without touching the production build.
-The workflow comments on the PR with a link to the preview once it's ready,
-and removes the preview automatically when the PR closes.
+The workflow comments on the PR with a link to the preview, and the preview
+is removed automatically when the PR closes. All gh-pages publishing is
+batched by a debounced publisher so Pages builds can finish (one push per
+quiet period; pages typically go live 15-45 min after their job) — see
+[docs/gh-pages-publishing.md](docs/gh-pages-publishing.md).
 
 ## App flow
 
@@ -669,6 +726,7 @@ flowchart TD
     builder_edit -->|back_to_builder| builder
     gameplay -->|back_to_builder| builder
     room -->|create_room| gameplay
+    room -->|create_ai_room| gameplay
     room -->|join_room| gameplay
     room -->|back| game_mode
 ```
@@ -696,6 +754,15 @@ flowchart TD
     fire setting applies). Walls and terrain are untouched. Enemy grenades
     are fogged like figures: visible only while inside your squad's FOV;
     the explosion itself is shown to everyone.
+  - **Then...** (issue #399): with an action planned, chain another one
+    after it in the same turn. A turn's actions play back to back within a
+    5 s budget (move = distance / run speed, peek 3 s, shot = one weapon
+    interval each). A peek or burst may run past 5 s: the figure freezes
+    mid-action at the 5 s mark, holds that pose (exposed, if mid-peek)
+    through planning, and finishes first thing next round, which shortens
+    that turn's budget by the same amount. Each squad card shows that figure's
+    turn budget bar. See
+    [docs/multi-action-turns.md](docs/multi-action-turns.md).
 - **Right-click drag** to orbit the camera; **scroll** to zoom. Either side
   can freely look around its own viewport at any time.
 - **Esc** cancels the current action/selection.

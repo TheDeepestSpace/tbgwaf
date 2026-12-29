@@ -128,6 +128,12 @@ struct ScenarioAction {
   float bombRadius = 3.5f;         // Bomb only: blast radius.
   float bombImpulse = 1.0f;        // Bomb only: debris launch-velocity scale.
   std::optional<float> bombAt;     // Bomb only: arm for this round time.
+  // Move/Shoot/Peek/Pass (issue #399): `then: true` presses "Then..." on the
+  // actor's action menu first, so the step's action is appended after the
+  // figure's current plan (a multi-action turn) instead of replacing it.
+  // With `expect_noop`, a refused "Then..." (nothing to append to, or the
+  // chain already fills the 5 s budget) is the expected outcome.
+  bool then = false;
   // Camera only (PR #436 review): moves a pane's view mid-script, the way
   // a player orbits/pans/zooms, so a capture can pin what the new view
   // shows (e.g. a building fading see-through once it hides a figure).
@@ -193,6 +199,25 @@ struct ScenarioAssertion {
   std::optional<glm::vec3> flagPosition;
   std::optional<Team> flagVisibleTo;
 
+  // Multi-action turns (issue #399), paired with `unit`:
+  //   chain_actions: actions planned this turn (planPrefix + plan).
+  //   carry_seconds: seconds of last round's frozen remainder (within tolerance).
+  //   budget_used: seconds of the 5 s budget the chain uses, carry included
+  //     (may exceed 5 when the chain overruns).
+  //   move_range: how far a move planned now could reach (remaining budget x
+  //     run speed), within tolerance.
+  //   carry_type: move | peek | shoot -- the frozen action (first carried one).
+  //   peeking: the figure is leaned out of a peek right now.
+  //   needs_plan: the figure still has to be planned before Commit Round.
+  std::optional<int> chainActions;
+  std::optional<float> carrySeconds;
+  std::optional<float> budgetUsed;
+  std::optional<float> moveRange;
+  std::optional<std::string> carryType;
+  std::optional<bool> peeking;
+  std::optional<bool> needsPlan;
+  // Not unit-scoped: whether Commit Round is available.
+  std::optional<bool> canCommit;
   // Destruction at the round map's edge (issue #398). `solid_at` + `solid`:
   // the point lies (true) / does not lie (false) inside a live, drawn
   // obstacle -- a building's still-standing wall or solid, honouring a
@@ -262,6 +287,14 @@ struct Scenario {
   //   npr: false (default) | true -- screen-space ink outlines on top of the
   //     AO view (RenderDebugOptions::npr), including the see-through pass's
   //     outlines of faded buildings and their window edges.
+  //   ao_preset: "off" | "mobile" | "desktop" | "ultra" -- voxel AO quality
+  //     preset (issue #447; gfx::ApplyAoQualityPreset), which also applies
+  //     that tier's soft-lighting look (PR #448 follow-up;
+  //     gfx::ApplyLightingPreset). Empty (default) keeps the pre-#447
+  //     SSAO-only look all existing goldens pin.
+  //   ao_mode: "ssao" | "voxel" | "hybrid" -- which AO terms stay on, applied
+  //     after ao_preset (the screenshot matrix: SSAO only / voxel only /
+  //     both). Empty keeps the preset's own flags.
   //   squad_panel: false (default) | true -- draw each pane's squad profile
   //     cards panel (issue #425). Off by default so pre-panel goldens stay
   //     unchanged (the decorative-trees treatment).
@@ -276,6 +309,8 @@ struct Scenario {
   bool thermal = false;
   bool thermalBlackHot = true;
   bool npr = false;
+  std::string aoPreset;
+  std::string aoMode;
   bool squadPanel = false;
   bool squadPanelCollapsed = false;
   std::optional<int> squadHoverUnit;

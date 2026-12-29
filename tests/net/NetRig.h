@@ -52,10 +52,12 @@ struct ServerProcess {
   // Set once the process is known to have exited (see Liveness()).
   int exitStatus = -1;
 
-  // `extraArgs` are appended to the test-control command line (e.g.
-  // {"--idle-timeout-ms", "500"} in the keepalive regression test).
+  // `extraArgs` are appended to the command line (e.g. {"--db", path}).
   bool Start(const std::string& binary, std::string* error,
-             const std::vector<std::string>& extraArgs = {}) {
+             const std::vector<std::string>& extraArgs = {}, int waitMs = kWaitMs) {
+    gamePort = controlPort = 0;
+    exitStatus = -1;
+    RemoveLog();  // A restart: drop the previous run's log.
     char tmpl[] = "/tmp/tbgwaf_server_testctl.XXXXXX";
     const int logFd = mkstemp(tmpl);
     if (logFd < 0) {
@@ -80,7 +82,7 @@ struct ServerProcess {
     }
     close(logFd);
     // Wait for the startup banner: "...listening on A:PORT" then "...control tap on A:PORT".
-    const int64_t deadline = NowMs() + kWaitMs;
+    const int64_t deadline = NowMs() + waitMs;
     while ((gamePort == 0 || controlPort == 0) && NowMs() < deadline) {
       const std::string text = ReadLog();
       auto portAfter = [&](const char* marker) -> uint16_t {
@@ -102,6 +104,16 @@ struct ServerProcess {
       return false;
     }
     return true;
+  }
+
+  // SIGKILL: no shutdown path runs (a crash).
+  void Crash() {
+    if (pid <= 0) return;
+    kill(pid, SIGKILL);
+    int status = 0;
+    waitpid(pid, &status, 0);
+    exitStatus = status;
+    pid = -1;
   }
 
   std::string ReadLog() const {
@@ -164,6 +176,10 @@ struct ServerProcess {
       waitpid(pid, &status, 0);
       pid = -1;
     }
+    RemoveLog();
+  }
+
+  void RemoveLog() {
     if (!logPath.empty() && !std::getenv("TBGWAF_KEEP_SERVER_LOG")) unlink(logPath.c_str());
   }
 };

@@ -27,6 +27,8 @@ window.MAP_SEED_GOLDENS = [
   "city_overpass_inner_fork_terrain_seed_7.png",
   "city_overpass_ramp_up_ramp_down_seed_33.png",
   "city_overpass_through_seed_4.png",
+  "city_parking_meter_seed_1.png",
+  "city_parking_meter_seed_42.png",
   "city_random_seed_15121.png",
   "city_random_seed_16478.png",
   "city_random_seed_18035.png",

@@ -1,5 +1,5 @@
 {
-  "commit": "d09fbad217e69413a2830cf93af1c690550ede17",
+  "commit": "44182209770dc01d1c0bfbb71d20abc0f7302375",
   "scenarios": {
     "tests/scenarios/bomb_building_collapse_kills_figure.yaml": {
       "stem": "bomb_building_collapse_kills_figure",
@@ -688,6 +688,56 @@
     },
     "tests/scenarios/turn_animation_angles.yaml": {
       "stem": "turn_animation_angles",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/turn_chain_dies_mid_chain.yaml": {
+      "stem": "turn_chain_dies_mid_chain",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/turn_chain_interrupted_by_stop.yaml": {
+      "stem": "turn_chain_interrupted_by_stop",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/turn_chain_invalid_appends.yaml": {
+      "stem": "turn_chain_invalid_appends",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/turn_chain_move_then_shoot.yaml": {
+      "stem": "turn_chain_move_then_shoot",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/turn_chain_peek_then_move_exact_budget.yaml": {
+      "stem": "turn_chain_peek_then_move_exact_budget",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/turn_chain_three_actions.yaml": {
+      "stem": "turn_chain_three_actions",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/turn_chain_window_aim_in_move_budget.yaml": {
+      "stem": "turn_chain_window_aim_in_move_budget",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/turn_overrun_carries_into_round_after.yaml": {
+      "stem": "turn_overrun_carries_into_round_after",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/turn_overrun_mid_peek_frozen_exposed.yaml": {
+      "stem": "turn_overrun_mid_peek_frozen_exposed",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/turn_overrun_mid_shoot_carry_and_recover.yaml": {
+      "stem": "turn_overrun_mid_shoot_carry_and_recover",
       "ok": true,
       "have_video": true
     },

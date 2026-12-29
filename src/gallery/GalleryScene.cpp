@@ -41,7 +41,7 @@ constexpr float kFlagGrabLoopSeconds =
 // Same single directional light as the game scene, minus the shadow map:
 // the gallery shows one model on an empty stage, so shadows would only
 // add cross-driver noise to the goldens.
-const char* kLitVertexShaderSrc = R"(#version 300 es
+const std::string kLitVertexShaderSrc = gfx::FigureVertexShader(R"(
 layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec3 aNormal;
 uniform mat4 uMVP;
@@ -49,12 +49,15 @@ uniform mat4 uModel;
 out vec3 vWorldPos;
 out vec3 vWorldNormal;
 void main() {
-  vec4 world = uModel * vec4(aPos, 1.0);
+  vec4 position = vec4(aPos, 1.0);
+  vec3 normal = aNormal;
+  SkinVertex(position, normal);
+  vec4 world = uModel * position;
   vWorldPos = world.xyz;
-  vWorldNormal = transpose(inverse(mat3(uModel))) * aNormal;
-  gl_Position = uMVP * vec4(aPos, 1.0);
+  vWorldNormal = transpose(inverse(mat3(uModel))) * normal;
+  gl_Position = uMVP * position;
 }
-)";
+)");
 
 const char* kLitFragmentShaderSrc = R"(#version 300 es
 precision highp float;
@@ -428,6 +431,7 @@ bool GalleryRenderer::Init() {
   }
   cubeMesh_.Init();
   sphereMesh_.Init();
+  figureMesh_.Init();
   fixtureMesh_.Init();
   glEnable(GL_DEPTH_TEST);
   return true;
@@ -436,6 +440,7 @@ bool GalleryRenderer::Init() {
 void GalleryRenderer::Destroy() {
   fixtureMesh_.Destroy();
   fixtureMeshItem_ = -1;
+  figureMesh_.Destroy();
   sphereMesh_.Destroy();
   cubeMesh_.Destroy();
 }
@@ -577,8 +582,12 @@ void GalleryRenderer::Render(int itemIndex, double t, const ViewState& view, int
         parts.push_back(TracerPart(aimed.MuzzlePosition(), BulletEnd(aimed, i), color));
       }
     }
-    const gfx::FigureParts figure = gfx::BuildFigure(unit);
-    parts.insert(parts.end(), figure.begin(), figure.end());
+    const gfx::Figure figure = gfx::BuildFigure(unit);
+    litShader_.SetMat4("uModel", glm::mat4(1));
+    litShader_.SetMat4("uMVP", viewProj);
+    litShader_.SetVec4("uColor", figure.color);
+    figureMesh_.Draw(litShader_, figure.world);
+    parts.insert(parts.end(), figure.attachments.begin(), figure.attachments.end());
   }
 
   for (const gfx::FigurePart& part : parts) {

@@ -27,26 +27,6 @@ constexpr int kMaxSimSteps = kRagdollSteps;  // Hard cap on simulated steps.
 static_assert(kMaxSimSteps * kRagdollStep >= tactics::constants::kKnockdownMaxSeconds - 1e-3f,
               "ragdoll must cover the longest knockdown timer");
 
-// Standing pose in the figure frame (+X forward, +Y up, +Z right), matching
-// the proportions in FigureRig.cpp.
-const glm::vec3 kStanding[kRagJointCount] = {
-    {0.0f, 1.375f, 0.0f},    // Head
-    {0.0f, 1.0f, 0.0f},      // Neck
-    {0.0f, 0.42f, 0.0f},     // Pelvis
-    {0.0f, 0.93f, -0.30f},   // ShoulderL
-    {0.0f, 0.93f, 0.30f},    // ShoulderR
-    {0.0f, 0.67f, -0.33f},   // ElbowL
-    {0.0f, 0.67f, 0.33f},    // ElbowR
-    {0.0f, 0.44f, -0.33f},   // HandL
-    {0.0f, 0.44f, 0.33f},    // HandR
-    {0.0f, 0.42f, -0.16f},   // HipL
-    {0.0f, 0.42f, 0.16f},    // HipR
-    {0.0f, 0.20f, -0.16f},   // KneeL
-    {0.0f, 0.20f, 0.16f},    // KneeR
-    {0.0f, 0.0f, -0.16f},    // FootL
-    {0.0f, 0.0f, 0.16f},     // FootR
-};
-
 // Height of each joint's centre above the ground when resting on it.
 const float kGroundOffset[kRagJointCount] = {
     0.36f, 0.14f, 0.20f, 0.16f, 0.16f, 0.10f, 0.10f, 0.08f,
@@ -370,9 +350,10 @@ const std::vector<Link>& Links() {
         {kRagHipL, kRagFootL},
         {kRagHipR, kRagFootR},
     };
+    const RagdollPose bind = JointPositions(FigureBindPose().World());
     std::vector<Link> out;
     for (const auto& p : pairs) {
-      out.push_back({p[0], p[1], glm::length(kStanding[p[0]] - kStanding[p[1]])});
+      out.push_back({p[0], p[1], glm::length(bind[p[0]] - bind[p[1]])});
     }
     return out;
   }();
@@ -393,9 +374,14 @@ struct Trajectory {
 
 bool SameAnimation(const Unit& a, const Unit& b) {
   return a.walkPhase == b.walkPhase && a.walkBlend == b.walkBlend &&
-         a.climbBlend == b.climbBlend &&
+         a.climbBlend == b.climbBlend && a.turnLag == b.turnLag &&
+         a.coverBlend == b.coverBlend && a.coverKind == b.coverKind && a.coverYaw == b.coverYaw &&
+         a.facingPitch == b.facingPitch && a.peekElapsed == b.peekElapsed &&
+         a.peekYaw == b.peekYaw && a.peekLean == b.peekLean && a.peekLegYaw == b.peekLegYaw &&
+         a.peekWallYaw == b.peekWallYaw &&
          a.idleElapsed == b.idleElapsed && a.shootElapsed == b.shootElapsed &&
          a.shootAimYaw == b.shootAimYaw && a.grabElapsed == b.grabElapsed && a.throwElapsed == b.throwElapsed &&
+         a.knockdownRideTravel == b.knockdownRideTravel &&
          a.rideTravel == b.rideTravel && a.rideLength == b.rideLength &&
          a.rideSlope == b.rideSlope && a.weapon == b.weapon;
 }
@@ -449,7 +435,8 @@ Trajectory Simulate(const Unit& unit) {
   const glm::vec3 side(-dir.z, 0.0f, dir.x);
   // Start from the pose the figure was actually in when it was hit (the
   // animation state is frozen from then on), not a neutral stand.
-  RagdollPose pos = AnimatedPose(unit), prev;
+  const BoneMatrices start = AnimatedFigurePose(unit).World();
+  RagdollPose pos = JointPositions(start), prev;
   for (int i = 0; i < kRagJointCount; ++i) {
     const glm::vec3 v = launchVelocity(unit.knockdownAxis, dir) * kLaunchWeight[i];
     prev[i] = pos[i] - v * kRagdollStep;
@@ -457,19 +444,13 @@ Trajectory Simulate(const Unit& unit) {
   traj.frames.reserve(kRagdollSteps + 1);
   traj.frames.push_back(pos);
 
-  // Weapon: starts in the right hand (barrel along the forearm, as drawn
-  // while held) and, if released, flies off with the hand's velocity.
+  // A released gun inherits the animated grip and the hand velocity.
   const bool drops = DropsWeapon(unit.id);
-  glm::vec3 gunPos = pos[kRagHandR];
+  glm::vec3 gunPos(start[Weapon][3]);
   glm::vec3 gunVel = (pos[kRagHandR] - prev[kRagHandR]) / kRagdollStep;
   glm::vec3 gunSpin(0.0f);
-  glm::quat gunRot(1.0f, 0.0f, 0.0f, 0.0f);
+  glm::quat gunRot = glm::quat_cast(start[Weapon]);
   {
-    glm::vec3 x = pos[kRagHandR] - pos[kRagElbowR];
-    x = glm::length(x) > 1e-5f ? glm::normalize(x) : dir;
-    glm::vec3 z = glm::cross(x, glm::vec3(0.0f, 1.0f, 0.0f));
-    z = glm::length(z) < 1e-4f ? glm::vec3(0.0f, 0.0f, 1.0f) : glm::normalize(z);
-    gunRot = glm::quat_cast(glm::mat3(x, glm::cross(z, x), z));
     // Tumble about the sideways axis (barrel flips over), plus a little yaw.
     const float s = std::sin(static_cast<float>(unit.id) * 7.531f);
     gunSpin = side * (kGunSpin * (0.5f + 0.5f * std::fabs(s)) * (s < 0 ? -1.0f : 1.0f)) +

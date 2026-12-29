@@ -3953,6 +3953,17 @@ void TestSecondHitOnFallingBodyIsRecorded() {
   CHECK(found);
 }
 
+void TestKnockdownFreezesCoverPose() {
+  GameLogic game(LegacyScene());
+  Unit* target = game.FindUnit(4);
+  target->coverKind = 2;
+  target->coverBlend = 0.85f;
+  target->alive = false;
+  target->knockdownElapsed = 0.0f;
+  game.Update(0.2f);
+  CHECK(target->coverBlend == 0.85f);
+}
+
 // Killed on a zipline: leaves the ride and remembers the drop to the ground.
 void TestKnockdownOnZiplineRecordsDrop() {
   GameLogic game(LegacyScene());
@@ -3967,6 +3978,7 @@ void TestKnockdownOnZiplineRecordsDrop() {
   CHECK(game.ResolveShot(*shooter, *target));
   CHECK(target->rideTravel < 0.0f);
   CHECK(target->knockdownDrop > 2.9f);
+  CHECK(target->knockdownRideTravel == 2.0f);
   GameSnapshot round;
   CHECK(DeserializeSnapshot(SerializeSnapshot(game.ExportState()), &round));
   bool found = false;
@@ -3974,6 +3986,10 @@ void TestKnockdownOnZiplineRecordsDrop() {
     if (u.id == target->id) found = u.knockdownDrop > 2.9f;
   }
   CHECK(found);
+  GameLogic replay(LegacyScene());
+  CHECK(replay.ImportState(round));
+  CHECK(replay.FindUnit(4)->rideTravel < 0.0f);
+  CHECK(replay.FindUnit(4)->knockdownRideTravel == 2.0f);
 }
 
 // A collapsed figure no longer fills its standing box: shots pass above it.
@@ -7324,6 +7340,7 @@ int main() {
   TestBulletsFlyToMapEdgeNotWeaponRange();
   TestKnockdownFreezesBetweenRounds();
   TestSecondHitOnFallingBodyIsRecorded();
+  TestKnockdownFreezesCoverPose();
   TestKnockdownOnZiplineRecordsDrop();
   TestFallenBoundsCollapse();
   TestBurstPlanSurvivesSnapshotAndClampsOnImport();

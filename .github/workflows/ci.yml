@@ -6,6 +6,13 @@ on:
   pull_request:
   workflow_dispatch:
 
+# Cancel superseded runs of the same branch/PR only. Key = workflow + PR number
+# (pull_request) or full ref (push/dispatch), so push and PR runs never cancel
+# each other and other branches are unaffected.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
   packages: read
@@ -75,18 +82,20 @@ jobs:
       - name: Build sharded test binaries
         run: |
           cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DTBGWAF_BUILD_CLIENT=OFF
-          cmake --build build --target tactics_map_generator_tests tactics_urban_terrain_tests tactics_jev_planner_tests tactics_server_tests
+          cmake --build build --target tactics_map_generator_tests tactics_urban_terrain_tests tactics_jev_planner_tests tactics_server_tests tactics_integration_tests tbgwaf_server_testctl
 
       - name: Check every test is covered by exactly one shard
         run: python3 scripts/ci_matrix.py check build
 
-      - name: Test review/performance page generators
+      - name: Test review/performance page generators and beta-tester publisher
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           python3 -B tests/scripts/test_master_baseline_overlay.py
+          python3 -B tests/scripts/test_beta_tester.py
           python3 -B tests/scripts/test_beta_route.py
           python3 -B tests/scripts/test_scenario_reuse.py
           python3 -B tests/scripts/test_gh_pages_lock.py
+          python3 -B tests/scripts/test_gh_pages_publisher.py
           python3 -B tests/scripts/test_master_shards.py
           python3 scripts/check_gh_pages_lock.py
 
@@ -101,6 +110,8 @@ jobs:
             build/tactics_urban_terrain_tests
             build/tactics_jev_planner_tests
             build/tactics_server_tests
+            build/tactics_integration_tests
+            build/tbgwaf_server_testctl
           retention-days: 1
 
   test-shard:
@@ -133,6 +144,49 @@ jobs:
           chmod +x bin/*
           ./bin/${{ matrix.binary }} --shard ${{ matrix.shard }} --timings
 
+  # The golden-screenshot suite (visual_tests) outgrew a single job's ctest
+  # timeout, so it is split by scenario. --shard takes its count from the
+  # matrix size: to add shards, only extend the list.
+  visual-test-shard:
+    needs: select_ci_image
+    if: ${{ !cancelled() && needs.select_ci_image.result == 'success' }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5]
+    name: visual_tests ${{ matrix.shard }}
+    container:
+      image: ${{ needs.select_ci_image.outputs.image-tag }}
+      options: --user root
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build
+        run: |
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --target tactics_visual_tests
+
+      - name: Run shard
+        env:
+          LIBGL_ALWAYS_SOFTWARE: 1
+          SDL_VIDEODRIVER: x11
+        run: |
+          xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24" \
+            build/tactics_visual_tests --out-dir build/visual_out \
+              --shard ${{ matrix.shard }}/${{ strategy.job-total }}
+
+      - name: Upload visual test output
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: visual_out-${{ matrix.shard }}
+          path: build/visual_out
+
   # Everything else, in parallel with the shards.
   build-and-test:
     needs: select_ci_image
@@ -164,62 +218,20 @@ jobs:
       - name: Build
         run: cmake --build build
 
-      # map_generator/urban_terrain/jev_planner/server run in the test-shard jobs,
-      # visual in the visual-shard jobs; the hud_* suite (PR #426) has its own
-      # hud-native-tests job.
+      # map_generator/urban_terrain/jev_planner/server/integration run in the
+      # test-shard jobs, visual in visual-test-shard; the hud_* suite (PR #426)
+      # has its own hud-native-tests job.
       - name: Test
-        run: ctest --test-dir build --output-on-failure -j"$(nproc)" -E '^(map_generator|urban_terrain|jev_planner|server|visual)_tests$|^hud_'
+        run: ctest --test-dir build --output-on-failure -j"$(nproc)" -E '^(map_generator|urban_terrain|jev_planner|server|integration|visual)_tests$|^hud_'
 
       - name: Upload visual test output
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: visual_out
-          path: build/map_visual_out
-
-  # The golden-screenshot suite (ctest's visual_tests) takes over an hour on one
-  # runner, so its scenarios are dealt round-robin across several.
-  visual-shard:
-    needs: select_ci_image
-    if: ${{ !cancelled() && needs.select_ci_image.result == 'success' }}
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [0, 1, 2, 3]
-    name: visual_tests ${{ matrix.shard }}/4
-    container:
-      image: ${{ needs.select_ci_image.outputs.image-tag }}
-      options: --user root
-      credentials:
-        username: ${{ github.actor }}
-        password: ${{ secrets.GITHUB_TOKEN }}
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Build
-        run: |
-          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-          cmake --build build --target tactics_visual_tests
-
-      - name: Run shard
-        env:
-          SHARD: ${{ matrix.shard }}
-          SHARD_COUNT: ${{ strategy.job-total }}
-          LIBGL_ALWAYS_SOFTWARE: "1"
-          SDL_VIDEODRIVER: x11
-        run: |
-          ls tests/scenarios/*.yaml | awk -v n="$SHARD_COUNT" -v i="$SHARD" 'NR % n == i' |
-            xargs -x xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24" \
-              build/tactics_visual_tests --out-dir build/visual_out
-
-      - name: Upload visual test output
-        if: failure()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: visual_out_${{ matrix.shard }}
-          path: build/visual_out
+          path: |
+            build/map_visual_out
+            build/integration_visual_out
 
   # Server-only build: proves the SDL2/EGL/GLESv2 dev packages aren't
   # needed for the headless targets (runs from a scratch build dir).
@@ -241,7 +253,7 @@ jobs:
         run: |
           cmake -B build-headless -G Ninja -DCMAKE_BUILD_TYPE=Release -DTBGWAF_BUILD_CLIENT=OFF
           cmake --build build-headless
-          ctest --test-dir build-headless --output-on-failure -j"$(nproc)" -E '^(map_generator|urban_terrain|jev_planner|server)_tests$'
+          ctest --test-dir build-headless --output-on-failure -j"$(nproc)" -E '^(map_generator|urban_terrain|jev_planner|server|integration)_tests$'
 
   # HUD input tests (PR #426), their own suite: the hud_tests unit binary
   # (tracker/card symbology against a real ImGui context, including the
@@ -330,7 +342,7 @@ jobs:
   # protection must not name individual shard jobs.
   ci-gate:
     if: always()
-    needs: [browser-and-adapter-tests, select_ci_image, plan-shards, test-shard, build-and-test, visual-shard, headless-build-and-test, hud-native-tests, hud-browser-tests]
+    needs: [browser-and-adapter-tests, select_ci_image, plan-shards, test-shard, build-and-test, visual-test-shard, headless-build-and-test, hud-native-tests, hud-browser-tests]
     runs-on: ubuntu-latest
     steps:
       - name: Require all jobs to succeed

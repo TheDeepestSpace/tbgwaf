@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cfloat>
 #include <cmath>
 #include <cstdio>
 #include <initializer_list>
@@ -10,6 +11,7 @@
 
 #include <glm/gtc/matrix_transform.hpp>
 
+#include "game/ActionChain.h"
 #include "game/Cover.h"
 #include "game/Unit.h"
 #include "gfx/FigureRig.h"
@@ -497,6 +499,14 @@ HudActions DrawHud(const GameLogic& game, Team team, bool planning, const PaneRe
           return pressed;
         };
         if (game.Mode() == InputMode::ActionMenu) {
+          // Issue #399: where the turn stands while chaining on.
+          const float used = game.AppendPending() ? game.SlotStartSeconds(*selected)
+                                                  : tactics::ChainSeconds(*selected);
+          if (game.AppendPending()) {
+            ImGui::Text("Then... (%.1f s of 5 s used)", used);
+          } else if (used > 0.0f) {
+            ImGui::Text("Turn: %.1f s of 5 s", used);
+          }
           // Two rows: Move / Shoot / Throw, then every peek glyph (greyed
           // unless that side is open -- tactical peek, issue #291: offered
           // while the figure stands beside an open corner) and Pass.
@@ -912,12 +922,81 @@ FigureTrackerState TrackerStateFor(const GameLogic& game, const Unit& unit, bool
   return FigureTrackerState::Pending;
 }
 
+// Issue #399, folded into the squad cards: the figure's 5 s turn budget as
+// a bar across the card. Carried-over remainder first (dimmed, hatched),
+// then the chain planned so far with a divider after each action. The bar
+// spans exactly 5 s; time chained past it wraps onto a second row of the
+// same width just below (5-10 s, the card always reserves the room), keeping
+// the action's colour, hatched like carried time since that's what it will
+// be next turn. Overflow isn't an error, so it gets no warning styling.
+// While a round plays a white playhead marks the clock. Returns the chain's
+// total seconds (0 for a dead figure).
+float DrawCardBudget(ImDrawList* dl, const GameLogic& game, const Unit& unit, const ImVec2& mn,
+                     const ImVec2& mx, float rowPitch, ImU32 trough, ImU32 fill,
+                     ImU32 carriedFill, ImU32 frame) {
+  const float budget = tactics::kTurnBudgetSeconds;
+  const float pxPerSecond = (mx.x - mn.x) / budget;
+  const float h = mx.y - mn.y;
+  auto hatch = [&](float x0, float x1, float y0) {
+    dl->PushClipRect(ImVec2(x0, y0), ImVec2(x1, y0 + h), true);
+    for (float x = x0 - h; x < x1; x += 4.0f) {
+      dl->AddLine(ImVec2(x, y0 + h), ImVec2(x + h, y0), IM_COL32(20, 20, 20, 170));
+    }
+    dl->PopClipRect();
+  };
+  dl->AddRectFilled(mn, mx, trough);
+  std::vector<GameLogic::TurnSegment> segments;
+  float total = 0.0f;
+  if (unit.alive) {
+    segments = game.TurnSegments(unit);
+    for (const GameLogic::TurnSegment& seg : segments) total += seg.seconds;
+  }
+  const bool overflow = total > budget + tactics::kChainEpsilon;
+  // Second row: the overflow (anything past 10 s is clamped to its end).
+  const float y2 = mn.y + rowPitch;
+  if (overflow) {
+    const float ox1 = mn.x + std::min(total - budget, budget) * pxPerSecond;
+    dl->AddRectFilled(ImVec2(mn.x, y2), ImVec2(ox1, y2 + h), trough);
+  }
+  float t = 0.0f;
+  for (const GameLogic::TurnSegment& seg : segments) {
+    const float t0 = t;
+    t += seg.seconds;
+    // Each row covers [row * 5, row * 5 + 5) seconds.
+    for (int row = 0; row < 2; ++row) {
+      const float rs = row * budget;
+      const float a = std::clamp(t0 - rs, 0.0f, budget);
+      const float b = std::clamp(t - rs, 0.0f, budget);
+      if (b <= a) continue;
+      const float y0 = row == 0 ? mn.y : y2;
+      const float x0 = mn.x + a * pxPerSecond, x1 = mn.x + b * pxPerSecond;
+      dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y0 + h), seg.carried ? carriedFill : fill);
+      if (seg.carried || row > 0) hatch(x0, x1, y0);
+      // Divider at the action's end (the row edge is framed already).
+      if (b < budget) {
+        dl->AddLine(ImVec2(x1, y0), ImVec2(x1, y0 + h), IM_COL32(20, 20, 20, 220));
+      }
+    }
+  }
+  if (unit.alive && game.Mode() == InputMode::Executing) {
+    const float x = mn.x + std::min(game.ExecutionElapsed(), budget) * pxPerSecond;
+    dl->AddLine(ImVec2(x, mn.y - 2.0f), ImVec2(x, mx.y + 2.0f), IM_COL32(255, 255, 255, 255),
+                2.0f);
+  }
+  dl->AddRect(mn, mx, frame);
+  if (overflow) {
+    const float ox1 = mn.x + std::min(total - budget, budget) * pxPerSecond;
+    dl->AddRect(ImVec2(mn.x, y2), ImVec2(ox1, y2 + h), frame);
+  }
+  return total;
+}
+
 }  // namespace
 
-void DrawFigureTracker(const Unit& unit, FigureTrackerState state, bool animate, double time,
-                       const PaneRect& rect, int windowHeight, const gfx::OrbitCamera& camera) {
+bool FigureTrackerRect(const Unit& unit, const gfx::OrbitCamera& camera, const PaneRect& rect,
+                       int windowHeight, glm::vec2* outMin, glm::vec2* outMax) {
   ImVec2 mn, mx;
-  if (!FigureScreenBox(unit, camera, rect, windowHeight, &mn, &mx)) return;
+  if (!FigureScreenBox(unit, camera, rect, windowHeight, &mn, &mx)) return false;
   constexpr float kBoxPad = 4.0f;  // Same framing as the card-hover tracker.
   mn = ImVec2(mn.x - kBoxPad, mn.y - kBoxPad);
   mx = ImVec2(mx.x + kBoxPad, mx.y + kBoxPad);
@@ -925,7 +1004,7 @@ void DrawFigureTracker(const Unit& unit, FigureTrackerState state, bool animate,
   // Off-pane figures get no box (and none bleeds into the other pane).
   const ImVec2 clipMin(static_cast<float>(rect.x), 0.0f);
   const ImVec2 clipMax(static_cast<float>(rect.x + rect.width), static_cast<float>(windowHeight));
-  if (mx.x < clipMin.x || mn.x > clipMax.x || mx.y < clipMin.y || mn.y > clipMax.y) return;
+  if (mx.x < clipMin.x || mn.x > clipMax.x || mx.y < clipMin.y || mn.y > clipMax.y) return false;
   // A figure projected at a grazing angle (tiny positive clip w) can span
   // millions of pixels while still crossing the pane; drawing its dashes
   // would emit millions of segments. Everything beyond the pane is clipped
@@ -933,6 +1012,49 @@ void DrawFigureTracker(const Unit& unit, FigureTrackerState state, bool animate,
   constexpr float kClampSlack = 64.0f;
   mn = ImVec2(std::max(mn.x, clipMin.x - kClampSlack), std::max(mn.y, clipMin.y - kClampSlack));
   mx = ImVec2(std::min(mx.x, clipMax.x + kClampSlack), std::min(mx.y, clipMax.y + kClampSlack));
+  *outMin = glm::vec2(mn.x, mn.y);
+  *outMax = glm::vec2(mx.x, mx.y);
+  return true;
+}
+
+int PickFigureByTracker(const std::vector<Unit>& units, const gfx::OrbitCamera& camera,
+                        const PaneRect& rect, int windowHeight, glm::vec2 point) {
+  // Only the part inside the pane is drawn, so only that part is hittable.
+  if (point.x < static_cast<float>(rect.x) || point.x > static_cast<float>(rect.x + rect.width) ||
+      point.y < 0.0f || point.y > static_cast<float>(windowHeight)) {
+    return -1;
+  }
+  const glm::vec3 eye = camera.Position();
+  int bestId = -1;
+  float bestDist = 0.0f, bestCentre = 0.0f;
+  for (const Unit& unit : units) {
+    if (!unit.alive) continue;
+    glm::vec2 mn, mx;
+    if (!FigureTrackerRect(unit, camera, rect, windowHeight, &mn, &mx)) continue;
+    if (point.x < mn.x || point.x > mx.x || point.y < mn.y || point.y > mx.y) continue;
+    const glm::vec3 d = unit.position - eye;
+    const float dist = glm::dot(d, d);
+    const glm::vec2 c = (mn + mx) * 0.5f;
+    const float centre = glm::dot(point - c, point - c);
+    const bool better = bestId < 0 || dist < bestDist ||
+                        (dist == bestDist && (centre < bestCentre ||
+                                              (centre == bestCentre && unit.id < bestId)));
+    if (better) {
+      bestId = unit.id;
+      bestDist = dist;
+      bestCentre = centre;
+    }
+  }
+  return bestId;
+}
+
+void DrawFigureTracker(const Unit& unit, FigureTrackerState state, bool animate, double time,
+                       const PaneRect& rect, int windowHeight, const gfx::OrbitCamera& camera) {
+  glm::vec2 boxMin, boxMax;
+  if (!FigureTrackerRect(unit, camera, rect, windowHeight, &boxMin, &boxMax)) return;
+  const ImVec2 mn(boxMin.x, boxMin.y), mx(boxMax.x, boxMax.y);
+  const ImVec2 clipMin(static_cast<float>(rect.x), 0.0f);
+  const ImVec2 clipMax(static_cast<float>(rect.x + rect.width), static_cast<float>(windowHeight));
   // Background list: over the 3D scene (so through walls), under HUD windows.
   ImDrawList* dl = ImGui::GetBackgroundDrawList();
   dl->PushClipRect(clipMin, clipMax, true);
@@ -1055,7 +1177,13 @@ SquadPanelActions DrawSquadPanel(const GameLogic& game, Team team, bool planning
   constexpr float kPhotoTop = kBarTop + kBarHeight + 3.0f;
   constexpr float kPhotoHeight = 70.0f;
   constexpr float kRowTop = kPhotoTop + kPhotoHeight + 4.0f;
-    constexpr float kCardHeight = kRowTop + 2.0f * kSlot + kSlotGap + kPad;
+  // Turn budget (issue #399) under the order rows: a "x.x / 5 s" readout,
+  // then the 5 s bar, then room for a second row that takes any overflow.
+  const float kBudgetTextTop = kRowTop + 2.0f * kSlot + kSlotGap + 3.0f;
+  const float kBudgetBarTop = kBudgetTextTop + ImGui::GetTextLineHeight() + 1.0f;
+  constexpr float kBudgetBarHeight = 7.0f;
+  constexpr float kBudgetRowPitch = kBudgetBarHeight + 3.0f;
+  const float kCardHeight = kBudgetBarTop + kBudgetRowPitch + kBudgetBarHeight + kPad + 2.0f;
 
   const ImU32 cardBg = thermal ? IM_COL32(8, 42, 16, 200) : IM_COL32(35, 35, 45, 200);
   const ImU32 photoBg = thermal ? IM_COL32(4, 24, 10, 255) : IM_COL32(20, 20, 28, 255);
@@ -1224,6 +1352,26 @@ SquadPanelActions DrawSquadPanel(const GameLogic& game, Team team, bool planning
       }
       Slot(OrderIcon::Pass, true, K::Pass, 1, 3);
     }
+    // Turn budget: readout + bar under the order rows.
+    {
+      const ImVec2 bMin(top.x + kPad, top.y + kBudgetBarTop);
+      const ImVec2 bMax(bottom.x - kPad, bMin.y + kBudgetBarHeight);
+      const float total = DrawCardBudget(
+          dl, game, unit, bMin, bMax, kBudgetRowPitch,
+          thermal ? IM_COL32(25, 60, 32, 255) : IM_COL32(40, 40, 48, 255),
+          thermal ? IM_COL32(110, 255, 130, 230) : IM_COL32(80, 200, 110, 235),
+          thermal ? IM_COL32(70, 170, 85, 160) : IM_COL32(80, 200, 110, 150), dim);
+      char text[32];
+      const ImU32 textColor = ink;
+      if (!unit.alive) {
+        std::snprintf(text, sizeof(text), "-- / 5 s");
+      } else if (total > tactics::kTurnBudgetSeconds + tactics::kChainEpsilon) {
+        std::snprintf(text, sizeof(text), "5.0 s +%.1f", total - tactics::kTurnBudgetSeconds);
+      } else {
+        std::snprintf(text, sizeof(text), "%.1f / 5 s", total);
+      }
+      dl->AddText(ImVec2(top.x + kPad, top.y + kBudgetTextTop), textColor, text);
+    }
     // Reserve the whole card, whatever the row drew.
     ImGui::SetCursorScreenPos(ImVec2(top.x, top.y + kRowTop));
     ImGui::Dummy(ImVec2(kCardWidth, kCardHeight - kRowTop));
@@ -1376,6 +1524,9 @@ TimelineActions DrawTimeline(const tactics::TurnTimeline& timeline,
 void DrawDebugPanel(bool& disableFov, bool& coverView, bool& disableShadows, bool& thermal, bool& thermalBlackHot,
                     bool& darkMode, float& thermalFovAlpha, float& whiteHotGray, float& whiteHotContrast,
                     float& aoRadius, float& aoStrength, int& aoQuality, int& aoSoftness,
+                    int& aoQualityPreset, gfx::VoxelAoSettings& voxelAo,
+                    gfx::LightingSettings& lighting, bool& lightingReset,
+                    float& shadowVisibility, float& shadowDarkness,
                     bool& disableOcclusionFade, bool& npr, gfx::NprSettings& nprSettings,
                     bool& showFps, bool& showRotationDome, bool& showServerMemory,
                     float fps, float frameMs,
@@ -1385,63 +1536,23 @@ void DrawDebugPanel(bool& disableFov, bool& coverView, bool& disableShadows, boo
   ImGui::SetNextWindowPos(ImVec2(10.0f, top), ImGuiCond_Always);
   // Once per run (not FirstUseEver) so a saved imgui.ini can't reopen it at startup.
   ImGui::SetNextWindowCollapsed(true, ImGuiCond_Once);
+  // Two columns keep it short; still cap it to the space below `top` (small
+  // windows / mobile) and scroll past that.
+  const float maxHeight = std::max(ImGui::GetIO().DisplaySize.y - top - 10.0f, 120.0f);
+  ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f), ImVec2(FLT_MAX, maxHeight));
   ImGui::Begin("Debug", nullptr,
                ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove);
+  // Functional (gameplay/tools/stats) on the left, visual (look) on the right.
+  if (!ImGui::BeginTable("##debug_columns", 2,
+                         ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_BordersInnerV)) {
+    ImGui::End();
+    return;
+  }
+  ImGui::TableNextColumn();
+  ImGui::TextDisabled("Functional");
   ImGui::Checkbox("Disable FOV cones", &disableFov);
   ImGui::Checkbox("Cover view", &coverView);
-  ImGui::Checkbox("Disable shadows", &disableShadows);
-  ImGui::Checkbox("AO", &thermal);
-  if (thermal) {
-    // Polarity toggle, like the white-hot/black-hot switch on a real FLIR.
-    ImGui::SameLine();
-    ImGui::Checkbox("Black hot", &thermalBlackHot);
-    // Look profile: the caller applies its parameter set (polarity, tones,
-    // AO, outlines) when this flips; the sliders below then tune from there.
-    ImGui::Checkbox("Dark mode", &darkMode);
-    // Team FOV tint opacity over the thermal world (normal view: 0.15).
-    ImGui::SetNextItemWidth(130.0f);
-    ImGui::SliderFloat("FOV opacity", &thermalFovAlpha, 0.0f, 1.0f, "%.2f");
-    if (!thermalBlackHot) {
-      // White-hot tone tuning: overall gray level and tonal spread.
-      ImGui::SetNextItemWidth(130.0f);
-      ImGui::SliderFloat("Gray level", &whiteHotGray, -0.30f, 0.30f, "%.2f");
-      ImGui::SetNextItemWidth(130.0f);
-      ImGui::SliderFloat("Gray contrast", &whiteHotContrast, 0.0f, 2.0f, "%.2f");
-    }
-    // Contact-shading tuning: radius is the world-space reach of the
-    // shadow, strength its darkness, quality the samples per ray, softness
-    // the blur half-width.
-    ImGui::SetNextItemWidth(130.0f);
-    ImGui::SliderFloat("AO radius", &aoRadius, 0.5f, 6.0f, "%.1f");
-    ImGui::SetNextItemWidth(130.0f);
-    ImGui::SliderFloat("AO strength", &aoStrength, 0.0f, 10.0f, "%.1f");
-    ImGui::SetNextItemWidth(130.0f);
-    ImGui::SliderInt("AO quality", &aoQuality, 1, 20);
-    ImGui::SetNextItemWidth(130.0f);
-    ImGui::SliderInt("AO softness", &aoSoftness, 0, 10);
-  }
-  // Grayscale NPR look; with the AO view on, only its outlines are layered on top.
-  ImGui::Checkbox("NPR", &npr);
-  if (npr) {
-    ImGui::SetNextItemWidth(130.0f);
-    ImGui::SliderFloat("Outline px", &nprSettings.outlineThickness, 0.0f, 4.0f, "%.1f");
-    ImGui::SetNextItemWidth(130.0f);
-    ImGui::SliderFloat("Outline strength", &nprSettings.outlineStrength, 0.0f, 1.0f, "%.2f");
-    // Distance LOD: edges on features smaller than this (world units) fade
-    // out from afar instead of aliasing into dotted lines. 0 disables.
-    ImGui::SetNextItemWidth(130.0f);
-    ImGui::SliderFloat("Outline LOD", &nprSettings.detailSize, 0.0f, 0.5f, "%.2f");
-  }
-  if (npr && !thermal) {
-    ImGui::SetNextItemWidth(130.0f);
-    ImGui::SliderInt("Cel bands", &nprSettings.celBands, 2, 8);
-    ImGui::SetNextItemWidth(130.0f);
-    ImGui::SliderFloat("Cel softness", &nprSettings.celSoftness, 0.0f, 1.0f, "%.2f");
-    ImGui::SetNextItemWidth(130.0f);
-    ImGui::SliderFloat("NPR AO radius", &nprSettings.ao.radius, 0.5f, 6.0f, "%.1f");
-    ImGui::SetNextItemWidth(130.0f);
-    ImGui::SliderFloat("NPR AO strength", &nprSettings.ao.strength, 0.0f, 3.0f, "%.2f");
-  }
+  ImGui::Checkbox("Disable occlusion fade", &disableOcclusionFade);
   // Debug bomb (issue #350): a movable explosive for exercising the
   // destructible world. Its position is typed / dragged as world coordinates
   // (a marker in the 3D view shows where that is once placed); Detonate
@@ -1498,7 +1609,6 @@ void DrawDebugPanel(bool& disableFov, bool& coverView, bool& disableShadows, boo
       ImGui::Text("%d queued: launches on commit", bomb->queuedCameraGrenades);
     }
   }
-  ImGui::Checkbox("Disable occlusion fade", &disableOcclusionFade);
   ImGui::Checkbox("Rotation dome", &showRotationDome);
   ImGui::Checkbox("Server memory graph", &showServerMemory);
   ImGui::Checkbox("Show FPS", &showFps);
@@ -1512,6 +1622,132 @@ void DrawDebugPanel(bool& disableFov, bool& coverView, bool& disableShadows, boo
   } else {
     ImGui::TextUnformatted("WASM heap: N/A (native)");
   }
+
+  ImGui::TableNextColumn();
+  ImGui::TextDisabled("Visual");
+  ImGui::Checkbox("Disable shadows", &disableShadows);
+  // Soft block-edge bevel (issue #448), in both the normal and the AO view;
+  // on by default via the AO quality presets. Off = legacy hard cube edges.
+  ImGui::Checkbox("Edge bevel", &lighting.bevel);
+  if (lighting.bevel) {
+    ImGui::SetNextItemWidth(130.0f);
+    ImGui::SliderFloat("Bevel radius", &lighting.bevelRadius, 0.0f, 0.25f, "%.2f m");
+    ImGui::SetNextItemWidth(130.0f);
+    ImGui::SliderFloat("Bevel strength", &lighting.bevelStrength, 0.0f, 1.0f, "%.2f");
+  }
+  ImGui::Checkbox("AO", &thermal);
+  if (thermal) {
+    // Polarity toggle, like the white-hot/black-hot switch on a real FLIR.
+    ImGui::SameLine();
+    ImGui::Checkbox("Black hot", &thermalBlackHot);
+    // Look profile: the caller applies its parameter set (polarity, tones,
+    // AO, outlines) when this flips; the sliders below then tune from there.
+    ImGui::Checkbox("Dark mode", &darkMode);
+    // Team FOV tint opacity over the thermal world (normal view: 0.15).
+    ImGui::SetNextItemWidth(130.0f);
+    ImGui::SliderFloat("FOV opacity", &thermalFovAlpha, 0.0f, 1.0f, "%.2f");
+    if (!thermalBlackHot) {
+      // White-hot tone tuning: overall gray level and tonal spread.
+      ImGui::SetNextItemWidth(130.0f);
+      ImGui::SliderFloat("Gray level", &whiteHotGray, -0.30f, 0.30f, "%.2f");
+      ImGui::SetNextItemWidth(130.0f);
+      ImGui::SliderFloat("Gray contrast", &whiteHotContrast, 0.0f, 2.0f, "%.2f");
+    }
+    // Sun shadows under the AO view (PR #448 review): visibility 0 = off.
+    if (!disableShadows) {
+      ImGui::SetNextItemWidth(130.0f);
+      ImGui::SliderFloat("Shadow visibility", &shadowVisibility, 0.0f, 1.0f, "%.2f");
+      ImGui::SetNextItemWidth(130.0f);
+      ImGui::SliderFloat("Shadow darkness", &shadowDarkness, 0.0f, 1.0f, "%.2f");
+    }
+    // Contact-shading tuning: radius is the world-space reach of the
+    // shadow, strength its darkness, quality the samples per ray, softness
+    // the blur half-width.
+    ImGui::SetNextItemWidth(130.0f);
+    ImGui::SliderFloat("AO radius", &aoRadius, 0.5f, 6.0f, "%.1f");
+    ImGui::SetNextItemWidth(130.0f);
+    ImGui::SliderFloat("AO strength", &aoStrength, 0.0f, 10.0f, "%.1f");
+    ImGui::SetNextItemWidth(130.0f);
+    ImGui::SliderInt("AO quality", &aoQuality, 1, 20);
+    ImGui::SetNextItemWidth(130.0f);
+    ImGui::SliderInt("AO softness", &aoSoftness, 0, 10);
+    // Voxel AO (issue #447): preset combo plus the per-knob tunables. The
+    // caller re-applies the preset's parameter set when the combo changes;
+    // a slider moved afterwards tunes from there.
+    ImGui::SetNextItemWidth(130.0f);
+    const char* aoPresets[] = {"Off (SSAO only)", "Mobile", "Desktop", "Ultra"};
+    aoQualityPreset = std::clamp(aoQualityPreset, 0, 3);
+    ImGui::Combo("AO preset", &aoQualityPreset, aoPresets, 4);
+    // Restore the active preset's whole look (lighting, voxel AO, contact
+    // AO, shadow sliders); edits made since are kept per preset otherwise.
+    if (ImGui::Button("Reset to preset")) lightingReset = true;
+    // Soft lighting (PR #448 follow-up): hemisphere ambient and the knobs
+    // layered on it. Hemisphere off = the legacy flat-tone look; the other
+    // sliders then have nothing to act on and are hidden.
+    ImGui::Checkbox("Hemisphere light", &lighting.hemisphere);
+    if (lighting.hemisphere) {
+      ImGui::ColorEdit3("Sky color", &lighting.skyColor.x, ImGuiColorEditFlags_NoInputs);
+      ImGui::SetNextItemWidth(130.0f);
+      ImGui::SliderFloat("Ambient intensity", &lighting.ambientIntensity, 0.0f, 2.0f, "%.2f");
+      ImGui::ColorEdit3("Ground color", &lighting.groundColor.x, ImGuiColorEditFlags_NoInputs);
+      ImGui::SetNextItemWidth(130.0f);
+      ImGui::SliderFloat("Sun intensity", &lighting.sunIntensity, 0.0f, 1.5f, "%.2f");
+      // 1 = AO darkens only the ambient share of a pixel's light (sunlit
+      // surfaces keep their light); 0 = the legacy whole-pixel darkening.
+      ImGui::SetNextItemWidth(130.0f);
+      ImGui::SliderFloat("AO ambient only", &lighting.aoAmbientOnly, 0.0f, 1.0f, "%.2f");
+      ImGui::SetNextItemWidth(130.0f);
+      ImGui::SliderFloat("Albedo variation", &lighting.albedoVariation, 0.0f, 1.0f, "%.2f");
+      ImGui::Checkbox("Colored bounce", &lighting.colorBounce);
+      if (lighting.colorBounce) {
+        ImGui::SetNextItemWidth(130.0f);
+        ImGui::SliderFloat("Bounce strength", &lighting.colorBounceStrength, 0.0f, 2.0f, "%.2f");
+      }
+      ImGui::SetNextItemWidth(130.0f);
+      ImGui::SliderFloat("Exposure", &lighting.exposure, 0.5f, 2.0f, "%.2f");
+      ImGui::SetNextItemWidth(130.0f);
+      ImGui::SliderFloat("Contrast", &lighting.contrast, 0.5f, 2.0f, "%.2f");
+    }
+    ImGui::Checkbox("Voxel AO", &voxelAo.enabled);
+    if (voxelAo.enabled) {
+      ImGui::SameLine();
+      ImGui::Checkbox("SSAO", &voxelAo.ssao);
+      ImGui::SetNextItemWidth(130.0f);
+      ImGui::SliderInt("Voxel rays", &voxelAo.rayCount, 4, 160);
+      ImGui::SetNextItemWidth(130.0f);
+      ImGui::SliderFloat("Voxel reach", &voxelAo.maxDistance, 2.0f, 48.0f, "%.0f");
+      ImGui::SetNextItemWidth(130.0f);
+      ImGui::SliderFloat("Voxel size", &voxelAo.voxelSize, 0.5f, 4.0f, "%.2f");
+      ImGui::SetNextItemWidth(130.0f);
+      ImGui::SliderFloat("Voxel strength", &voxelAo.strength, 0.0f, 3.0f, "%.2f");
+      ImGui::Checkbox("Bounce tint", &voxelAo.bounce);
+      ImGui::SetNextItemWidth(130.0f);
+      ImGui::SliderFloat("AO resolution", &voxelAo.resolutionScale, 0.25f, 1.0f, "%.2f");
+    }
+  }
+  // Grayscale NPR look; with the AO view on, only its outlines are layered on top.
+  ImGui::Checkbox("NPR", &npr);
+  if (npr) {
+    ImGui::SetNextItemWidth(130.0f);
+    ImGui::SliderFloat("Outline px", &nprSettings.outlineThickness, 0.0f, 4.0f, "%.1f");
+    ImGui::SetNextItemWidth(130.0f);
+    ImGui::SliderFloat("Outline strength", &nprSettings.outlineStrength, 0.0f, 1.0f, "%.2f");
+    // Distance LOD: edges on features smaller than this (world units) fade
+    // out from afar instead of aliasing into dotted lines. 0 disables.
+    ImGui::SetNextItemWidth(130.0f);
+    ImGui::SliderFloat("Outline LOD", &nprSettings.detailSize, 0.0f, 0.5f, "%.2f");
+  }
+  if (npr && !thermal) {
+    ImGui::SetNextItemWidth(130.0f);
+    ImGui::SliderInt("Cel bands", &nprSettings.celBands, 2, 8);
+    ImGui::SetNextItemWidth(130.0f);
+    ImGui::SliderFloat("Cel softness", &nprSettings.celSoftness, 0.0f, 1.0f, "%.2f");
+    ImGui::SetNextItemWidth(130.0f);
+    ImGui::SliderFloat("NPR AO radius", &nprSettings.ao.radius, 0.5f, 6.0f, "%.1f");
+    ImGui::SetNextItemWidth(130.0f);
+    ImGui::SliderFloat("NPR AO strength", &nprSettings.ao.strength, 0.0f, 3.0f, "%.2f");
+  }
+  ImGui::EndTable();
   ImGui::End();
 }
 
@@ -1535,8 +1771,10 @@ void DrawServerMemoryPanel(const std::vector<float>& rssMib, float windowWidth, 
     const float pad = std::max(1.0f, (*hi - *lo) * 0.1f);
     char overlay[32];
     std::snprintf(overlay, sizeof(overlay), "last %zus", rssMib.size());
+    ImGui::PushStyleColor(ImGuiCol_PlotLines, IM_COL32(255, 255, 255, 255));
     ImGui::PlotLines("##server_rss", rssMib.data(), static_cast<int>(rssMib.size()), 0, overlay,
                      std::max(0.0f, *lo - pad), *hi + pad, plotSize);
+    ImGui::PopStyleColor();
   }
   ImGui::End();
 }

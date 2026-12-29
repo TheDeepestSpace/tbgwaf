@@ -1,5 +1,5 @@
 name: dead_mark_seen_falling
-tags: [hud, dead-mark, ragdoll]
+tags: [visibility, hud, dead-mark, ragdoll]
 description: >
   Dead-figure marks: red2 walks along the top of a wall and blue0 shoots it from the west at
   t=1 s. Blue0 sees it go down on the wall top, but the body falls off the east side, out of

@@ -256,20 +256,37 @@ void LitTriangleMesh::Init() {
 }
 
 void LitTriangleMesh::Destroy() {
+  if (bevelVbo_) glDeleteBuffers(1, &bevelVbo_);
+  if (materials_) glDeleteBuffers(1, &materials_);
+  if (frames_) glDeleteBuffers(1, &frames_);
+  materials_ = frames_ = 0;
   if (ebo_) glDeleteBuffers(1, &ebo_);
   if (vbo_) glDeleteBuffers(1, &vbo_);
   if (vao_) glDeleteVertexArrays(1, &vao_);
-  vao_ = vbo_ = ebo_ = 0;
+  vao_ = vbo_ = ebo_ = bevelVbo_ = 0;
   indexCount_ = 0;
 }
 
 void LitTriangleMesh::SetMesh(const std::vector<Vertex>& vertices,
                               const std::vector<GLuint>& indices) {
+  if (materials_ || frames_) {
+    glBindVertexArray(vao_);
+    if (materials_) glDisableVertexAttribArray(2);
+    if (frames_) {
+      glDisableVertexAttribArray(3);
+      glDisableVertexAttribArray(4);
+    }
+    glBindVertexArray(0);
+  }
   chunks_.clear();
   groups_.clear();
   indexCount_ = static_cast<GLsizei>(indices.size());
   if (indexCount_ == 0) return;
   glBindVertexArray(vao_);
+  // New vertices invalidate any previously set bevel boxes; the attributes
+  // fall back to the zero generic value (no bevel) until SetBevelBoxes.
+  glDisableVertexAttribArray(5);
+  glDisableVertexAttribArray(6);
   glBindBuffer(GL_ARRAY_BUFFER, vbo_);
   glBufferData(GL_ARRAY_BUFFER, vertices.size() * sizeof(Vertex), vertices.data(),
                GL_STATIC_DRAW);
@@ -279,9 +296,57 @@ void LitTriangleMesh::SetMesh(const std::vector<Vertex>& vertices,
   glBindVertexArray(0);
 }
 
+void LitTriangleMesh::SetBevelBoxes(const std::vector<BevelBox>& boxes) {
+  glBindVertexArray(vao_);
+  if (boxes.empty()) {
+    glDisableVertexAttribArray(5);
+    glDisableVertexAttribArray(6);
+    glBindVertexArray(0);
+    return;
+  }
+  if (!bevelVbo_) glGenBuffers(1, &bevelVbo_);
+  glBindBuffer(GL_ARRAY_BUFFER, bevelVbo_);
+  glBufferData(GL_ARRAY_BUFFER, boxes.size() * sizeof(BevelBox), boxes.data(), GL_STATIC_DRAW);
+  glEnableVertexAttribArray(5);
+  glVertexAttribPointer(5, 4, GL_FLOAT, GL_FALSE, sizeof(BevelBox),
+                        reinterpret_cast<void*>(offsetof(BevelBox, a)));
+  glEnableVertexAttribArray(6);
+  glVertexAttribPointer(6, 4, GL_FLOAT, GL_FALSE, sizeof(BevelBox),
+                        reinterpret_cast<void*>(offsetof(BevelBox, b)));
+  glBindVertexArray(0);
+}
+
+void LitTriangleMesh::SetMaterials(const std::vector<uint8_t>& materials) {
+  if (materials.empty()) return;
+  if (!materials_) glGenBuffers(1, &materials_);
+  glBindVertexArray(vao_);
+  glBindBuffer(GL_ARRAY_BUFFER, materials_);
+  glBufferData(GL_ARRAY_BUFFER, materials.size(), materials.data(), GL_STATIC_DRAW);
+  glEnableVertexAttribArray(2);
+  glVertexAttribPointer(2, 1, GL_UNSIGNED_BYTE, GL_FALSE, 0, nullptr);
+  glBindVertexArray(0);
+}
+
+void LitTriangleMesh::SetSurfaceFrames(const std::vector<SurfaceFrame>& frames) {
+  if (frames.empty()) return;
+  if (!frames_) glGenBuffers(1, &frames_);
+  glBindVertexArray(vao_);
+  glBindBuffer(GL_ARRAY_BUFFER, frames_);
+  glBufferData(GL_ARRAY_BUFFER, frames.size() * sizeof(SurfaceFrame), frames.data(),
+               GL_DYNAMIC_DRAW);
+  glEnableVertexAttribArray(3);
+  glVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, sizeof(SurfaceFrame),
+                        reinterpret_cast<void*>(offsetof(SurfaceFrame, tangent)));
+  glEnableVertexAttribArray(4);
+  glVertexAttribPointer(4, 2, GL_FLOAT, GL_FALSE, sizeof(SurfaceFrame),
+                        reinterpret_cast<void*>(offsetof(SurfaceFrame, uv)));
+  glBindVertexArray(0);
+}
+
 void LitTriangleMesh::SetChunkedMesh(const std::vector<Vertex>& vertices,
                                      const std::vector<GLuint>& indices, int gridCells,
-                                     const std::vector<int>* triangleGroups) {
+                                     const std::vector<int>* triangleGroups,
+                                     size_t firstDetailIndex) {
   const size_t triangles = indices.size() / 3;
   if (triangles == 0 || gridCells < 2) {
     SetMesh(vertices, indices);
@@ -304,7 +369,8 @@ void LitTriangleMesh::SetChunkedMesh(const std::vector<Vertex>& vertices,
     }
     const glm::ivec2 c = glm::clamp(glm::ivec2((centroid - lo) / cellSize), glm::ivec2(0),
                                     glm::ivec2(gridCells - 1));
-    return c.y * gridCells + (c.y % 2 == 0 ? c.x : gridCells - 1 - c.x);
+    const int grid = 3 * triangle >= firstDetailIndex ? gridCells * gridCells : 0;
+    return grid + c.y * gridCells + (c.y % 2 == 0 ? c.x : gridCells - 1 - c.x);
   };
   const auto groupOf = [&](size_t triangle) {
     return triangleGroups ? (*triangleGroups)[triangle] : 0;

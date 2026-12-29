@@ -61,6 +61,9 @@ struct HudActions {
   bool throwGrenade = false;  // Throw: enter throw targeting.
   bool cancel = false;
   bool done = false;
+  // Multi-action turns (issue #399): "Then..." pressed on the action menu;
+  // route to GameLogic::ChooseThen.
+  bool then = false;
   // Free-aim (issue #129): Fire confirms the placed aim point.
   bool fire = false;
   // Tactical peek (issue #291): set to the corner side (0 left / 1 right)
@@ -110,6 +113,117 @@ HudActions DrawHud(const tactics::GameLogic& game, tactics::Team team, bool plan
                    const PaneRect& rect, int windowHeight, const gfx::OrbitCamera& camera,
                    HudLayout* layout = nullptr, float* roundPanelBottom = nullptr,
                    const NetHudInfo* net = nullptr);
+
+// Figure state symbology (replaces the old 3D ground rings): a 2D
+// drone-tracker box over each own figure, sized from its projected
+// screen-space extent (floored so far figures still read), all green and
+// told apart by shape / brightness / motion:
+//   Pending   -- needs orders: dim corner brackets only, slow pulse.
+//   Selected  -- bright brackets + marching dashed outline.
+//   Confirmed -- plan set: solid steady full frame, plus a small tag off
+//                the box's top-right corner with the planned order's glyph.
+// The squad cards' frames mirror the same three states.
+enum class FigureTrackerState { Pending, Selected, Confirmed };
+
+// One figure's tracker into the background draw list (over the 3D scene,
+// under HUD windows), clipped to the pane. `animate` drives the pulse and
+// the marching dashes from `time` (seconds); off, both hold still.
+void DrawFigureTracker(const tactics::Unit& unit, FigureTrackerState state, bool animate,
+                       double time, const PaneRect& rect, int windowHeight,
+                       const gfx::OrbitCamera& camera);
+
+// The exact screen rectangle (window pixels, the one DrawFigureTracker
+// draws: padded, floored, pixel-snapped, clamped to the pane) for `unit`.
+// False when the figure is behind the camera or entirely off the pane.
+bool FigureTrackerRect(const tactics::Unit& unit, const gfx::OrbitCamera& camera,
+                       const PaneRect& rect, int windowHeight, glm::vec2* outMin,
+                       glm::vec2* outMax);
+
+// Hit-test: the id of the figure in `units` whose drawn tracker rectangle
+// contains `point` (window pixels, edges inclusive), or -1. Callers filter
+// `units` to the figures actually shown. Overlap rule: the figure nearest
+// the camera wins; ties go to the rectangle whose centre is closest to the
+// point, then to the lowest id.
+int PickFigureByTracker(const std::vector<tactics::Unit>& units, const gfx::OrbitCamera& camera,
+                        const PaneRect& rect, int windowHeight, glm::vec2 point);
+
+// Trackers for `team`'s living figures in its own pane, plus a Pending box
+// over every seen living enemy figure (`visibility` is the pane team's
+// fog-of-war set; null means fog is off and every enemy is seen). The
+// Selected/Confirmed symbology only shows while `planning`; otherwise
+// (round executing / replay showing) every box -- own and enemy -- is the
+// static Pending style.
+void DrawFigureTrackers(const tactics::GameLogic& game, tactics::Team team, bool planning,
+                        const PaneRect& rect, int windowHeight, const gfx::OrbitCamera& camera,
+                        double time, const tactics::TeamVisibility* visibility = nullptr);
+
+// Squad profile cards panel (issue #425): one press on a card this frame,
+// reported back for the caller to apply (like HudActions). `Focus` is a
+// click/tap on the card body: focus+orbit the camera on the figure (the
+// double-click-on-figure treatment) and select it for planning; it is the
+// only kind still live for a dead figure (focus its corpse) or while a
+// round executes / a replay is showing. The other kinds mirror the floating
+// action menu's buttons for the card's figure.
+struct SquadCardAction {
+  enum class Kind { Focus, Move, Shoot, Throw, Peek, Pass };
+  int unitId = -1;
+  Kind kind = Kind::Focus;
+  int peekSide = 0;  // Peek only: 0 left / 1 right / kPeekOver.
+};
+
+struct SquadPanelActions {
+  std::optional<SquadCardAction> card;
+};
+
+// Where the squad panel actually drew this frame, in window pixels, for
+// callers that aim real input at it (the HUD input tests). `body` is the
+// card's focus/tap area (above the order row), `order` each order button.
+struct SquadPanelLayout {
+  struct OrderButton {
+    SquadCardAction::Kind kind = SquadCardAction::Kind::Focus;
+    int peekSide = 0;
+    glm::vec2 min{0.0f}, max{0.0f};
+  };
+  struct Card {
+    int unitId = -1;
+    glm::vec2 min{0.0f}, max{0.0f};  // Card body (tap-to-focus area).
+    std::vector<OrderButton> orders;  // Empty while the row is greyed out.
+  };
+  std::vector<Card> cards;
+  bool collapsed = false;
+};
+
+// Draws `team`'s squad panel (issue #425) bottom-left in `rect`, above the
+// turn-timeline strip: a titled, collapsible window (like the Round panel)
+// tagged with the phase -- PLANNING / LIVE / STANDBY / ENDED -- holding one
+// fixed-size profile card per own-squad figure (dead included, greyed and
+// struck through): HP bar on top, a full-body wireframe portrait (standing,
+// arms at sides; gfx::BuildFigureRestPose), squad number top-left,
+// weapon glyph bottom-right, and a bottom row of order icons (Move / Shoot /
+// Throw / Peek L, over, R / Pass, on two rows) -- the same glyphs as the
+// floating action menu. Cards carry no Done / Fire / Cancel: while the
+// selected figure awaits a move destination or shoot target its card keeps
+// that row, greyed out, and confirming / cancelling stay in the in-world
+// flow (floating action menu, placed-target confirm button, keys).
+// Hovering a card puts a drone-style tracker box (square corner brackets +
+// track label) on its figure (own figures are never fogged). The order row
+// is live only while `planning`; otherwise (round executing / replay /
+// commit locked, or a dead figure) it is shown greyed out -- the real-time
+// HUD is the same cards at the same size; card clicks (focus) and hover
+// stay live. Const w.r.t. the game: presses are
+// reported back via SquadPanelActions.
+// `time` (seconds) animates the card frames' pending pulse / selected
+// marching dashes (FigureTrackerState).
+// `forceCollapsed` / `forceHoverUnit` pin the collapse state and a card's
+// hover for the headless visual runner, which has no real mouse; interactive
+// callers leave them unset. `layout`, when given, is filled with where the
+// cards and their order buttons were drawn this frame (SquadPanelLayout).
+SquadPanelActions DrawSquadPanel(const tactics::GameLogic& game, tactics::Team team,
+                                 bool planning, const PaneRect& rect, int windowHeight,
+                                 const gfx::OrbitCamera& camera,
+                                 std::optional<bool> forceCollapsed = std::nullopt,
+                                 std::optional<int> forceHoverUnit = std::nullopt,
+                                 double time = 0.0, SquadPanelLayout* layout = nullptr);
 
 // Button presses on the turn-timeline strip (issue #143); like HudActions,
 // reported back for the caller to apply to its TimelinePlayback.
@@ -176,9 +290,23 @@ struct BombPanelState {
 
 // `wasmHeapBytes` is the WASM linear-memory size (nullopt on native builds,
 // shown as N/A). WASM memory never shrinks, so this is also the peak.
+// `aoQualityPreset`/`voxelAo` (issue #447): the AO quality combo and the
+// voxel-AO tunables under it. The caller applies the preset's parameter set
+// when the combo changes; sliders moved afterwards tune from there (like the
+// "Dark mode" profile). `shadowVisibility`/`shadowDarkness`: sun shadows under
+// the AO view (RenderDebugOptions::thermalShadow*).
+// `lighting` (PR #448 follow-up): the soft-lighting controls -- sky/ground
+// hemisphere colours and intensity, sun intensity, ambient-only AO amount,
+// albedo variation, coloured bounce and exposure/contrast -- shown next to
+// the AO controls. `lightingReset` is set for one frame when "Reset to
+// preset" is pressed; the caller restores the active preset's whole look
+// (lighting, voxel AO, contact AO, shadow sliders).
 void DrawDebugPanel(bool& disableFov, bool& coverView, bool& disableShadows, bool& thermal, bool& thermalBlackHot,
                     bool& darkMode, float& thermalFovAlpha, float& whiteHotGray, float& whiteHotContrast,
                     float& aoRadius, float& aoStrength, int& aoQuality, int& aoSoftness,
+                    int& aoQualityPreset, gfx::VoxelAoSettings& voxelAo,
+                    gfx::LightingSettings& lighting, bool& lightingReset,
+                    float& shadowVisibility, float& shadowDarkness,
                     bool& disableOcclusionFade, bool& npr, gfx::NprSettings& nprSettings,
                     bool& showFps, bool& showRotationDome, bool& showServerMemory,
                     float fps, float frameMs,
@@ -204,8 +332,10 @@ void DrawRotationDome(gfx::OrbitCamera& camera, const PaneRect& rect, float wind
 
 // Thermal view (issue #177): restyles every HUD window drawn in between to
 // the monochrome green symbology of real thermal footage, pane team label
-// included. Push before the frame's HUD windows, pop after.
-void PushThermalHudStyle();
+// included. Push before the frame's HUD windows, pop after. `blackHot` (the
+// light-mode, pale scene) switches symbology drawn over the 3D view, like the
+// figure trackers, to the dark overlay greens.
+void PushThermalHudStyle(bool blackHot = false);
 void PopThermalHudStyle();
 
 }  // namespace ui

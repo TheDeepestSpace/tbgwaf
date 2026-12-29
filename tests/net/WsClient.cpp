@@ -16,6 +16,9 @@
 namespace tactics::testing {
 
 bool WsClient::Connect(uint16_t port, std::string* error) {
+  Close();
+  closed_ = false;
+  inbuf_.clear();
   fd_ = socket(AF_INET, SOCK_STREAM, 0);
   sockaddr_in addr{};
   addr.sin_family = AF_INET;
@@ -137,6 +140,11 @@ void WsClient::Parse(std::vector<std::string>* out) {
 }
 
 bool WsClient::Poll(int timeoutMs, std::vector<std::string>* out) {
+  if (!pending_.empty()) {
+    out->insert(out->end(), pending_.begin(), pending_.end());
+    pending_.clear();
+    timeoutMs = 0;
+  }
   if (!open()) return false;
   pollfd p{fd_, POLLIN, 0};
   if (poll(&p, 1, timeoutMs) > 0) {
@@ -157,7 +165,25 @@ bool WsClient::Poll(int timeoutMs, std::vector<std::string>* out) {
   return open();
 }
 
+void WsClient::KeepAlive() {
+  if (!open()) return;
+  pollfd p{fd_, POLLIN, 0};
+  if (poll(&p, 1, 0) <= 0) return;
+  char buf[8192];
+  while (true) {
+    const ssize_t n = recv(fd_, buf, sizeof buf, MSG_DONTWAIT);
+    if (n > 0) {
+      inbuf_.append(buf, static_cast<size_t>(n));
+    } else {
+      if (n == 0) closed_ = true;
+      break;
+    }
+  }
+  Parse(&pending_);
+}
+
 void WsClient::Close() {
+  pending_.clear();
   if (fd_ >= 0) close(fd_);
   fd_ = -1;
 }

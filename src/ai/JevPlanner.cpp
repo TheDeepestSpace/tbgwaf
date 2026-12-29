@@ -1,4 +1,6 @@
 #include "ai/JevPlanner.h"
+
+#include "game/ActionChain.h"
 #include "game/Geometry.h"
 #include "game/NavMesh.h"
 
@@ -11,6 +13,14 @@
 #include <sstream>
 
 namespace tactics::ai {
+namespace {
+
+// How far a move planned now can reach: what is left of the turn's 5 s
+// budget after any carried-over remainder (issue #399), at run speed.
+float ReachBudget(const Unit& unit) { return RemainingBudgetSeconds(unit) * unit.runSpeed; }
+
+}  // namespace
+
 namespace {
 
 constexpr float kPi = 3.14159265358979323846f;
@@ -66,11 +76,6 @@ const char* WeaponName(WeaponType type) {
   }
 }
 
-std::string HitPercent(const GameLogic& game, const Unit& shooter, const Unit& target) {
-  return std::to_string(static_cast<int>(game.ShotHitChance(shooter, target) * 100.0f + 0.5f)) +
-         "%";
-}
-
 const char* ReactionName(ReactionAction action) {
   switch (action) {
     case ReactionAction::Shoot: return "shoot";
@@ -106,7 +111,7 @@ bool RouteToward(const GameLogic& game, const Unit& actor, const glm::vec3& goal
   if (distance < kMinMoveProgress) return false;
 
   const Scene& scene = game.GetScene();
-  const float budget = actor.MoveBudget();
+  const float budget = ReachBudget(actor);
   const float reach = kRouteWindowBudgets * budget + 2.0f * constants::kAgentRadius;
   const float half = scene.mapHalfExtent;
   NavRegion region;
@@ -126,6 +131,9 @@ bool RouteToward(const GameLogic& game, const Unit& actor, const glm::vec3& goal
   // A sample that falls inside a building (or just outside the window)
   // snaps to the nearest free ground cell so it still has a route.
   const auto snapped = [&](const glm::vec3& target) {
+    // A platform has no walkable ground cells. Keep the deck hint so a
+    // long advance can still route to intermediate points on that level.
+    if (scene.water) return target;
     glm::vec3 best = target;
     float bestDistance = std::numeric_limits<float>::infinity();
     for (const NavCell& cell : mesh.Cells()) {
@@ -391,13 +399,21 @@ std::vector<JevCandidate> GenerateCandidateSpecs(const GameLogic& game, Team tea
     if (!unit.alive || unit.team == team || !visibility.UnitVisible(unit.id)) continue;
     JevCandidate candidate;
     candidate.id = "shoot_" + std::to_string(unit.id);
-    candidate.shots = MaxShotsPerAction(actor->weapon, constants::kRoundDuration);
+    // A burst sized to what is left of the turn (issue #399): Jev never
+    // plans an overrun of its own.
+    candidate.shots = std::max(
+        1, std::min(MaxShotsPerAction(actor->weapon, constants::kRoundDuration),
+                    static_cast<int>(std::floor(RemainingBudgetSeconds(*actor) /
+                                                    StatsOf(actor->weapon).shotIntervalSeconds +
+                                                1e-4f))));
+    const float chance = game.LockedShotHitChance(*actor, unit);
+    candidate.canFireNow = chance > 0;
     candidate.description = "Shoot visible enemy " + std::to_string(unit.id) + " at " +
                             PointJson(unit.position) + " with the " + WeaponName(actor->weapon) +
                             ", a burst of " + std::to_string(candidate.shots) +
                             " scattered shots fired over the round while the target stays in "
-                            "view; current hit chance per shot " + HitPercent(game, *actor, unit) +
-                            ".";
+                            "view; current hit chance per shot " +
+                            std::to_string(static_cast<int>(chance * 100.0f + 0.5f)) + "%.";
     candidate.kind = JevActionKind::Shoot;
     candidate.actorId = actorId;
     candidate.targetId = unit.id;
@@ -470,7 +486,7 @@ std::vector<JevCandidate> GenerateCandidateSpecs(const GameLogic& game, Team tea
   for (float fraction : kDistanceFractions) {
     for (int bearing = 0; bearing < kBearings; ++bearing) {
       const float angle = 2.0f * kPi * static_cast<float>(bearing) / kBearings;
-      const float distance = actor->MoveBudget() * fraction;
+      const float distance = ReachBudget(*actor) * fraction;
       JevCandidate candidate;
       candidate.id = "move_" + std::to_string(moveIndex++);
       candidate.kind = JevActionKind::Move;
@@ -506,7 +522,7 @@ std::vector<JevCandidate> GenerateCandidateSpecs(const GameLogic& game, Team tea
     for (size_t i = 0; i < obstacles.size(); ++i) {
       const glm::vec3 c = obstacles[i].bounds.Center();
       if (obstacles[i].bounds.max.y - obstacles[i].bounds.min.y < 1.0f) continue;
-      if (XZDistance(c, actor->position) <= actor->MoveBudget()) order.push_back(i);
+      if (XZDistance(c, actor->position) <= ReachBudget(*actor)) order.push_back(i);
     }
     std::sort(order.begin(), order.end(), [&](size_t a, size_t b) {
       return XZDistance(obstacles[a].bounds.Center(), actor->position) <
@@ -545,13 +561,13 @@ std::vector<JevCandidate> GenerateCandidateSpecs(const GameLogic& game, Team tea
       candidate.kind = JevActionKind::Move;
       candidate.actorId = actorId;
       candidate.routeGoal = flag;
-      candidate.destination = dist <= actor->MoveBudget() ? flag : actor->position + dir / dist * actor->MoveBudget();
+      candidate.destination = dist <= ReachBudget(*actor) ? flag : actor->position + dir / dist * ReachBudget(*actor);
       candidate.description =
-          std::string(dist <= actor->MoveBudget() ? "Run onto the flag at " : "Run toward the flag at ") +
+          std::string(dist <= ReachBudget(*actor) ? "Run onto the flag at " : "Run toward the flag at ") +
           PointJson(flag) + " (" + std::to_string(static_cast<int>(dist + 0.5f)) +
-          " units away, move budget " + std::to_string(static_cast<int>(actor->MoveBudget())) +
+          " units away, move budget " + std::to_string(static_cast<int>(ReachBudget(*actor))) +
           (flagCarrier ? "); it is carried by an enemy, so this chases the carrier." : ").") +
-          (game.GetScene().flag.winOnGrab && dist <= actor->MoveBudget()
+          (game.GetScene().flag.winOnGrab && dist <= ReachBudget(*actor)
                ? " Touching it anywhere along the path wins the match immediately."
                : "");
       candidates.push_back(std::move(candidate));
@@ -610,7 +626,7 @@ std::vector<JevCandidate> GenerateCandidateSpecs(const GameLogic& game, Team tea
     candidate.kind = JevActionKind::Move;
     candidate.actorId = actorId;
     candidate.routeGoal = ghost.contact.position;
-    candidate.destination = actor->position + dir / dist * std::min(dist, actor->MoveBudget() * 0.8f);
+    candidate.destination = actor->position + dir / dist * std::min(dist, ReachBudget(*actor) * 0.8f);
     candidate.description = "Move toward ghost of enemy " + std::to_string(ghost.id) +
                             " (last seen at " + PointJson(ghost.contact.position) + ").";
     candidates.push_back(std::move(candidate));
@@ -638,9 +654,17 @@ std::vector<JevCandidate> GenerateCandidateSpecs(const GameLogic& game, Team tea
       const float z = std::min(std::fabs(lane), r);
       edge = std::min(edge, std::sqrt(r * r - z * z));
     }
-    candidate.routeGoal = glm::vec3(sign * std::max(edge - 4.0f, 0.0f), actor->position.y, lane);
-    candidate.description = std::string("Advance toward the opposing deployment edge") +
-                            (role == JevRole::Attacker || role == JevRole::Defender ? "." : " along a flank lane.");
+    if (goalScene.water && goalScene.flag.position) {
+      // The map edge is open sea. Approach the centre of the process deck
+      // on our side of the two barricades, between the mess and workshop.
+      candidate.id = "deck_advance";
+      candidate.routeGoal = *goalScene.flag.position + glm::vec3(-sign * 7.f, 0, 3.f + shift);
+      candidate.description = "Approach the central lane on the process deck.";
+    } else {
+      candidate.routeGoal = glm::vec3(sign * std::max(edge - 4.0f, 0.0f), actor->position.y, lane);
+      candidate.description = std::string("Advance toward the opposing deployment edge") +
+                              (role == JevRole::Attacker || role == JevRole::Defender ? "." : " along a flank lane.");
+    }
     candidates.push_back(std::move(candidate));
   }
 
@@ -661,7 +685,7 @@ std::vector<JevCandidate> GenerateCandidateSpecs(const GameLogic& game, Team tea
     const auto addConnector = [&](std::string id, glm::vec3 destination,
                                   std::string description) {
       const float distance = XZDistance(destination, actor->position);
-      if (distance < kMinMoveProgress || distance > actor->MoveBudget()) return;
+      if (distance < kMinMoveProgress || distance > ReachBudget(*actor)) return;
       connectors.push_back(
           {distance, std::move(id), destination, std::move(description)});
     };
@@ -697,6 +721,13 @@ std::vector<JevCandidate> GenerateCandidateSpecs(const GameLogic& game, Team tea
       const WalkSurface& surface = scene.walkSurfaces[surfaceIndex];
       if (surface.vertices.empty()) continue;
       std::vector<glm::vec3> feet = surface.groundConnections;
+      if (surface.stair && scene.water) {
+        const auto lo = ExtremeEdgeCenter(surface.vertices, false);
+        const auto hi = ExtremeEdgeCenter(surface.vertices, true);
+        const bool ascend = std::abs(actor->position.y - lo.y) < std::abs(actor->position.y - hi.y);
+        addConnector("flight_" + std::to_string(surfaceIndex), ascend ? hi : lo,
+                     ascend ? "Climb the stairs to the deck above." : "Descend to the deck below.");
+      }
       if (feet.empty() && surface.connectsToGround) {
         feet.push_back(ExtremeEdgeCenter(surface.vertices, false));
       }
@@ -743,6 +774,7 @@ std::vector<JevCandidate> GenerateCandidateSpecs(const GameLogic& game, Team tea
   // under a low deck or ramp (not walkable), the figure can only be there on
   // the slab, so aim at the surface instead of the unreachable ground below.
   const Scene& scene = game.GetScene();
+  if (scene.water) return candidates;  // The low boat landing is not a ground ramp.
   for (JevCandidate& candidate : candidates) {
     if (candidate.kind != JevActionKind::Move) continue;
     glm::vec3& d = candidate.destination;
@@ -824,6 +856,18 @@ std::vector<std::string> BuildGrid(const GameLogic& game, Team team,
   const auto toCell = [&](float v) {
     return std::clamp(static_cast<int>((v + half) / cell), 0, cells - 1);
   };
+  if (scene.water) {
+    for (int z = 0; z < cells; ++z) {
+      for (int x = 0; x < cells; ++x) {
+        const auto spans = [&](const WalkSurface& s) {
+          return SurfaceContainsXZ(s, -half + (x + 0.5f) * cell, -half + (z + 0.5f) * cell);
+        };
+        if (std::none_of(scene.walkSurfaces.begin(), scene.walkSurfaces.end(), spans)) {
+          rows[z][x] = '#';
+        }
+      }
+    }
+  }
   for (const Obstacle& obstacle : scene.obstacles) {
     if (obstacle.bounds.max.y - obstacle.bounds.min.y < 1.0f) continue;
     const char mark = '#';
@@ -1001,7 +1045,8 @@ std::string BuildVisibleState(const GameLogic& game, Team team,
         << std::setprecision(2) << StatsOf(unit.weapon).shotIntervalSeconds
         << ",\"scatter_half_angle_deg\":" << StatsOf(unit.weapon).scatterHalfAngleDegrees
         << ",\"max_burst\":" << MaxShotsPerAction(unit.weapon, constants::kRoundDuration)
-        << ",\"move_budget\":" << unit.MoveBudget()
+        << ",\"move_budget\":" << ReachBudget(unit)
+        << ",\"carried_over_s\":" << std::setprecision(2) << CarrySeconds(unit)
         << ",\"grenades\":" << unit.grenades
         << ",\"role\":" << JsonString(RoleName(RoleOf(game, team, unit.id)))
         << ",\"planned\":"
@@ -1044,7 +1089,7 @@ JevRequestBuilder::JevRequestBuilder(const GameLogic& game, Team team, unsigned 
   if (!IsPlanning(game) || game.Mode() != InputMode::AwaitingSelection) return;
   std::vector<int> actors;
   for (const Unit& unit : game.GetScene().units) {
-    if (unit.team == team && unit.alive && unit.plan.type == PlannedActionType::None) {
+    if (unit.team == team && NeedsPlan(unit)) {
       actors.push_back(unit.id);
     }
   }
@@ -1217,7 +1262,7 @@ bool ApplyJevChoice(GameLogic* game, const JevRequest& request,
   // hold in place; otherwise the commit would be refused forever.
   std::vector<int> unplanned;
   for (const Unit& unit : validated.GetScene().units) {
-    if (unit.team == request.team && unit.alive && unit.plan.type == PlannedActionType::None) {
+    if (unit.team == request.team && NeedsPlan(unit)) {
       unplanned.push_back(unit.id);
     }
   }
@@ -1248,7 +1293,6 @@ std::vector<std::string> DeterministicFallbackChoice(const JevRequest& request) 
     const JevCandidate* best = nullptr;
     const JevCandidate* wait = nullptr;
     const JevCandidate* objective = nullptr;
-    const JevCandidate* flank = nullptr;
     const JevCandidate* flag = nullptr;
     auto crowded = [&](const JevCandidate& c) {
       for (const glm::vec3& t : taken) {
@@ -1258,18 +1302,22 @@ std::vector<std::string> DeterministicFallbackChoice(const JevRequest& request) 
     };
     for (const JevCandidate& candidate : request.candidates) {
       if (candidate.actorId != actorId) continue;
-      if (candidate.kind == JevActionKind::Shoot && !shoot) shoot = &candidate;
+      if (candidate.kind == JevActionKind::Shoot && candidate.canFireNow && !shoot) shoot = &candidate;
       if (candidate.kind == JevActionKind::Wait && !wait) wait = &candidate;
       if (candidate.kind != JevActionKind::Move) continue;
       if (endsWith(candidate.id, "_flag")) flag = &candidate;
-      if (endsWith(candidate.id, "_flank")) flank = &candidate;
+      if (endsWith(candidate.id, "_flank") || endsWith(candidate.id, "_deck_advance")) {
+        objective = &candidate;
+      }
       if (crowded(candidate)) continue;
       if (!best || sign * candidate.destination.x > sign * best->destination.x) best = &candidate;
     }
     // Flank options exist only for flankers; the attacker takes the flag
     // and later figures (who also see a flag option) must not all follow.
-    objective = flank ? flank : (flag && !flagTaken) ? flag : nullptr;
-    if (objective == flag) flagTaken = true;
+    if (!objective && flag && !flagTaken) {
+      objective = flag;
+      flagTaken = true;
+    }
     const JevCandidate* pick = shoot ? shoot : objective ? objective : best ? best : flag ? flag : wait;
     if (pick) {
       choices.push_back(pick->id);

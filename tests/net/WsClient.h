@@ -21,6 +21,10 @@ class WsClient {
   // Waits up to timeoutMs for traffic and appends complete text messages to
   // *out. Returns false once the connection is closed.
   bool Poll(int timeoutMs, std::vector<std::string>* out);
+  // Reads what has arrived without handing it out (the next Poll does) and
+  // answers pings, so a driver that stalls between polls (filming) is not
+  // dropped by the server's idle timeout.
+  void KeepAlive();
   void Close();
   bool open() const { return fd_ >= 0 && !closed_; }
 
@@ -32,6 +36,7 @@ class WsClient {
   int fd_ = -1;
   bool closed_ = false;
   std::string inbuf_;
+  std::vector<std::string> pending_;  // Text read by KeepAlive, not yet polled.
 };
 
 }  // namespace tactics::testing

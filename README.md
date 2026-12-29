@@ -56,6 +56,15 @@ two or three in all; they run parallel to it, so they never cross its deck,
 and each always ramps through the levels it meets. Press **N** in-game to toggle a debug
 overlay of the navmesh's walkable-cell boundaries.
 
+Choose **Oil Rig** in Map Select, use `?map=oil-rig&seed=7` on the web,
+or set `TBGWAF_MAP=oil-rig` for native play. Scenarios use
+`map.generate: {type: oil-rig, seed: 7}`. Both squads start on the process
+deck. Take the stairs down to the pumps and boat landing or up to the
+drill floor, cabins, control room and helideck. The seed varies cargo,
+machinery, windows and cabin layouts. Deck edges stop movement and the
+sea is impassable. Losing the floor under a figure is fatal, even when
+another deck breaks the fall.
+
 Every arterial city has **terrain levels** (issue #155): 1–3 map-spanning
 raised levels, drawn per seed. Each level is a straight step across the whole
 map, roughly across the artery: everything on one side rises 1–5 figure
@@ -135,27 +144,28 @@ massing -- parapets, roof furniture, awnings over shopfronts, set-back office
 top floors. Massing blocks sight lines and FOV (`SightObstacles`) but not
 movement; the set-back top floor is full obstacle geometry.
 
-Buildings also carry **facade openings** (issue #152, `Scene::facadeOpenings`):
-a per-kind window grid per floor on every street facade (shopfront glazing on
-mixed-use ground floors, a sparser grid on the courtyard wall) and the doors,
-each recorded as data (wall edge, u-range, floor, kind) and rendered as pane
-extrusions -- window frames extruded out of the wall (with exterior sills on
-some residential buildings, flatter thinner frames on office ribbon glazing),
-while doors and the factory-style grid windows of commercial halls are
-recessed into the building body through a real hole in the drawn wall face --
-so a later stage can turn the same records into gameplay holes without
-re-rolling where they are. Nearly every building gets a street
-entrance on its frontage: some entrances climb a short stoop walk-up while
-the rest open straight off the ground, and some buildings add a rear
-courtyard door, usually raised on a little platform whose access ramp lands
-on one of its three free sides (seed-drawn). Stoops and platforms are real
-`WalkSurface`s -- knee-high concrete a figure can stand on -- while the
-windows and doors themselves stay visual for now. Switch the openings off
-with `MapGeneratorConfig::features.facades` or scenario YAML
-`map.generate.features: {facades: off}`.
+Buildings carry **facade openings** (issue #152, `Scene::facadeOpenings`).
+Each window or door records its wall edge, span, height and floor. The
+renderer uses these records to place frames and sills around the openings.
+On solid buildings, doors and factory windows sit in recessed niches.
+Some entrances have a short walk-up or a rear platform with a ramp on one
+of its three free sides. These ramps and platforms are real `WalkSurface`s.
+Switch off the facade pass with `MapGeneratorConfig::features.facades` or
+scenario YAML `map.generate.features: {facades: off}`.
 
-About half the parcels (`MapGeneratorConfig::enterableChance`, own seed
-stream) are built **enterable** (issues #157, #158, #159): thin wall
+At street level, the same mesh adds **exterior detail** (issue #423).
+Look for shop signs, office piers, garage rails, apartment balconies
+and fire escapes facing open courtyards. A separate seed stream selects
+finishes and roof features without changing the layout. This trim is
+visual only. It adds no paths, collision or sight blockers. Damage drops
+trim that spans a broken wall, while individual frames follow surviving
+openings. On solid buildings each balcony's window extends down to its slab as a
+glazed doorway; on enterable ones the balcony is a real open doorway cut
+to the floor, with a walkable slab linked to that storey. The extra geometry stays drawn at any distance (frustum-culled
+only); the renderer omits subpixel frames on hollow buildings at city scale.
+
+By default eligible parcels (`MapGeneratorConfig::enterableChance`, own seed
+stream) are built **enterable** (issues #157, #158, #159) with thin wall
 `Obstacle`s around the footprint instead of a solid prism, a real doorway on
 the frontage (plus a rear doorway for some), windows cut out of the walls on
 every floor (jambs, sill and head pieces, so an eye sees through the hole while
@@ -232,6 +242,49 @@ camera-faded building's walls, floors and window frames are outlined.
 
 The AO sliders in the debug panel tune the contact shading: radius (default
 6.0), strength (1.0), quality (4 samples per ray) and softness (3 px blur).
+
+**Voxel AO hybrid (issue #447).** On top of the screen-space term, the AO
+view can march world-space hemisphere rays through a coarse occupancy grid
+baked from the static scene (buildings, massing, decks, terrain), adding the
+long-reach darkening in streets and courtyards that screen-space AO cannot
+see; destruction re-bakes only the grid chunks around the changed geometry.
+Quality comes in presets -- `Mobile` (12 rays, 2-unit voxels, 8-unit reach,
+half-res AO buffer), `Desktop` (48 rays, 1-unit voxels, 16-unit reach, warm
+bounce tint) and `Ultra` (128 rays, 0.5-unit voxels, 24-unit reach) -- picked
+in the debug panel's **AO preset** combo, by `?ao=off|mobile|desktop|ultra`
+on the web (plus numeric overrides `aoRays`, `aoGrid`, `aoDist`,
+`aoStrength`, `aoScale`, and 0/1 `aoVoxel`/`aoSsao`/`aoBounce`), or by the
+matching `TBGWAF_AO_PRESET` / `TBGWAF_AO_*` env vars natively. Unpinned,
+the default Dark mode starts on a tuned `mobile` tier everywhere (4 rays,
+~2-unit voxels, 15-unit reach, 0.55 strength, full-res AO buffer); in light
+mode the web page defaults mobile browsers (coarse pointer) to `mobile` and
+desktops to `desktop`. When no preset is pinned, the app steps the tier down whenever
+frame time stays over a 40 ms budget. Scenario YAML pins it with
+`render: {ao_preset: desktop, ao_mode: hybrid}` (`ao_mode` selects
+`ssao` / `voxel` / `hybrid`), and the visual runner's `--ao-preset` /
+`--ao-mode` flags override it for screenshot or profiling sweeps; the
+`voxel_ao_hybrid_desktop` scenario pins the desktop hybrid look, and
+`voxel_ao_render_tests` covers the combine, bounce tint, half-res path and
+the post-destruction re-bake. Camera-faded (see-through) geometry is
+excluded from that pane's grid -- a still-sealed voxel interior would
+darken everything seen through the cutaway to the occlusion cap -- and the
+see-through redraw itself is shaded by the occlusion the composite applied
+to the backdrop, so the ghost stays in the same tonal range as the world
+behind it instead of reading as flat white patches that flip with the
+camera angle (PR #448 review).
+
+**Soft block edges (issue #448).** Building and obstacle blocks shade with a
+small edge bevel: within a constant world-space radius of a block edge the
+fragment normal turns toward the adjacent face, following a rounded-edge
+falloff, so edges catch light, shadow and AO softly instead of ending in
+hard cube seams (the geometry itself stays a hard prism -- silhouettes are
+unchanged). It applies in both the normal and the AO view; figures, spheres
+and torn fracture pieces are untouched. The debug panel's **Edge bevel**
+checkbox (on by default via the AO quality presets) carries a radius slider
+(default 0.06 m, up to 0.25 m) and a strength slider; off restores the
+legacy hard-edge output bit-exactly. The visual runner's `--bevel on|off`
+flag overrides it for before/after sweeps, and the `edge_bevel_corner`
+scenario pins a building-corner close-up of the default-on look.
 
 ### Flag objective (CTF part 1)
 
@@ -355,6 +408,10 @@ goldens under `tests/goldens/` with a pixelmatch-style tolerance
 (per-channel threshold + max differing-pixel fraction, so driver/AA noise
 doesn't fail the build but object-sized changes do).
 
+CI runs this suite split across the `visual-test-shard` matrix jobs
+(`tactics_visual_tests --shard i/N`); the `visual_tests` ctest target still
+runs every scenario.
+
 When a visual change is *intentional*, regenerate and commit the goldens:
 
 ```sh
@@ -442,6 +499,16 @@ flowchart LR
   CI --> SM
 ```
 
+### Beta tester (L1 agent)
+
+`tactics_beta_play` (`tests/beta/`) is a structured play API: an MCP server
+over the test-control server with the tools `new_game`, `get_state`,
+`list_candidates`, `act`, `commit_turn` and `get_events`. The scheduled
+`beta-tester-l1` job uses it to let an LLM agent play both teams and probe
+exploits. Desyncs against an in-process oracle, crashes and hangs are
+detected and filed automatically. Gameplay findings go to the beta page for
+triage. See [docs/beta-tester.md](docs/beta-tester.md).
+
 ### Weapons & the asset/animation gallery
 
 Figures carry one of three procedural blocky weapons (issue #126), assigned
@@ -468,10 +535,25 @@ empty-mag clip dumps the whole magazine at the weapon's own fire interval,
 each bullet leaving its own scattered tracer line (drag to orbit,
 scroll to zoom, play/pause and scrub the loop) — and a turntable for every
 street fixture model the urban map places (sedan, SUV, pickup, coach bus,
-bench, newsstand, planter, dumpster, trash bin), each at its in-game size. The catalog, framing, and
+bench, newsstand, planter, dumpster, trash bin, fire hydrant, parking meter),
+each at its in-game size, plus one
+item per building kind (residential, mixed-use, office, commercial hall, civic tower,
+parking garage): a real generated building cut out of its city
+(`src/gallery/BuildingShowcase.*`) and drawn by the game's own renderer, the camera
+circling it once per loop. The catalog, framing, and
 renderer live in `src/gallery/GalleryScene.*`, shared verbatim between the
 web viewer (`src/gallery/gallery_main.cpp` + `web/gallery.html`) and a
 native interactive build, `build/tactics_gallery_app` (left/right switch item, space pauses).
+
+### Beta tester (game fuzzer)
+
+A scheduled, no-LLM fuzzer (`build/tactics_beta_fuzzer`, issue #458) plays
+random-valid and adversarial rounds on random maps, in-process and through
+the networked server rig, and checks for crashes/hangs, ReproLog replay
+determinism, server/client desync, `no_floating` after collapses and rule
+invariants. Findings are shrunk to a scenario YAML + ReproLog, filmed, shown
+on the [Beta tester page](https://thedeepestspace.github.io/tbgwaf/beta/) and
+filed as `beta-tester` issues. See [docs/beta-tester.md](docs/beta-tester.md).
 
 ### PR scenario review page
 
@@ -483,6 +565,21 @@ scenarios are listed by name), generated by
 `scripts/generate_scenario_review_page.py` and deployed to
 `pr-preview/pr-<number>/scenarios/` by the same PR-preview workflow. The
 workflow comments a direct link on the PR.
+
+Unchanged scenarios whose output provably cannot differ from master's
+published recordings reuse those videos instead of re-recording (audited by
+re-rendering a random sample; apply the `preview-full-rerender` label and
+re-run the workflow to force a full re-render) — see
+[docs/scenario-video-reuse.md](docs/scenario-video-reuse.md).
+
+The master page (`scenarios/` at the Pages root, `scenarios-master.yml`) is
+recorded the same way: a plan job sizes the shard matrix
+(`--master --plan`), `scenario_shard` jobs record in parallel
+(`fail-fast: false`), and a `collect` job builds the page with
+`--collect --allow-missing`, so scenarios from a failed or hung shard are
+marked failed instead of losing the other shards' videos. The `publish` job
+files a request with the debounced gh-pages publisher instead of pushing
+itself (see [docs/gh-pages-publishing.md](docs/gh-pages-publishing.md)).
 
 ## Online play (server)
 
@@ -496,6 +593,12 @@ cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DTBGWAF_BUILD_CLIENT=OFF
 cmake --build build
 ./build/tbgwaf_server --port 8080     # PORT env var also works; GET /health -> 200
 ```
+
+**Persistence:** `TBGWAF_DB_PATH=/path/games.db` (or `--db FILE`) stores two-player
+matches in SQLite so they survive reconnects and restarts; the menu gets
+**My games** (Resume / Replay). See [docs/persistence.md](docs/persistence.md).
+The `integration` scenario suite (`tests/integration/`, ctest `integration_tests`)
+exercises this against a real server.
 
 `-DTBGWAF_BUILD_CLIENT=OFF` skips the SDL2/GLES app and GL-based tests;
 `-DTBGWAF_BUILD_SERVER=OFF` skips the server. Both default to ON.
@@ -585,8 +688,11 @@ target to GitHub Pages automatically (`.github/workflows/pages.yml`).
 Pull requests also get their own preview build, published to a per-PR
 subdirectory (`pr-preview/pr-<number>/`) on the `gh-pages` branch
 (`.github/workflows/pr-preview.yml`) without touching the production build.
-The workflow comments on the PR with a link to the preview once it's ready,
-and removes the preview automatically when the PR closes.
+The workflow comments on the PR with a link to the preview, and the preview
+is removed automatically when the PR closes. All gh-pages publishing is
+batched by a debounced publisher so Pages builds can finish (one push per
+quiet period; pages typically go live 15-45 min after their job) — see
+[docs/gh-pages-publishing.md](docs/gh-pages-publishing.md).
 
 ## App flow
 
@@ -612,6 +718,7 @@ flowchart TD
     game_mode -->|back| splash
     map_select -->|select_urban| gameplay
     map_select -->|select_hills| gameplay
+    map_select -->|select_oil_rig| gameplay
     map_select -->|back| game_mode
     builder -->|open_builder_scene| builder_edit
     builder -->|exit_builder| game_mode
@@ -619,6 +726,7 @@ flowchart TD
     builder_edit -->|back_to_builder| builder
     gameplay -->|back_to_builder| builder
     room -->|create_room| gameplay
+    room -->|create_ai_room| gameplay
     room -->|join_room| gameplay
     room -->|back| game_mode
 ```
@@ -646,9 +754,34 @@ flowchart TD
     fire setting applies). Walls and terrain are untouched. Enemy grenades
     are fogged like figures: visible only while inside your squad's FOV;
     the explosion itself is shown to everyone.
+  - **Then...** (issue #399): with an action planned, chain another one
+    after it in the same turn. A turn's actions play back to back within a
+    5 s budget (move = distance / run speed, peek 3 s, shot = one weapon
+    interval each). A peek or burst may run past 5 s: the figure freezes
+    mid-action at the 5 s mark, holds that pose (exposed, if mid-peek)
+    through planning, and finishes first thing next round, which shortens
+    that turn's budget by the same amount. Each squad card shows that figure's
+    turn budget bar. See
+    [docs/multi-action-turns.md](docs/multi-action-turns.md).
 - **Right-click drag** to orbit the camera; **scroll** to zoom. Either side
   can freely look around its own viewport at any time.
 - **Esc** cancels the current action/selection.
+- The action menu over the selected figure and the squad cards use icons
+  (name on hover): four-way arrows = Move, reticle = Shoot, eye beside a
+  wall = Peek L / Peek R / Peek over, no-entry sign = Pass, check = Done,
+  closed reticle = Fire, cross = Cancel.
+- The **squad panel** (bottom-left, issue #425) shows a fixed-size profile
+  card per figure of your own squad: HP bar on top, a wireframe bust
+  rendered from the figure's own model, the squad number top-left, a weapon
+  glyph bottom-right and a row of order icons (Move / Shoot / Peek / Pass)
+  along the bottom. Its title tags the phase (`PLANNING` / `LIVE` /
+  `STANDBY`). The order row is live only while planning; while a round
+  executes or a replay is showing (and on dead figures' cards) it stays
+  visible but greyed out, so cards never change size. Clicking a card focuses the camera on the figure (the
+  double-click treatment) and selects it for planning; hovering a card puts
+  a tracker box on the figure. Dead figures' cards grey out, but clicking
+  one still focuses the corpse. The title bar collapses the panel (handy on
+  small/touch screens). Jev-driven squads and spectators get no panel.
 
 Rounds are simultaneous (WEGO): both teams plan every living figure
 concurrently -- each viewport only accepts clicks for its own squad -- and a

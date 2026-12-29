@@ -45,7 +45,10 @@ struct ServerProcess {
   uint16_t gamePort = 0;
   uint16_t controlPort = 0;
 
-  bool Start(const std::string& binary, std::string* error) {
+  // `extraArgs` are appended to the command line (e.g. {"--db", path}).
+  bool Start(const std::string& binary, std::string* error,
+             const std::vector<std::string>& extraArgs = {}, int waitMs = kWaitMs) {
+    gamePort = controlPort = 0;
     int fds[2];
     if (pipe(fds) != 0) return false;
     pid = fork();
@@ -54,14 +57,19 @@ struct ServerProcess {
       close(fds[0]);
       close(fds[1]);
       // Scenario scripts are bursty; lift the per-connection message cap.
-      execl(binary.c_str(), binary.c_str(), "--port", "0", "--control-port", "0", "--rate-limit",
-            "100000", static_cast<char*>(nullptr));
+      std::vector<std::string> args = {binary, "--port", "0", "--control-port", "0",
+                                       "--rate-limit", "100000"};
+      args.insert(args.end(), extraArgs.begin(), extraArgs.end());
+      std::vector<char*> argv;
+      for (std::string& a : args) argv.push_back(a.data());
+      argv.push_back(nullptr);
+      execv(binary.c_str(), argv.data());
       _exit(127);
     }
     close(fds[1]);
     // Read the startup banner: "...listening on A:PORT" then "...control tap on A:PORT".
     std::string text;
-    const int64_t deadline = NowMs() + kWaitMs;
+    const int64_t deadline = NowMs() + waitMs;
     while ((gamePort == 0 || controlPort == 0) && NowMs() < deadline) {
       pollfd p{fds[0], POLLIN, 0};
       if (poll(&p, 1, 100) <= 0) continue;
@@ -87,6 +95,15 @@ struct ServerProcess {
       return false;
     }
     return true;
+  }
+
+  // SIGKILL: no shutdown path runs (a crash).
+  void Crash() {
+    if (pid <= 0) return;
+    kill(pid, SIGKILL);
+    int status = 0;
+    waitpid(pid, &status, 0);
+    pid = -1;
   }
 
   void Stop() {
@@ -280,10 +297,27 @@ class Rig {
   // (the visual runner renders a video frame there).
   float playDt = 0.1f;
   std::function<void()> onFrame;
+  // Optional tap on every server message a client receives (before the
+  // client handles it); the beta-tester tool turns these into events.
+  std::function<void(Team, const std::string&)> onMessage;
+  // Iteration cap on a round's playback. The visual runner lowers it: with
+  // onFrame rendering each iteration under software GL, a playback that never
+  // finishes (e.g. after a dropped connection) would otherwise grind through
+  // 40000 rendered frames -- the 35-40 minute hangs of issue #474.
+  int maxPlayoutFrames = 40000;
   bool PlayOut() {
-    for (int i = 0; i < 40000; ++i) {
+    for (int i = 0; i < maxPlayoutFrames; ++i) {
       if (!Blue().client.playingBack() && !Red().client.playingBack()) return true;
+      // Service both sockets every frame, as the live app's loop does: pings
+      // get answered (the server drops connections silent for 60 s, issue
+      // #474) and a mid-playback disconnect is noticed here instead of after
+      // thousands of rendered frames.
+      Pump(0);
       for (Player* p : {&Blue(), &Red()}) {
+        if (!p->ws.open()) {
+          return Fail(std::string(net::TeamName(p->team)) +
+                      " connection closed during round playback");
+        }
         p->client.Update(playDt);
         p->game.UpdateSightingMemory(playDt);
       }
@@ -330,6 +364,7 @@ class Rig {
   void Dispatch(Player& p, const std::string& text) {
     // NETDBG=1 traces every server message a client receives.
     if (std::getenv("NETDBG")) std::fprintf(stderr, "[%s] %.300s\n", net::TeamName(p.team), text.c_str());
+    if (onMessage) onMessage(p.team, text);
     Json m;
     if (Json::Parse(text, &m)) {
       const std::string& type = m["t"].AsString();

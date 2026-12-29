@@ -1,5 +1,9 @@
 #include "net/RemoteClient.h"
 
+#include <sstream>
+
+#include "game/ActionChain.h"
+
 #include <limits>
 
 #include <algorithm>
@@ -60,6 +64,8 @@ void RemoteClient::OnOpen() {
   if (!mapKind_.empty()) join.Set("map", mapKind_);
   if (ctf_) join.Set("ctf", Json(true));
   if (mapSeed_) join.Set("seed", static_cast<double>(*mapSeed_));
+  if (!token_.empty()) join.Set("token", token_);
+  if (!resumeGame_.empty()) join.Set("game", resumeGame_);
   Queue(join);
   socketOpen_ = true;
   if (memWatch_) {
@@ -93,13 +99,17 @@ std::string RemoteClient::StatusText() const {
                            : "Room code " + room_ + " -- waiting for an opponent to join...";
     case Status::Rejected: return lastError_;
     case Status::OpponentLeft: return "Opponent left the match. Reload to play again.";
-    case Status::Disconnected: return "Disconnected from server. Reload to reconnect.";
+    case Status::Disconnected:
+      return gameId_.empty() ? "Disconnected from server. Reload to reconnect."
+                             : "Disconnected from server. Reload and open My games, then Resume.";
     case Status::Playing: break;
   }
   if (worldOutOfSync_) return "Map out of sync with the server: destruction is not shown.";
   if (playback_) return "Round in progress...";
   if (!lastError_.empty()) return lastError_;
+  if (!botError_.empty() && !peerReady_) return "Jev problem: " + botError_;
   if (CommitLocked()) return peerReady_ ? "Both ready..." : "Committed; waiting for opponent...";
+  if (peerAway_) return "Opponent disconnected; the match resumes when they return.";
   if (peerReady_) return "Opponent is ready.";
   return "";
 }
@@ -117,6 +127,7 @@ void RemoteClient::OnMessage(const std::string& text) {
     HandlePlans(m);
   } else if (type == "state") {
     if (!playback_) ApplyState(m);
+    if (status_ == Status::Playing) synced_ = true;
   } else if (type == "round") {
     HandleRound(m);
   } else if (type == "world") {
@@ -125,6 +136,9 @@ void RemoteClient::OnMessage(const std::string& text) {
     HandleReveal(m);
   } else if (type == "peer") {
     peerReady_ = m["ready"].AsBool();
+  } else if (type == "bots") {
+    // Human-v-Jev only: surface why Jev hasn't committed instead of a silent wait.
+    botError_ = m["error"].IsString() ? m["error"].AsString() : "";
   } else if (type == "ack") {
     const int seq = static_cast<int>(m["seq"].AsNumber(0));
     // Only acks for seqs this client issued advance the in-flight window
@@ -133,6 +147,10 @@ void RemoteClient::OnMessage(const std::string& text) {
     const bool ok = m["ok"].AsBool(true);
     lastError_ = ok ? "" : m["error"].AsString();
     if (!ok && seq == commitSeq_) commitPending_ = false;  // Commit refused: unlock planning.
+  } else if (type == "opponent_away") {
+    peerAway_ = true;
+  } else if (type == "opponent_back") {
+    peerAway_ = false;
   } else if (type == "mem") {
     serverMemory_.push_back({static_cast<float>(m["uptime_s"].AsNumber(0)),
                              static_cast<float>(m["rss_kb"].AsNumber(0) / 1024.0)});
@@ -153,6 +171,9 @@ void RemoteClient::HandleStart(const Json& m) {
   const auto team = spectate_ ? std::optional<Team>(Team::Blue) : ParseTeamName(m["team"].AsString());
   if (!team || !m["seed"].IsNumber()) return;
   team_ = team;
+  gameId_ = m["game"].IsString() ? m["game"].AsString() : "";
+  gameFinished_ = m["finished"].AsBool();
+  peerAway_ = false;
   worldOutOfSync_ = false;
   // Rooms loaded through the server's test control tap carry an explicit
   // scene; ordinary matches are rebuilt from the shared deterministic seed.
@@ -170,6 +191,9 @@ void RemoteClient::HandleStart(const Json& m) {
     scene.flag.enabled = m["ctf"].IsBool() && m["ctf"].AsBool();
     game_->Reset(scene);
   }
+  synced_ = false;
+  finishedStart_.reset();
+  if (gameFinished_) finishedStart_ = game_->ExportState();
   playback_.reset();
   pendingPlans_.reset();
   syncedPlan_.clear();
@@ -268,7 +292,7 @@ void RemoteClient::ApplyWorldUpTo(Playback* pb, float clock) {
   }
 }
 
-void RemoteClient::ApplyState(const Json& state) {
+void RemoteClient::ApplyState(const Json& state, bool roundEnded) {
   if (state.Has("world")) ApplyWorldList(state["world"]);  // Full log: join/reconnect/spectate.
   GameSnapshot snap = game_->ExportState();
   for (auto& u : snap.units) {
@@ -291,6 +315,13 @@ void RemoteClient::ApplyState(const Json& state) {
     }
     glm::vec3 pos;
     if (DecodeVec3((*entry)["pos"], &pos)) u.position = pos;
+    // Frozen mid-action remainder (issue #399); absent = nothing carried.
+    u.carry.clear();
+    if ((*entry)["carry"].IsString()) {
+      std::istringstream carry((*entry)["carry"].AsString());
+      std::vector<tactics::PlannedAction> list;
+      if (tactics::ReadActionList(carry, &list)) u.carry = std::move(list);
+    }
     u.facingYaw = static_cast<float>((*entry)["yaw"].AsNumber(u.facingYaw));
     // Own units only (the server keeps enemy supply fogged): a committed
     // throw's spent grenade shows up here after the round.
@@ -323,8 +354,22 @@ void RemoteClient::ApplyState(const Json& state) {
     snap.mode = InputMode::AwaitingSelection;
     snap.winner = -1;
   }
+  // The round consumed the plans it ran. The mirror never simulates it, so
+  // without this it would keep every chain's already-walked leg, anchored at
+  // the pre-round position (issue #470): the server's post-round plans were
+  // then re-planned one figure at a time against the teammates' stale legs,
+  // and a refused one rolled back to the stale chain, which SyncPlans()
+  // shipped to the server as a fresh plan.
+  if (roundEnded) game_->AdvancePlansPastRound(&snap);
   game_->ImportState(snap);
   NormalizeEnemyPlans();
+  if (roundEnded && team_ && !spectate_) {
+    // That is what the server holds now too (its "plans" echo follows and
+    // corrects any difference); there is nothing to send for it.
+    for (const Unit& u : game_->GetScene().units) {
+      if (u.team == *team_) syncedPlan_[u.id] = Signature(PlanToAction(u));
+    }
+  }
 }
 
 RemoteClient::Playback RemoteClient::ParseRound(const Json& m) const {
@@ -407,7 +452,7 @@ void RemoteClient::HandleRound(const Json& m) {
   commitPending_ = false;  // The round ran; planning reopens afterwards.
   if (pb.frames.empty()) {
     ApplyWorldUpTo(&pb, std::numeric_limits<float>::infinity());
-    ApplyState(pb.finalState);
+    ApplyState(pb.finalState, /*roundEnded=*/true);
     return;
   }
   playback_ = std::move(pb);
@@ -426,7 +471,7 @@ void RemoteClient::AdvancePlayback(float dt) {
     ApplyWorldUpTo(&pb, std::numeric_limits<float>::infinity());
     const Json finalState = pb.finalState;
     playback_.reset();
-    ApplyState(finalState);
+    ApplyState(finalState, /*roundEnded=*/true);
     if (pendingPlans_) {
       const Json plans = *pendingPlans_;
       pendingPlans_.reset();
@@ -600,7 +645,10 @@ std::optional<RemoteClient::RevealedHistory> RemoteClient::TakeRevealedHistory(
   const Json reveal = *reveal_;
   reveal_.reset();
   RevealedHistory history;
-  GameSnapshot snap = start;
+  // A finished match opened from "My games" was never watched here: the
+  // timeline's first frame is the final state (dead figures and all), which
+  // would show every casualty already down on the Start tick.
+  GameSnapshot snap = finishedStart_ ? *finishedStart_ : start;
   // `start` is this player's fogged view, so enemies are still hidden in it.
   // Place them where the first unfogged round frame has them, otherwise the
   // Start tick shows no opponents until playback moves off it.
@@ -695,7 +743,7 @@ void RemoteClient::NormalizeEnemyPlans() {
   // CanCommitRound() (which drives the HUD's Commit button) reflects whether
   // *our* figures are all planned.
   for (const Unit& u : game_->GetScene().units) {
-    if (u.team == *team_ || !u.alive || u.plan.type != PlannedActionType::None) continue;
+    if (u.team == *team_ || !tactics::NeedsPlan(u)) continue;
     game_->FindUnit(u.id)->plan.type = PlannedActionType::Pass;
   }
 }

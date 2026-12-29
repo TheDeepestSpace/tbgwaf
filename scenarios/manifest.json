@@ -1,5 +1,5 @@
 {
-  "commit": "795c99a98ce4fe399db15368f1f42fa1573e421d",
+  "commit": "fb46e042527aed4737c565892647be55a25da0f5",
   "scenarios": {
     "tests/scenarios/bomb_building_collapse_kills_figure.yaml": {
       "stem": "bomb_building_collapse_kills_figure",

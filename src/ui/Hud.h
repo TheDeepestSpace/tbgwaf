@@ -61,6 +61,9 @@ struct HudActions {
   bool throwGrenade = false;  // Throw: enter throw targeting.
   bool cancel = false;
   bool done = false;
+  // Multi-action turns (issue #399): "Then..." pressed on the action menu;
+  // route to GameLogic::ChooseThen.
+  bool then = false;
   // Free-aim (issue #129): Fire confirms the placed aim point.
   bool fire = false;
   // Tactical peek (issue #291): set to the corner side (0 left / 1 right)

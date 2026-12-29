@@ -503,7 +503,10 @@ void GameLogic::UpdateSightingMemory(float dtSeconds) {
   const bool executing = mode_ == InputMode::Executing;
   if (replayGhosts_) StepReplayGhosts(dtSeconds);
   if (executing && !wasExecuting_ && !replayGhosts_) {
-    // A new turn starts: last turn's ghosts are gone, entries re-sample.
+    // A new turn starts: last turn's ghosts are gone (entries re-sample), but
+    // what they taught each team is kept -- the commit path folds them, a
+    // snapshot-fed mirror only gets here.
+    FoldSightingsIntoContacts();
     ClearSightings();
   }
   if (executing) {

@@ -311,6 +311,10 @@ ScenarioAssertion ParseAssertion(const YAML::Node& node) {
     assertion.rememberedByTeam = ParseTeam(node["remembered_by"].as<std::string>(), "assert.remembered_by");
   }
   if (node["remembered"]) assertion.remembered = node["remembered"].as<bool>();
+  if (node["warning_for"]) {
+    assertion.warningForTeam = ParseTeam(node["warning_for"].as<std::string>(), "assert.warning_for");
+  }
+  if (node["warning"]) assertion.warning = node["warning"].as<bool>();
   if (node["ghost_alpha"]) assertion.ghostAlpha = node["ghost_alpha"].as<float>();
   if (node["round"]) assertion.round = node["round"].as<int>();
   if (node["timeline_ticks"]) assertion.timelineTicks = node["timeline_ticks"].as<int>();
@@ -376,7 +380,8 @@ ScenarioAssertion ParseAssertion(const YAML::Node& node) {
   if ((assertion.alive || assertion.grenades || assertion.position || assertion.facingDegrees ||
        assertion.coverPose || assertion.planned || assertion.planLegs ||
        assertion.visible ||
-       assertion.remembered || assertion.ghostAlpha || assertion.chainActions ||
+       assertion.remembered || assertion.ghostAlpha || assertion.warning ||
+       assertion.chainActions ||
        assertion.carrySeconds || assertion.budgetUsed || assertion.moveRange ||
        assertion.carryType || assertion.peeking || assertion.needsPlan) &&
       !assertion.unit) {
@@ -385,6 +390,9 @@ ScenarioAssertion ParseAssertion(const YAML::Node& node) {
   }
   if ((assertion.remembered || assertion.ghostAlpha) && !assertion.rememberedByTeam) {
     throw std::runtime_error("assert 'remembered'/'ghost_alpha' require 'remembered_by'");
+  }
+  if (assertion.warning.has_value() != assertion.warningForTeam.has_value()) {
+    throw std::runtime_error("assert 'warning' and 'warning_for' must be set together");
   }
   if (assertion.visible.has_value() != assertion.visibleToTeam.has_value()) {
     throw std::runtime_error("assert 'visible' and 'visible_to' must be set together");
@@ -954,6 +962,17 @@ void CheckAssertionImpl(const GameLogic& game, const ScenarioAssertion& a, int s
           Fail("unit " + std::to_string(*a.unit) + " expected visible_to " +
                ToString(a.visibleToTeam) + "=" + (*a.visible ? "true" : "false") + " but was " +
                (actual ? "true" : "false"));
+        }
+      }
+      if (a.warning) {
+        bool shown = false;
+        for (const auto& w : game.OpponentWarnings(*a.warningForTeam)) {
+          if (w.unitId == *a.unit) shown = true;
+        }
+        if (shown != *a.warning) {
+          Fail("unit " + std::to_string(*a.unit) + " expected warning_for " +
+               ToString(a.warningForTeam) + "=" + (*a.warning ? "true" : "false") + " but was " +
+               (shown ? "true" : "false"));
         }
       }
       if (a.rememberedByTeam) {

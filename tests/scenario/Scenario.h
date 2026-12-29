@@ -184,6 +184,13 @@ struct ScenarioAssertion {
   std::optional<bool> remembered;
   std::optional<float> ghostAlpha;
 
+  // Opponent warning triangle (issue #491), paired with `unit`: `warning_for`
+  // team's HUD does (warning=true) / does not (false) mark that figure's
+  // last-seen spot (GameLogic::OpponentWarnings). The visual runner also
+  // checks that every such marker is actually drawn at its projected spot.
+  std::optional<Team> warningForTeam;
+  std::optional<bool> warning;
+
   std::optional<int> round;
 
   // Number of ticks on the match's turn timeline (game start + one per

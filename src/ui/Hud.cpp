@@ -1097,35 +1097,50 @@ void DrawFigureTrackers(const GameLogic& game, Team team, bool planning, const P
   }
 }
 
-void DrawOpponentWarnings(const GameLogic& game, Team team, const PaneRect& rect,
-                          int windowHeight, const gfx::OrbitCamera& camera,
-                          const tactics::TeamVisibility* visibility) {
-  constexpr float kSize = 22.0f;  // Triangle width/height in screen pixels.
+constexpr float kWarningSize = 22.0f;  // Triangle width/height in screen pixels.
+
+bool OpponentWarningCenter(const glm::vec3& lastSeen, const PaneRect& rect, int windowHeight,
+                           const gfx::OrbitCamera& camera, glm::vec2* center) {
   const glm::mat4 viewProj =
       camera.ProjectionMatrix(static_cast<float>(rect.width) / static_cast<float>(windowHeight)) *
       camera.ViewMatrix();
+  // Hover just above the head height of a figure standing there.
+  const glm::vec3 world = lastSeen + glm::vec3(0.0f, tactics::constants::kUnitHeight, 0.0f);
+  if ((viewProj * glm::vec4(world, 1.0f)).w <= 1e-3f) return false;  // Behind the camera.
+  const glm::vec2 p = WorldToWindow(world, camera, rect, windowHeight);
+  const float half = kWarningSize * 0.5f;
+  const float inset = half + 4.0f;  // Keeps the outline stroke inside the pane.
+  center->x = std::clamp(p.x, static_cast<float>(rect.x) + inset,
+                         static_cast<float>(rect.x + rect.width) - inset);
+  center->y = std::clamp(p.y - half, inset, static_cast<float>(windowHeight) - inset);
+  return true;
+}
+
+void DrawOpponentWarnings(const GameLogic& game, Team team, const PaneRect& rect,
+                          int windowHeight, const gfx::OrbitCamera& camera,
+                          const tactics::TeamVisibility* visibility) {
+  const float half = kWarningSize * 0.5f;
   const ImVec2 clipMin(static_cast<float>(rect.x), 0.0f);
   const ImVec2 clipMax(static_cast<float>(rect.x + rect.width), static_cast<float>(windowHeight));
+  const TrackerPalette pal = TrackerColors(1.0f, /*overScene=*/true);
   ImDrawList* dl = ImGui::GetBackgroundDrawList();
   dl->PushClipRect(clipMin, clipMax, true);
   for (const auto& w : game.OpponentWarnings(team, visibility)) {
-    // Hover just above the head height of a figure standing there.
-    const glm::vec3 world = w.position + glm::vec3(0.0f, tactics::constants::kUnitHeight, 0.0f);
-    if ((viewProj * glm::vec4(world, 1.0f)).w <= 1e-3f) continue;  // Behind the camera.
-    const glm::vec2 p = WorldToWindow(world, camera, rect, windowHeight);
-    const float half = kSize * 0.5f;
-    const float inset = half + 4.0f;  // Keeps the outline stroke inside the pane.
-    const float cx = std::clamp(p.x, clipMin.x + inset, clipMax.x - inset);
-    const float cy = std::clamp(p.y - half, clipMin.y + inset, clipMax.y - inset);
-    const auto col = [&](int r, int g, int b, float a) {
-      return IM_COL32(r, g, b, static_cast<int>(255.0f * a * w.alpha));
+    glm::vec2 c;
+    if (!OpponentWarningCenter(w.position, rect, windowHeight, camera, &c)) continue;
+    const float cx = c.x, cy = c.y;
+    // Same green military palette as the figure trackers (the tag box's dark
+    // green fill, the confirmed-state green ink), faded with the marker.
+    const auto fade = [&](ImU32 col) {
+      const float alpha = static_cast<float>((col >> IM_COL32_A_SHIFT) & 0xFF) * w.alpha;
+      return (col & ~IM_COL32_A_MASK) | (static_cast<ImU32>(alpha) << IM_COL32_A_SHIFT);
     };
     const ImVec2 top(cx, cy - half), left(cx - half, cy + half), right(cx + half, cy + half);
-    dl->AddTriangleFilled(top, right, left, col(255, 196, 0, 0.95f));
-    dl->AddTriangle(top, right, left, col(40, 24, 0, 1.0f), 2.0f);
+    dl->AddTriangleFilled(top, right, left, fade(pal.tagBg));
+    dl->AddTriangle(top, right, left, fade(pal.confirmed), 2.0f);
     dl->AddLine(ImVec2(cx, cy - half * 0.25f), ImVec2(cx, cy + half * 0.3f),
-                col(40, 24, 0, 1.0f), 2.5f);
-    dl->AddCircleFilled(ImVec2(cx, cy + half * 0.65f), 1.6f, col(40, 24, 0, 1.0f));
+                fade(pal.confirmed), 2.5f);
+    dl->AddCircleFilled(ImVec2(cx, cy + half * 0.65f), 1.6f, fade(pal.confirmed));
   }
   dl->PopClipRect();
 }
@@ -1878,6 +1893,40 @@ void DrawRotationDome(gfx::OrbitCamera& camera, const PaneRect& rect, float wind
   ImGui::PopID();
   ImGui::PopStyleColor(2);
   ImGui::PopStyleVar();
+}
+
+void DrawMatchHud(const MatchHudParams& params,
+                  const std::function<void(int pane, const MatchPaneActions&)>& apply) {
+  if (params.thermal) PushThermalHudStyle(params.thermalBlackHot);
+  for (int i = 0; i < params.paneCount; ++i) {
+    const MatchPaneParams& p = params.panes[i];
+    const GameLogic& game = *p.game;
+    const gfx::OrbitCamera& camera = *p.camera;
+    MatchPaneActions out;
+    DrawFigureTrackers(game, p.team, p.planning, p.rect, params.windowHeight, camera, p.time,
+                       p.visibility);
+    DrawOpponentWarnings(game, p.team, p.rect, params.windowHeight, camera, p.visibility);
+    out.hud = DrawHud(game, p.team, p.planning, p.rect, params.windowHeight, camera, p.hudLayout,
+                      p.roundPanelBottom, p.net);
+    if (p.squadPanel) {
+      out.squad = DrawSquadPanel(game, p.team, p.planning, p.rect, params.windowHeight, camera,
+                                 p.squadForceCollapsed, p.squadForceHoverUnit, p.time,
+                                 p.squadLayout);
+    }
+    if (p.timeline && p.playback) {
+      out.timeline = DrawTimeline(*p.timeline, *p.playback, p.team, p.rect, params.windowHeight,
+                                  p.hudLayout);
+    }
+    if (apply) apply(i, out);
+  }
+  // Pane divider. Both teams plan at once, so there's no "inactive side" to
+  // dim -- each pane is always its own player's live view.
+  if (params.paneCount == 2) {
+    const float x = static_cast<float>(params.panes[1].rect.x);
+    ImGui::GetForegroundDrawList()->AddLine(ImVec2(x, 0.0f), ImVec2(x, static_cast<float>(params.windowHeight)),
+                                            IM_COL32(255, 255, 255, 60), 2.0f);
+  }
+  if (params.thermal) PopThermalHudStyle();
 }
 
 void PushThermalHudStyle(bool blackHot) {

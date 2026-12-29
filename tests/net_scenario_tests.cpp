@@ -159,6 +159,8 @@ void CheckNetAssertion(const Scenario& scenario, Rig& rig, const Json& dump,
   truth.rememberedByTeam.reset();
   truth.remembered.reset();
   truth.ghostAlpha.reset();
+  truth.warning.reset();  // Opponent warnings derive from client-side sightings.
+  truth.warningForTeam.reset();
   truth.planLegs.reset();  // Plans are not part of the oracle; checked below.
   scenario::CheckAssertion(oracle, truth, step, &result);
 
@@ -258,6 +260,16 @@ void CheckNetAssertion(const Scenario& scenario, Rig& rig, const Json& dump,
       scenario::CheckAssertion(rig.For(*a.rememberedByTeam).game, memory, step, &mirrorResult);
       for (auto& f : mirrorResult.failures) result.failures.push_back("client " + f);
     }
+  }
+  // 5. Opponent warning (issue #491): same client-side sighting memory.
+  if (a.warningForTeam) {
+    ScenarioAssertion warn;
+    warn.unit = a.unit;
+    warn.warningForTeam = a.warningForTeam;
+    warn.warning = a.warning;
+    ScenarioResult mirrorResult;
+    scenario::CheckAssertion(rig.For(*a.warningForTeam).game, warn, step, &mirrorResult);
+    for (auto& f : mirrorResult.failures) result.failures.push_back("client " + f);
   }
   for (auto& f : result.failures) rig.failures.push_back(std::move(f));
 }

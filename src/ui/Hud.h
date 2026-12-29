@@ -7,6 +7,7 @@
 // via HudActions for the caller to apply.
 
 #include <cstddef>
+#include <functional>
 #include <optional>
 #include <string>
 #include <utility>
@@ -157,6 +158,12 @@ void DrawFigureTrackers(const tactics::GameLogic& game, tactics::Team team, bool
                         const PaneRect& rect, int windowHeight, const gfx::OrbitCamera& camera,
                         double time, const tactics::TeamVisibility* visibility = nullptr);
 
+// Screen-space centre of the warning triangle for a figure last seen at
+// `lastSeen` (clamped inside the pane); false when behind the camera. Shared by
+// DrawOpponentWarnings and the visual runner's "is it drawn there" check.
+bool OpponentWarningCenter(const glm::vec3& lastSeen, const PaneRect& rect, int windowHeight,
+                           const gfx::OrbitCamera& camera, glm::vec2* center);
+
 // Warning triangles (issue #491): one screen-space icon per opponent figure at
 // its last-seen world position (GameLogic::OpponentWarnings), re-projected
 // every frame, fixed on-screen size, drawn into the background draw list so it
@@ -258,6 +265,54 @@ TimelineActions DrawTimeline(const tactics::TurnTimeline& timeline,
                              const tactics::TimelinePlayback& playback, tactics::Team team,
                              const PaneRect& rect, int windowHeight,
                              HudLayout* layout = nullptr);
+
+// --- The in-match HUD, shared by the interactive app and the visual runner ---
+// One pane's worth of in-match HUD input. Everything the app alone owns (menu,
+// debug panel, builder, server memory, leave room, net status, debug
+// bomb/grenade markers, rotation dome) stays outside DrawMatchHud.
+struct MatchPaneParams {
+  const tactics::GameLogic* game = nullptr;  // The state this pane shows.
+  tactics::Team team = tactics::Team::Blue;
+  PaneRect rect;
+  const gfx::OrbitCamera* camera = nullptr;
+  bool planning = false;  // Figure symbology / HUD buttons live.
+  double time = 0.0;      // Animation clock (the visual runner pins 0).
+  // The pane team's fog-of-war set; null means fog is off (everything seen).
+  const tactics::TeamVisibility* visibility = nullptr;
+  HudLayout* hudLayout = nullptr;     // Filled with button positions.
+  float* roundPanelBottom = nullptr;  // Receives the Round panel's bottom edge.
+  const NetHudInfo* net = nullptr;
+  // Squad cards panel (off by default; see DrawSquadPanel).
+  bool squadPanel = false;
+  std::optional<bool> squadForceCollapsed;
+  std::optional<int> squadForceHoverUnit;
+  SquadPanelLayout* squadLayout = nullptr;
+  // Timeline strip; drawn only when both are set.
+  const tactics::TurnTimeline* timeline = nullptr;
+  const tactics::TimelinePlayback* playback = nullptr;
+};
+
+// What the player pressed in one pane this frame, for the caller to apply.
+struct MatchPaneActions {
+  HudActions hud;
+  std::optional<SquadPanelActions> squad;  // Set only when the panel was drawn.
+  std::optional<TimelineActions> timeline;  // Set only when the strip was drawn.
+};
+
+struct MatchHudParams {
+  const MatchPaneParams* panes = nullptr;
+  int paneCount = 0;
+  int windowHeight = 0;
+  bool thermal = false;  // Sensor-green HUD style, pushed for the draws below.
+  bool thermalBlackHot = false;
+};
+
+// Draws the whole in-match HUD: per pane the figure trackers, opponent
+// warning triangles, HUD, squad panel and timeline, then the pane divider
+// (two panes). Pushes/pops the thermal style around it. `apply`, when given,
+// is called right after each pane is drawn with that pane's presses.
+void DrawMatchHud(const MatchHudParams& params,
+                  const std::function<void(int pane, const MatchPaneActions&)>& apply = {});
 
 // Interactive-app-only debug panel (render toggles + FPS). Not called by the
 // visual runner. `fps` is a smoothed frames-per-second value; `top` is the

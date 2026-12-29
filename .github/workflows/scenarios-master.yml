@@ -8,12 +8,17 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  # Publishing goes through a request artifact consumed by
+  # gh-pages-publisher.yml (issue #496), dispatched with `actions: write`;
+  # nothing here pushes to gh-pages.
+  contents: read
+  actions: write
   packages: read
 
 # Recording is sharded like PR previews (plan -> record matrix -> collect); the
-# page is assembled from whatever shards succeeded. Rendering takes long and must NOT hold the gh-pages lock; a newer master
-# push supersedes an older render. Only the `publish` job takes gh-pages-deploy.
+# page is assembled from whatever shards succeeded. Rendering takes long; a
+# newer master push supersedes an older render. The `publish` job only files a
+# request with the debounced gh-pages publisher.
 concurrency:
   group: scenarios-master
   cancel-in-progress: true
@@ -177,13 +182,8 @@ jobs:
 
   publish:
     needs: collect
-    # Lock held only for download + push (same shape as pr-preview publishers).
-    concurrency:
-      group: gh-pages-deploy
-      cancel-in-progress: false
-      queue: max
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -195,8 +195,25 @@ jobs:
           path: site/scenarios
 
       # Replace scenarios/ wholesale so removed scenarios' media don't linger;
-      # everything else on gh-pages (game, gallery, pr-preview, performance) is untouched.
-      - name: Publish to gh-pages root
+      # everything else on gh-pages (game, gallery, pr-preview, performance)
+      # is untouched. The push itself is batched by gh-pages-publisher.yml.
+      - name: Stage publish request
+        run: scripts/request_gh_pages_publish.sh scenarios-master scenarios site/scenarios --replace
+
+      - name: Upload publish request
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: gh-pages-request-scenarios-master
+          path: ${{ runner.temp }}/gh-pages-request
+          if-no-files-found: error
+          include-hidden-files: true
+          # A re-run attempt replaces its earlier request (newest wins anyway).
+          overwrite: true
+          retention-days: 2
+
+      - name: Nudge the gh-pages publisher
         env:
-          REPLACE_DEST: "1"
-        run: scripts/publish_to_preview.sh scenarios site/scenarios
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run gh-pages-publisher.yml --repo "$GITHUB_REPOSITORY" ||
+            echo "::warning::dispatch failed; the publisher's scheduled sweep will pick this request up"

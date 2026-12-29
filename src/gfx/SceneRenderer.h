@@ -455,6 +455,16 @@ class SceneRenderer {
   unsigned long long deckKey_ = 0;
   LitTriangleMesh obstacleMesh_;        // Drawn prisms, recessed openings cut out.
   LitTriangleMesh obstacleCasterMesh_;  // The same, solid, for the shadow map.
+  // Soft-bevel edge classification of the static obstacles (issue #507),
+  // rebuilt with obstacleMesh_; indexed like Scene::obstacles. The faded
+  // see-through batches reuse it so a ghosted block bevels like its opaque
+  // drawing.
+  BevelOccluders bevelOccluders_;
+  std::vector<BevelBlock> obstacleBevel_;
+  std::vector<BevelBlock> massingBevel_;  // Indexed like Scene::massing.
+  unsigned long long bevelKey_ = 0;       // Obstacle fingerprint of bevelOccluders_.
+  // Occluder changes since obstacleBevel_ was last classified.
+  BevelChanges obstacleBevelChanges_;
   unsigned long long obstacleKey_ = 0;
   size_t ragdollWorldSeen_ = 0;  // World-log size at the last pane render.
   // Debris replay (WorldChangeKind::Debris): every chunk's rest prism --

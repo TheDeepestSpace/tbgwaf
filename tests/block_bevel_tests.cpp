@@ -1,0 +1,389 @@
+// Headless tests for the soft-bevel edge classification (issue #507):
+// only true, visible block edges keep a bevel; seams between flush blocks,
+// edges a neighbour covers and inside corners stay hard, for every
+// footprint shape the buildings use. glm + game types only; no GL.
+
+#include <cmath>
+#include <cstdio>
+#include <vector>
+
+#include "game/Scene.h"
+#include "gfx/BlockBevel.h"
+
+namespace {
+
+int g_failures = 0;
+
+#define CHECK(expr) \
+  do { \
+    if (!(expr)) { \
+      std::fprintf(stderr, "CHECK FAILED at %s:%d: %s\n", __FILE__, __LINE__, #expr); \
+      ++g_failures; \
+    } \
+  } while (0)
+
+tactics::Obstacle Box(glm::vec3 lo, glm::vec3 hi) {
+  tactics::Obstacle o;
+  o.bounds.min = lo;
+  o.bounds.max = hi;
+  return o;
+}
+
+tactics::Obstacle Prism(std::vector<glm::vec2> footprint, float y0, float y1) {
+  tactics::Obstacle o;
+  o.footprint = std::move(footprint);
+  glm::vec2 lo(1e9f), hi(-1e9f);
+  for (const glm::vec2& p : o.footprint) {
+    lo = glm::min(lo, p);
+    hi = glm::max(hi, p);
+  }
+  o.bounds.min = glm::vec3(lo.x, y0, lo.y);
+  o.bounds.max = glm::vec3(hi.x, y1, hi.y);
+  return o;
+}
+
+// The edge of `block` whose midpoint is nearest `p` (and its two faces'
+// normals), to address edges by where they are.
+// The edge of `block` with midpoint `p`, as seen from the face with
+// normal `faceNormal` (any face when zero). With no face given, the edge
+// counts as exposed when either of its two faces bevels it.
+std::vector<const gfx::BevelEdge*> EdgesAt(const gfx::BevelBlock& block, glm::vec3 p,
+                                           glm::vec3 faceNormal = glm::vec3(0.0f)) {
+  std::vector<const gfx::BevelEdge*> found;
+  for (const gfx::BevelFace& f : block.faces) {
+    if (glm::length(faceNormal) > 0.5f && glm::dot(f.normal, faceNormal) < 0.999f) continue;
+    for (const gfx::BevelEdge& e : f.edges) {
+      if (glm::distance(0.5f * (e.a + e.b), p) < 1e-3f) found.push_back(&e);
+    }
+  }
+  return found;
+}
+
+bool Exposed(const gfx::BevelBlock& block, glm::vec3 midpoint,
+             glm::vec3 faceNormal = glm::vec3(0.0f)) {
+  const auto edges = EdgesAt(block, midpoint, faceNormal);
+  CHECK(!edges.empty());
+  for (const gfx::BevelEdge* e : edges) {
+    if (e->exposed) return true;
+  }
+  return false;
+}
+
+std::vector<gfx::BevelBlock> Classified(const tactics::Scene& scene) {
+  const gfx::BevelOccluders occluders(scene);
+  std::vector<gfx::BevelBlock> blocks;
+  for (size_t i = 0; i < scene.obstacles.size(); ++i) {
+    blocks.push_back(gfx::BevelBlockFor(scene.obstacles[i]));
+    occluders.Classify(&blocks.back(), static_cast<int>(i));
+  }
+  return blocks;
+}
+
+// Two flush blocks forming one 4 m wall (0.3 thick, 3 tall): the seam at
+// x = 2 is not bevelled, the outer ends and the long top edges are.
+void TestFlushWallSeam() {
+  tactics::Scene scene;
+  scene.obstacles.push_back(Box({0, 0, 0}, {2, 3, 0.3f}));
+  scene.obstacles.push_back(Box({2, 0, 0}, {4, 3, 0.3f}));
+  const auto blocks = Classified(scene);
+  const gfx::BevelBlock& a = blocks[0];
+  const gfx::BevelBlock& b = blocks[1];
+  // Seam: the edges of the shared x = 2 faces.
+  CHECK(!Exposed(a, {2, 3, 0.15f}));    // Top of the seam.
+  CHECK(!Exposed(a, {2, 1.5f, 0}));     // Front vertical seam edge.
+  CHECK(!Exposed(a, {2, 1.5f, 0.3f}));  // Back vertical seam edge.
+  CHECK(!Exposed(b, {2, 3, 0.15f}));
+  CHECK(!Exposed(b, {2, 1.5f, 0}));
+  // True edges: the wall's outer ends and its long top edges.
+  CHECK(Exposed(a, {0, 1.5f, 0}));
+  CHECK(Exposed(a, {0, 3, 0.15f}));
+  CHECK(Exposed(a, {1, 3, 0}));
+  CHECK(Exposed(a, {1, 3, 0.3f}));
+  CHECK(Exposed(b, {4, 1.5f, 0.3f}));
+  CHECK(Exposed(b, {3, 3, 0}));
+  // Standing on the ground: the base edges are buried, not bevelled.
+  CHECK(!Exposed(a, {1, 0, 0}));
+  CHECK(!Exposed(a, {0, 0, 0.15f}));
+}
+
+// A wraparound roof: walls under a 10x10 slab, with four mitered
+// (trapezoid footprint) parapet pieces flush with the slab's outer faces.
+void TestWraparoundRoofParapet() {
+  tactics::Scene scene;
+  const float t = 0.3f, h0 = 3.0f, h1 = 3.3f, h2 = 4.2f;
+  // Walls (indices 0..3), overlapping at the corners like the generator's.
+  scene.obstacles.push_back(Box({0, 0, 0}, {10, h0, t}));
+  scene.obstacles.push_back(Box({0, 0, 10 - t}, {10, h0, 10}));
+  scene.obstacles.push_back(Box({0, 0, 0}, {t, h0, 10}));
+  scene.obstacles.push_back(Box({10 - t, 0, 0}, {10, h0, 10}));
+  // Roof slab (4).
+  scene.obstacles.push_back(Box({0, h0, 0}, {10, h1, 10}));
+  // Parapet pieces (5..8), mitered at 45 degrees; footprints CCW as the
+  // renderer's prisms expect (outward side normal = (e.y, 0, -e.x)).
+  scene.obstacles.push_back(Prism({{0, 0}, {10, 0}, {10 - t, t}, {t, t}}, h1, h2));  // South.
+  scene.obstacles.push_back(Prism({{10, 0}, {10, 10}, {10 - t, 10 - t}, {10 - t, t}}, h1, h2));
+  scene.obstacles.push_back(Prism({{10, 10}, {0, 10}, {t, 10 - t}, {10 - t, 10 - t}}, h1, h2));
+  scene.obstacles.push_back(Prism({{0, 10}, {0, 0}, {t, t}, {t, 10 - t}}, h1, h2));  // West.
+  const auto blocks = Classified(scene);
+  for (int i = 5; i <= 8; ++i) {
+    CHECK(!blocks[i].Empty());  // Non-rectangular pieces get a solid too.
+  }
+  const gfx::BevelBlock& slab = blocks[4];
+  const gfx::BevelBlock& south = blocks[5];
+  // The parapet's outer top rim is the roof's true silhouette: bevelled,
+  // as is its inner top edge (toward the roof).
+  CHECK(Exposed(south, {5, h2, 0}));
+  CHECK(Exposed(south, {5, h2, t}));
+  // Its outer face continues the slab's face: no bevel at its base.
+  CHECK(!Exposed(south, {5, h1, 0}));
+  // The mitered joint to the next parapet piece is a seam.
+  CHECK(!Exposed(south, {0.5f * t, h2, 0.5f * t}));
+  CHECK(!Exposed(south, {10 - 0.5f * t, h2, 0.5f * t}));
+  // The outer corner of the wrap is where the south and west pieces' outer
+  // faces meet across the miter: each piece's outer face bevels toward the
+  // other's (the miter faces themselves are buried).
+  const glm::vec3 corner(0, 0.5f * (h1 + h2), 0);
+  CHECK(Exposed(south, corner, {0, 0, -1}));
+  const auto turn = EdgesAt(south, corner, {0, 0, -1});
+  CHECK(!turn.empty() && glm::dot(turn[0]->adjacent, glm::vec3(-1, 0, 0)) > 0.99f);
+  CHECK(!Exposed(south, corner, glm::normalize(glm::vec3(-1, 0, 1))));  // The miter face.
+  CHECK(Exposed(blocks[8], corner, {-1, 0, 0}));
+  // The inner corner of the wrap (on the roof side) is concave: hard.
+  CHECK(!Exposed(south, {t, 0.5f * (h1 + h2), t}, {0, 0, 1}));
+  // The parapet's inner base meets the roof top: an inside corner, hard.
+  CHECK(!Exposed(south, {5, h1, t}));
+  // Slab: its outer top rim is covered by the parapet, its outer base by
+  // the walls (both faces continue), so neither is bevelled.
+  CHECK(!Exposed(slab, {5, h1, 0}));
+  CHECK(!Exposed(slab, {5, h0, 0}));
+  // Wall tops under the slab are covered too.
+  CHECK(!Exposed(blocks[0], {5, h0, 0}));
+  // Without the parapet the slab's rim is the silhouette and bevels.
+  tactics::Scene bare = scene;
+  bare.obstacles.resize(5);
+  const auto bareBlocks = Classified(bare);
+  CHECK(Exposed(bareBlocks[4], {5, h1, 0}));
+  CHECK(Exposed(bareBlocks[4], {10, h1, 5}));
+  CHECK(Exposed(bareBlocks[4], {10, 0.5f * (h0 + h1), 0}));  // Slab corner.
+  CHECK(!Exposed(bareBlocks[4], {5, h0, 0}));
+  // Wall corners: the outer vertical corner edge of the overlapping walls.
+  CHECK(Exposed(blocks[0], {0, 0.5f * h0, 0}));
+}
+
+// The generator's wraparound roof: the parapets are massing details
+// (mitered trapezoids) standing on the roof slab obstacle.
+void TestMassingParapetWrap() {
+  tactics::Scene scene;
+  const float t = 0.3f, h0 = 3.0f, h1 = 3.9f;
+  scene.obstacles.push_back(Box({0, 0, 0}, {8, h0, 6}));  // Building body + roof slab.
+  const auto parapet = [&](std::vector<glm::vec2> footprint) {
+    tactics::MassingDetail d;
+    d.kind = tactics::MassingDetail::Kind::Parapet;
+    d.footprint = std::move(footprint);
+    d.y0 = h0;
+    d.y1 = h1;
+    scene.massing.push_back(d);
+  };
+  parapet({{0, 0}, {8, 0}, {8 - t, t}, {t, t}});
+  parapet({{8, 0}, {8, 6}, {8 - t, 6 - t}, {8 - t, t}});
+  parapet({{8, 6}, {0, 6}, {t, 6 - t}, {8 - t, 6 - t}});
+  parapet({{0, 6}, {0, 0}, {t, t}, {t, 6 - t}});
+  const gfx::BevelOccluders occluders(scene);
+  gfx::BevelBlock body = gfx::BevelBlockFor(scene.obstacles[0]);
+  occluders.Classify(&body, 0);
+  std::vector<gfx::BevelBlock> rim;
+  for (size_t i = 0; i < scene.massing.size(); ++i) {
+    rim.push_back(gfx::BevelBlockFor(scene.massing[i]));
+    occluders.Classify(&rim.back(), gfx::BevelOccluders::MassingId(i));
+  }
+  // The body's roof rim is under the parapet: its face continues up.
+  CHECK(!Exposed(body, {4, h0, 0}));
+  CHECK(!Exposed(body, {8, h0, 3}));
+  // The building's vertical corner stays a true edge.
+  CHECK(Exposed(body, {8, 0.5f * h0, 0}));
+  // Parapet: outer and inner top edges bevel, its base does not (outer:
+  // continues the wall; inner: an inside corner with the roof).
+  CHECK(Exposed(rim[0], {4, h1, 0}));
+  CHECK(Exposed(rim[0], {4, h1, t}));
+  CHECK(!Exposed(rim[0], {4, h0, 0}));
+  CHECK(!Exposed(rim[0], {4, h0, t}));
+  // The wrap's outer corner bevels across the miter onto the next piece.
+  const glm::vec3 corner(8, 0.5f * (h0 + h1), 0);
+  CHECK(Exposed(rim[0], corner, {0, 0, -1}));
+  CHECK(Exposed(rim[1], corner, {1, 0, 0}));
+  // The mitered joint's top edge is a seam.
+  CHECK(!Exposed(rim[0], {8 - 0.5f * t, h1, 0.5f * t}));
+}
+
+// A lone pentagon prism (more than four cap edges) and a triangular wedge:
+// every top and vertical edge is exposed, the stamped vertices carry the
+// edges near them, and a cap triangle needing different edges than its
+// neighbour gets its own vertices.
+void TestNonRectangularFootprints() {
+  tactics::Scene scene;
+  std::vector<glm::vec2> pentagon;
+  for (int i = 0; i < 5; ++i) {
+    const float a = 6.2831853f * static_cast<float>(i) / 5.0f;  // Footprint order, as the boxes'.
+    pentagon.emplace_back(10.0f + 2.0f * std::cos(a), 2.0f * std::sin(a));
+  }
+  scene.obstacles.push_back(Prism(pentagon, 0.0f, 2.0f));
+  scene.obstacles.push_back(Prism({{0, 0}, {3, 0}, {0, 3}}, 0.0f, 1.0f));
+  // Orientation sanity: the prism's side normals point outward.
+  const auto blocks = Classified(scene);
+  for (const gfx::BevelBlock& block : blocks) {
+    CHECK(!block.Empty());
+    for (const gfx::BevelFace& f : block.faces) {
+      for (const gfx::BevelEdge& e : f.edges) {
+        const bool bottom = std::fabs(e.a.y) < 1e-4f && std::fabs(e.b.y) < 1e-4f;
+        CHECK(e.exposed == !bottom);
+        CHECK(e.adjacentFace >= 0);
+        if (!bottom) CHECK(e.cap > 0.2f);
+      }
+    }
+  }
+  // Stamp the pentagon's top cap as AppendPolygonPrism draws it (a fan
+  // from the centroid), skipping the centre vertices below.
+  struct V {
+    glm::vec3 pos, normal;
+  };
+  std::vector<V> vertices;
+  std::vector<unsigned> indices;
+  for (size_t i = 0; i < pentagon.size(); ++i) {
+    const unsigned base = static_cast<unsigned>(vertices.size());
+    const glm::vec2 p = pentagon[i], q = pentagon[(i + 1) % pentagon.size()];
+    vertices.push_back({{10.0f, 2.0f, 0.0f}, {0, 1, 0}});
+    vertices.push_back({{p.x, 2.0f, p.y}, {0, 1, 0}});
+    vertices.push_back({{q.x, 2.0f, q.y}, {0, 1, 0}});
+    indices.insert(indices.end(), {base, base + 1, base + 2});
+  }
+  std::vector<gfx::BevelVertex> bevel;
+  gfx::StampBevel(blocks[0], 0, &vertices, &indices, &bevel);
+  CHECK(bevel.size() == vertices.size());
+  int atEdge = 0;
+  int corners = 0;
+  for (size_t v = 0; v < vertices.size(); ++v) {
+    if (v % 3 == 0) continue;  // The centre: 1.6 m from every edge, beyond any radius.
+    ++corners;
+    // Every cap corner vertex is a polygon corner: two edges pass through it at
+    // distance 0, and their adjacent normals are horizontal (side faces).
+    int zero = 0;
+    for (int i = 0; i < 4; ++i) {
+      if (bevel[v].edge[i][3] == 0) continue;
+      CHECK(bevel[v].edge[i][1] == 0);
+      if (std::fabs(bevel[v].distance[i]) < 1e-4f) ++zero;
+    }
+    CHECK(zero >= 2);
+    atEdge += zero >= 2 ? 1 : 0;
+  }
+  CHECK(atEdge == corners);
+}
+
+// Inside corner: a 2 m block against the side of a 4 m block. The short
+// block's top edge against the tall one is concave and stays hard; the tall
+// block's face edges above the short block remain exposed.
+void TestConcaveCornerStaysHard() {
+  tactics::Scene scene;
+  scene.obstacles.push_back(Box({0, 0, 0}, {2, 4, 2}));
+  scene.obstacles.push_back(Box({2, 0, 0}, {4, 2, 2}));
+  const auto blocks = Classified(scene);
+  CHECK(!Exposed(blocks[1], {2, 2, 1}));  // Concave: low top meets the tall face.
+  CHECK(Exposed(blocks[1], {4, 2, 1}));   // Its far top edge is a true edge.
+  CHECK(Exposed(blocks[0], {2, 4, 1}));   // Tall block's top edge above it.
+}
+
+// Shared vertices between triangles of one face: a side quad drawn with
+// four shared vertices stamps consistent data and needs no duplicates.
+void TestStampSharedQuad() {
+  tactics::Scene scene;
+  scene.obstacles.push_back(Box({0, 0, 0}, {4, 3, 0.3f}));
+  const auto blocks = Classified(scene);
+  struct V {
+    glm::vec3 pos, normal;
+  };
+  // Front face (z = 0, normal -Z) as AppendQuad-style shared vertices.
+  std::vector<V> vertices = {{{0, 0, 0}, {0, 0, -1}},
+                             {{4, 0, 0}, {0, 0, -1}},
+                             {{4, 3, 0}, {0, 0, -1}},
+                             {{0, 3, 0}, {0, 0, -1}}};
+  std::vector<unsigned> indices = {0, 2, 1, 0, 3, 2};
+  std::vector<gfx::BevelVertex> bevel;
+  gfx::StampBevel(blocks[0], 0, &vertices, &indices, &bevel);
+  CHECK(vertices.size() == 4);
+  // Top-left corner vertex: distance 0 to the top and the left edge.
+  int zero = 0, used = 0;
+  for (int i = 0; i < 4; ++i) {
+    if (bevel[3].edge[i][3] == 0) continue;
+    ++used;
+    if (std::fabs(bevel[3].distance[i]) < 1e-4f) ++zero;
+  }
+  CHECK(used == 3);  // Top, left and right; the bottom is buried.
+  CHECK(zero == 2);
+  // Geometry that is not on the block (a ground triangle) gets nothing.
+  std::vector<V> ground = {{{0, 0, -1}, {0, 1, 0}}, {{1, 0, -1}, {0, 1, 0}},
+                           {{0, 0, -2}, {0, 1, 0}}};
+  std::vector<unsigned> groundIndices = {0, 1, 2};
+  std::vector<gfx::BevelVertex> none;
+  gfx::StampBevel(blocks[0], 0, &ground, &groundIndices, &none);
+  for (const gfx::BevelVertex& v : none) {
+    for (int i = 0; i < 4; ++i) CHECK(v.edge[i][3] == 0);
+  }
+}
+
+// A fractured wall piece with a torn (u, y) profile keeps its bevel on the
+// exposed edges instead of falling back to hard edges.
+void TestProfilePiece() {
+  tactics::Scene scene;
+  tactics::Obstacle o = Prism({{0, 0}, {2, 0}, {2, 0.3f}, {0, 0.3f}}, 0.0f, 2.0f);
+  // Footprint 0->1 runs +X; CCW from above means the wall's inside is +Z
+  // here only if the outward normal of edge 0 is (e.y, 0, -e.x) = -Z. Good.
+  o.profile = {{0, 0}, {2, 0}, {2, 1.2f}, {0.5f, 2.0f}, {0, 2.0f}};
+  scene.obstacles.push_back(o);
+  const auto blocks = Classified(scene);
+  CHECK(!blocks[0].Empty());
+  CHECK(blocks[0].ExposedEdgeCount() > 8);
+  // The slanted torn edge on the front face is a true edge.
+  CHECK(Exposed(blocks[0], {1.25f, 1.6f, 0.0f}));
+}
+
+// World changes re-classify only nearby blocks: removing one of two flush
+// wall blocks marks the seam region changed (its neighbour's seam edges
+// become true edges), while a far-away block keeps its classification.
+void TestIncrementalChanges() {
+  tactics::Scene scene;
+  scene.obstacles.push_back(Box({0, 0, 0}, {2, 3, 0.3f}));
+  scene.obstacles.push_back(Box({2, 0, 0}, {4, 3, 0.3f}));
+  scene.obstacles.push_back(Box({40, 0, 40}, {42, 3, 42}));
+  const gfx::BevelOccluders before(scene);
+  CHECK(gfx::BevelChanges::Between(gfx::BevelOccluders(), before).all);
+  CHECK(gfx::BevelChanges::Between(before, gfx::BevelOccluders(scene)).boxes.empty());
+  tactics::Scene blasted = scene;
+  blasted.obstacles[1].dead = true;
+  const gfx::BevelOccluders after(blasted);
+  const gfx::BevelChanges changes = gfx::BevelChanges::Between(before, after);
+  CHECK(!changes.all);
+  CHECK(changes.Touches(scene.obstacles[0].bounds.min, scene.obstacles[0].bounds.max));
+  CHECK(!changes.Touches(scene.obstacles[2].bounds.min, scene.obstacles[2].bounds.max));
+  gfx::BevelBlock a = gfx::BevelBlockFor(blasted.obstacles[0]);
+  after.Classify(&a, 0);
+  CHECK(Exposed(a, {2, 3, 0.15f}));  // The former seam is now the wall's end.
+  CHECK(Exposed(a, {2, 1.5f, 0}));
+}
+
+}  // namespace
+
+int main() {
+  TestFlushWallSeam();
+  TestWraparoundRoofParapet();
+  TestMassingParapetWrap();
+  TestNonRectangularFootprints();
+  TestConcaveCornerStaysHard();
+  TestStampSharedQuad();
+  TestProfilePiece();
+  TestIncrementalChanges();
+  if (g_failures == 0) {
+    std::printf("All block bevel tests passed.\n");
+    return 0;
+  }
+  std::fprintf(stderr, "%d check(s) failed.\n", g_failures);
+  return 1;
+}

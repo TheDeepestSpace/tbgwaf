@@ -6,6 +6,13 @@ on:
   pull_request:
   workflow_dispatch:
 
+# Cancel superseded runs of the same branch/PR only. Key = workflow + PR number
+# (pull_request) or full ref (push/dispatch), so push and PR runs never cancel
+# each other and other branches are unaffected.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
   packages: read
@@ -88,6 +95,7 @@ jobs:
           python3 -B tests/scripts/test_beta_route.py
           python3 -B tests/scripts/test_scenario_reuse.py
           python3 -B tests/scripts/test_gh_pages_lock.py
+          python3 -B tests/scripts/test_gh_pages_publisher.py
           python3 -B tests/scripts/test_master_shards.py
           python3 scripts/check_gh_pages_lock.py
 

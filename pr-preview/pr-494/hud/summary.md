@@ -1,7 +1,7 @@
 | result | suite · viewport | test | duration | clicks/taps |
 |---|---|---|---|---|
-| ✅ passed | Browser · desktop | `figure/card tap alternation keeps selection in…` | 16.5 s | 14 |
-| ✅ passed | Browser · mobile | `figure/card tap alternation keeps selection in…` | 10.5 s | 13 |
-| ✅ passed | Native · unit | `hud_tests` | 0.4 s | – |
-| ✅ passed | Native · mouse | `hud_input_mouse` | 9.1 s | 32 |
-| ✅ passed | Native · touch | `hud_input_touch` | 9.0 s | 32 |
+| ✅ passed | Browser · desktop | `figure/card tap alternation keeps selection in…` | 19.2 s | 14 |
+| ✅ passed | Browser · mobile | `figure/card tap alternation keeps selection in…` | 13.3 s | 13 |
+| ✅ passed | Native · unit | `hud_tests` | 0.7 s | – |
+| ✅ passed | Native · mouse | `hud_input_mouse` | 10.5 s | 32 |
+| ✅ passed | Native · touch | `hud_input_touch` | 10.3 s | 32 |

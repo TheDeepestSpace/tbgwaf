@@ -11,6 +11,7 @@
 
 #include <glm/gtc/matrix_transform.hpp>
 
+#include "game/ActionChain.h"
 #include "game/Cover.h"
 #include "game/Unit.h"
 #include "gfx/FigureRig.h"
@@ -394,6 +395,14 @@ HudActions DrawHud(const GameLogic& game, Team team, bool planning, const PaneRe
           return pressed;
         };
         if (game.Mode() == InputMode::ActionMenu) {
+          // Issue #399: where the turn stands while chaining on.
+          const float used = game.AppendPending() ? game.SlotStartSeconds(*selected)
+                                                  : tactics::ChainSeconds(*selected);
+          if (game.AppendPending()) {
+            ImGui::Text("Then... (%.1f s of 5 s used)", used);
+          } else if (used > 0.0f) {
+            ImGui::Text("Turn: %.1f s of 5 s", used);
+          }
           // Two rows: Move / Shoot / Throw, then every peek glyph (greyed
           // unless that side is open -- tactical peek, issue #291: offered
           // while the figure stands beside an open corner) and Pass.
@@ -809,12 +818,81 @@ FigureTrackerState TrackerStateFor(const GameLogic& game, const Unit& unit, bool
   return FigureTrackerState::Pending;
 }
 
+// Issue #399, folded into the squad cards: the figure's 5 s turn budget as
+// a bar across the card. Carried-over remainder first (dimmed, hatched),
+// then the chain planned so far with a divider after each action. The bar
+// spans exactly 5 s; time chained past it wraps onto a second row of the
+// same width just below (5-10 s, the card always reserves the room), keeping
+// the action's colour, hatched like carried time since that's what it will
+// be next turn. Overflow isn't an error, so it gets no warning styling.
+// While a round plays a white playhead marks the clock. Returns the chain's
+// total seconds (0 for a dead figure).
+float DrawCardBudget(ImDrawList* dl, const GameLogic& game, const Unit& unit, const ImVec2& mn,
+                     const ImVec2& mx, float rowPitch, ImU32 trough, ImU32 fill,
+                     ImU32 carriedFill, ImU32 frame) {
+  const float budget = tactics::kTurnBudgetSeconds;
+  const float pxPerSecond = (mx.x - mn.x) / budget;
+  const float h = mx.y - mn.y;
+  auto hatch = [&](float x0, float x1, float y0) {
+    dl->PushClipRect(ImVec2(x0, y0), ImVec2(x1, y0 + h), true);
+    for (float x = x0 - h; x < x1; x += 4.0f) {
+      dl->AddLine(ImVec2(x, y0 + h), ImVec2(x + h, y0), IM_COL32(20, 20, 20, 170));
+    }
+    dl->PopClipRect();
+  };
+  dl->AddRectFilled(mn, mx, trough);
+  std::vector<GameLogic::TurnSegment> segments;
+  float total = 0.0f;
+  if (unit.alive) {
+    segments = game.TurnSegments(unit);
+    for (const GameLogic::TurnSegment& seg : segments) total += seg.seconds;
+  }
+  const bool overflow = total > budget + tactics::kChainEpsilon;
+  // Second row: the overflow (anything past 10 s is clamped to its end).
+  const float y2 = mn.y + rowPitch;
+  if (overflow) {
+    const float ox1 = mn.x + std::min(total - budget, budget) * pxPerSecond;
+    dl->AddRectFilled(ImVec2(mn.x, y2), ImVec2(ox1, y2 + h), trough);
+  }
+  float t = 0.0f;
+  for (const GameLogic::TurnSegment& seg : segments) {
+    const float t0 = t;
+    t += seg.seconds;
+    // Each row covers [row * 5, row * 5 + 5) seconds.
+    for (int row = 0; row < 2; ++row) {
+      const float rs = row * budget;
+      const float a = std::clamp(t0 - rs, 0.0f, budget);
+      const float b = std::clamp(t - rs, 0.0f, budget);
+      if (b <= a) continue;
+      const float y0 = row == 0 ? mn.y : y2;
+      const float x0 = mn.x + a * pxPerSecond, x1 = mn.x + b * pxPerSecond;
+      dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y0 + h), seg.carried ? carriedFill : fill);
+      if (seg.carried || row > 0) hatch(x0, x1, y0);
+      // Divider at the action's end (the row edge is framed already).
+      if (b < budget) {
+        dl->AddLine(ImVec2(x1, y0), ImVec2(x1, y0 + h), IM_COL32(20, 20, 20, 220));
+      }
+    }
+  }
+  if (unit.alive && game.Mode() == InputMode::Executing) {
+    const float x = mn.x + std::min(game.ExecutionElapsed(), budget) * pxPerSecond;
+    dl->AddLine(ImVec2(x, mn.y - 2.0f), ImVec2(x, mx.y + 2.0f), IM_COL32(255, 255, 255, 255),
+                2.0f);
+  }
+  dl->AddRect(mn, mx, frame);
+  if (overflow) {
+    const float ox1 = mn.x + std::min(total - budget, budget) * pxPerSecond;
+    dl->AddRect(ImVec2(mn.x, y2), ImVec2(ox1, y2 + h), frame);
+  }
+  return total;
+}
+
 }  // namespace
 
-void DrawFigureTracker(const Unit& unit, FigureTrackerState state, bool animate, double time,
-                       const PaneRect& rect, int windowHeight, const gfx::OrbitCamera& camera) {
+bool FigureTrackerRect(const Unit& unit, const gfx::OrbitCamera& camera, const PaneRect& rect,
+                       int windowHeight, glm::vec2* outMin, glm::vec2* outMax) {
   ImVec2 mn, mx;
-  if (!FigureScreenBox(unit, camera, rect, windowHeight, &mn, &mx)) return;
+  if (!FigureScreenBox(unit, camera, rect, windowHeight, &mn, &mx)) return false;
   constexpr float kBoxPad = 4.0f;  // Same framing as the card-hover tracker.
   mn = ImVec2(mn.x - kBoxPad, mn.y - kBoxPad);
   mx = ImVec2(mx.x + kBoxPad, mx.y + kBoxPad);
@@ -822,7 +900,7 @@ void DrawFigureTracker(const Unit& unit, FigureTrackerState state, bool animate,
   // Off-pane figures get no box (and none bleeds into the other pane).
   const ImVec2 clipMin(static_cast<float>(rect.x), 0.0f);
   const ImVec2 clipMax(static_cast<float>(rect.x + rect.width), static_cast<float>(windowHeight));
-  if (mx.x < clipMin.x || mn.x > clipMax.x || mx.y < clipMin.y || mn.y > clipMax.y) return;
+  if (mx.x < clipMin.x || mn.x > clipMax.x || mx.y < clipMin.y || mn.y > clipMax.y) return false;
   // A figure projected at a grazing angle (tiny positive clip w) can span
   // millions of pixels while still crossing the pane; drawing its dashes
   // would emit millions of segments. Everything beyond the pane is clipped
@@ -830,6 +908,49 @@ void DrawFigureTracker(const Unit& unit, FigureTrackerState state, bool animate,
   constexpr float kClampSlack = 64.0f;
   mn = ImVec2(std::max(mn.x, clipMin.x - kClampSlack), std::max(mn.y, clipMin.y - kClampSlack));
   mx = ImVec2(std::min(mx.x, clipMax.x + kClampSlack), std::min(mx.y, clipMax.y + kClampSlack));
+  *outMin = glm::vec2(mn.x, mn.y);
+  *outMax = glm::vec2(mx.x, mx.y);
+  return true;
+}
+
+int PickFigureByTracker(const std::vector<Unit>& units, const gfx::OrbitCamera& camera,
+                        const PaneRect& rect, int windowHeight, glm::vec2 point) {
+  // Only the part inside the pane is drawn, so only that part is hittable.
+  if (point.x < static_cast<float>(rect.x) || point.x > static_cast<float>(rect.x + rect.width) ||
+      point.y < 0.0f || point.y > static_cast<float>(windowHeight)) {
+    return -1;
+  }
+  const glm::vec3 eye = camera.Position();
+  int bestId = -1;
+  float bestDist = 0.0f, bestCentre = 0.0f;
+  for (const Unit& unit : units) {
+    if (!unit.alive) continue;
+    glm::vec2 mn, mx;
+    if (!FigureTrackerRect(unit, camera, rect, windowHeight, &mn, &mx)) continue;
+    if (point.x < mn.x || point.x > mx.x || point.y < mn.y || point.y > mx.y) continue;
+    const glm::vec3 d = unit.position - eye;
+    const float dist = glm::dot(d, d);
+    const glm::vec2 c = (mn + mx) * 0.5f;
+    const float centre = glm::dot(point - c, point - c);
+    const bool better = bestId < 0 || dist < bestDist ||
+                        (dist == bestDist && (centre < bestCentre ||
+                                              (centre == bestCentre && unit.id < bestId)));
+    if (better) {
+      bestId = unit.id;
+      bestDist = dist;
+      bestCentre = centre;
+    }
+  }
+  return bestId;
+}
+
+void DrawFigureTracker(const Unit& unit, FigureTrackerState state, bool animate, double time,
+                       const PaneRect& rect, int windowHeight, const gfx::OrbitCamera& camera) {
+  glm::vec2 boxMin, boxMax;
+  if (!FigureTrackerRect(unit, camera, rect, windowHeight, &boxMin, &boxMax)) return;
+  const ImVec2 mn(boxMin.x, boxMin.y), mx(boxMax.x, boxMax.y);
+  const ImVec2 clipMin(static_cast<float>(rect.x), 0.0f);
+  const ImVec2 clipMax(static_cast<float>(rect.x + rect.width), static_cast<float>(windowHeight));
   // Background list: over the 3D scene (so through walls), under HUD windows.
   ImDrawList* dl = ImGui::GetBackgroundDrawList();
   dl->PushClipRect(clipMin, clipMax, true);
@@ -952,12 +1073,18 @@ SquadPanelActions DrawSquadPanel(const GameLogic& game, Team team, bool planning
   constexpr float kPhotoTop = kBarTop + kBarHeight + 3.0f;
   constexpr float kPhotoHeight = 70.0f;
   constexpr float kRowTop = kPhotoTop + kPhotoHeight + 4.0f;
-  // Reactions toggles (issue #492) under the order rows: three full-width
+  // Turn budget (issue #399) under the order rows: a "x.x / 5 s" readout,
+  // then the 5 s bar, then room for a second row that takes any overflow.
+  const float kBudgetTextTop = kRowTop + 2.0f * kSlot + kSlotGap + 3.0f;
+  const float kBudgetBarTop = kBudgetTextTop + ImGui::GetTextLineHeight() + 1.0f;
+  constexpr float kBudgetBarHeight = 7.0f;
+  constexpr float kBudgetRowPitch = kBudgetBarHeight + 3.0f;
+  // Reactions toggles (issue #492) under the budget bar: three full-width
   // rows, tall enough to tap.
   constexpr float kToggleHeight = 22.0f;
   constexpr float kToggleGap = 3.0f;
-  constexpr float kTogglesTop = kRowTop + 2.0f * kSlot + kSlotGap + 6.0f;
-  constexpr float kCardHeight = kTogglesTop + 3.0f * kToggleHeight + 2.0f * kToggleGap + kPad;
+  const float kTogglesTop = kBudgetBarTop + kBudgetRowPitch + kBudgetBarHeight + 6.0f;
+  const float kCardHeight = kTogglesTop + 3.0f * kToggleHeight + 2.0f * kToggleGap + kPad;
 
   const ImU32 cardBg = thermal ? IM_COL32(8, 42, 16, 200) : IM_COL32(35, 35, 45, 200);
   const ImU32 photoBg = thermal ? IM_COL32(4, 24, 10, 255) : IM_COL32(20, 20, 28, 255);
@@ -1125,6 +1252,26 @@ SquadPanelActions DrawSquadPanel(const GameLogic& game, Team team, bool planning
         Slot(PeekIcon(side), open, K::Peek, 1, col++, side);
       }
       Slot(OrderIcon::Pass, true, K::Pass, 1, 3);
+    }
+    // Turn budget: readout + bar under the order rows.
+    {
+      const ImVec2 bMin(top.x + kPad, top.y + kBudgetBarTop);
+      const ImVec2 bMax(bottom.x - kPad, bMin.y + kBudgetBarHeight);
+      const float total = DrawCardBudget(
+          dl, game, unit, bMin, bMax, kBudgetRowPitch,
+          thermal ? IM_COL32(25, 60, 32, 255) : IM_COL32(40, 40, 48, 255),
+          thermal ? IM_COL32(110, 255, 130, 230) : IM_COL32(80, 200, 110, 235),
+          thermal ? IM_COL32(70, 170, 85, 160) : IM_COL32(80, 200, 110, 150), dim);
+      char text[32];
+      const ImU32 textColor = ink;
+      if (!unit.alive) {
+        std::snprintf(text, sizeof(text), "-- / 5 s");
+      } else if (total > tactics::kTurnBudgetSeconds + tactics::kChainEpsilon) {
+        std::snprintf(text, sizeof(text), "5.0 s +%.1f", total - tactics::kTurnBudgetSeconds);
+      } else {
+        std::snprintf(text, sizeof(text), "%.1f / 5 s", total);
+      }
+      dl->AddText(ImVec2(top.x + kPad, top.y + kBudgetTextTop), textColor, text);
     }
     // Reactions toggles: the figure's standing behaviour while a round
     // executes. Editable for a living figure whenever planning is open (a
@@ -1589,8 +1736,10 @@ void DrawServerMemoryPanel(const std::vector<float>& rssMib, float windowWidth, 
     const float pad = std::max(1.0f, (*hi - *lo) * 0.1f);
     char overlay[32];
     std::snprintf(overlay, sizeof(overlay), "last %zus", rssMib.size());
+    ImGui::PushStyleColor(ImGuiCol_PlotLines, IM_COL32(255, 255, 255, 255));
     ImGui::PlotLines("##server_rss", rssMib.data(), static_cast<int>(rssMib.size()), 0, overlay,
                      std::max(0.0f, *lo - pad), *hi + pad, plotSize);
+    ImGui::PopStyleColor();
   }
   ImGui::End();
 }

@@ -6,6 +6,8 @@
 
 #include "game/GameLogic.h"
 #include "game/Scene.h"
+#include "net/GamesClient.h"
+#include "ui/ThumbnailCache.h"
 #include "net/ActionApply.h"
 #include "net/Json.h"
 #include "net/Protocol.h"
@@ -267,6 +269,61 @@ void TestPlansEchoKeepsActionMenuOpen() {
   }
 }
 
+// Confirm delete takes the card at once; the server's answers settle it, and a
+// refused or unanswered delete puts it back. Unchanged cards are not redrawn.
+void TestGamesDeleteIsOptimisticAndKeepsThumbnails() {
+  auto list = [](std::initializer_list<const char*> ids, int round = 2) {
+    Json games{Json::Array{}};
+    for (const char* id : ids) {
+      Json g;
+      g.Set("id", id);
+      g.Set("round", round);
+      games.Push(std::move(g));
+    }
+    Json m;
+    m.Set("t", "games");
+    m.Set("games", std::move(games));
+    return m.Dump();
+  };
+  net::GamesClient games("0123456789abcdef");
+  tactics::ui::ThumbnailCache thumbs;
+  auto draw = [&](int budget) {
+    thumbs.Update(games.entries(), 0, budget,
+                  [](const net::GamesClient::Entry&, unsigned* texture) { *texture = 1; });
+    thumbs.Prune(games, [](unsigned) {});
+    return thumbs.renders();
+  };
+  auto ids = [&] {
+    std::string out;
+    for (const auto& e : games.entries()) out += e.id;
+    return out;
+  };
+
+  CHECK(games.OnMessage(list({"a", "b", "c"})));
+  CHECK(draw(1) == 1);  // One card per call.
+  CHECK(draw(10) == 3);
+
+  games.Delete("a");
+  games.Delete("b");
+  CHECK(ids() == "c");
+  CHECK(draw(10) == 3);
+  CHECK(games.OnMessage(list({"b", "c"})));  // Answers the first: b stays hidden.
+  CHECK(ids() == "c");
+  CHECK(games.OnMessage("{\"t\":\"error\",\"error\":\"no such game\"}"));
+  CHECK(ids() == "bc" || ids() == "cb");
+  CHECK(!games.AnyDeletePending() && !games.lastError().empty());
+  CHECK(draw(10) == 3);  // The restored card still has its picture.
+
+  games.Delete("c");
+  CHECK(games.OnClose());  // Never answered: back again.
+  CHECK(ids() == "bc" || ids() == "cb");
+
+  CHECK(games.OnMessage(list({"b", "c"})));
+  CHECK(draw(10) == 3);  // Unchanged refresh.
+  CHECK(games.OnMessage(list({"b"}, 3)));
+  CHECK(draw(10) == 4);  // A new round is redrawn.
+}
+
 }  // namespace
 
 int main() {
@@ -277,6 +334,7 @@ int main() {
   TestApplyPlanActionRules();
   TestThrowAction();
   TestPlansEchoKeepsActionMenuOpen();
+  TestGamesDeleteIsOptimisticAndKeepsThumbnails();
   if (g_failures == 0) {
     std::printf("All net tests passed.\n");
     return 0;

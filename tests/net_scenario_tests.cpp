@@ -17,6 +17,9 @@
 // Scripts, YAML and assertion semantics are shared with the in-process
 // runner; what this adds is the server, room, serialization and fog path.
 
+#include <sstream>
+
+#include "game/ActionChain.h"
 #include <signal.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -85,6 +88,36 @@ GameLogic OracleFromDump(const Scenario& scenario, const Json& dump) {
       u.coverYaw = static_cast<float>(e["cover_yaw"].AsNumber(0));
       u.coverBlend = static_cast<float>(e["cover_blend"].AsNumber(0));
       u.knockdownElapsed = u.alive ? -1.0f : constants::kKnockdownDuration;
+      // Multi-action turns (issue #399): chain, carry and the peek lean.
+      std::vector<PlannedAction> chain;
+      if (e["chain"].IsString()) {
+        std::istringstream text(e["chain"].AsString());
+        tactics::ReadActionList(text, &chain);
+      }
+      if (!chain.empty()) {
+        const PlannedAction& plan = chain.back();
+        u.planType = plan.type;
+        u.planShootTargetId = plan.shootTargetId;
+        u.planHasAimPoint = plan.hasAimPoint;
+        u.planAimPoint = plan.aimPoint;
+        u.planShots = plan.shots;
+        u.planPeekSide = plan.peekSide;
+        u.planPath = plan.movePath;
+        u.planRides = plan.moveRides;
+        u.planEndFacingYaw = plan.endFacingYaw;
+        u.planEndFacingPitch = plan.endFacingPitch;
+        chain.pop_back();
+      }
+      u.planPrefix = std::move(chain);
+      if (e["carry"].IsString()) {
+        std::istringstream text(e["carry"].AsString());
+        tactics::ReadActionList(text, &u.carry);
+      }
+      if (e["peek"].IsArray() && e["peek"].AsArray().size() == 3) {
+        u.peekElapsed = static_cast<float>(e["peek"].AsArray()[0].AsNumber(-1));
+        u.peekYaw = static_cast<float>(e["peek"].AsArray()[1].AsNumber(0));
+        u.peekLean = static_cast<float>(e["peek"].AsArray()[2].AsNumber(0));
+      }
     }
   }
   snap.roundNumber = static_cast<int>(dump["round"].AsNumber(1));
@@ -186,6 +219,14 @@ void CheckNetAssertion(const Scenario& scenario, Rig& rig, const Json& dump,
       if (!truthUnit || !seen) continue;
       const bool visible = truthUnit->team == viewer || DumpSees(dump, viewer, *a.unit);
       const std::string who = std::string(net::TeamName(viewer)) + " client";
+      // Issue #399: a figure's own client must price its turn against the
+      // same carried-over remainder the server holds.
+      if (truthUnit->team == viewer &&
+          std::fabs(tactics::CarrySeconds(*seen) - tactics::CarrySeconds(*truthUnit)) > 1e-3f) {
+        result.failures.push_back("step " + std::to_string(step) + " (assert): " + who +
+                                  " mirror of unit " + std::to_string(*a.unit) +
+                                  " carries a different remainder than the server");
+      }
       if (visible) {
         if (seen->alive != truthUnit->alive ||
             glm::distance(seen->position, truthUnit->position) > std::max(a.tolerance, 0.05f)) {
@@ -247,6 +288,11 @@ std::vector<std::string> RunNetScenario(const Scenario& scenario, int index, Ser
     if (step.action) {
       const ScenarioAction& action = *step.action;
       if (action.kind == ScenarioAction::Kind::Commit) {
+        // Lenient (fuzzer repro): a commit the HUD would grey out is skipped.
+        if (scenario.lenient &&
+            (!rig.Blue().game.CanCommitRound() || !rig.Red().game.CanCommitRound())) {
+          continue;
+        }
         rig.Commit();
       } else if (action.kind == ScenarioAction::Kind::NewGame) {
         rig.NewMatch();
@@ -274,6 +320,7 @@ std::vector<std::string> RunNetScenario(const Scenario& scenario, int index, Ser
       } else {
         const Unit* actor = nullptr;
         for (const Unit& u : scenario.scene.units) if (u.id == action.actor) actor = &u;
+        if (!actor && scenario.lenient) continue;  // A click on nothing.
         if (!actor) {
           rig.Fail("step " + std::to_string(i) + ": unknown actor " + std::to_string(action.actor));
           break;
@@ -281,6 +328,11 @@ std::vector<std::string> RunNetScenario(const Scenario& scenario, int index, Ser
         Player& p = rig.For(actor->team);
         ScenarioResult local;
         const bool ok = scenario::ExecuteAction(p.game, scenario.scene, action, i, &local);
+        if (!ok && scenario.lenient) {
+          scenario::RecoverToSelection(p.game);  // A refused click, not a failure.
+          rig.Sync(p);
+          continue;
+        }
         for (auto& f : local.failures) rig.failures.push_back(f);
         if (ok) rig.Sync(p);
       }

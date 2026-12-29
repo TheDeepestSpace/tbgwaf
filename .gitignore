@@ -15,6 +15,9 @@ test-results/
 hud-native/
 __pycache__/
 
+# Default --out of the beta-tester fuzzer (tactics_beta_fuzzer).
+beta_out/
+
 # beta-tester-l1 job output (tactics_beta_play --out, docs/beta-tester.md).
 beta-out/
 beta-out.log

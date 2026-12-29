@@ -61,6 +61,9 @@ struct HudActions {
   bool throwGrenade = false;  // Throw: enter throw targeting.
   bool cancel = false;
   bool done = false;
+  // Multi-action turns (issue #399): "Then..." pressed on the action menu;
+  // route to GameLogic::ChooseThen.
+  bool then = false;
   // Free-aim (issue #129): Fire confirms the placed aim point.
   bool fire = false;
   // Tactical peek (issue #291): set to the corner side (0 left / 1 right)
@@ -128,6 +131,21 @@ enum class FigureTrackerState { Pending, Selected, Confirmed };
 void DrawFigureTracker(const tactics::Unit& unit, FigureTrackerState state, bool animate,
                        double time, const PaneRect& rect, int windowHeight,
                        const gfx::OrbitCamera& camera);
+
+// The exact screen rectangle (window pixels, the one DrawFigureTracker
+// draws: padded, floored, pixel-snapped, clamped to the pane) for `unit`.
+// False when the figure is behind the camera or entirely off the pane.
+bool FigureTrackerRect(const tactics::Unit& unit, const gfx::OrbitCamera& camera,
+                       const PaneRect& rect, int windowHeight, glm::vec2* outMin,
+                       glm::vec2* outMax);
+
+// Hit-test: the id of the figure in `units` whose drawn tracker rectangle
+// contains `point` (window pixels, edges inclusive), or -1. Callers filter
+// `units` to the figures actually shown. Overlap rule: the figure nearest
+// the camera wins; ties go to the rectangle whose centre is closest to the
+// point, then to the lowest id.
+int PickFigureByTracker(const std::vector<tactics::Unit>& units, const gfx::OrbitCamera& camera,
+                        const PaneRect& rect, int windowHeight, glm::vec2 point);
 
 // Trackers for `team`'s living figures in its own pane, plus a Pending box
 // over every seen living enemy figure (`visibility` is the pane team's
@@ -272,9 +290,23 @@ struct BombPanelState {
 
 // `wasmHeapBytes` is the WASM linear-memory size (nullopt on native builds,
 // shown as N/A). WASM memory never shrinks, so this is also the peak.
+// `aoQualityPreset`/`voxelAo` (issue #447): the AO quality combo and the
+// voxel-AO tunables under it. The caller applies the preset's parameter set
+// when the combo changes; sliders moved afterwards tune from there (like the
+// "Dark mode" profile). `shadowVisibility`/`shadowDarkness`: sun shadows under
+// the AO view (RenderDebugOptions::thermalShadow*).
+// `lighting` (PR #448 follow-up): the soft-lighting controls -- sky/ground
+// hemisphere colours and intensity, sun intensity, ambient-only AO amount,
+// albedo variation, coloured bounce and exposure/contrast -- shown next to
+// the AO controls. `lightingReset` is set for one frame when "Reset to
+// preset" is pressed; the caller restores the active preset's whole look
+// (lighting, voxel AO, contact AO, shadow sliders).
 void DrawDebugPanel(bool& disableFov, bool& coverView, bool& disableShadows, bool& thermal, bool& thermalBlackHot,
                     bool& darkMode, float& thermalFovAlpha, float& whiteHotGray, float& whiteHotContrast,
                     float& aoRadius, float& aoStrength, int& aoQuality, int& aoSoftness,
+                    int& aoQualityPreset, gfx::VoxelAoSettings& voxelAo,
+                    gfx::LightingSettings& lighting, bool& lightingReset,
+                    float& shadowVisibility, float& shadowDarkness,
                     bool& disableOcclusionFade, bool& npr, gfx::NprSettings& nprSettings,
                     bool& showFps, bool& showRotationDome, bool& showServerMemory,
                     float fps, float frameMs,

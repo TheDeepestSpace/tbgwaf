@@ -13,6 +13,7 @@
 #include "game/Support.h"
 #include "game/WorldChange.h"
 #include "net/SceneSpec.h"
+#include "game/ActionChain.h"
 #include "game/GameLogic.h"
 #include "game/TurnTimeline.h"
 
@@ -196,6 +197,7 @@ ScenarioAction ParseAction(const YAML::Node& node) {
 
   if (!node["actor"]) throw std::runtime_error("script action step requires 'actor'");
   action.actor = node["actor"].as<int>();
+  action.then = node["then"] && node["then"].as<bool>();
   if (kind == "move") {
     action.kind = ScenarioAction::Kind::Move;
     if (node["ray_from"] || node["ray_dir"]) {
@@ -222,6 +224,8 @@ ScenarioAction ParseAction(const YAML::Node& node) {
       action.finalPitchDegrees = node["final_pitch_degrees"].as<float>();
     }
     action.expectUnreachable = node["expect_unreachable"] && node["expect_unreachable"].as<bool>();
+    // Only meaningful with `then` (issue #399): the append itself is refused.
+    action.expectNoop = node["expect_noop"] && node["expect_noop"].as<bool>();
   } else if (kind == "shoot" || kind == "aim") {
     action.kind = kind == "aim" ? ScenarioAction::Kind::Aim : ScenarioAction::Kind::Shoot;
     if (node["at"]) action.shootAt = ParseVec3(node["at"], "script[].at");
@@ -262,6 +266,7 @@ ScenarioAction ParseAction(const YAML::Node& node) {
     action.expectNoop = node["expect_noop"] && node["expect_noop"].as<bool>();
   } else if (kind == "pass") {
     action.kind = ScenarioAction::Kind::Pass;
+    action.expectNoop = node["expect_noop"] && node["expect_noop"].as<bool>();
   } else if (kind == "cancel") {
     action.kind = ScenarioAction::Kind::Cancel;
   } else if (kind == "focus") {
@@ -330,6 +335,20 @@ ScenarioAssertion ParseAssertion(const YAML::Node& node) {
     assertion.flagVisibleTo =
         ParseTeam(node["flag_visible_to"].as<std::string>(), "assert.flag_visible_to");
   }
+  if (node["chain_actions"]) assertion.chainActions = node["chain_actions"].as<int>();
+  if (node["carry_seconds"]) assertion.carrySeconds = node["carry_seconds"].as<float>();
+  if (node["budget_used"]) assertion.budgetUsed = node["budget_used"].as<float>();
+  if (node["move_range"]) assertion.moveRange = node["move_range"].as<float>();
+  if (node["carry_type"]) {
+    assertion.carryType = node["carry_type"].as<std::string>();
+    if (*assertion.carryType != "move" && *assertion.carryType != "peek" &&
+        *assertion.carryType != "shoot" && *assertion.carryType != "none") {
+      throw std::runtime_error("assert.carry_type must be none, move, peek or shoot");
+    }
+  }
+  if (node["peeking"]) assertion.peeking = node["peeking"].as<bool>();
+  if (node["needs_plan"]) assertion.needsPlan = node["needs_plan"].as<bool>();
+  if (node["can_commit"]) assertion.canCommit = node["can_commit"].as<bool>();
   if (node["no_orphan_openings"]) assertion.noOrphanOpenings = node["no_orphan_openings"].as<bool>();
   if (node["solid_at"]) assertion.solidAt = ParseVec3(node["solid_at"], "assert.solid_at");
   if (node["solid"]) assertion.solid = node["solid"].as<bool>();
@@ -355,8 +374,12 @@ ScenarioAssertion ParseAssertion(const YAML::Node& node) {
   }
 
   if ((assertion.alive || assertion.grenades || assertion.position || assertion.facingDegrees ||
-       assertion.coverPose || assertion.planned || assertion.planLegs || assertion.visible ||
-       assertion.remembered || assertion.ghostAlpha) && !assertion.unit) {
+       assertion.coverPose || assertion.planned || assertion.planLegs ||
+       assertion.visible ||
+       assertion.remembered || assertion.ghostAlpha || assertion.chainActions ||
+       assertion.carrySeconds || assertion.budgetUsed || assertion.moveRange ||
+       assertion.carryType || assertion.peeking || assertion.needsPlan) &&
+      !assertion.unit) {
     throw std::runtime_error(
         "assert checking alive/grenades/position/facing_degrees/cover_pose/planned/plan_legs/visible/remembered/ghost_alpha requires 'unit'");
   }
@@ -542,6 +565,21 @@ bool ExecuteActionImpl(GameLogic& game, const Scene& scene, const ScenarioAction
       return Fail("could not be selected (already game over?)");
     }
   }
+  // Issue #399: "Then..." appends the step's action to the figure's chain.
+  const size_t prefixBefore = game.FindUnit(action.actor)->planPrefix.size();
+  if (action.then && !continuingAim) {
+    NotifyMenuClick(actorTeam, "Then...");
+    game.ChooseThen();
+    if (!game.AppendPending()) {
+      if (action.expectNoop) {
+        NotifyMenuClick(actorTeam, "Cancel");
+        game.CancelAction();
+        return true;
+      }
+      return Fail("'Then...' was refused (nothing planned to append to, or the chain already "
+                  "fills the 5 s budget)");
+    }
+  }
 
   switch (action.kind) {
     case ScenarioAction::Kind::Move: {
@@ -588,8 +626,10 @@ bool ExecuteActionImpl(GameLogic& game, const Scene& scene, const ScenarioAction
       game.ClickGround(destination, actorTeam);
       if (action.expectUnreachable) {
         // Walk and zipline plans alike must have been rejected: nothing planned.
-        if (game.Mode() != InputMode::AwaitingMoveDestination ||
-            game.FindUnit(action.actor)->plan.type != PlannedActionType::None) {
+        const bool nothing =
+            action.then ? game.FindUnit(action.actor)->planPrefix.size() == prefixBefore
+                        : game.FindUnit(action.actor)->plan.type == PlannedActionType::None;
+        if (game.Mode() != InputMode::AwaitingMoveDestination || !nothing) {
           return Fail("destination " + ToString(destination) +
                       " was expected to be unreachable, but a move was planned");
         }
@@ -611,6 +651,9 @@ bool ExecuteActionImpl(GameLogic& game, const Scene& scene, const ScenarioAction
         NotifyClick(actorTeam, action.destination +
                                    3.0f * glm::vec3(std::cos(yaw), 0.0f, std::sin(yaw)));
         game.SetPlannedMoveFacing(action.actor, yaw, actorTeam);
+      }
+      if (action.then && game.FindUnit(action.actor)->planPrefix.size() == prefixBefore) {
+        return Fail("the appended move was not added to the chain");
       }
       if (action.finalPitchDegrees) {
         // The player drags the aim gizmo's intersection handle (main.cpp);
@@ -826,6 +869,49 @@ void CheckAssertionImpl(const GameLogic& game, const ScenarioAssertion& a, int s
                (*a.planned ? "true" : "false") + " but has " + (actual ? "a plan" : "no plan"));
         }
       }
+      const std::string who = "unit " + std::to_string(*a.unit);
+      if (a.chainActions) {
+        const int actual = static_cast<int>(unit->planPrefix.size()) +
+                           (unit->plan.type != PlannedActionType::None ? 1 : 0);
+        if (actual != *a.chainActions) {
+          Fail(who + " expected chain_actions=" + std::to_string(*a.chainActions) + " but has " +
+               std::to_string(actual));
+        }
+      }
+      auto CheckSeconds = [&](const char* what, std::optional<float> want, float actual) {
+        if (want && std::fabs(actual - *want) > a.tolerance) {
+          Fail(who + " expected " + what + " " + std::to_string(*want) + " but is " +
+               std::to_string(actual));
+        }
+      };
+      CheckSeconds("carry_seconds", a.carrySeconds, tactics::CarrySeconds(*unit));
+      CheckSeconds("budget_used", a.budgetUsed, tactics::ChainSeconds(*unit));
+      CheckSeconds("move_range", a.moveRange,
+                   tactics::RemainingBudgetSeconds(*unit) * unit->runSpeed);
+      if (a.carryType) {
+        const char* actual = "none";
+        if (!unit->carry.empty()) {
+          switch (unit->carry.front().type) {
+            case PlannedActionType::Move: actual = "move"; break;
+            case PlannedActionType::Peek: actual = "peek"; break;
+            case PlannedActionType::Shoot: actual = "shoot"; break;
+            default: actual = "?"; break;
+          }
+        }
+        if (*a.carryType != actual) {
+          Fail(who + " expected carry_type " + *a.carryType + " but was " + actual);
+        }
+      }
+      if (a.peeking) {
+        const bool actual = unit->PeekLeanBlend() > 0.0f;
+        if (actual != *a.peeking) {
+          Fail(who + " expected peeking=" + (*a.peeking ? "true" : "false") + " but was " +
+               (actual ? "true" : "false"));
+        }
+      }
+      if (a.needsPlan && tactics::NeedsPlan(*unit) != *a.needsPlan) {
+        Fail(who + " expected needs_plan=" + (*a.needsPlan ? "true" : "false"));
+      }
       if (a.planLegs) {
         // The plan as executed: this round's leg, then the chained ones.
         std::vector<const std::vector<glm::vec3>*> legs;
@@ -833,7 +919,6 @@ void CheckAssertionImpl(const GameLogic& game, const ScenarioAssertion& a, int s
           legs.push_back(&unit->plan.movePath);
           for (const auto& leg : unit->plan.queuedLegs) legs.push_back(&leg);
         }
-        const std::string who = "unit " + std::to_string(*a.unit);
         if (legs.size() != a.planLegs->size()) {
           std::string ends;
           for (const auto* leg : legs) ends += (ends.empty() ? "" : ", ") + ToString(leg->back());
@@ -921,6 +1006,9 @@ void CheckAssertionImpl(const GameLogic& game, const ScenarioAssertion& a, int s
     Fail("expected the flag to be visible to " + ToString(a.flagVisibleTo));
   }
 
+  if (a.canCommit && game.CanCommitRound() != *a.canCommit) {
+    Fail(std::string("expected can_commit=") + (*a.canCommit ? "true" : "false"));
+  }
   if (a.solidAt) {
     const glm::vec3 p = *a.solidAt;
     const glm::vec2 xz(p.x, p.z);
@@ -1100,6 +1188,7 @@ Scenario LoadScenarioFromFile(const std::string& path) {
   ParsePlaybooks(root, scenario.playbooks);
   if (root["figure_overlap"]) scenario.rejectFigureOverlap = root["figure_overlap"].as<bool>();
   if (root["friendly_fire"]) scenario.friendlyFire = root["friendly_fire"].as<bool>();
+  if (root["lenient"]) scenario.lenient = root["lenient"].as<bool>();
   if (const YAML::Node rolls = root["shot_rolls"]) {
     if (!rolls.IsSequence() || rolls.size() == 0) {
       throw std::runtime_error("shot_rolls must be a non-empty list of [0,1) rolls");
@@ -1132,6 +1221,23 @@ Scenario LoadScenarioFromFile(const std::string& path) {
       scenario.thermalBlackHot = render["thermal_black_hot"].as<bool>();
     }
     if (render["npr"]) scenario.npr = render["npr"].as<bool>();
+    if (render["ao_preset"]) {
+      const std::string preset = render["ao_preset"].as<std::string>();
+      if (preset != "off" && preset != "mobile" && preset != "desktop" && preset != "ultra") {
+        throw std::runtime_error(
+            "render.ao_preset must be 'off', 'mobile', 'desktop' or 'ultra', got '" + preset +
+            "'");
+      }
+      scenario.aoPreset = preset;
+    }
+    if (render["ao_mode"]) {
+      const std::string mode = render["ao_mode"].as<std::string>();
+      if (mode != "ssao" && mode != "voxel" && mode != "hybrid") {
+        throw std::runtime_error("render.ao_mode must be 'ssao', 'voxel' or 'hybrid', got '" +
+                                 mode + "'");
+      }
+      scenario.aoMode = mode;
+    }
     if (render["squad_panel"]) scenario.squadPanel = render["squad_panel"].as<bool>();
     if (render["squad_panel_collapsed"]) {
       scenario.squadPanelCollapsed = render["squad_panel_collapsed"].as<bool>();
@@ -1227,9 +1333,15 @@ ScenarioResult RunScenario(const Scenario& scenario, const PlaybackHooks& caller
   for (int i = 0; i < static_cast<int>(scenario.steps.size()); ++i) {
     const ScenarioStep& step = scenario.steps[i];
     if (step.action) {
+      const size_t failuresBefore = result.failures.size();
       if (!ExecuteActionImpl(game, scenario.scene, *step.action, i, hooks, timeline, playback,
                              &result)) {
-        break;  // The script's own preconditions were violated; state past this point is unreliable.
+        if (!scenario.lenient) {
+          break;  // The script's own preconditions were violated; state past this point is unreliable.
+        }
+        // Lenient (fuzzer repro): a refused action is part of the script.
+        result.failures.resize(failuresBefore);
+        RecoverToSelection(game);
       }
       SyncFollower();
       ++completedActions;
@@ -1290,5 +1402,16 @@ ScenarioResult RunScenario(const Scenario& scenario, const PlaybackHooks& caller
 }
 
 ScenarioResult RunScenario(const Scenario& scenario) { return RunScenario(scenario, {}); }
+
+void RecoverToSelection(GameLogic& game) {
+  for (int i = 0; i < 8; ++i) {
+    const InputMode mode = game.Mode();
+    if (mode == InputMode::AwaitingSelection || mode == InputMode::Executing ||
+        mode == InputMode::GameOver) {
+      return;
+    }
+    game.CancelAction();
+  }
+}
 
 }  // namespace tactics::scenario

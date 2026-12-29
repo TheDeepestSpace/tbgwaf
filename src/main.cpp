@@ -31,6 +31,7 @@
 #include <vector>
 
 #include "ai/JevPlanner.h"
+#include "game/ActionChain.h"
 #include "game/BuilderScene.h"
 #include "game/GameLogic.h"
 #include "game/Geometry.h"
@@ -360,6 +361,22 @@ EM_JS(int, tbgwaf_map_choice, (), {
 EM_JS(double, tbgwaf_map_seed, (), {
   const s = Module.tbgwafMapSeed;
   return Number.isInteger(s) && s >= 0 && s <= 4294967295 ? s : -1;
+});
+// AO quality (issue #447): preset id the page resolved from the `ao=` URL
+// param or the platform (mobile browsers get the cheap tier); -1 when the
+// page sets none. tbgwafAoPinned means the URL named it explicitly, so the
+// frame-budget auto-fallback must not downgrade it.
+EM_JS(int, tbgwaf_ao_preset, (), {
+  const ids = {"off": 0, "mobile": 1, "desktop": 2, "ultra": 3};
+  const v = ids[Module.tbgwafAoPreset];
+  return v === undefined ? -1 : v;
+});
+EM_JS(int, tbgwaf_ao_pinned, (), { return Module.tbgwafAoPinned ? 1 : 0; });
+// Numeric AO overrides on top of the preset (Module.tbgwafAoRays, ...);
+// -1 = unset. Bools travel as 0/1.
+EM_JS(double, tbgwaf_ao_number, (const char* name), {
+  const v = Module[UTF8ToString(name)];
+  return typeof v === "number" && isFinite(v) && v >= 0 ? v : -1;
 });
 EM_JS(int, tbgwaf_spectator, (), { return Module.tbgwafSpectator ? 1 : 0; });
 EM_JS(int, tbgwaf_default_ctf, (), { return Module.tbgwafDefaultCtf ? 1 : 0; });
@@ -1192,6 +1209,111 @@ int main() {
   debugOptions.nprSettings = gfx::DefaultAppNprSettings();
   bool darkMode = true;
   gfx::ApplyThermalProfile(darkMode, &debugOptions);
+  // Voxel AO quality (issue #447): the `ao=` URL param or TBGWAF_AO_* env
+  // vars pin a preset (headless/scenario pinning); any explicit pin disables
+  // the frame-budget auto-fallback in the loop. Unpinned, Dark mode (the
+  // default look) starts on its tuned Mobile tier on every platform (PR #448
+  // review); light mode keeps the page's platform pick (Mobile/Desktop),
+  // Desktop natively.
+  gfx::AoQualityPreset aoPreset = gfx::AoQualityPreset::Desktop;
+  bool aoPinned = false;
+#ifdef __EMSCRIPTEN__
+  if (const int preset = tbgwaf_ao_preset(); preset >= 0) {
+    aoPreset = static_cast<gfx::AoQualityPreset>(preset);
+    aoPinned = tbgwaf_ao_pinned() != 0;
+  }
+#endif
+  if (const char* presetEnv = std::getenv("TBGWAF_AO_PRESET")) {
+    if (gfx::ParseAoQualityPreset(presetEnv, &aoPreset)) {
+      aoPinned = true;
+    } else {
+      std::fprintf(stderr, "TBGWAF_AO_PRESET '%s' unknown (off/mobile/desktop/ultra)\n",
+                   presetEnv);
+    }
+  }
+  if (darkMode && !aoPinned) aoPreset = gfx::AoQualityPreset::Mobile;
+  gfx::ApplyAoQualityPreset(aoPreset, &debugOptions.voxelAo);
+  if (darkMode) gfx::ApplyDarkModeVoxelAo(aoPreset, &debugOptions.voxelAo);
+  int aoPresetIndex = static_cast<int>(aoPreset);
+  int aoOverBudgetFrames = 0;
+  // Fine-grained overrides on top of the preset, each pinning the quality.
+  const auto aoOverride = [&](const char* env, const char* module, auto apply) {
+    double value = -1.0;
+#ifdef __EMSCRIPTEN__
+    value = tbgwaf_ao_number(module);
+#else
+    (void)module;
+#endif
+    if (const char* text = std::getenv(env)) value = std::atof(text);
+    if (value >= 0.0) {
+      apply(value);
+      aoPinned = true;
+    }
+  };
+  gfx::VoxelAoSettings& voxelAo = debugOptions.voxelAo;
+  aoOverride("TBGWAF_AO_VOXEL", "tbgwafAoVoxel", [&](double v) { voxelAo.enabled = v != 0.0; });
+  aoOverride("TBGWAF_AO_SSAO", "tbgwafAoSsao", [&](double v) { voxelAo.ssao = v != 0.0; });
+  aoOverride("TBGWAF_AO_RAYS", "tbgwafAoRays",
+             [&](double v) { voxelAo.rayCount = std::clamp(static_cast<int>(v), 1, 256); });
+  aoOverride("TBGWAF_AO_GRID", "tbgwafAoGrid",
+             [&](double v) { voxelAo.voxelSize = std::clamp(static_cast<float>(v), 0.25f, 8.0f); });
+  aoOverride("TBGWAF_AO_DIST", "tbgwafAoDist",
+             [&](double v) { voxelAo.maxDistance = std::clamp(static_cast<float>(v), 1.0f, 64.0f); });
+  aoOverride("TBGWAF_AO_STRENGTH", "tbgwafAoStrength",
+             [&](double v) { voxelAo.strength = std::clamp(static_cast<float>(v), 0.0f, 4.0f); });
+  aoOverride("TBGWAF_AO_BOUNCE", "tbgwafAoBounce", [&](double v) { voxelAo.bounce = v != 0.0; });
+  aoOverride("TBGWAF_AO_SCALE", "tbgwafAoScale", [&](double v) {
+    voxelAo.resolutionScale = std::clamp(static_cast<float>(v), 0.25f, 1.0f);
+  });
+  // Per-preset look memory (PR #448 follow-up): the soft-lighting and AO
+  // sliders persist per preset within a session -- switching presets saves
+  // the current values into the old preset's slot and restores the new
+  // one's; the debug panel's "Reset to preset" rebuilds the active slot
+  // from the preset defaults.
+  struct PresetLook {
+    gfx::LightingSettings lighting;
+    gfx::VoxelAoSettings voxelAo;
+    gfx::AmbientOcclusionSettings contactAo;
+    float shadowVisibility = 0.0f;
+    float shadowDarkness = 0.5f;
+  };
+  const auto presetLookDefaults = [](int index, bool dark) {
+    PresetLook look;
+    // Contact-AO/shadow baselines come from the thermal profile; the
+    // lighting preset overrides them for the soft tiers.
+    gfx::RenderDebugOptions base;
+    gfx::ApplyThermalProfile(dark, &base);
+    look.contactAo = base.thermalAo;
+    look.shadowVisibility = base.thermalShadowVisibility;
+    look.shadowDarkness = base.thermalShadowDarkness;
+    gfx::ApplyAoQualityPreset(static_cast<gfx::AoQualityPreset>(index), &look.voxelAo);
+    if (dark) gfx::ApplyDarkModeVoxelAo(static_cast<gfx::AoQualityPreset>(index), &look.voxelAo);
+    gfx::ApplyLightingPreset(static_cast<gfx::AoQualityPreset>(index), &look.lighting,
+                             &look.contactAo, &look.shadowVisibility, &look.shadowDarkness);
+    return look;
+  };
+  std::array<PresetLook, 4> presetLooks;
+  for (int i = 0; i < 4; ++i) presetLooks[i] = presetLookDefaults(i, darkMode);
+  const auto applyPresetLook = [&debugOptions](const PresetLook& look) {
+    debugOptions.lighting = look.lighting;
+    debugOptions.voxelAo = look.voxelAo;
+    debugOptions.thermalAo = look.contactAo;
+    debugOptions.thermalShadowVisibility = look.shadowVisibility;
+    debugOptions.thermalShadowDarkness = look.shadowDarkness;
+  };
+  const auto saveCurrentLook = [&debugOptions, &presetLooks](int index) {
+    presetLooks[index] = {debugOptions.lighting, debugOptions.voxelAo, debugOptions.thermalAo,
+                          debugOptions.thermalShadowVisibility,
+                          debugOptions.thermalShadowDarkness};
+  };
+  {
+    // Apply the startup preset's look, but keep whatever the TBGWAF_AO_*
+    // env vars / URL params tuned on top of the voxel preset.
+    const gfx::VoxelAoSettings pinnedVoxelAo = debugOptions.voxelAo;
+    applyPresetLook(presetLooks[aoPresetIndex]);
+    debugOptions.voxelAo = pinnedVoxelAo;
+    saveCurrentLook(aoPresetIndex);
+  }
   bool showFps = true;
   // Server memory graph (debug-panel flag, on by default): 1 Hz server RSS
   // samples in a draggable top-right panel, remote matches only.
@@ -2186,6 +2308,30 @@ int main() {
       const float instantFps = 1.0f / dt;
       smoothedFps = smoothedFps == 0.0f ? instantFps : smoothedFps + (instantFps - smoothedFps) * 0.05f;
     }
+    // Issue #447: when frames keep running over budget and the AO quality
+    // was not pinned (URL/env/debug panel), step the preset down one tier
+    // until it fits (Ultra -> Desktop -> Mobile -> Off). Only while the
+    // voxel term is actually rendering: unrelated slowness must not burn
+    // tiers in the background, or re-enable a term the user switched off.
+    // The dt ceiling skips the long gaps of a backgrounded tab; occasional
+    // spikes drain back out.
+    if (!aoPinned && aoPresetIndex > 0 && debugOptions.thermal && debugOptions.voxelAo.enabled &&
+        dt > 0.0f && dt < 0.25f) {
+      constexpr float kAoFrameBudgetMs = 40.0f;  // ~25 FPS.
+      if (frameMs > kAoFrameBudgetMs) {
+        if (++aoOverBudgetFrames >= 90) {
+          saveCurrentLook(aoPresetIndex);
+          --aoPresetIndex;
+          applyPresetLook(presetLooks[aoPresetIndex]);
+          std::fprintf(stderr, "AO quality fell back to '%s': frame time over %.0f ms budget\n",
+                       gfx::AoQualityPresetName(static_cast<gfx::AoQualityPreset>(aoPresetIndex)),
+                       static_cast<double>(kAoFrameBudgetMs));
+          aoOverBudgetFrames = 0;
+        }
+      } else if (aoOverBudgetFrames > 0) {
+        --aoOverBudgetFrames;
+      }
+    }
     // A follower mirrors execution from the simulator's snapshots; running
     // its own (empty) round would end it immediately.
     bool simulationPaused = false;
@@ -2497,6 +2643,7 @@ int main() {
           if (hud.move) game.ChooseMove();
           if (hud.shoot) game.ChooseShoot();
           if (hud.pass) game.ChoosePass();
+          if (hud.then) game.ChooseThen();
           if (hud.throwGrenade) game.ChooseThrow();
           if (hud.peek) game.ChoosePeek(*hud.peek);
           if (hud.cancel) game.CancelAction();
@@ -2765,7 +2912,12 @@ int main() {
             pickableUnits.push_back(unit);
           }
         }
-        const int hitUnit = PickUnit(clickRay, pickableUnits);
+        // The whole drawn tracker rectangle is a hit target (nearest figure
+        // wins on overlap); the 3D bounding-box ray pick stays as a fallback.
+        int hitUnit = ui::PickFigureByTracker(
+            pickableUnits, cameras[clickPane], rect, windowHeight,
+            glm::vec2(static_cast<float>(leftClickX), static_cast<float>(leftClickY)));
+        if (hitUnit < 0) hitUnit = PickUnit(clickRay, pickableUnits);
         const Uint32 clickTicks = SDL_GetTicks();
         const bool doubleClick = hitUnit >= 0 && hitUnit == lastClickUnitId &&
                                  clickPane == lastClickPane &&
@@ -2783,6 +2935,45 @@ int main() {
           // and Fire commits) and otherwise places/moves the free-aim "+"
           // selector on a surface in the shooter's 360-degree LOS.
           game.ClickAimRay(clickRay.origin, clickRay.direction, clickTeam);
+        } else if (hitUnit < 0 && (game.Mode() == InputMode::AwaitingSelection ||
+                                   game.Mode() == InputMode::ActionMenu) &&
+                   std::fabs(clickRay.direction.y) > 1e-4f &&
+                   [&] {
+                     // Issue #399: clicking the end ghost of a figure's planned
+                     // move offers the next action of its turn ("then").
+                     for (const Unit& unit : game.GetScene().units) {
+                       // The chain's last ghost stands where its last move
+                       // or peek leaves the figure.
+                       if (!unit.alive || (!builderHotseat && unit.team != clickTeam) ||
+                           !tactics::CanAppendAction(unit)) {
+                         continue;
+                       }
+                       const auto ghosted = [](const tactics::PlannedAction& a) {
+                         return (a.type == tactics::PlannedActionType::Move &&
+                                 a.movePath.size() >= 2) ||
+                                a.type == tactics::PlannedActionType::Peek;
+                       };
+                       bool hasGhost = ghosted(unit.plan);
+                       for (const tactics::PlannedAction& a : unit.planPrefix) {
+                         hasGhost = hasGhost || ghosted(a);
+                       }
+                       if (!hasGhost) continue;
+                       const glm::vec3 dest =
+                           unit.plan.type == tactics::PlannedActionType::Move &&
+                                   !unit.plan.queuedLegs.empty()
+                               ? unit.plan.queuedLegs.back().back()
+                               : tactics::ChainEndPosition(unit, tactics::ChainActions(unit));
+                       const float t = (dest.y + 0.9f - clickRay.origin.y) / clickRay.direction.y;
+                       if (t <= 0.0f) continue;
+                       const glm::vec3 hit = clickRay.origin + clickRay.direction * t;
+                       if (glm::length(glm::vec2(hit.x - dest.x, hit.z - dest.z)) > 0.7f) continue;
+                       game.ClickUnit(unit.id, builderHotseat ? unit.team : clickTeam);
+                       game.ChooseThen();
+                       return true;
+                     }
+                     return false;
+                   }()) {
+          // Handled: ghost click armed "then".
         } else if (hitUnit >= 0) {
           // Hotseat: any figure is selectable -- the click acts for the
           // clicked figure's own team.
@@ -2909,6 +3100,9 @@ int main() {
       if (bombPanel.placed) bombPanel.position = game.GetDebugBomb()->position;
     }
     const bool wasDarkMode = darkMode;
+    const int wasAoPreset = aoPresetIndex;
+    const gfx::VoxelAoSettings wasVoxelAo = debugOptions.voxelAo;
+    bool lightingReset = false;
     ui::DrawDebugPanel(debugOptions.disableFov, debugOptions.coverView,
                        debugOptions.disableShadows, debugOptions.thermal,
                        debugOptions.thermalBlackHot, darkMode, debugOptions.thermalFovAlpha,
@@ -2916,11 +3110,31 @@ int main() {
                        debugOptions.thermalAo.radius,
                        debugOptions.thermalAo.strength, debugOptions.thermalAo.quality,
                        debugOptions.thermalAo.softness,
+                       aoPresetIndex, debugOptions.voxelAo,
+                       debugOptions.lighting, lightingReset,
+                       debugOptions.thermalShadowVisibility,
+                       debugOptions.thermalShadowDarkness,
                        debugOptions.disableOcclusionFade, debugOptions.npr,
                        debugOptions.nprSettings, showFps, showRotationDome,
                        showServerMemory, smoothedFps, frameMs, fovMs, frameStats, &bombPanel,
                        roundPanelBottom + 6.0f, wasmHeapBytes);
     if (darkMode != wasDarkMode) gfx::ApplyThermalProfile(darkMode, &debugOptions);
+    if (aoPresetIndex != wasAoPreset) {
+      // A hand-picked preset also stops the auto-fallback from re-downgrading.
+      aoPinned = true;
+      // Tuned sliders persist per preset: the outgoing preset keeps them,
+      // the incoming one restores its own (defaults until edited).
+      saveCurrentLook(wasAoPreset);
+      applyPresetLook(presetLooks[aoPresetIndex]);
+    } else if (lightingReset) {
+      // "Reset to preset": rebuild the active slot from the preset defaults.
+      presetLooks[aoPresetIndex] = presetLookDefaults(aoPresetIndex, darkMode);
+      applyPresetLook(presetLooks[aoPresetIndex]);
+    } else if (debugOptions.voxelAo != wasVoxelAo) {
+      // Any hand-tuned voxel knob pins too: the fallback would overwrite it
+      // (and could re-enable a term the user just switched off).
+      aoPinned = true;
+    }
     if (remoteMode) {
       remote->SetMemoryWatch(showServerMemory);
       if (showServerMemory) {

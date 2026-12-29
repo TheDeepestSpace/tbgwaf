@@ -577,8 +577,9 @@ recorded the same way: a plan job sizes the shard matrix
 (`--master --plan`), `scenario_shard` jobs record in parallel
 (`fail-fast: false`), and a `collect` job builds the page with
 `--collect --allow-missing`, so scenarios from a failed or hung shard are
-marked failed instead of losing the other shards' videos. Only `publish`
-holds `gh-pages-deploy`.
+marked failed instead of losing the other shards' videos. The `publish` job
+files a request with the debounced gh-pages publisher instead of pushing
+itself (see [docs/gh-pages-publishing.md](docs/gh-pages-publishing.md)).
 
 ## Online play (server)
 
@@ -681,8 +682,11 @@ target to GitHub Pages automatically (`.github/workflows/pages.yml`).
 Pull requests also get their own preview build, published to a per-PR
 subdirectory (`pr-preview/pr-<number>/`) on the `gh-pages` branch
 (`.github/workflows/pr-preview.yml`) without touching the production build.
-The workflow comments on the PR with a link to the preview once it's ready,
-and removes the preview automatically when the PR closes.
+The workflow comments on the PR with a link to the preview, and the preview
+is removed automatically when the PR closes. All gh-pages publishing is
+batched by a debounced publisher so Pages builds can finish (one push per
+quiet period; pages typically go live 15-45 min after their job) — see
+[docs/gh-pages-publishing.md](docs/gh-pages-publishing.md).
 
 ## App flow
 
@@ -743,6 +747,15 @@ flowchart TD
     fire setting applies). Walls and terrain are untouched. Enemy grenades
     are fogged like figures: visible only while inside your squad's FOV;
     the explosion itself is shown to everyone.
+  - **Then...** (issue #399): with an action planned, chain another one
+    after it in the same turn. A turn's actions play back to back within a
+    5 s budget (move = distance / run speed, peek 3 s, shot = one weapon
+    interval each). A peek or burst may run past 5 s: the figure freezes
+    mid-action at the 5 s mark, holds that pose (exposed, if mid-peek)
+    through planning, and finishes first thing next round, which shortens
+    that turn's budget by the same amount. Each squad card shows that figure's
+    turn budget bar. See
+    [docs/multi-action-turns.md](docs/multi-action-turns.md).
 - **Right-click drag** to orbit the camera; **scroll** to zoom. Either side
   can freely look around its own viewport at any time.
 - **Esc** cancels the current action/selection.

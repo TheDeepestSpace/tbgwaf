@@ -287,7 +287,7 @@ flag overrides it for before/after sweeps, and the `edge_bevel_corner`
 scenario pins a building-corner close-up of the default-on look.
 
 **Debug → Diorama** adds a soft vignette and shallow depth of field to
-the current view. It starts off and works with AO and NPR enabled
+the current view. It starts on and works with AO and NPR enabled
 together or separately. In **Depth** mode, the
 sharp band is centred on the camera target. Positive **Focus offset** moves
 it farther away. **Band width** is in metres. **Screen band** instead

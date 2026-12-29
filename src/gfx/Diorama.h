@@ -7,13 +7,13 @@ namespace gfx {
 
 struct DioramaSettings {
   bool screenBand = false;
-  float focusOffset = 0.0f;      // Map units along the view direction.
-  float bandWidth = 4.0f;        // Full width in map units.
+  float focusOffset = -13.7f;    // Map units along the view direction.
+  float bandWidth = 30.0f;       // Full width in map units.
   float screenBandWidth = 0.24f;  // Fraction of pane height in screen mode.
   float maxBlurPx = 6.0f;
-  float vignetteStrength = 0.38f;
-  float vignetteRadius = 0.45f;  // Start of falloff, centre to corner = 1.
-  float vignetteSoftness = 0.55f;
+  float vignetteStrength = 0.56f;
+  float vignetteRadius = 0.61f;  // Start of falloff, centre to corner = 1.
+  float vignetteSoftness = 0.39f;
 };
 
 // Linear view depth in map units, or normalized pane Y for the screen band.

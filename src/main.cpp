@@ -1178,6 +1178,7 @@ int main() {
   // PR #421) with NPR outlines layered on top.
   debugOptions.thermal = true;
   debugOptions.npr = true;
+  debugOptions.diorama = true;  // PR #485: tilt-shift + vignette on by default.
   debugOptions.distantCity = true;  // Issue #397: skyline beyond the playable map.
   debugOptions.nprSettings = gfx::DefaultAppNprSettings();
   bool darkMode = true;

@@ -1,0 +1,21 @@
+# beta-tester repro (issue #458): no-floating-d1b416ff504a36e3
+# beta-mode: in-process
+# invariant: no-floating / massing # (y #.#..#.#) hangs with no live supporter under it
+# case seed: 525761030047 (urban seed 96537), build fb46e04
+# shrunk from 28 to 7 steps
+# Re-run: tactics_beta_fuzzer --out DIR --recheck repro.yaml
+name: beta_525761030047
+tags: [beta-tester]
+lenient: true
+map:
+  generate: {type: urban, seed: 96537, elevated: false, features: {terrain: on}}
+friendly_fire: false
+script:
+  - {action: pass, actor: 0}
+  - {action: pass, actor: 4}
+  - {action: pass, actor: 2}
+  - {action: throw, actor: 5, at: [78.1496048, 3.02911139, 3.91092014]}
+  - {action: pass, actor: 3}
+  - {action: pass, actor: 1}
+  - {action: commit}
+  - assert: {no_floating: true}

@@ -1,0 +1,20 @@
+# beta-tester repro (issue #458): no-floating-909ab75f3672e8d5
+# beta-mode: in-process
+# invariant: no-floating / building # still has an unsupported cluster of obstacle #
+# case seed: 525761030347 (urban seed 71927), build fb46e04
+# shrunk from 10 to 7 steps
+# Re-run: tactics_beta_fuzzer --out DIR --recheck repro.yaml
+name: beta_525761030347
+tags: [beta-tester]
+lenient: true
+map:
+  generate: {type: urban, seed: 71927, elevated: true, features: {terrain: off}}
+script:
+  - {action: throw, actor: 3, at: [82.6611786, 0, -38.9413376]}
+  - {action: pass, actor: 5}
+  - {action: pass, actor: 2}
+  - {action: pass, actor: 0}
+  - {action: pass, actor: 1}
+  - {action: pass, actor: 4}
+  - {action: commit}
+  - assert: {no_floating: true}

@@ -1,14 +1,40 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>tbgwaf beta tester</title>
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<html lang="en"><head><meta charset="utf-8">
+<title>tbgwaf beta tester</title>
 <style>
-body{font:14px/1.45 system-ui,sans-serif;margin:2rem auto;max-width:72rem;padding:0 1rem;color:#1d1d1f}
-table{border-collapse:collapse;width:100%;margin:.5rem 0 1.5rem}th,td{border-bottom:1px solid #ddd;padding:.35rem .5rem;text-align:left;vertical-align:top}
-th{background:#f5f5f7}.pill{display:inline-block;padding:0 .5rem;border-radius:1rem;font-size:12px}
-.crash{background:#fde2e1;color:#8a1c14}.triage{background:#fff4ce;color:#6b5100}.known{background:#e8e8ed;color:#444}
-code{font-size:12px}video{max-width:22rem}
-</style></head><body>
-<h1>tbgwaf beta tester</h1>
+  body { font-family: system-ui, sans-serif; background: #15181d; color: #e8e8e8;
+         margin: 2rem auto; max-width: 1200px; padding: 0 1rem; }
+  a { color: #7fb4ff; }
+  table { border-collapse: collapse; width: 100%; margin: 0.5rem 0 1.5rem; }
+  th, td { border-bottom: 1px solid #2c313a; padding: 0.35rem 0.5rem; text-align: left;
+           vertical-align: top; font-size: 0.9rem; }
+  code { font-size: 0.85rem; }
+  .run { border: 1px solid #2c313a; border-radius: 6px; padding: 0.6rem 1rem; margin: 1rem 0; }
+  .finding { border-top: 1px solid #2c313a; padding: 0.6rem 0; }
+  .status { border-radius: 8px; padding: 0 0.45rem; font-size: 0.8rem; }
+  .status.new, .status.regressed { background: #7a2b2b; }
+  .status.known { background: #6b5a1e; }
+  .status.fixed { background: #1f5a33; }
+  video { width: 49%; background: #000; }
+  .muted { color: #8a919c; }
+  .pill { display: inline-block; padding: 0 .5rem; border-radius: 1rem; font-size: 12px; }
+  .crash { background: #7a2b2b; }
+  .triage { background: #6b5a1e; }
+  .pill.known { background: #3a404a; }
+</style></head>
+<body>
+<h1>Beta tester</h1>
+<p class="nav"><a href="../">&larr; Game</a> · <a href="../scenarios/">Scenario review</a></p>
+<p>Level 0 of the beta-tester plan (issue #458): a scheduled, no-LLM fuzzer plays random-valid
+and adversarial WEGO rounds on random maps, in-process and through the networked server rig,
+checking for crashes/hangs, ReproLog replay determinism, server/client desync,
+<code>no_floating</code> after collapses and basic rule invariants. Each finding is shrunk to a
+minimal scenario YAML and filmed. New findings are filed as
+<a href="https://github.com/TheDeepestSpace/tbgwaf/issues?q=label%3Abeta-tester">beta-tester issues</a>.</p>
+<h2>Findings</h2>
+<table><tr><th>Status</th><th>Signature</th><th>Invariant</th><th>Seen (commits)</th><th>Hits</th><th>Repro</th><th>Issue</th></tr><tr><td><span class="status new">new</span></td><td><code>no-floating-d1b416ff504a36e3</code></td><td>no-floating / massing # (y #.#..#.#) hangs with no live supporter under it</td><td>fb46e04 → fb46e04</td><td>13</td><td><a href="runs/2026-12-29-fb46e04-52525761030/no-floating-d1b416ff504a36e3/repro.yaml">repro.yaml</a></td><td><a href="https://github.com/TheDeepestSpace/tbgwaf/issues/511">#511</a></td></tr><tr><td><span class="status new">new</span></td><td><code>no-floating-909ab75f3672e8d5</code></td><td>no-floating / building # still has an unsupported cluster of obstacle #</td><td>fb46e04 → fb46e04</td><td>1</td><td><a href="runs/2026-12-29-fb46e04-52525761030/no-floating-909ab75f3672e8d5/repro.yaml">repro.yaml</a></td><td><a href="https://github.com/TheDeepestSpace/tbgwaf/issues/512">#512</a></td></tr></table>
+<h2>Runs</h2>
+<div class="run" id="2026-12-29-fb46e04-52525761030"><b>2026-12-29T13:45:04Z</b> · commit <a href="https://github.com/TheDeepestSpace/tbgwaf/commit/fb46e04"><code>fb46e04</code></a> · 570 cases (185 networked) · seeds 525761030000 … +569 · 2400.064 s<div class="finding" id="2026-12-29-fb46e04-52525761030-no-floating-d1b416ff504a36e3"><span class="status new">new</span> <code>no-floating-d1b416ff504a36e3</code> — no-floating / massing # (y #.#..#.#) hangs with no live supporter under it (in-process, urban seed 96537, seed 525761030047, 13x, 28→7 steps)<br><span class="muted">step 6 (commit): step 6 (assert): &#x27;no_floating&#x27;: massing 390 (y 6.129111..6.279111) hangs with no live supporter under it</span><br><a href="runs/2026-12-29-fb46e04-52525761030/no-floating-d1b416ff504a36e3/repro.yaml">repro.yaml</a> · <a href="runs/2026-12-29-fb46e04-52525761030/no-floating-d1b416ff504a36e3/repro.jsonl">repro.jsonl</a><br><video controls preload="none" src="runs/2026-12-29-fb46e04-52525761030/no-floating-d1b416ff504a36e3/blue.webm"></video><video controls preload="none" src="runs/2026-12-29-fb46e04-52525761030/no-floating-d1b416ff504a36e3/red.webm"></video></div><div class="finding" id="2026-12-29-fb46e04-52525761030-no-floating-909ab75f3672e8d5"><span class="status new">new</span> <code>no-floating-909ab75f3672e8d5</code> — no-floating / building # still has an unsupported cluster of obstacle # (in-process, urban seed 71927, seed 525761030347, 1x, 10→7 steps)<br><span class="muted">step 6 (commit): step 6 (assert): &#x27;no_floating&#x27;: building 56 still has an unsupported cluster of obstacle 286</span><br><a href="runs/2026-12-29-fb46e04-52525761030/no-floating-909ab75f3672e8d5/repro.yaml">repro.yaml</a> · <a href="runs/2026-12-29-fb46e04-52525761030/no-floating-909ab75f3672e8d5/repro.jsonl">repro.jsonl</a><br><video controls preload="none" src="runs/2026-12-29-fb46e04-52525761030/no-floating-909ab75f3672e8d5/blue.webm"></video><video controls preload="none" src="runs/2026-12-29-fb46e04-52525761030/no-floating-909ab75f3672e8d5/red.webm"></video></div></div>
 <!-- beta-l1:begin -->
 <section id="l1-agent"><h2>L1 agent</h2>
 <p>An LLM agent plays through the structured play API (<code>tactics_beta_play</code>) every few days, probing exploits and rule edge cases. Crash-class findings (crash, assert, hang, desync) are filed automatically with the <code>beta-tester</code> label; gameplay/rule findings stay here as <b>needs triage</b> until the owner promotes them.</p>

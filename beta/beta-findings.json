@@ -1,0 +1,129 @@
+{
+ "findings": {
+  "no-floating-909ab75f3672e8d5": {
+   "category": "building # still has an unsupported cluster of obstacle #",
+   "detail": "step 6 (commit): step 6 (assert): 'no_floating': building 56 still has an unsupported cluster of obstacle 286",
+   "first_commit": "fb46e04",
+   "first_seen": "2026-12-29T13:45:04Z",
+   "frequency": 1,
+   "invariant": "no-floating",
+   "issue": 512,
+   "last_commit": "fb46e04",
+   "last_reported_commit": "fb46e04",
+   "last_reported_frequency": 1,
+   "last_seen": "2026-12-29T13:45:04Z",
+   "map": "urban seed 71927",
+   "mode": "in-process",
+   "repro": "runs/2026-12-29-fb46e04-52525761030/no-floating-909ab75f3672e8d5/repro.yaml",
+   "run": "2026-12-29-fb46e04-52525761030",
+   "signature": "no-floating-909ab75f3672e8d5",
+   "status": "new",
+   "total_hits": 1
+  },
+  "no-floating-d1b416ff504a36e3": {
+   "category": "massing # (y #.#..#.#) hangs with no live supporter under it",
+   "detail": "step 6 (commit): step 6 (assert): 'no_floating': massing 390 (y 6.129111..6.279111) hangs with no live supporter under it",
+   "first_commit": "fb46e04",
+   "first_seen": "2026-12-29T13:45:04Z",
+   "frequency": 13,
+   "invariant": "no-floating",
+   "issue": 511,
+   "last_commit": "fb46e04",
+   "last_reported_commit": "fb46e04",
+   "last_reported_frequency": 13,
+   "last_seen": "2026-12-29T13:45:04Z",
+   "map": "urban seed 96537",
+   "mode": "in-process",
+   "repro": "runs/2026-12-29-fb46e04-52525761030/no-floating-d1b416ff504a36e3/repro.yaml",
+   "run": "2026-12-29-fb46e04-52525761030",
+   "signature": "no-floating-d1b416ff504a36e3",
+   "status": "new",
+   "total_hits": 13
+  }
+ },
+ "runs": [
+  {
+   "base_seed": 525761030000,
+   "cases": 570,
+   "commit": "fb46e04",
+   "date": "2026-12-29T13:45:04Z",
+   "duration_s": 2400.064,
+   "findings": [
+    {
+     "category": "massing # (y #.#..#.#) hangs with no live supporter under it",
+     "detail": "step 6 (commit): step 6 (assert): 'no_floating': massing 390 (y 6.129111..6.279111) hangs with no live supporter under it",
+     "dir": "findings/no-floating-d1b416ff504a36e3",
+     "files": [
+      "repro.yaml",
+      "repro.jsonl"
+     ],
+     "first_mismatch": "",
+     "frames": [],
+     "frequency": 13,
+     "invariant": "no-floating",
+     "issue": 511,
+     "map": "urban seed 96537",
+     "mode": "in-process",
+     "seed": 525761030047,
+     "seeds": [
+      525761030047,
+      525761030084,
+      525761030259,
+      525761030283,
+      525761030306,
+      525761030384,
+      525761030389,
+      525761030427,
+      525761030429,
+      525761030459,
+      525761030508,
+      525761030517,
+      525761030541
+     ],
+     "signature": "no-floating-d1b416ff504a36e3",
+     "status": "new",
+     "steps_original": 28,
+     "steps_shrunk": 7,
+     "videos": [
+      "blue.webm",
+      "red.webm"
+     ]
+    },
+    {
+     "category": "building # still has an unsupported cluster of obstacle #",
+     "detail": "step 6 (commit): step 6 (assert): 'no_floating': building 56 still has an unsupported cluster of obstacle 286",
+     "dir": "findings/no-floating-909ab75f3672e8d5",
+     "files": [
+      "repro.yaml",
+      "repro.jsonl"
+     ],
+     "first_mismatch": "",
+     "frames": [],
+     "frequency": 1,
+     "invariant": "no-floating",
+     "issue": 512,
+     "map": "urban seed 71927",
+     "mode": "in-process",
+     "seed": 525761030347,
+     "seeds": [
+      525761030347
+     ],
+     "signature": "no-floating-909ab75f3672e8d5",
+     "status": "new",
+     "steps_original": 10,
+     "steps_shrunk": 7,
+     "videos": [
+      "blue.webm",
+      "red.webm"
+     ]
+    }
+   ],
+   "fixed": [],
+   "id": "2026-12-29-fb46e04-52525761030",
+   "inject": "",
+   "net_cases": 185,
+   "seed_count": 570
+  }
+ ],
+ "version": 1
+}

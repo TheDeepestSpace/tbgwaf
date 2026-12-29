@@ -84,7 +84,11 @@ applied (`RemoteClient::resumeLoading`). Flow:
 
 `server/fly.toml` mounts the volume `tbgwaf_data` at `/data` and sets
 `TBGWAF_DB_PATH=/data/tbgwaf.db`; `server-deploy.yml` creates the volume if
-missing and deploys with `--ha=false`.
+no usable one exists (right name, primary region, state `created`) and deploys
+with `--ha=false`. Fly attaches a volume only when it creates a machine, so
+the workflow also destroys machines that have no mounts (left over from before
+persistence existed) and lets the deploy recreate one with the volume attached;
+machines that mount a volume are never destroyed.
 
 **Single-machine constraint:** a Fly volume attaches to one machine and SQLite
 needs a single writer, so never run more than one machine (no `fly scale

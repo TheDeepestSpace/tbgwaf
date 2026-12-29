@@ -3,6 +3,11 @@ name: Remove PR preview
 # pull_request_target, not pull_request: the latter does not run for a PR that
 # has merge conflicts, which left closed PRs' previews on gh-pages (#478).
 # Nothing from the PR is checked out or executed here.
+#
+# pull_request_target can be restricted and never fire (#496); the guaranteed
+# cleanup path is gh-pages-publisher.yml, which prunes previews of PRs that
+# are no longer open on every publish cycle and on its half-hourly sweep.
+# This workflow remains as the fast path (and it edits the PR comment).
 on:
   pull_request_target:
     types: [closed]

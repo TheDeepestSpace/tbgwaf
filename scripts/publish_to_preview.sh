@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Add files to an existing gh-pages preview directory without touching the rest
-# of it (the pr-preview action replaces the whole directory, so late-finishing
-# jobs publish themselves with a plain commit instead).
+# Add files to an existing gh-pages directory without touching the rest of it,
+# with a direct push. Only the few remaining direct pushers (beta-tester) use
+# this; PR preview and master site publishes go through
+# scripts/request_gh_pages_publish.sh + gh-pages-publisher.yml instead, which
+# batches pushes so Pages builds can finish (issue #496).
 # Usage: [REPLACE_DEST=1] publish_to_preview.sh <dest-dir-on-gh-pages> <source-dir>
 # REPLACE_DEST=1 first removes the destination so stale files do not linger.
 set -euo pipefail

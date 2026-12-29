@@ -1,0 +1,90 @@
+name: dead_mark_seen_falling
+tags: [hud, dead-mark, ragdoll]
+description: >
+  Dead-figure marks: red2 walks along the top of a wall and blue0 shoots it from the west at
+  t=1 s. Blue0 sees it go down on the wall top, but the body falls off the east side, out of
+  blue0's sight, so blue's X'd mark stays where the body was last seen, up on the wall. Blue4
+  stands east of the wall looking away and misses the landing. Next round blue4 walks back
+  towards the wall, sees the body on the pavement, and the mark moves down to it. Red keeps an
+  X'd box on its own dead figure throughout.
+
+# A miss, then the killing hit on the 2nd bullet (t=1 s).
+shot_rolls: [0.9, 0.0, 0.0]
+
+map:
+  obstacles:
+    # The wall top is a walk surface reached over a ramp on the west side.
+    - {center: [0, 0], half_extent: [0.6, 5.0], height: 6.0, ramp: "-x"}
+
+units:
+  - {id: 0, team: blue, position: [-8, 0, 0], facing_degrees: 0}     # Shooter, west of the wall.
+  - {id: 1, team: blue, position: [-12, 0, -8], facing_degrees: 0}   # Walker; keeps the rounds running.
+  - {id: 2, team: red, position: [0, 6.0, -1.5], facing_degrees: 90} # On top of the wall.
+  - {id: 3, team: red, position: [-14, 0, 14], facing_degrees: 180}  # Out of the way, looking away.
+  - {id: 4, team: blue, position: [9, 0, 0], facing_degrees: 0}     # East of the wall, looking away.
+
+camera:
+  target: [0, 2]
+  zoom: 3
+
+script:
+  - assert: {unit: 2, visible_to: blue, visible: true, comment: The wall-top figure is in plain view}
+  - assert: {unit: 2, dead_mark_for: blue, dead_mark: false}
+
+  - action: move
+    description: Red2 walks along the top of the wall.
+    actor: 2
+    destination: [0, 6.0, 4.5]
+  - action: shoot
+    description: Blue0 fires a 3-shot burst at red2; the 2nd bullet kills.
+    actor: 0
+    target: 2
+    shots: 3
+  - action: move
+    actor: 1
+    destination: [-7.6, 0, -8]
+  - action: pass
+    actor: 3
+  - action: pass
+    actor: 4
+  - action: commit
+
+  - assert: {unit: 2, alive: false}
+  - assert: {unit: 2, dead_mark_for: blue, dead_mark: true, comment: Blue0 saw it die}
+  - assert: {unit: 2, dead_mark_for: red, dead_mark: true, comment: Own dead figure}
+  - assert: {unit: 2, warning_for: blue, warning: false, comment: Seen dead, so no warning}
+
+  - action: move
+    description: The fall resumes; the body drops off the east side, out of blue0's sight.
+    actor: 1
+    destination: [-12, 0, -8]
+  - action: pass
+    actor: 0
+  - action: pass
+    actor: 3
+  - action: pass
+    actor: 4
+  - action: commit
+  - assert: {round: 3}
+  # Where exactly blue0 loses the body depends on the frame cadence (a
+  # snapshot-fed client samples less often): anywhere on or just off the
+  # wall top, 6 m up -- never on the pavement below.
+  - assert: {unit: 2, dead_mark_for: blue, dead_mark_at: [0.4, 6.0, -0.45], tolerance: 0.75,
+             comment: "Locked mid-fall: blue0 lost the body just off the wall top, nobody saw it land"}
+  - assert: {unit: 2, dead_mark_for: red, dead_mark_at: [4.439, 0.06, -0.925], tolerance: 0.25,
+             comment: Red's own mark is on the body}
+
+  - action: move
+    description: Blue4 walks back towards the wall and sees the body on the pavement.
+    actor: 4
+    destination: [6, 0, 0]
+  - action: pass
+    actor: 0
+  - action: pass
+    actor: 1
+  - action: pass
+    actor: 3
+  - action: commit
+  - assert: {round: 4}
+  - assert: {unit: 2, dead_mark_for: blue, dead_mark_at: [4.439, 0.06, -0.925], tolerance: 0.25,
+             comment: Blue4 saw the body on the pavement; the mark moved down to it}

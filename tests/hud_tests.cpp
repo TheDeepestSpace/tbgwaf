@@ -8,6 +8,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <optional>
 #include <vector>
 
 #include <imgui.h>
@@ -252,6 +253,155 @@ void TestOpponentWarningDrawsAtProjectedSpot() {
   ImGui::EndFrame();
 }
 
+// While the opponent is in view the warning rides the live figure every
+// frame (not the ~0.5 s sighting samples); out of view it holds the last
+// sighting.
+void TestOpponentWarningFollowsVisibleFigure() {
+  GameLogic game = WarningGame();
+  PassTurn(game);
+  tactics::TeamVisibility seen, unseen;
+  seen.visibleUnit.assign(2, true);
+  unseen.visibleUnit.assign(2, false);
+  game.FindUnit(1)->position = {11.3f, 0.0f, 0.7f};  // Moved since the last sample.
+  auto w = game.OpponentWarnings(Team::Blue, &seen);
+  CHECK(w.size() == 1 && std::fabs(w[0].position.x - 11.3f) < 1e-4f &&
+        std::fabs(w[0].position.z - 0.7f) < 1e-4f);
+  w = game.OpponentWarnings(Team::Blue, &unseen);
+  CHECK(w.size() == 1 && std::fabs(w[0].position.x - 12.0f) < 1e-4f);  // Last sighting.
+}
+
+// The warning sits centred over the figure, clear above its tracker box, on
+// whole-pixel edges.
+void TestOpponentWarningAboveTrackerBox() {
+  Unit unit;
+  unit.position = {1.0f, 0.0f, 2.0f};
+  gfx::OrbitCamera camera;
+  const ui::PaneRect rect{0, 960};
+  glm::vec2 mn, mx, c;
+  CHECK(ui::FigureTrackerRect(unit, camera, rect, 540, &mn, &mx));
+  CHECK(ui::OpponentWarningCenter(unit.position, rect, 540, camera, &c));
+  CHECK(std::fabs(c.x - 0.5f * (mn.x + mx.x)) <= 1.0f);
+  CHECK(c.y + ui::kWarningHeight * 0.5f <= mn.y - 4.0f);  // Base clear of the box top.
+  const float left = c.x - ui::kWarningWidth * 0.5f, top = c.y - ui::kWarningHeight * 0.5f;
+  CHECK(left == std::round(left) && top == std::round(top));
+}
+
+// Dead-figure marks: an opponent's mark appears only once the body is seen,
+// stays locked at the last spot it was seen at (across turns), and moves
+// only when the body is seen again; own dead figures are always marked on
+// the body; fog off marks every body; a new game clears them.
+void TestDeadMarkLockAndUpdate() {
+  struct Body {
+    bool visible = false;
+    glm::vec3 position{0.0f};
+  } body;
+  GameLogic::SetBodyLocator([&body](const GameLogic&, const Unit& u, Team viewer,
+                                    const tactics::TeamVisibility&) {
+    GameLogic::BodySighting b;
+    b.visible = u.team == viewer || body.visible;
+    b.position = body.position;
+    return b;
+  });
+  GameLogic game = WarningGame();
+  game.FindUnit(1)->alive = false;
+  tactics::TeamVisibility fog;
+  fog.visibleUnit.assign(2, false);
+  const auto markAt = [&](Team team, const tactics::TeamVisibility* vis) {
+    std::optional<glm::vec3> at;
+    for (const auto& m : game.DeadMarks(team, vis)) {
+      if (m.unitId == 1) at = m.position;
+    }
+    return at;
+  };
+  body.position = {12.0f, 6.0f, 0.0f};
+  game.UpdateSightingMemory(0.0f);
+  CHECK(!markAt(Team::Blue, &fog));  // Never seen dead: no mark.
+  CHECK(markAt(Team::Red, &fog) && markAt(Team::Red, &fog)->y == 6.0f);  // Own: always.
+
+  body.visible = true;  // Seen mid-fall.
+  game.UpdateSightingMemory(0.0f);
+  CHECK(markAt(Team::Blue, &fog) && markAt(Team::Blue, &fog)->y == 6.0f);
+
+  body.visible = false;  // Lost from view; it lands unseen.
+  body.position = {13.0f, 0.0f, 1.0f};
+  game.UpdateSightingMemory(0.5f);
+  // Red's last figure is down, so the match is over; the mark stays for
+  // as long as the game is up.
+  for (int frame = 0; frame < 30; ++frame) game.UpdateSightingMemory(1.0f);
+  auto at = markAt(Team::Blue, &fog);
+  CHECK(at && at->y == 6.0f && at->x == 12.0f);  // Locked.
+  CHECK(markAt(Team::Red, &fog)->y == 0.0f);      // Own mark follows the body.
+  CHECK(markAt(Team::Blue, nullptr)->y == 0.0f);  // Fog off: on the body.
+
+  body.visible = true;  // A teammate sees the body on the pavement.
+  game.UpdateSightingMemory(0.0f);
+  at = markAt(Team::Blue, &fog);
+  CHECK(at && at->x == 13.0f && at->y == 0.0f && at->z == 1.0f);
+
+  game.ResetSightingMemory();  // New game.
+  body.visible = false;
+  CHECK(!markAt(Team::Blue, &fog));
+  GameLogic::SetBodyLocator(nullptr);
+}
+
+// A dead teammate keeps an X'd tracker box; the alive one is unaffected.
+void TestDeadTeammateTrackerIsCrossed() {
+  GameLogic game(ThreeBlueScene());
+  gfx::OrbitCamera camera;
+  const ui::PaneRect rect{0, 960};
+  BeginFrame(960.0f, 540.0f);
+  ui::DrawDeadFigureMarks(game, Team::Blue, rect, 540, camera);
+  CHECK(ImGui::GetBackgroundDrawList()->VtxBuffer.Size == 0);  // Nobody dead yet.
+  ImGui::EndFrame();
+  game.FindUnit(1)->alive = false;
+  glm::vec2 mn, mx;
+  CHECK(ui::FigureTrackerRect(*game.FindUnit(1), camera, rect, 540, &mn, &mx));
+  BeginFrame(960.0f, 540.0f);
+  ui::DrawDeadFigureMarks(game, Team::Blue, rect, 540, camera);
+  ImDrawList* dl = ImGui::GetBackgroundDrawList();
+  // Both diagonals: line quads reach all four corners of the box.
+  int corners = 0;
+  for (const glm::vec2 corner : {mn, mx, glm::vec2(mn.x, mx.y), glm::vec2(mx.x, mn.y)}) {
+    for (const ImDrawVert& v : dl->VtxBuffer) {
+      if (std::fabs(v.pos.x - corner.x) <= 2.0f && std::fabs(v.pos.y - corner.y) <= 2.0f) {
+        ++corners;
+        break;
+      }
+    }
+  }
+  CHECK(corners == 4);
+  ImGui::EndFrame();
+  // Red never saw the body: no mark in red's HUD under fog.
+  tactics::TeamVisibility fog;
+  fog.visibleUnit.assign(4, false);
+  CHECK(game.DeadMarks(Team::Red, &fog).empty());
+}
+
+// The shared match HUD leaves ImGui's style stack as it found it, thermal
+// style on or off (the playable preview asserted "missing PopStyleColor").
+void TestMatchHudBalancesStyleStack() {
+  GameLogic game(ThreeBlueScene());
+  gfx::OrbitCamera camera;
+  for (const bool thermal : {false, true}) {
+    BeginFrame(960.0f, 540.0f);
+    ui::MatchPaneParams pane;
+    pane.game = &game;
+    pane.team = Team::Blue;
+    pane.rect = ui::PaneRect{0, 960};
+    pane.camera = &camera;
+    pane.planning = true;
+    ui::MatchHudParams params;
+    params.panes = &pane;
+    params.paneCount = 1;
+    params.windowHeight = 540;
+    params.thermal = thermal;
+    CHECK(ui::StyleStackDepth() == 0);
+    ui::DrawMatchHud(params);
+    CHECK(ui::StyleStackDepth() == 0);
+    ImGui::EndFrame();
+  }
+}
+
 // Hit area == drawn tracker rectangle: edges/corners hit, just outside misses,
 // overlap goes to the figure nearest the camera.
 void TestTrackerRectHitTesting() {
@@ -300,6 +450,11 @@ int main(int argc, char** argv) {
       TBG_TEST(TestOpponentWarningLifetime),
       TBG_TEST(TestOpponentWarningDrawsAtProjectedSpot),
       TBG_TEST(TestTrackerRectHitTesting),
+      TBG_TEST(TestOpponentWarningFollowsVisibleFigure),
+      TBG_TEST(TestOpponentWarningAboveTrackerBox),
+      TBG_TEST(TestDeadMarkLockAndUpdate),
+      TBG_TEST(TestDeadTeammateTrackerIsCrossed),
+      TBG_TEST(TestMatchHudBalancesStyleStack),
   };
   const bool ok = RunSelectedTests(argc, argv, cases);
   ImGui::DestroyContext();

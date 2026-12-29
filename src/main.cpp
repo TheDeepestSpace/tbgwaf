@@ -44,6 +44,7 @@
 #include "game/Cover.h"
 #include "gfx/AimGizmo.h"
 #include "gfx/Camera.h"
+#include "gfx/Ragdoll.h"
 #include "gfx/SceneRenderer.h"
 #include "net/RemoteClient.h"
 #include "AppFlow.h"
@@ -749,6 +750,8 @@ std::string DownloadReproLog(tactics::ReproRecorder& recorder, const std::string
 }  // namespace
 
 int main() {
+  // Dead-figure HUD marks follow the drawn ragdoll body.
+  gfx::InstallRagdollBodyLocator();
 #ifdef __EMSCRIPTEN__
   tbgwaf_bind_canvas();
 #endif
@@ -2363,8 +2366,11 @@ int main() {
 
     // --- UI ---
     // Thermal view restyles the whole HUD (both panes and the debug panel
-    // below) to sensor-green symbology; popped after the debug panel.
-    if (debugOptions.thermal) ui::PushThermalHudStyle(debugOptions.thermalBlackHot);
+    // below) to sensor-green symbology. Every push below is matched by a pop
+    // keyed on the same flag, so a mid-frame toggle can't unbalance the
+    // style stack (ImGui: "missing PopStyleColor").
+    bool hudThermalPushed = debugOptions.thermal;
+    if (hudThermalPushed) ui::PushThermalHudStyle(debugOptions.thermalBlackHot);
     float roundPanelBottom = 2.0f;
     // Where pane 0's squad cards and HUD buttons were drawn this frame, for
     // the HUD input tests (native driver / browser probe) that aim real taps
@@ -2413,6 +2419,9 @@ int main() {
       mp.timeline = &timeline;
       mp.playback = &timelinePlayback[pane];
     }
+    // DrawMatchHud pushes/pops its own thermal style.
+    if (hudThermalPushed) ui::PopThermalHudStyle();
+    hudThermalPushed = false;
     ui::MatchHudParams matchHud;
     matchHud.panes = matchPanes.data();
     matchHud.paneCount = paneCount;
@@ -2547,7 +2556,8 @@ int main() {
     });
     // The rest of the frame's UI (leave room, net status, debug panel) keeps
     // the thermal style until the pop after the debug panel.
-    if (debugOptions.thermal) ui::PushThermalHudStyle(debugOptions.thermalBlackHot);
+    hudThermalPushed = debugOptions.thermal;
+    if (hudThermalPushed) ui::PushThermalHudStyle(debugOptions.thermalBlackHot);
 
     if (connectedFromMenu) {
 #ifdef __EMSCRIPTEN__
@@ -2889,7 +2899,6 @@ int main() {
 #ifdef __EMSCRIPTEN__
     wasmHeapBytes = emscripten_get_heap_size();
 #endif
-    const bool hudWasThermal = debugOptions.thermal;
     if (remoteMode) {
       // An armed bomb is spent once its blast arrives, or the round it was
       // armed for has played out (nothing in range leaves no world change).
@@ -3064,9 +3073,10 @@ int main() {
         }
       }
     }
-    // Pop against the pre-panel state: the checkbox may have just toggled
-    // `thermal`, but the push at the top of this frame is what must unwind.
-    if (hudWasThermal) ui::PopThermalHudStyle();
+    // Pop against what was pushed: the checkbox may have just toggled
+    // `thermal`, but the push above is what must unwind.
+    if (hudThermalPushed) ui::PopThermalHudStyle();
+    hudThermalPushed = false;
     // Builder panel (builder games): which scene is in play, Download log
     // (the recording so far; works mid-game and after game over) and Stop,
     // back to the Builder's cards.
@@ -3127,6 +3137,17 @@ int main() {
                           debugOptions);
     }
 
+    // Every HUD style push must be popped by now; ImGui would otherwise
+    // assert at end of frame ("missing PopStyleColor").
+    if (const int leaked = ui::StyleStackDepth(); leaked != 0) {
+      static bool reported = false;
+      if (!reported) {
+        std::fprintf(stderr, "HUD: ImGui style stack holds %d entries at end of frame\n", leaked);
+        reported = true;
+      }
+      IM_ASSERT(leaked == 0 && "HUD style push without a matching pop");
+      if (isSmokeTest) std::exit(3);  // ctest smoke_test fails on a leak.
+    }
     ImGui::Render();
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
 

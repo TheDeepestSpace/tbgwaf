@@ -104,6 +104,19 @@ void SetRagdollFigures(const std::vector<RagdollFigureCollider>& figures);
 // are drawn as a ragdoll instead of a rigid tip-over.
 bool RagdollActive(const tactics::Unit& unit);
 
+// True when this unit's fall is already simulated (cached), i.e. sampling it
+// will not run a new simulation against the colliders set now.
+bool RagdollCached(const tactics::Unit& unit);
+
+// GameLogic's body locator (GameLogic::SetBodyLocator) backed by this
+// ragdoll: a downed body is where its fall has taken it (its lowest joint),
+// and is seen when its head, pelvis or a foot is in the viewer team's FOV --
+// the test the renderer draws it by (IsUnitVisibleForRender). A fall not yet
+// simulated first loads the game's world as its colliders, so headless
+// runners (no renderer setting them each frame) get the same fall.
+// Call once per process.
+void InstallRagdollBodyLocator();
+
 // The full-fall trajectory frame `step` for this unit (clamped to the
 // frames simulated, i.e. the rest pose once the fall is over).
 RagdollPose SampleRagdollStep(const tactics::Unit& unit, int step);

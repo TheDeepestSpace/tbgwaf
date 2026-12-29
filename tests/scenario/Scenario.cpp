@@ -16,9 +16,14 @@
 #include "game/ActionChain.h"
 #include "game/GameLogic.h"
 #include "game/TurnTimeline.h"
+#include "gfx/Ragdoll.h"
 
 namespace tactics::scenario {
 namespace {
+
+// Dead-figure marks (GameLogic::DeadMarks) track the ragdoll body, as in the
+// app: every runner linking the scenario library gets the same locator.
+[[maybe_unused]] const bool kRagdollBodyLocator = (gfx::InstallRagdollBodyLocator(), true);
 
 constexpr float kPi = 3.14159265358979323846f;
 
@@ -315,6 +320,15 @@ ScenarioAssertion ParseAssertion(const YAML::Node& node) {
     assertion.warningForTeam = ParseTeam(node["warning_for"].as<std::string>(), "assert.warning_for");
   }
   if (node["warning"]) assertion.warning = node["warning"].as<bool>();
+  if (node["dead_mark_for"]) {
+    assertion.deadMarkForTeam =
+        ParseTeam(node["dead_mark_for"].as<std::string>(), "assert.dead_mark_for");
+  }
+  if (node["dead_mark"]) assertion.deadMark = node["dead_mark"].as<bool>();
+  if (node["dead_mark_at"]) {
+    assertion.deadMarkAt = ParseVec3(node["dead_mark_at"], "assert.dead_mark_at");
+    if (!assertion.deadMark) assertion.deadMark = true;
+  }
   if (node["ghost_alpha"]) assertion.ghostAlpha = node["ghost_alpha"].as<float>();
   if (node["round"]) assertion.round = node["round"].as<int>();
   if (node["timeline_ticks"]) assertion.timelineTicks = node["timeline_ticks"].as<int>();
@@ -381,7 +395,7 @@ ScenarioAssertion ParseAssertion(const YAML::Node& node) {
        assertion.coverPose || assertion.planned || assertion.planLegs ||
        assertion.visible ||
        assertion.remembered || assertion.ghostAlpha || assertion.warning ||
-       assertion.chainActions ||
+       assertion.deadMark || assertion.chainActions ||
        assertion.carrySeconds || assertion.budgetUsed || assertion.moveRange ||
        assertion.carryType || assertion.peeking || assertion.needsPlan) &&
       !assertion.unit) {
@@ -393,6 +407,12 @@ ScenarioAssertion ParseAssertion(const YAML::Node& node) {
   }
   if (assertion.warning.has_value() != assertion.warningForTeam.has_value()) {
     throw std::runtime_error("assert 'warning' and 'warning_for' must be set together");
+  }
+  if (assertion.deadMark.has_value() != assertion.deadMarkForTeam.has_value()) {
+    throw std::runtime_error("assert 'dead_mark'/'dead_mark_at' and 'dead_mark_for' must be set together");
+  }
+  if (assertion.deadMarkAt && !*assertion.deadMark) {
+    throw std::runtime_error("assert 'dead_mark_at' contradicts 'dead_mark: false'");
   }
   if (assertion.visible.has_value() != assertion.visibleToTeam.has_value()) {
     throw std::runtime_error("assert 'visible' and 'visible_to' must be set together");
@@ -973,6 +993,23 @@ void CheckAssertionImpl(const GameLogic& game, const ScenarioAssertion& a, int s
           Fail("unit " + std::to_string(*a.unit) + " expected warning_for " +
                ToString(a.warningForTeam) + "=" + (*a.warning ? "true" : "false") + " but was " +
                (shown ? "true" : "false"));
+        }
+      }
+      if (a.deadMark) {
+        // The HUD's fog-of-war view (marks only for bodies the team saw).
+        const TeamVisibility fog = game.ComputeVisibility(*a.deadMarkForTeam);
+        std::optional<glm::vec3> at;
+        for (const auto& m : game.DeadMarks(*a.deadMarkForTeam, &fog)) {
+          if (m.unitId == *a.unit) at = m.position;
+        }
+        const std::string who = "unit " + std::to_string(*a.unit) + " dead_mark_for " +
+                                ToString(a.deadMarkForTeam);
+        if (at.has_value() != *a.deadMark) {
+          Fail(who + " expected " + (*a.deadMark ? "a mark" : "no mark") + " but " +
+               (at ? "it is at " + ToString(*at) : std::string("there is none")));
+        } else if (at && a.deadMarkAt && glm::distance(*at, *a.deadMarkAt) > a.tolerance) {
+          Fail(who + " expected the mark near " + ToString(*a.deadMarkAt) + " but it is at " +
+               ToString(*at));
         }
       }
       if (a.rememberedByTeam) {

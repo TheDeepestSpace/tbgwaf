@@ -469,6 +469,12 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
       params.thermal = renderDebug.thermal;
       params.thermalBlackHot = renderDebug.thermalBlackHot;
       ui::DrawMatchHud(params);
+      // Every HUD push must be popped again (the app asserts on the same).
+      if (const int leaked = ui::StyleStackDepth(); leaked != 0) {
+        std::fprintf(stderr, "FAIL %s: ImGui style stack holds %d entries after the HUD\n",
+                     stem.c_str(), leaked);
+        ++imageFailures;
+      }
       if (!verifyWarnings) return;
       // Every opponent warning the pane should show (issue #491) must have
       // been drawn at its projected spot: some vertex of the background draw
@@ -482,7 +488,8 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
           }
           bool drawn = false;
           for (const ImDrawVert& v : ImGui::GetBackgroundDrawList()->VtxBuffer) {
-            if (std::fabs(v.pos.x - c.x) <= 4.0f && std::fabs(v.pos.y - (c.y - 11.0f)) <= 4.0f) {
+            if (std::fabs(v.pos.x - c.x) <= 4.0f &&
+                std::fabs(v.pos.y - (c.y - ui::kWarningHeight * 0.5f)) <= 4.0f) {
               drawn = true;
               break;
             }

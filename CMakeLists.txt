@@ -141,6 +141,7 @@ set(APP_GFX_SOURCES
   src/gfx/AmbientOcclusion.cpp
   src/gfx/VoxelAo.cpp
   src/gfx/Ragdoll.cpp
+  src/gfx/RagdollBodyLocator.cpp
   src/gfx/SceneRenderer.cpp
   src/gfx/BuildingExterior.cpp
   src/gfx/StreetFixtureMesh.cpp
@@ -343,9 +344,20 @@ else()
   )
   FetchContent_MakeAvailable(yaml-cpp)
 
+  # The render-side ragdoll (no GL): drawn by tactics_gfx, and the body
+  # locator for the dead-figure HUD marks, which headless runners need too.
+  add_library(tactics_ragdoll STATIC
+    src/gfx/Ragdoll.cpp
+    src/gfx/FigureRig.cpp
+    src/gfx/RagdollBodyLocator.cpp
+  )
+  target_include_directories(tactics_ragdoll PUBLIC src)
+  target_link_libraries(tactics_ragdoll PUBLIC tactics_logic glm::glm)
+
   add_library(tactics_scenario STATIC tests/scenario/Scenario.cpp)
   target_include_directories(tactics_scenario PUBLIC src tests)
-  target_link_libraries(tactics_scenario PUBLIC tactics_logic tactics_net yaml-cpp::yaml-cpp)
+  target_link_libraries(tactics_scenario PUBLIC tactics_logic tactics_net tactics_ragdoll
+                        yaml-cpp::yaml-cpp)
 
   add_executable(tactics_scenario_tests tests/scenario_tests.cpp)
   target_include_directories(tactics_scenario_tests PRIVATE src tests)
@@ -469,10 +481,8 @@ else()
       src/gfx/Shader.cpp
       src/gfx/Mesh.cpp
       src/gfx/Camera.cpp
-      src/gfx/FigureRig.cpp
       src/gfx/AmbientOcclusion.cpp
       src/gfx/VoxelAo.cpp
-      src/gfx/Ragdoll.cpp
       src/gfx/SceneRenderer.cpp
       src/gfx/BuildingExterior.cpp
       src/gfx/StreetFixtureMesh.cpp
@@ -480,7 +490,7 @@ else()
       src/gfx/FrontierField.cpp
     )
     target_include_directories(tactics_gfx PUBLIC src)
-    target_link_libraries(tactics_gfx PUBLIC tactics_logic PkgConfig::GLESV2 glm::glm)
+    target_link_libraries(tactics_gfx PUBLIC tactics_logic tactics_ragdoll PkgConfig::GLESV2 glm::glm)
 
     add_executable(tactics_building_exterior_tests tests/building_exterior_tests.cpp)
     target_link_libraries(tactics_building_exterior_tests PRIVATE tactics_gfx)

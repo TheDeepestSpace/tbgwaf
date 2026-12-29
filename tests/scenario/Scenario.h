@@ -191,6 +191,14 @@ struct ScenarioAssertion {
   std::optional<Team> warningForTeam;
   std::optional<bool> warning;
 
+  // Dead-figure mark (GameLogic::DeadMarks), paired with `unit`:
+  // `dead_mark_for` team's HUD does (dead_mark=true) / does not (false) show
+  // the X'd box for that figure; `dead_mark_at` pins where (within
+  // `tolerance`; implies dead_mark=true).
+  std::optional<Team> deadMarkForTeam;
+  std::optional<bool> deadMark;
+  std::optional<glm::vec3> deadMarkAt;
+
   std::optional<int> round;
 
   // Number of ticks on the match's turn timeline (game start + one per

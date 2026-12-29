@@ -143,6 +143,7 @@ bool DumpSees(const Json& dump, Team viewer, int unitId) {
 
 struct AssertionStats {
   int skippedMemory = 0;
+  int skippedMarkPositions = 0;
 };
 
 void CheckNetAssertion(const Scenario& scenario, Rig& rig, const Json& dump,
@@ -161,6 +162,9 @@ void CheckNetAssertion(const Scenario& scenario, Rig& rig, const Json& dump,
   truth.ghostAlpha.reset();
   truth.warning.reset();  // Opponent warnings derive from client-side sightings.
   truth.warningForTeam.reset();
+  truth.deadMark.reset();  // Dead-figure marks too (what the team saw of the body).
+  truth.deadMarkForTeam.reset();
+  truth.deadMarkAt.reset();
   truth.planLegs.reset();  // Plans are not part of the oracle; checked below.
   scenario::CheckAssertion(oracle, truth, step, &result);
 
@@ -269,6 +273,21 @@ void CheckNetAssertion(const Scenario& scenario, Rig& rig, const Json& dump,
     warn.warning = a.warning;
     ScenarioResult mirrorResult;
     scenario::CheckAssertion(rig.For(*a.warningForTeam).game, warn, step, &mirrorResult);
+    for (auto& f : mirrorResult.failures) result.failures.push_back("client " + f);
+  }
+  // 6. Dead-figure marks: the team's client-side record of the body. Only
+  //    presence is comparable: a snapshot-fed mirror re-seeds the ragdoll
+  //    (RemoteClient: axis from the yaw, drop to the ground), so its body --
+  //    and the mark on it -- can come to rest elsewhere than the simulating
+  //    side's.
+  if (a.deadMarkForTeam) {
+    ScenarioAssertion mark;
+    mark.unit = a.unit;
+    mark.deadMarkForTeam = a.deadMarkForTeam;
+    mark.deadMark = a.deadMark;
+    if (a.deadMarkAt) ++stats->skippedMarkPositions;
+    ScenarioResult mirrorResult;
+    scenario::CheckAssertion(rig.For(*a.deadMarkForTeam).game, mark, step, &mirrorResult);
     for (auto& f : mirrorResult.failures) result.failures.push_back("client " + f);
   }
   for (auto& f : result.failures) rig.failures.push_back(std::move(f));
@@ -429,6 +448,11 @@ int main(int argc, char** argv) {
   if (stats.skippedMemory > 0) {
     std::printf("note: %d sighting-memory assertion(s) with memory_age > 0 are only checked in-process\n",
                 stats.skippedMemory);
+  }
+  if (stats.skippedMarkPositions > 0) {
+    std::printf("note: %d dead_mark_at position(s) are only checked in-process (presence is "
+                "checked here)\n",
+                stats.skippedMarkPositions);
   }
 
   control.Send(R"({"t":"shutdown"})");

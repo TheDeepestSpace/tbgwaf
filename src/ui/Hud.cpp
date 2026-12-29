@@ -1,5 +1,7 @@
 #include "ui/Hud.h"
 
+#include <imgui_internal.h>
+
 #include <algorithm>
 #include <array>
 #include <cfloat>
@@ -1095,54 +1097,146 @@ void DrawFigureTrackers(const GameLogic& game, Team team, bool planning, const P
     DrawFigureTracker(unit, TrackerStateFor(game, unit, planning), planning, time, rect,
                       windowHeight, camera);
   }
+  DrawDeadFigureMarks(game, team, rect, windowHeight, camera, visibility);
 }
 
-constexpr float kWarningSize = 22.0f;  // Triangle width/height in screen pixels.
+namespace {
 
-bool OpponentWarningCenter(const glm::vec3& lastSeen, const PaneRect& rect, int windowHeight,
+// Gap between the top of a figure's tracker box and the warning's base.
+constexpr float kWarningGap = 6.0f;
+constexpr float kWarningCorner = 3.0f;  // Corner rounding radius, px.
+
+// Upright figure box (as the tracker frames it) for a figure standing at
+// `feet`: unpadded projection; false when behind the camera.
+bool StandingBoxAt(const glm::vec3& feet, const gfx::OrbitCamera& camera, const PaneRect& rect,
+                   int windowHeight, ImVec2* mn, ImVec2* mx) {
+  Unit proxy;
+  proxy.position = feet;
+  return FigureScreenBox(proxy, camera, rect, windowHeight, mn, mx);
+}
+
+// Convex outline of a triangle with corners rounded to `radius` (tangent
+// arcs), in the vertices' winding order.
+void RoundedTriangle(const std::array<ImVec2, 3>& v, float radius, std::vector<ImVec2>* out) {
+  constexpr int kArcSteps = 5;
+  out->clear();
+  for (int i = 0; i < 3; ++i) {
+    const glm::vec2 p(v[(i + 2) % 3].x, v[(i + 2) % 3].y), c(v[i].x, v[i].y),
+        n(v[(i + 1) % 3].x, v[(i + 1) % 3].y);
+    const glm::vec2 toP = glm::normalize(p - c), toN = glm::normalize(n - c);
+    const float halfAngle = 0.5f * std::acos(std::clamp(glm::dot(toP, toN), -1.0f, 1.0f));
+    const glm::vec2 centre =
+        c + glm::normalize(toP + toN) * (radius / std::sin(halfAngle));
+    const float along = radius / std::tan(halfAngle);  // Corner to tangent point.
+    const glm::vec2 t0 = c + toP * along, t1 = c + toN * along;
+    const float a0 = std::atan2(t0.y - centre.y, t0.x - centre.x);
+    float a1 = std::atan2(t1.y - centre.y, t1.x - centre.x);
+    while (a1 - a0 > 3.14159265f) a1 -= 6.2831853f;
+    while (a1 - a0 < -3.14159265f) a1 += 6.2831853f;
+    for (int k = 0; k <= kArcSteps; ++k) {
+      const float a = a0 + (a1 - a0) * static_cast<float>(k) / kArcSteps;
+      out->push_back(ImVec2(centre.x + radius * std::cos(a), centre.y + radius * std::sin(a)));
+    }
+  }
+}
+
+// X'd tracker rectangle of a dead figure: the frame and corner brackets of
+// a confirmed box plus both diagonals, in the steady pending green.
+void DrawDeadMark(ImDrawList* dl, const ImVec2& mn, const ImVec2& mx, ImU32 color) {
+  dl->AddRect(mn, mx, color, 0.0f, 0, 1.0f);
+  DrawTrackerBrackets(dl, mn, mx, color, 2.0f);
+  dl->AddLine(mn, mx, color, 1.5f);
+  dl->AddLine(ImVec2(mx.x, mn.y), ImVec2(mn.x, mx.y), color, 1.5f);
+}
+
+}  // namespace
+
+void DrawDeadFigureMarks(const GameLogic& game, Team team, const PaneRect& rect,
+                         int windowHeight, const gfx::OrbitCamera& camera,
+                         const tactics::TeamVisibility* visibility) {
+  const ImVec2 clipMin(static_cast<float>(rect.x), 0.0f);
+  const ImVec2 clipMax(static_cast<float>(rect.x + rect.width), static_cast<float>(windowHeight));
+  const ImU32 color = TrackerColors(0.85f, /*overScene=*/true).pending;
+  ImDrawList* dl = ImGui::GetBackgroundDrawList();
+  dl->PushClipRect(clipMin, clipMax, true);
+  for (const GameLogic::DeadMark& mark : game.DeadMarks(team, visibility)) {
+    Unit proxy;
+    proxy.position = mark.position;
+    glm::vec2 mn, mx;
+    if (!FigureTrackerRect(proxy, camera, rect, windowHeight, &mn, &mx)) continue;
+    DrawDeadMark(dl, ImVec2(mn.x, mn.y), ImVec2(mx.x, mx.y), color);
+  }
+  dl->PopClipRect();
+}
+
+bool OpponentWarningCenter(const glm::vec3& position, const PaneRect& rect, int windowHeight,
                            const gfx::OrbitCamera& camera, glm::vec2* center) {
-  const glm::mat4 viewProj =
-      camera.ProjectionMatrix(static_cast<float>(rect.width) / static_cast<float>(windowHeight)) *
-      camera.ViewMatrix();
-  // Hover just above the head height of a figure standing there.
-  const glm::vec3 world = lastSeen + glm::vec3(0.0f, tactics::constants::kUnitHeight, 0.0f);
-  if ((viewProj * glm::vec4(world, 1.0f)).w <= 1e-3f) return false;  // Behind the camera.
-  const glm::vec2 p = WorldToWindow(world, camera, rect, windowHeight);
-  const float half = kWarningSize * 0.5f;
-  const float inset = half + 4.0f;  // Keeps the outline stroke inside the pane.
-  center->x = std::clamp(p.x, static_cast<float>(rect.x) + inset,
-                         static_cast<float>(rect.x + rect.width) - inset);
-  center->y = std::clamp(p.y - half, inset, static_cast<float>(windowHeight) - inset);
+  ImVec2 mn, mx;
+  if (!StandingBoxAt(position, camera, rect, windowHeight, &mn, &mx)) return false;
+  constexpr float kBoxPad = 4.0f;  // The tracker's framing (FigureTrackerRect).
+  const float halfW = kWarningWidth * 0.5f, halfH = kWarningHeight * 0.5f;
+  // Centred over the figure, its base just clear of the tracker box top.
+  float cx = 0.5f * (mn.x + mx.x);
+  float cy = mn.y - kBoxPad - kWarningGap - halfH;
+  // Off-pane: pinned to the pane edge, whole icon inside.
+  constexpr float kInset = 2.0f;
+  cx = std::clamp(cx, static_cast<float>(rect.x) + halfW + kInset,
+                  static_cast<float>(rect.x + rect.width) - halfW - kInset);
+  cy = std::clamp(cy, halfH + kInset, static_cast<float>(windowHeight) - halfH - kInset);
+  // Whole-pixel edges, so the cutout lands on exact pixel columns/rows.
+  center->x = std::round(cx - halfW) + halfW;
+  center->y = std::round(cy - halfH) + halfH;
   return true;
 }
 
 void DrawOpponentWarnings(const GameLogic& game, Team team, const PaneRect& rect,
                           int windowHeight, const gfx::OrbitCamera& camera,
                           const tactics::TeamVisibility* visibility) {
-  const float half = kWarningSize * 0.5f;
   const ImVec2 clipMin(static_cast<float>(rect.x), 0.0f);
   const ImVec2 clipMax(static_cast<float>(rect.x + rect.width), static_cast<float>(windowHeight));
   const TrackerPalette pal = TrackerColors(1.0f, /*overScene=*/true);
   ImDrawList* dl = ImGui::GetBackgroundDrawList();
   dl->PushClipRect(clipMin, clipMax, true);
+  std::vector<ImVec2> outline;
   for (const auto& w : game.OpponentWarnings(team, visibility)) {
     glm::vec2 c;
     if (!OpponentWarningCenter(w.position, rect, windowHeight, camera, &c)) continue;
-    const float cx = c.x, cy = c.y;
-    // Same green military palette as the figure trackers (the tag box's dark
-    // green fill, the confirmed-state green ink), faded with the marker.
-    const auto fade = [&](ImU32 col) {
-      const float alpha = static_cast<float>((col >> IM_COL32_A_SHIFT) & 0xFF) * w.alpha;
-      return (col & ~IM_COL32_A_MASK) | (static_cast<ImU32>(alpha) << IM_COL32_A_SHIFT);
+    // Pixel grid of the icon: whole-pixel left/top edges (see
+    // OpponentWarningCenter), odd width so the 3 px bar is truly centred.
+    const float left = c.x - kWarningWidth * 0.5f, top = c.y - kWarningHeight * 0.5f;
+    const float right = left + kWarningWidth, bottom = top + kWarningHeight;
+    RoundedTriangle({ImVec2(c.x, top), ImVec2(right, bottom), ImVec2(left, bottom)},
+                    kWarningCorner, &outline);
+    // One solid shape in the confirmed tracker green (shared palette, so the
+    // thermal/light-scene variants follow), faded with the marker.
+    const float alpha =
+        static_cast<float>((pal.confirmed >> IM_COL32_A_SHIFT) & 0xFF) * w.alpha;
+    const ImU32 fill = (pal.confirmed & ~IM_COL32_A_MASK) |
+                       (static_cast<ImU32>(alpha) << IM_COL32_A_SHIFT);
+    // The "!" is a see-through cutout: the triangle is filled through clip
+    // rects that leave out the bar (rows 8-14) and the dot (rows 17-19) of
+    // the centre 3 px column, so the scene shows through.
+    const float bar0 = c.x - 1.5f, bar1 = c.x + 1.5f;
+    const float m = 2.0f;  // AA fringe margin around the outline.
+    const ImVec4 pieces[] = {
+        {left - m, top - m, bar0, bottom + m},     // Left of the "!".
+        {bar1, top - m, right + m, bottom + m},    // Right of it.
+        {bar0, top - m, bar1, top + 8.0f},         // Above the bar.
+        {bar0, top + 15.0f, bar1, top + 17.0f},    // Between bar and dot.
+        {bar0, top + 20.0f, bar1, bottom + m},     // Below the dot.
     };
-    const ImVec2 top(cx, cy - half), left(cx - half, cy + half), right(cx + half, cy + half);
-    dl->AddTriangleFilled(top, right, left, fade(pal.tagBg));
-    dl->AddTriangle(top, right, left, fade(pal.confirmed), 2.0f);
-    dl->AddLine(ImVec2(cx, cy - half * 0.25f), ImVec2(cx, cy + half * 0.3f),
-                fade(pal.confirmed), 2.5f);
-    dl->AddCircleFilled(ImVec2(cx, cy + half * 0.65f), 1.6f, fade(pal.confirmed));
+    for (const ImVec4& r : pieces) {
+      dl->PushClipRect(ImVec2(r.x, r.y), ImVec2(r.z, r.w), true);
+      dl->AddConvexPolyFilled(outline.data(), static_cast<int>(outline.size()), fill);
+      dl->PopClipRect();
+    }
   }
   dl->PopClipRect();
+}
+
+int StyleStackDepth() {
+  const ImGuiContext* ctx = ImGui::GetCurrentContext();
+  return ctx ? ctx->ColorStack.Size + ctx->StyleVarStack.Size : 0;
 }
 
 SquadPanelActions DrawSquadPanel(const GameLogic& game, Team team, bool planning,

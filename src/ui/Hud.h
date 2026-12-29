@@ -158,22 +158,43 @@ void DrawFigureTrackers(const tactics::GameLogic& game, tactics::Team team, bool
                         const PaneRect& rect, int windowHeight, const gfx::OrbitCamera& camera,
                         double time, const tactics::TeamVisibility* visibility = nullptr);
 
-// Screen-space centre of the warning triangle for a figure last seen at
-// `lastSeen` (clamped inside the pane); false when behind the camera. Shared by
-// DrawOpponentWarnings and the visual runner's "is it drawn there" check.
-bool OpponentWarningCenter(const glm::vec3& lastSeen, const PaneRect& rect, int windowHeight,
+// Warning triangle size in screen pixels: an odd width, so the 3 px "!"
+// cutout sits exactly on the centre column.
+constexpr float kWarningWidth = 25.0f;
+constexpr float kWarningHeight = 22.0f;
+
+// Screen-space centre of the warning triangle for an opponent figure at
+// `position` (feet): centred over the figure, just above its tracker box,
+// clamped inside the pane and snapped so the icon's edges are whole pixels;
+// false when behind the camera. Shared by DrawOpponentWarnings and the
+// visual runner's "is it drawn there" check.
+bool OpponentWarningCenter(const glm::vec3& position, const PaneRect& rect, int windowHeight,
                            const gfx::OrbitCamera& camera, glm::vec2* center);
 
-// Warning triangles (issue #491): one screen-space icon per opponent figure at
-// its last-seen world position (GameLogic::OpponentWarnings), re-projected
-// every frame, fixed on-screen size, drawn into the background draw list so it
-// never takes input. A spot outside the pane is clamped to the pane edge
-// (inset by the icon size); a spot behind the camera is hidden.
-// `visibility` as for DrawFigureTrackers.
+// Warning triangles (issue #491): one screen-space icon per opponent figure
+// (GameLogic::OpponentWarnings: the live figure while in view, else its
+// last-seen spot), re-projected every frame, fixed on-screen size, drawn into
+// the background draw list so it never takes input. One solid rounded
+// triangle in the tracker green with the "!" cut out (the scene shows
+// through). A spot outside the pane is clamped to the pane edge; a spot
+// behind the camera is hidden. `visibility` as for DrawFigureTrackers.
 void DrawOpponentWarnings(const tactics::GameLogic& game, tactics::Team team,
                           const PaneRect& rect, int windowHeight,
                           const gfx::OrbitCamera& camera,
                           const tactics::TeamVisibility* visibility = nullptr);
+
+// Dead-figure marks (GameLogic::DeadMarks): an X'd tracker rectangle where
+// each dead teammate lies and where each dead opponent's body was last seen.
+// Background draw list (no input); drawn by DrawFigureTrackers.
+void DrawDeadFigureMarks(const tactics::GameLogic& game, tactics::Team team,
+                         const PaneRect& rect, int windowHeight,
+                         const gfx::OrbitCamera& camera,
+                         const tactics::TeamVisibility* visibility = nullptr);
+
+// Entries on ImGui's style colour + style var stacks right now. Must be 0
+// at the end of every frame (each HUD push popped); the app and the visual
+// recorder check it.
+int StyleStackDepth();
 
 // Squad profile cards panel (issue #425): one press on a card this frame,
 // reported back for the caller to apply (like HudActions). `Focus` is a

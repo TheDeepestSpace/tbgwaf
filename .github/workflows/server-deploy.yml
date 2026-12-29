@@ -123,6 +123,20 @@ jobs:
           flyctl volumes list --app "$FLY_APP" --json | jq -e 'any(.[]; .name == "tbgwaf_data")' > /dev/null \
             || flyctl volumes create tbgwaf_data --app "$FLY_APP" --region iad --size 1 --yes
 
+      # Fly attaches a volume only when it creates a machine, so a machine that
+      # predates [mounts] makes the deploy fail (#503). Destroy volume-less
+      # machines; the deploy recreates one. Preview only here: #504 is the
+      # same step for production.
+      - name: Remove machines created before the data volume existed
+        if: steps.has_server.outputs.present == 'true'
+        run: |
+          flyctl machines list --app "$FLY_APP" --json \
+            | jq -r '.[] | select((.config.mounts // []) | length == 0) | .id' \
+            | while read -r id; do
+                echo "destroying volume-less machine $id"
+                flyctl machine destroy "$id" --app "$FLY_APP" --force
+              done
+
       # Server-side Jev (Blue vs Jev / Jev vs Jev): the image runs the Jev
       # adapter as a loopback sidecar when this key is set. Optional: without
       # it the Jev modes report "Jev is not configured on this server".

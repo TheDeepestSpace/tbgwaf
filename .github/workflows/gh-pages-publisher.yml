@@ -1,0 +1,102 @@
+name: gh-pages publisher
+
+# Debounced single writer for gh-pages (issue #496). Publish jobs in other
+# workflows no longer push one by one (every push restarts the 7-17 min Pages
+# build, so a busy day meant no build ever finished): they stage a request
+# with scripts/request_gh_pages_publish.sh, upload it as a gh-pages-request-*
+# artifact and dispatch this workflow.
+#
+# The debounce job waits (outside any lock) until the newest pending request
+# is QUIET_MINUTES old, or the oldest has waited MAX_WAIT_MINUTES; the
+# publish job then applies every pending request in one commit (newest per
+# channel+dest wins), prunes previews of PRs that are no longer open, pushes
+# once under the shared gh-pages-deploy lock and deletes the consumed
+# artifacts. Requests that arrive while it publishes stay pending: their own
+# dispatch (or the half-hourly sweep below) starts the next cycle.
+on:
+  workflow_dispatch:
+    inputs:
+      quiet_minutes:
+        description: "Publish once no new request arrived for this many minutes (0 = immediately)"
+        required: false
+        type: string
+      max_wait_minutes:
+        description: "Never delay a pending request longer than this many minutes"
+        required: false
+        type: string
+      dry_run:
+        description: "Collect and apply but do not push or delete anything"
+        required: false
+        type: boolean
+        default: false
+  schedule:
+    # Backstop sweep: picks up requests whose dispatch failed and prunes
+    # closed-PR previews even when nothing publishes.
+    - cron: "11,41 * * * *"
+
+permissions:
+  contents: write # push to gh-pages
+  actions: write # delete consumed request artifacts
+  pull-requests: read # list open PRs for the preview prune
+
+# One publisher at a time. An extra dispatch while a run is active queues a
+# single follow-up run, and newer dispatches replace that queued run: exactly
+# the trailing-edge coalescing we want.
+concurrency:
+  group: gh-pages-publisher
+  cancel-in-progress: false
+
+env:
+  QUIET_MINUTES: ${{ github.event.inputs.quiet_minutes || vars.GH_PAGES_QUIET_MINUTES || '12' }}
+  MAX_WAIT_MINUTES: ${{ github.event.inputs.max_wait_minutes || vars.GH_PAGES_MAX_WAIT_MINUTES || '35' }}
+  MAX_PREVIEWS: ${{ vars.GH_PAGES_MAX_PREVIEWS || '30' }}
+
+jobs:
+  debounce:
+    runs-on: ubuntu-latest
+    # Must comfortably exceed MAX_WAIT_MINUTES; raise both together.
+    timeout-minutes: 50
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Wait for a quiet period
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/gh_pages_publisher.py wait \
+            --quiet-minutes "$QUIET_MINUTES" --max-wait-minutes "$MAX_WAIT_MINUTES"
+
+  publish:
+    needs: debounce
+    # The wait above runs outside the lock (issue #480's rule, enforced by
+    # scripts/check_gh_pages_lock.py); the lock is held for download + one
+    # push only, serialized with the remaining direct pushers.
+    concurrency:
+      group: gh-pages-deploy
+      cancel-in-progress: false
+      queue: max
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Collect pending requests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/gh_pages_publisher.py collect --dir "$RUNNER_TEMP/ghp-requests"
+
+      - name: Apply requests, prune closed previews, push once
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/gh_pages_publisher.py publish \
+            --dir "$RUNNER_TEMP/ghp-requests" --max-previews "$MAX_PREVIEWS" \
+            ${{ github.event.inputs.dry_run == 'true' && '--dry-run' || '' }}
+
+      - name: Delete consumed request artifacts
+        if: github.event.inputs.dry_run != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/gh_pages_publisher.py finish --dir "$RUNNER_TEMP/ghp-requests"

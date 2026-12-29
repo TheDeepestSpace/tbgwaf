@@ -3,6 +3,7 @@
 #include <cstdio>
 
 #include "ai/JevPlanner.h"
+#include "game/ActionChain.h"
 #include "game/GameLogic.h"
 #include "game/MapGenerator.h"
 #include "game/NavMesh.h"
@@ -275,6 +276,12 @@ Scene MidJump(float speed = 4.0f) {
   if (rides.size() != 1) return scene;
   scene.units[0].traversal = {rides[0].traversal.link, 0.5f};
   scene.units[0].position = rides[0].traversal.link.Position(0.5f);
+  // As the 5 s cut leaves it (issue #399): the rest of the move is carried.
+  PlannedAction rest;
+  rest.type = PlannedActionType::Move;
+  rest.movePath = {scene.units[0].position, rides[0].traversal.link.to};
+  rest.moveRides = {PathRide{0, -1, scene.units[0].traversal}};
+  scene.units[0].carry = {rest};
   return scene;
 }
 
@@ -321,7 +328,7 @@ void TestCarry() {
     GameLogic game(scene);
     const Unit& blue = *game.FindUnit(0);
     CHECK(blue.traversal.link.kind == TraversalKind::Jump);
-    CHECK(std::abs(blue.MoveBudget() - speed * 4.5f) < 0.001f);
+    CHECK(std::abs(RemainingBudgetSeconds(blue) - 4.5f) < 0.001f);
     GameSnapshot snap;
     CHECK(DeserializeSnapshot(SerializeSnapshot(game.ExportState()), &snap));
     GameLogic restored(scene);

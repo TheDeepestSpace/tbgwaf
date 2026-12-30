@@ -19,18 +19,41 @@ struct TerrainAccess {
 };
 
 // One map-spanning terrain step: ground on the `raisedNormal` side of the
-// step line through `origin` along `dir` sits `rise` higher, behind a sheer
-// cliff. The step line is a block boundary like a street: a 6.4-unit band
-// centered on it is carved from the blocks on both sides, its low half
-// holding the stairs. Steps overlap into nested tiers; highway ramps and
-// the stairs climb them.
+// level edge sits `rise` higher, behind a sheer cliff. The edge is a bent
+// polyline (issue #517), `points`, ordered along the main axis `dir`: a
+// graph over that axis (every line along `raisedNormal` crosses it once),
+// whose end segments continue as rays. With `points` empty the edge is the
+// straight step line through `lineOrigin` along `dir`. The edge is a block
+// boundary like a street: a 6.4-unit band centered on it is carved from the
+// blocks on both sides, its low half holding the stairs. Steps overlap into
+// nested tiers (edges never cross); highway ramps and the stairs climb them.
 struct TerrainWall {
   glm::vec2 origin{0.0f}, dir{1.0f, 0.0f};
   glm::vec2 raisedNormal{0.0f, 1.0f};
-  glm::vec2 lineOrigin{0.0f};  // A point on the step line (== origin).
+  glm::vec2 lineOrigin{0.0f};  // A point on the edge (== origin).
   float rise = 0.0f;
+  std::vector<glm::vec2> points;
   std::vector<TerrainAccess> accesses;
 };
+
+// The wall's edge polyline (`points`, or a long straight stretch of its step
+// line when those are empty).
+std::vector<glm::vec2> TerrainWallPolyline(const TerrainWall& wall);
+
+// Signed offset of `p` from a level-edge graph polyline, measured along `up`
+// (perpendicular to `dir`, the axis the points are ordered along): > 0 on
+// the `up` side. The end segments continue as rays.
+float LevelEdgeOffset(const std::vector<glm::vec2>& points, glm::vec2 dir, glm::vec2 up,
+                      glm::vec2 p);
+// > 0 on the wall's raised side.
+float TerrainWallOffset(const TerrainWall& wall, glm::vec2 p);
+
+// The part of the convex `polygon` on the `up` side of a level-edge graph
+// polyline (see LevelEdgeOffset), as convex pieces: split only where the
+// edge bends away from that side.
+std::vector<std::vector<glm::vec2>> ClipToLevelEdgeSide(const std::vector<glm::vec2>& polygon,
+                                                        const std::vector<glm::vec2>& points,
+                                                        glm::vec2 dir, glm::vec2 up);
 
 // One stair up a level, as drawn: a sloped flight quad hugging the cliff on
 // its low side and a flat landing quad at the level's height past its head,
@@ -202,7 +225,7 @@ struct Scene {
 };
 
 // One flat piece of a city level, as drawn: a convex polygon of the map
-// square split by every wall's step line and cut by every ramp corridor,
+// square split by every wall's edge and cut by every ramp corridor,
 // standing `height` above the base plane. The renderer extrudes each into a
 // prism (nothing else of the levels is drawn), so a pavement patch that
 // lies under a tier's top is buried behind the tier's face.

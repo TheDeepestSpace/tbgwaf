@@ -1697,8 +1697,59 @@ void BuildSurfacePatch(const std::vector<glm::vec3>& polygon, float thickness,
   mesh->SetMesh(vertices, indices);
 }
 
-void AppendMassingDetail(const tactics::MassingDetail& detail, LitVertices* vertices,
-                         std::vector<GLuint>* indices) {
+void AppendTankFittings(const tactics::MassingDetail& tank, LitVertices* vertices,
+                        std::vector<GLuint>* indices) {
+  const auto& ring = tank.footprint;
+  const glm::vec2 center = (ring[0] + ring[ring.size() / 2]) * 0.5f;
+  const float height = tank.y1 - tank.y0;
+  // The hoops get closer together towards the bottom of the drum.
+  tactics::Obstacle hoop;
+  for (const auto& p : ring) hoop.footprint.push_back(center + (p - center) * 1.04f);
+  for (float t : {0.04f, 0.16f, 0.32f, 0.53f, 0.76f}) {
+    hoop.bounds.min.y = tank.y0 + height * t;
+    hoop.bounds.max.y = hoop.bounds.min.y + 0.035f;
+    AppendPolygonPrism(hoop, vertices, indices);
+  }
+  // Overhanging eave and shallow conical lid.
+  for (auto& p : hoop.footprint) p += (p - center) * 0.05f;
+  hoop.bounds.min.y = tank.y1 - 0.055f;
+  hoop.bounds.max.y = tank.y1;
+  AppendPolygonPrism(hoop, vertices, indices);
+  const glm::vec3 apex(center.x, tank.y1 + tank.tankRoofRise, center.y);
+  const auto rim = [&](size_t i) {
+    const auto& p = hoop.footprint[i % ring.size()];
+    return glm::vec3(p.x, tank.y1, p.y);
+  };
+  for (size_t i = 0; i < ring.size(); ++i) {
+    const auto a = rim(i), b = rim(i + 1);
+    AppendTriangle(a, b, apex, glm::normalize(glm::cross(apex - a, b - a)), vertices, indices);
+  }
+
+  // Raised vent at the peak.
+  for (auto& p : hoop.footprint) p = center + (p - center) * 0.09f;
+  hoop.bounds.min.y = apex.y - 0.06f;
+  hoop.bounds.max.y = apex.y + 0.07f;
+  AppendPolygonPrism(hoop, vertices, indices);
+
+  // A short service ladder, mounted off the first facet to clear the hoops.
+  const glm::vec2 mid = (ring[0] + ring[1]) * 0.5f;
+  const glm::vec2 dir = glm::normalize(ring[1] - ring[0]);
+  const OpeningBasis face{{mid.x, 0, mid.y}, {dir.x, 0, dir.y}, {dir.y, 0, -dir.x}, true};
+  for (float x : {-0.17f, 0.17f}) {
+    AppendOpeningBox(face, x - 0.02f, x + 0.02f, tank.y0, tank.y1 + 0.12f,
+                     0.08f, 0.12f, false, vertices, indices);
+    for (float y : {tank.y0 + 0.1f, tank.y1 - 0.1f}) {
+      AppendOpeningBox(face, x - 0.02f, x + 0.02f, y, y + 0.04f, -0.04f, 0.08f,
+                       true, vertices, indices);
+    }
+  }
+  for (float y = tank.y0 + 0.22f; y < tank.y1; y += 0.25f) {
+    AppendOpeningBox(face, -0.15f, 0.15f, y, y + 0.03f, 0.085f, 0.115f, false, vertices, indices);
+  }
+}
+
+void AppendMassingPrism(const tactics::MassingDetail& detail, LitVertices* vertices,
+                        std::vector<GLuint>* indices) {
   if (detail.top.size() == detail.footprint.size() && detail.top.size() >= 3 &&
       detail.depth > 0.0f) {
     AppendSurfacePatch(detail.top, detail.depth, vertices, indices);
@@ -1710,6 +1761,21 @@ void AppendMassingDetail(const tactics::MassingDetail& detail, LitVertices* vert
   prism.bounds.min.y = detail.y0;
   prism.bounds.max.y = detail.y1;
   AppendPolygonPrism(prism, vertices, indices);
+}
+
+// Keep the lid and fittings out of the FOV depth maps. Sight tests use
+// the drum alone, while lighting and the see-through pass use the full mesh.
+void AppendMassingDetail(const tactics::MassingDetail& detail, LitVertices* vertices,
+                         std::vector<GLuint>* indices, std::vector<uint8_t>* materials = nullptr) {
+  const size_t start = vertices->size();
+  AppendMassingPrism(detail, vertices, indices);
+  if (detail.tankRoofRise <= 0 || detail.dead) return;
+  if (materials) {
+    materials->resize(start, 0);
+    materials->resize(vertices->size(), static_cast<uint8_t>(Finish::Copper));
+  }
+  AppendTankFittings(detail, vertices, indices);
+  if (materials) materials->resize(vertices->size(), static_cast<uint8_t>(Finish::Iron));
 }
 
 // A terrain stair as one concrete wedge: the sloped flight and the flat
@@ -1945,7 +2011,7 @@ void BuildFovSceneMesh(const tactics::Scene& scene, LitTriangleMesh* mesh) {
   // Parapets, roof furniture and awnings occlude like the gameplay LOS.
   for (const tactics::MassingDetail& d : scene.massing) {
     if (d.dead) continue;
-    AppendMassingDetail(d, &vertices, &indices);
+    AppendMassingPrism(d, &vertices, &indices);
   }
   for (const tactics::WalkSurface& surface : scene.walkSurfaces) {
     if (surface.climbProxy) continue;
@@ -2144,6 +2210,7 @@ unsigned long long MassingFingerprint(const tactics::Scene& scene) {
   };
   for (const tactics::MassingDetail& d : scene.massing) {
     mix(&d.kind, sizeof(d.kind));
+    mix(&d.tankRoofRise, sizeof(d.tankRoofRise));
     mix(&d.dead, sizeof(d.dead));
     mix(&d.y0, sizeof(d.y0));
     mix(&d.y1, sizeof(d.y1));
@@ -2331,12 +2398,17 @@ void BuildMassingMesh(const tactics::Scene& scene, LitTriangleMesh* mesh) {
   LitVertices vertices;
   std::vector<GLuint> indices;
   std::vector<int> groups;
+  std::vector<uint8_t> materials;
   for (const tactics::MassingDetail& d : scene.massing) {
     if (d.dead) continue;
-    AppendMassingDetail(d, &vertices, &indices);
+    AppendMassingDetail(d, &vertices, &indices, &materials);
     groups.resize(indices.size() / 3, static_cast<int>(&d - scene.massing.data()));
   }
   mesh->SetChunkedMesh(vertices, indices, BuildingGrid(scene), &groups);
+  if (!materials.empty()) {
+    materials.resize(vertices.size(), 0);
+    mesh->SetMaterials(materials);
+  }
 }
 
 // For each walk surface, the building it belongs to: its explicit tag

@@ -1,0 +1,56 @@
+name: grenade_through_window_upper_floor_enemies
+tags: [combat, grenade, physics, destruction]
+description: >
+  Blast scenario (PR #446): red holds the upper floor (slab at y 2.7) of a two-storey building.
+  Blue, outside on the street, lobs a grenade up through an upper-floor window in the south wall
+  (y 3.45..4.65); it lands on the first-floor slab among the red figures and goes off. Red1 and
+  red2, near the blast, die and are thrown away from it; red3, in the far corner of the same
+  floor, is outside the blast radius and survives. The second round is a pass so the settled
+  bodies and debris can be compared.
+
+camera:
+  target: [0, 0]
+  zoom: -4
+
+map:
+  half_extent: 20
+  buildings:
+    # Same generated building as the grenade_series_* scenarios: seed 3, 10 x 10 m, two storeys
+    # (floor slab at y 2.7, roof at 5.4), a doorway in the +z wall, windows in every wall.
+    - {seed: 3, center: [0, 0], half_extent: [5, 5]}
+
+friendly_fire: false
+
+units:
+  - {id: 0, team: blue, position: [-3, 0, -14], facing_degrees: 90}
+  - {id: 1, team: red, position: [-2.0, 2.7, -3.0], facing_degrees: 270}  # Next to the landing spot.
+  - {id: 2, team: red, position: [-0.5, 2.7, -1.5], facing_degrees: 225}  # Mid-radius.
+  - {id: 3, team: red, position: [3.5, 2.7, 3.5], facing_degrees: 225}    # Far corner, outside the radius.
+
+script:
+  - action: throw
+    actor: 0
+    at: [-3.2, 4.0, -4.2]
+    comment: Through the upper window onto the first-floor slab, among the red figures.
+  - action: pass
+    actor: 1
+  - action: pass
+    actor: 2
+  - action: pass
+    actor: 3
+  - action: commit
+  - assert: {unit: 0, alive: true, grenades: 1}
+  - assert: {unit: 1, alive: false, comment: The grenade came in through the upper window}
+  - assert: {unit: 2, alive: false}
+  - assert: {unit: 3, alive: true}
+  - assert: {round: 2}
+  - action: pass
+    actor: 0
+  - action: pass
+    actor: 3
+  - action: commit
+  - assert: {round: 3}
+  - assert: {winner: none}
+  - action: camera
+    yaw_degrees: -60
+    comment: Overview orbit of the damaged upper floor.

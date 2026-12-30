@@ -304,27 +304,35 @@ int main(int argc, char** argv) {
     closeup.cameraTarget = item->bounds.Center();
     cases.push_back(std::move(closeup));
   }
-  // Stand on the sidewalk facing the meter dial. Leave room for the 3 m
-  // camera orbit between the meter and the buildings in these close-ups.
-  auto meterConfig = furnitureConfig;
-  meterConfig.sidewalkWidth = 3.5f;
+  // Stand on the sidewalk facing the dial or mail slot. Leave room for the
+  // 3 m camera orbit between the fixture and the buildings in these close-ups.
+  auto sidewalkConfig = furnitureConfig;
+  sidewalkConfig.sidewalkWidth = 3.5f;
   for (uint32_t seed : {1u, 42u}) {
-    const bool outlines = seed == 1;  // Against a parked SUV.
-    MapCase closeup{"city_parking_meter_seed_" + std::to_string(seed),
-                    tactics::GenerateUrbanMap(seed, meterConfig), -15.0f,
-                    /*showNavMesh=*/false, /*pitchOffset=*/outlines ? -0.71f : -0.40f};
-    const auto& obstacles = closeup.scene.obstacles;
-    const auto item = std::find_if(obstacles.begin(), obstacles.end(), [](const auto& o) {
-      return o.fixtureModel == tactics::StreetFixtureModel::ParkingMeter;
-    });
-    if (item == obstacles.end()) {
-      std::fprintf(stderr, "Missing parking meter in seed %u\n", seed);
-      return 1;
+    const auto street = tactics::GenerateUrbanMap(seed, sidewalkConfig);
+    const bool outlines = seed == 1;
+    using Model = tactics::StreetFixtureModel;
+    for (const auto& [model, name] : {std::pair{Model::ParkingMeter, "parking_meter"},
+                                      std::pair{Model::Mailbox, "mailbox"}}) {
+      const auto item = std::find_if(street.obstacles.begin(), street.obstacles.end(),
+                                     [&](const auto& o) { return o.fixtureModel == model; });
+      if (item == street.obstacles.end()) {
+        std::fprintf(stderr, "Missing %s in seed %u\n", name, seed);
+        return 1;
+      }
+      MapCase closeup{std::string("city_") + name + "_seed_" + std::to_string(seed),
+                      street, -15.0f, /*showNavMesh=*/false,
+                      /*pitchOffset=*/outlines ? -0.71f : -0.40f,
+                      /*yawOffset=*/item->fixtureYaw + (outlines ? 2.8f : 1.94f)};
+      if (model == Model::Mailbox && outlines) {
+        // Face the door more directly to see both folds of the envelope.
+        closeup.pitchOffset = -0.57f;
+        closeup.yawOffset = item->fixtureYaw + 2.62f;
+      }
+      closeup.npr = closeup.thermal = outlines;
+      closeup.cameraTarget = item->bounds.Center();
+      cases.push_back(std::move(closeup));
     }
-    closeup.npr = closeup.thermal = outlines;
-    closeup.yawOffset = item->fixtureYaw + (outlines ? 2.8f : 1.94f);
-    closeup.cameraTarget = item->bounds.Center();
-    cases.push_back(std::move(closeup));
   }
   // A coach bus stopped mid-street (seed 1 draws one): pins that it stands
   // square in the lane with parked vehicles kept clear of it.

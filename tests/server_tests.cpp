@@ -220,7 +220,7 @@ void TestSessionReadyAndRound() {
     for (const Json& f : round[ti]["frames"].AsArray()) {
       int own = 0;
       for (const Json& row : f["u"].AsArray()) {
-        CHECK(row.AsArray().size() == 16);
+        CHECK(row.AsArray().size() == 18);
         const int id = static_cast<int>(row.AsArray()[0].AsNumber());
         if ((id < 3) == (ti == 0)) ++own;
       }
@@ -1085,8 +1085,9 @@ void TestWorldChangeSentInRoundOnce() {
   // 6: OpeningRemoved; 7: debris pose tracks and rubble bodies.
   // 8: round frame rows carry the in-place peek beat (PR #371).
   // 9: ZiplineRemoved + delayed `at` stamps (collapse, issue #351).
-  // 10: per-figure reactions replace the squad playbook (issue #492).
-  CHECK(net::kProtocolVersion == 10);
+  // 10: knockdown axis in round frame rows (blast ragdolls, issue #444).
+  // 11: per-figure reactions replace the squad playbook (issue #492).
+  CHECK(net::kProtocolVersion == 11);
 }
 
 // Thin full-height wall between the two figures, for bomb tests.

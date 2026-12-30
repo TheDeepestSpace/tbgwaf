@@ -147,11 +147,14 @@ namespace tactics::net {
 // kinds exist and a change's `at` may be stamped later than the change that
 // planned it (chain reactions land when the toppling chunk does) -- a peer on
 // 8 would reject the new kinds and desync its geometry.
-// 10: per-figure reactions (issue #492) replace the squad playbook: the
+// 10: round frame rows carry the knockdown axis (x, z; length 1 + blast push) so a
+// client throws a blast victim away from the blast -- a peer on 9 would tip it along its
+// facing at bullet strength.
+// 11: per-figure reactions (issue #492) replace the squad playbook: the
 // "reaction" action names a unit and carries three toggles, and "plans"
-// carries "reactions" instead of "playbook" -- a peer on 9 would nack every
+// carries "reactions" instead of "playbook" -- a peer on 10 would nack every
 // toggle and never learn its figures' settings.
-constexpr int kProtocolVersion = 10;
+constexpr int kProtocolVersion = 11;
 constexpr size_t kMaxMessageBytes = 16 * 1024;
 constexpr size_t kMaxWaypoints = 32;
 constexpr size_t kMaxChainActions = 8;  // Follow-ups in one "then" list (issue #399).

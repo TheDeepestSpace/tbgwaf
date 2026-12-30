@@ -253,6 +253,18 @@ void Runner::PlanAllLocally(App& a) {
       a.game.ChoosePass();
     }
   }
+  // A figure with no free destination passes, and may then stand in a path a
+  // teammate planned before it (unplanned teammates are ignored), which would
+  // block the commit. Stand movers down until nothing overlaps.
+  for (const Unit& u : a.game.GetScene().units) {
+    if (!a.game.HasPlanOverlap()) break;
+    if (u.team != team || !u.alive || u.plan.type != PlannedActionType::Move) continue;
+    std::fprintf(stderr, "%s: planned paths overlap, figure %d passes instead\n", a.name.c_str(), u.id);
+    if (filming) hooks_->OnUnitClick(a, u.id);
+    a.game.ClickUnit(u.id, team);
+    if (filming) hooks_->OnHudClick(a, "Pass");
+    a.game.ChoosePass();
+  }
 }
 
 bool Runner::PlayRound(const std::vector<App*>& who) {

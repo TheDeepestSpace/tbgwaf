@@ -229,10 +229,20 @@ to green. The **FOV opacity** slider (while AO is on) sets the team FOV tint str
 the thermal world (default 0.25; the normal view uses 0.15). White-hot is its own gray look
 rather than an inverted black-hot (light roofs, darker walls, dark windows and crevices); its
 **Gray level** and **Gray contrast** sliders (shown with Black hot off) shift and spread those
-tones. The **Dark mode** checkbox (on by default) is a profile: checked, it switches to
-white-hot with the tuned dark look (gray level -0.22, gray contrast 0.51, AO strength 2.1,
-AO softness 1, outline strength 0.62, outline LOD 0.06); unchecked, it restores the earlier
-default black-hot look. The sliders and **Black hot** still tune from there. The `thermal_urban_black_hot` and
+tones.
+
+**Visual presets (issue #515).** The Round panel's **Visual** button opens a
+small popup with the player-facing choice: **Dark** (default, the white-hot
+tuned look) or **Light** (black-hot, flat tones without hemisphere light or
+edge bevel, light sun shadows, AO radius 3.0 / strength 0.9 / softness 1, and
+on the `mobile` tier 5 voxel rays, 10-unit reach, 1.02-unit voxels, 0.31
+strength, full-res AO buffer). Picking one applies every setting it owns
+(`gfx::ApplyVisualPreset`), so Dark -> Light -> Dark is lossless; the per-AO-
+tier slider memory is rebuilt on each switch. The choice is remembered
+(`localStorage["tbgwaf.visualPreset"]` on the web, shared by both canvases;
+a `visual_preset` file in SDL's pref dir natively; `TBGWAF_VISUAL_PRESET=dark|light`
+overrides it at startup). The debug panel's **Dark mode** checkbox shows and
+drives the same preset; its sliders and **Black hot** still tune from there. The `thermal_urban_black_hot` and
 `thermal_urban_white_hot` scenarios show both polarities on the same city;
 scenario YAML selects them with `render: {thermal: true, thermal_black_hot: false}`
 for white-hot (omit `thermal_black_hot` for black-hot). `render: {npr: true}`
@@ -255,10 +265,9 @@ in the debug panel's **AO preset** combo, by `?ao=off|mobile|desktop|ultra`
 on the web (plus numeric overrides `aoRays`, `aoGrid`, `aoDist`,
 `aoStrength`, `aoScale`, and 0/1 `aoVoxel`/`aoSsao`/`aoBounce`), or by the
 matching `TBGWAF_AO_PRESET` / `TBGWAF_AO_*` env vars natively. Unpinned,
-the default Dark mode starts on a tuned `mobile` tier everywhere (4 rays,
-~2-unit voxels, 15-unit reach, 0.55 strength, full-res AO buffer); in light
-mode the web page defaults mobile browsers (coarse pointer) to `mobile` and
-desktops to `desktop`. When no preset is pinned, the app steps the tier down whenever
+both visual presets start on their tuned `mobile` tier everywhere (Dark: 4
+rays, ~2-unit voxels, 15-unit reach, 0.55 strength, full-res AO buffer;
+Light: see above). When no preset is pinned, the app steps the tier down whenever
 frame time stays over a 40 ms budget. Scenario YAML pins it with
 `render: {ao_preset: desktop, ao_mode: hybrid}` (`ao_mode` selects
 `ssao` / `voxel` / `hybrid`), and the visual runner's `--ao-preset` /

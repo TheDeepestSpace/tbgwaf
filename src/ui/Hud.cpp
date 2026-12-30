@@ -263,7 +263,7 @@ bool OrderIconButton(OrderIcon icon, float side, const char* idSuffix = "") {
 
 HudActions DrawHud(const GameLogic& game, Team team, bool planning, const PaneRect& rect,
                    int windowHeight, const gfx::OrbitCamera& camera, HudLayout* layout,
-                   float* roundPanelBottom, const NetHudInfo* net) {
+                   float* roundPanelBottom, const NetHudInfo* net, const bool* lightPreset) {
   HudActions actions;
   // Window ids are suffixed with the team so two panes can share one ImGui
   // context (the visual runner) without their windows colliding.
@@ -355,6 +355,23 @@ HudActions DrawHud(const GameLogic& game, Team team, bool planning, const PaneRe
     ImGui::BeginDisabled(!game.CanCommitRound() || committed);
     if (Button("Commit Round")) actions.commit = true;
     ImGui::EndDisabled();
+    // Player-facing look (issue #515): a popup with only the Dark / Light
+    // choice. Nothing covers the view until it is opened; a tap outside
+    // closes it.
+    if (lightPreset) {
+      ImGui::SameLine();
+      if (Button("Visual")) ImGui::OpenPopup("visual_settings");
+      // Drops down from the button rather than from the tap point.
+      ImGui::SetNextWindowPos(
+          ImVec2(ImGui::GetItemRectMin().x, ImGui::GetItemRectMax().y + 4.0f),
+          ImGuiCond_Appearing);
+      if (ImGui::BeginPopup("visual_settings")) {
+        ImGui::TextDisabled("Visual");
+        bool light = *lightPreset;
+        if (DrawVisualPresetButtons(light, layout)) actions.lightPreset = light;
+        ImGui::EndPopup();
+      }
+    }
     if (committed) {
       ImGui::TextColored(ImVec4(0.55f, 0.9f, 0.55f, 1.0f),
                          net->peerReady ? "Both committed -- round starting..."
@@ -1725,6 +1742,33 @@ void DrawDebugPanel(bool& disableFov, bool& coverView, bool& disableShadows, boo
   }
   ImGui::EndTable();
   ImGui::End();
+}
+
+bool DrawVisualPresetButtons(bool& lightPreset, HudLayout* layout) {
+  const ImVec2 button(72.0f, 34.0f);  // Comfortable touch target.
+  const ImVec4 active = ImGui::GetStyle().Colors[ImGuiCol_ButtonActive];
+  bool changed = false;
+  for (int i = 0; i < 2; ++i) {
+    const bool light = i == 1;
+    const bool selected = lightPreset == light;
+    if (i) ImGui::SameLine();
+    if (selected) {
+      ImGui::PushStyleColor(ImGuiCol_Button, active);
+      ImGui::PushStyleColor(ImGuiCol_ButtonHovered, active);
+    }
+    const char* label = light ? "Light" : "Dark";
+    if (ImGui::Button(label, button) && !selected) {
+      lightPreset = light;
+      changed = true;
+    }
+    if (layout) {
+      const ImVec2 mn = ImGui::GetItemRectMin();
+      const ImVec2 mx = ImGui::GetItemRectMax();
+      layout->buttons.emplace_back(label, glm::vec2((mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f));
+    }
+    if (selected) ImGui::PopStyleColor(2);
+  }
+  return changed;
 }
 
 void DrawServerMemoryPanel(const std::vector<float>& rssMib, float windowWidth, const char* note) {

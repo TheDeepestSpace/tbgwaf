@@ -45,6 +45,7 @@
 #include "gfx/AimGizmo.h"
 #include "gfx/Camera.h"
 #include "gfx/SceneRenderer.h"
+#include "gfx/VisualPreset.h"
 #include "net/GamesClient.h"
 #include "net/Protocol.h"
 #include "net/RemoteClient.h"
@@ -244,6 +245,25 @@ EM_JS(char*, tbgwaf_device_token, (), {
   const ptr = _malloc(size);
   stringToUTF8(token, ptr, size);
   return ptr;
+});
+
+// Visual preset (issue #515), "dark" / "light". Remembered across reloads in
+// localStorage; window.tbgwafVisualPreset caches it page-wide, so the two
+// canvases of the split view (one WASM instance each) read it cheaply every
+// frame and follow each other's choice. 0 = Dark (also the first visit and
+// blocked storage), 1 = Light.
+EM_JS(int, tbgwaf_visual_preset_load, (), {
+  if (window.tbgwafVisualPreset === undefined) {
+    let v = null;
+    try { v = window.localStorage.getItem("tbgwaf.visualPreset"); } catch (e) {}
+    window.tbgwafVisualPreset = v === "light" ? "light" : "dark";
+  }
+  return window.tbgwafVisualPreset === "light" ? 1 : 0;
+});
+EM_JS(void, tbgwaf_visual_preset_store, (int light), {
+  const v = light ? "light" : "dark";
+  window.tbgwafVisualPreset = v;
+  try { window.localStorage.setItem("tbgwaf.visualPreset", v); } catch (e) {}
 });
 
 // Back to the page's start screen (drops the connection, fresh game).
@@ -747,6 +767,47 @@ std::string DownloadReproLog(tactics::ReproRecorder& recorder, const std::string
 #endif
 }
 
+// Visual preset persistence (issue #515): localStorage on the web, a one-word
+// file in SDL's per-user pref dir natively. TBGWAF_VISUAL_PRESET=dark|light
+// overrides the stored choice at startup (headless runs, screenshots).
+#ifndef __EMSCRIPTEN__
+std::string VisualPresetFile() {
+  char* dir = SDL_GetPrefPath("tbgwaf", "tbgwaf");
+  if (!dir) return "";
+  std::string path = std::string(dir) + "visual_preset";
+  SDL_free(dir);
+  return path;
+}
+#endif
+
+gfx::VisualPreset LoadVisualPreset() {
+  gfx::VisualPreset preset = gfx::VisualPreset::Dark;
+  if (const char* env = std::getenv("TBGWAF_VISUAL_PRESET")) {
+    if (gfx::ParseVisualPreset(env, &preset)) return preset;
+    std::fprintf(stderr, "TBGWAF_VISUAL_PRESET '%s' unknown (dark/light)\n", env);
+  }
+#ifdef __EMSCRIPTEN__
+  return tbgwaf_visual_preset_load() ? gfx::VisualPreset::Light : gfx::VisualPreset::Dark;
+#else
+  std::ifstream in(VisualPresetFile());
+  std::string word;
+  if (in >> word) gfx::ParseVisualPreset(word.c_str(), &preset);
+  return preset;
+#endif
+}
+
+void StoreVisualPreset(gfx::VisualPreset preset) {
+#ifdef __EMSCRIPTEN__
+  tbgwaf_visual_preset_store(preset == gfx::VisualPreset::Light ? 1 : 0);
+#else
+  const std::string path = VisualPresetFile();
+  if (path.empty()) return;
+  std::ofstream out(path);
+  out << gfx::VisualPresetName(preset) << "\n";
+  if (!out) std::fprintf(stderr, "could not save the visual preset to %s\n", path.c_str());
+#endif
+}
+
 }  // namespace
 
 int main() {
@@ -1200,28 +1261,25 @@ int main() {
   // Local-only debug panel state (defaults: FOV and shadows on, FPS shown).
   bool showRotationDome = true;  // Debug-panel flag (issue #298); on by default.
   gfx::RenderDebugOptions debugOptions;
-  // AO view is on by default, including in the smoke test (software GL needs
-  // the longer smoke_test timeout).
-  // Default look: AO view in the "Dark mode" profile (white-hot arrangement,
-  // PR #421) with NPR outlines layered on top.
-  debugOptions.thermal = true;
-  debugOptions.npr = true;
   debugOptions.distantCity = true;  // Issue #397: skyline beyond the playable map.
-  debugOptions.nprSettings = gfx::DefaultAppNprSettings();
-  bool darkMode = true;
-  gfx::ApplyThermalProfile(darkMode, &debugOptions);
+  // Visual preset (issue #515): the player's Dark / Light choice from the
+  // Visual panel, remembered across reloads (first visit: Dark, the AO view
+  // in the white-hot profile of PR #421 with NPR outlines on top). The AO
+  // view is on in both, including in the smoke test (software GL needs the
+  // longer smoke_test timeout).
+  gfx::VisualPreset visualPreset = LoadVisualPreset();
+  bool darkMode = visualPreset == gfx::VisualPreset::Dark;
   // Voxel AO quality (issue #447): the `ao=` URL param or TBGWAF_AO_* env
   // vars pin a preset (headless/scenario pinning); any explicit pin disables
-  // the frame-budget auto-fallback in the loop. Unpinned, Dark mode (the
-  // default look) starts on its tuned Mobile tier on every platform (PR #448
-  // review); light mode keeps the page's platform pick (Mobile/Desktop),
-  // Desktop natively.
-  gfx::AoQualityPreset aoPreset = gfx::AoQualityPreset::Desktop;
+  // the frame-budget auto-fallback in the loop. Unpinned, both visual
+  // presets start on their tuned Mobile tier on every platform (PR #448
+  // review, issue #515).
+  gfx::AoQualityPreset aoPreset = gfx::kVisualPresetAoTier;
   bool aoPinned = false;
 #ifdef __EMSCRIPTEN__
-  if (const int preset = tbgwaf_ao_preset(); preset >= 0) {
+  if (const int preset = tbgwaf_ao_preset(); preset >= 0 && tbgwaf_ao_pinned() != 0) {
     aoPreset = static_cast<gfx::AoQualityPreset>(preset);
-    aoPinned = tbgwaf_ao_pinned() != 0;
+    aoPinned = true;
   }
 #endif
   if (const char* presetEnv = std::getenv("TBGWAF_AO_PRESET")) {
@@ -1232,89 +1290,89 @@ int main() {
                    presetEnv);
     }
   }
-  if (darkMode && !aoPinned) aoPreset = gfx::AoQualityPreset::Mobile;
-  gfx::ApplyAoQualityPreset(aoPreset, &debugOptions.voxelAo);
-  if (darkMode) gfx::ApplyDarkModeVoxelAo(aoPreset, &debugOptions.voxelAo);
-  int aoPresetIndex = static_cast<int>(aoPreset);
+  const int startupAoPresetIndex = static_cast<int>(aoPreset);
+  int aoPresetIndex = startupAoPresetIndex;
   int aoOverBudgetFrames = 0;
   // Fine-grained overrides on top of the preset, each pinning the quality.
-  const auto aoOverride = [&](const char* env, const char* module, auto apply) {
-    double value = -1.0;
+  // Read once; re-applied whenever a visual preset is selected.
+  struct AoPin {
+    const char* env;
+    const char* module;
+    void (*apply)(gfx::VoxelAoSettings&, double);
+    double value;
+  };
+  std::array<AoPin, 8> aoPins = {{
+      {"TBGWAF_AO_VOXEL", "tbgwafAoVoxel",
+       [](gfx::VoxelAoSettings& a, double v) { a.enabled = v != 0.0; }, -1.0},
+      {"TBGWAF_AO_SSAO", "tbgwafAoSsao",
+       [](gfx::VoxelAoSettings& a, double v) { a.ssao = v != 0.0; }, -1.0},
+      {"TBGWAF_AO_RAYS", "tbgwafAoRays",
+       [](gfx::VoxelAoSettings& a, double v) { a.rayCount = std::clamp(static_cast<int>(v), 1, 256); },
+       -1.0},
+      {"TBGWAF_AO_GRID", "tbgwafAoGrid",
+       [](gfx::VoxelAoSettings& a, double v) {
+         a.voxelSize = std::clamp(static_cast<float>(v), 0.25f, 8.0f);
+       },
+       -1.0},
+      {"TBGWAF_AO_DIST", "tbgwafAoDist",
+       [](gfx::VoxelAoSettings& a, double v) {
+         a.maxDistance = std::clamp(static_cast<float>(v), 1.0f, 64.0f);
+       },
+       -1.0},
+      {"TBGWAF_AO_STRENGTH", "tbgwafAoStrength",
+       [](gfx::VoxelAoSettings& a, double v) {
+         a.strength = std::clamp(static_cast<float>(v), 0.0f, 4.0f);
+       },
+       -1.0},
+      {"TBGWAF_AO_BOUNCE", "tbgwafAoBounce",
+       [](gfx::VoxelAoSettings& a, double v) { a.bounce = v != 0.0; }, -1.0},
+      {"TBGWAF_AO_SCALE", "tbgwafAoScale",
+       [](gfx::VoxelAoSettings& a, double v) {
+         a.resolutionScale = std::clamp(static_cast<float>(v), 0.25f, 1.0f);
+       },
+       -1.0},
+  }};
+  for (AoPin& pin : aoPins) {
 #ifdef __EMSCRIPTEN__
-    value = tbgwaf_ao_number(module);
-#else
-    (void)module;
+    pin.value = tbgwaf_ao_number(pin.module);
 #endif
-    if (const char* text = std::getenv(env)) value = std::atof(text);
-    if (value >= 0.0) {
-      apply(value);
-      aoPinned = true;
+    if (const char* text = std::getenv(pin.env)) pin.value = std::atof(text);
+    if (pin.value >= 0.0) aoPinned = true;
+  }
+  const bool aoStartupPinned = aoPinned;
+  const auto applyAoPins = [&aoPins](gfx::VoxelAoSettings& voxelAo) {
+    for (const AoPin& pin : aoPins) {
+      if (pin.value >= 0.0) pin.apply(voxelAo, pin.value);
     }
   };
-  gfx::VoxelAoSettings& voxelAo = debugOptions.voxelAo;
-  aoOverride("TBGWAF_AO_VOXEL", "tbgwafAoVoxel", [&](double v) { voxelAo.enabled = v != 0.0; });
-  aoOverride("TBGWAF_AO_SSAO", "tbgwafAoSsao", [&](double v) { voxelAo.ssao = v != 0.0; });
-  aoOverride("TBGWAF_AO_RAYS", "tbgwafAoRays",
-             [&](double v) { voxelAo.rayCount = std::clamp(static_cast<int>(v), 1, 256); });
-  aoOverride("TBGWAF_AO_GRID", "tbgwafAoGrid",
-             [&](double v) { voxelAo.voxelSize = std::clamp(static_cast<float>(v), 0.25f, 8.0f); });
-  aoOverride("TBGWAF_AO_DIST", "tbgwafAoDist",
-             [&](double v) { voxelAo.maxDistance = std::clamp(static_cast<float>(v), 1.0f, 64.0f); });
-  aoOverride("TBGWAF_AO_STRENGTH", "tbgwafAoStrength",
-             [&](double v) { voxelAo.strength = std::clamp(static_cast<float>(v), 0.0f, 4.0f); });
-  aoOverride("TBGWAF_AO_BOUNCE", "tbgwafAoBounce", [&](double v) { voxelAo.bounce = v != 0.0; });
-  aoOverride("TBGWAF_AO_SCALE", "tbgwafAoScale", [&](double v) {
-    voxelAo.resolutionScale = std::clamp(static_cast<float>(v), 0.25f, 1.0f);
-  });
   // Per-preset look memory (PR #448 follow-up): the soft-lighting and AO
-  // sliders persist per preset within a session -- switching presets saves
-  // the current values into the old preset's slot and restores the new
-  // one's; the debug panel's "Reset to preset" rebuilds the active slot
-  // from the preset defaults.
-  struct PresetLook {
-    gfx::LightingSettings lighting;
-    gfx::VoxelAoSettings voxelAo;
-    gfx::AmbientOcclusionSettings contactAo;
-    float shadowVisibility = 0.0f;
-    float shadowDarkness = 0.5f;
+  // sliders persist per AO tier within a session -- switching tiers saves
+  // the current values into the old tier's slot and restores the new one's;
+  // the debug panel's "Reset to preset" rebuilds the active slot from the
+  // tier's defaults. The memory belongs to the active visual preset and is
+  // rebuilt on every switch, so Dark's tuning never leaks into Light.
+  gfx::VisualLookMemory presetLooks(visualPreset);
+  // Applies every setting of `preset` (issue #515). A tier hand-picked in
+  // the debug panel goes back to the preset's own; an `ao=` / TBGWAF_AO_*
+  // pin is kept (with its knob overrides re-applied) and an unpinned
+  // frame-budget fallback stays where it fell.
+  const auto selectVisualPreset = [&](gfx::VisualPreset preset) {
+    visualPreset = preset;
+    darkMode = preset == gfx::VisualPreset::Dark;
+    if (aoStartupPinned) {
+      aoPresetIndex = startupAoPresetIndex;
+    } else if (aoPinned) {
+      aoPresetIndex = static_cast<int>(gfx::kVisualPresetAoTier);
+      aoPinned = false;
+    }
+    aoOverBudgetFrames = 0;
+    presetLooks.Reset(preset);
+    gfx::ApplyVisualPreset(preset, static_cast<gfx::AoQualityPreset>(aoPresetIndex),
+                           &debugOptions);
+    applyAoPins(debugOptions.voxelAo);
+    presetLooks.Save(aoPresetIndex, debugOptions);
   };
-  const auto presetLookDefaults = [](int index, bool dark) {
-    PresetLook look;
-    // Contact-AO/shadow baselines come from the thermal profile; the
-    // lighting preset overrides them for the soft tiers.
-    gfx::RenderDebugOptions base;
-    gfx::ApplyThermalProfile(dark, &base);
-    look.contactAo = base.thermalAo;
-    look.shadowVisibility = base.thermalShadowVisibility;
-    look.shadowDarkness = base.thermalShadowDarkness;
-    gfx::ApplyAoQualityPreset(static_cast<gfx::AoQualityPreset>(index), &look.voxelAo);
-    if (dark) gfx::ApplyDarkModeVoxelAo(static_cast<gfx::AoQualityPreset>(index), &look.voxelAo);
-    gfx::ApplyLightingPreset(static_cast<gfx::AoQualityPreset>(index), &look.lighting,
-                             &look.contactAo, &look.shadowVisibility, &look.shadowDarkness);
-    return look;
-  };
-  std::array<PresetLook, 4> presetLooks;
-  for (int i = 0; i < 4; ++i) presetLooks[i] = presetLookDefaults(i, darkMode);
-  const auto applyPresetLook = [&debugOptions](const PresetLook& look) {
-    debugOptions.lighting = look.lighting;
-    debugOptions.voxelAo = look.voxelAo;
-    debugOptions.thermalAo = look.contactAo;
-    debugOptions.thermalShadowVisibility = look.shadowVisibility;
-    debugOptions.thermalShadowDarkness = look.shadowDarkness;
-  };
-  const auto saveCurrentLook = [&debugOptions, &presetLooks](int index) {
-    presetLooks[index] = {debugOptions.lighting, debugOptions.voxelAo, debugOptions.thermalAo,
-                          debugOptions.thermalShadowVisibility,
-                          debugOptions.thermalShadowDarkness};
-  };
-  {
-    // Apply the startup preset's look, but keep whatever the TBGWAF_AO_*
-    // env vars / URL params tuned on top of the voxel preset.
-    const gfx::VoxelAoSettings pinnedVoxelAo = debugOptions.voxelAo;
-    applyPresetLook(presetLooks[aoPresetIndex]);
-    debugOptions.voxelAo = pinnedVoxelAo;
-    saveCurrentLook(aoPresetIndex);
-  }
+  selectVisualPreset(visualPreset);
   bool showFps = true;
   // Server memory graph (debug-panel flag, on by default): 1 Hz server RSS
   // samples in a draggable top-right panel, remote matches only.
@@ -2331,9 +2389,9 @@ int main() {
       constexpr float kAoFrameBudgetMs = 40.0f;  // ~25 FPS.
       if (frameMs > kAoFrameBudgetMs) {
         if (++aoOverBudgetFrames >= 90) {
-          saveCurrentLook(aoPresetIndex);
+          presetLooks.Save(aoPresetIndex, debugOptions);
           --aoPresetIndex;
-          applyPresetLook(presetLooks[aoPresetIndex]);
+          presetLooks.Restore(aoPresetIndex, &debugOptions);
           std::fprintf(stderr, "AO quality fell back to '%s': frame time over %.0f ms budget\n",
                        gfx::AoQualityPresetName(static_cast<gfx::AoQualityPreset>(aoPresetIndex)),
                        static_cast<double>(kAoFrameBudgetMs));
@@ -2571,6 +2629,9 @@ int main() {
     // below) to sensor-green symbology; popped after the debug panel.
     if (debugOptions.thermal) ui::PushThermalHudStyle(debugOptions.thermalBlackHot);
     float roundPanelBottom = 2.0f;
+    // Visual preset picked this frame (Round panel popup / debug checkbox).
+    std::optional<gfx::VisualPreset> nextVisualPreset;
+    const bool lightPresetActive = visualPreset == gfx::VisualPreset::Light;
     // Where pane 0's squad cards and HUD buttons were drawn this frame, for
     // the HUD input tests (native driver / browser probe) that aim real taps
     // at them (and keep world taps clear of the floating action menu).
@@ -2603,7 +2664,11 @@ int main() {
                                              paneRects[pane], windowHeight, cameras[pane],
                                              pane == 0 ? &hudLayout0 : nullptr,
                                              pane == 0 ? &roundPanelBottom : nullptr,
-                                             netInfoPtr);
+                                             netInfoPtr, &lightPresetActive);
+      // A look setting, not a match action: honoured during replay too.
+      if (hud.lightPreset) {
+        nextVisualPreset = *hud.lightPreset ? gfx::VisualPreset::Light : gfx::VisualPreset::Dark;
+      }
       // Replay is view-only: while it is showing, HUD presses must not leak
       // into the live match (return to Live first).
       if (!replayActive[pane]) {
@@ -3134,23 +3199,39 @@ int main() {
                        debugOptions.nprSettings, showFps, showRotationDome,
                        showServerMemory, smoothedFps, frameMs, fovMs, frameStats, &bombPanel,
                        roundPanelBottom + 6.0f, wasmHeapBytes);
-    if (darkMode != wasDarkMode) gfx::ApplyThermalProfile(darkMode, &debugOptions);
-    if (aoPresetIndex != wasAoPreset) {
+    // The debug panel's "Dark mode" checkbox drives the same visual preset
+    // as the Round panel's Visual popup (issue #515).
+    if (!nextVisualPreset && darkMode != wasDarkMode) {
+      nextVisualPreset = darkMode ? gfx::VisualPreset::Dark : gfx::VisualPreset::Light;
+    }
+    if (nextVisualPreset) {
+      selectVisualPreset(*nextVisualPreset);
+      StoreVisualPreset(*nextVisualPreset);
+    } else if (aoPresetIndex != wasAoPreset) {
       // A hand-picked preset also stops the auto-fallback from re-downgrading.
       aoPinned = true;
       // Tuned sliders persist per preset: the outgoing preset keeps them,
       // the incoming one restores its own (defaults until edited).
-      saveCurrentLook(wasAoPreset);
-      applyPresetLook(presetLooks[aoPresetIndex]);
+      presetLooks.Save(wasAoPreset, debugOptions);
+      presetLooks.Restore(aoPresetIndex, &debugOptions);
     } else if (lightingReset) {
       // "Reset to preset": rebuild the active slot from the preset defaults.
-      presetLooks[aoPresetIndex] = presetLookDefaults(aoPresetIndex, darkMode);
-      applyPresetLook(presetLooks[aoPresetIndex]);
+      presetLooks.ResetSlot(aoPresetIndex);
+      presetLooks.Restore(aoPresetIndex, &debugOptions);
     } else if (debugOptions.voxelAo != wasVoxelAo) {
       // Any hand-tuned voxel knob pins too: the fallback would overwrite it
       // (and could re-enable a term the user just switched off).
       aoPinned = true;
     }
+#ifdef __EMSCRIPTEN__
+    // Follow the other canvas of the split view (and its stored choice).
+    if (const gfx::VisualPreset pagePreset = tbgwaf_visual_preset_load()
+                                                 ? gfx::VisualPreset::Light
+                                                 : gfx::VisualPreset::Dark;
+        !nextVisualPreset && pagePreset != visualPreset) {
+      selectVisualPreset(pagePreset);
+    }
+#endif
     if (remoteMode) {
       remote->SetMemoryWatch(showServerMemory);
       if (showServerMemory) {

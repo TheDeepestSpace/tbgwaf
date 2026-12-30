@@ -45,11 +45,16 @@
 #include "gfx/AimGizmo.h"
 #include "gfx/Camera.h"
 #include "gfx/SceneRenderer.h"
+#include "gfx/VisualPreset.h"
+#include "net/GamesClient.h"
+#include "net/Protocol.h"
 #include "net/RemoteClient.h"
 #include "AppFlow.h"
 #include "net/BuilderSceneSync.h"
 #include "ui/BuilderPanel.h"
 #include "ui/Hud.h"
+#include "ui/GameThumbnail.h"
+#include "ui/ThumbnailCache.h"
 #include "ui/Menu.h"
 #ifndef __EMSCRIPTEN__
 #include "tools/HudTestDriver.h"
@@ -216,6 +221,49 @@ EM_JS(char*, tbgwaf_server_room_intent, (), {
   const ptr = _malloc(size);
   stringToUTF8(text, ptr, size);
   return ptr;
+});
+
+// Anonymous per-device identity for stored matches (no accounts): a random
+// token kept in localStorage (a per-page-load token when storage is unavailable).
+EM_JS(char*, tbgwaf_device_token, (), {
+  let token = "";
+  try {
+    token = window.localStorage.getItem("tbgwaf.token") || "";
+    if (!/^[A-Za-z0-9_-]{16,64}$/.test(token)) {
+      const bytes = new Uint8Array(16);
+      window.crypto.getRandomValues(bytes);
+      token = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+      window.localStorage.setItem("tbgwaf.token", token);
+    }
+  } catch (e) {
+    // Storage blocked: a per-page-load token still lets this session play,
+    // it just cannot be resumed after a reload.
+    if (!token) token = Math.random().toString(16).slice(2).padEnd(16, "0") +
+                        Math.random().toString(16).slice(2).padEnd(16, "0");
+  }
+  const size = lengthBytesUTF8(token) + 1;
+  const ptr = _malloc(size);
+  stringToUTF8(token, ptr, size);
+  return ptr;
+});
+
+// Visual preset (issue #515), "dark" / "light". Remembered across reloads in
+// localStorage; window.tbgwafVisualPreset caches it page-wide, so the two
+// canvases of the split view (one WASM instance each) read it cheaply every
+// frame and follow each other's choice. 0 = Dark (also the first visit and
+// blocked storage), 1 = Light.
+EM_JS(int, tbgwaf_visual_preset_load, (), {
+  if (window.tbgwafVisualPreset === undefined) {
+    let v = null;
+    try { v = window.localStorage.getItem("tbgwaf.visualPreset"); } catch (e) {}
+    window.tbgwafVisualPreset = v === "light" ? "light" : "dark";
+  }
+  return window.tbgwafVisualPreset === "light" ? 1 : 0;
+});
+EM_JS(void, tbgwaf_visual_preset_store, (int light), {
+  const v = light ? "light" : "dark";
+  window.tbgwafVisualPreset = v;
+  try { window.localStorage.setItem("tbgwaf.visualPreset", v); } catch (e) {}
 });
 
 // Back to the page's start screen (drops the connection, fresh game).
@@ -575,73 +623,46 @@ void FitCameraToBuilderScene(gfx::OrbitCamera* camera, const tactics::BuilderSce
 // the Builder screen shows. `*texture` is created on first use and reused
 // (re-rendered in place) after the scene is edited; the caller deletes it
 // with the card.
-constexpr int kThumbnailWidth = 320;
-constexpr int kThumbnailHeight = 180;
+using tactics::ui::kThumbnailHeight;
+using tactics::ui::kThumbnailWidth;
+using tactics::ui::RenderGameThumbnail;
+using tactics::ui::RenderIntoThumbnail;
 
 void RenderBuilderThumbnail(gfx::SceneRenderer& renderer, const tactics::BuilderScene& bs,
                             GLuint* texture, int index,
                             gfx::RenderDebugOptions options) {
-  if (*texture == 0) {
-    glGenTextures(1, texture);
-    glBindTexture(GL_TEXTURE_2D, *texture);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, kThumbnailWidth, kThumbnailHeight, 0, GL_RGBA,
-                 GL_UNSIGNED_BYTE, nullptr);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glBindTexture(GL_TEXTURE_2D, 0);
-  }
-  GLuint fbo = 0, depthStencil = 0;
-  // The scene pass uses depth and stencil.
-  glGenRenderbuffers(1, &depthStencil);
-  glBindRenderbuffer(GL_RENDERBUFFER, depthStencil);
-  glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, kThumbnailWidth, kThumbnailHeight);
-  glBindRenderbuffer(GL_RENDERBUFFER, 0);
-  glGenFramebuffers(1, &fbo);
-  glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, *texture, 0);
-  glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER,
-                            depthStencil);
-  const bool complete = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
-  glBindFramebuffer(GL_FRAMEBUFFER, 0);
-  if (complete) {
-    GameLogic preview(tactics::BuildScene(bs));
-    preview.UpdateSightingMemory(0.0f);
-    gfx::OrbitCamera camera;
-    FitCameraToBuilderScene(&camera, bs);
-    gfx::PaneOverlays overlays = gfx::BuildPaneOverlays(preview, Team::Blue, std::nullopt);
-    overlays.spectatorFov = true;
-    renderer.RenderPane(preview, Team::Blue, /*fogActive=*/false, TeamVisibility{}, camera, 0, 0,
-                        kThumbnailWidth, kThumbnailHeight, overlays, fbo, options);
+  RenderIntoThumbnail(texture, [&](GLuint fbo) {
+  GameLogic preview(tactics::BuildScene(bs));
+  preview.UpdateSightingMemory(0.0f);
+  gfx::OrbitCamera camera;
+  FitCameraToBuilderScene(&camera, bs);
+  gfx::PaneOverlays overlays = gfx::BuildPaneOverlays(preview, Team::Blue, std::nullopt);
+  overlays.spectatorFov = true;
+  renderer.RenderPane(preview, Team::Blue, /*fogActive=*/false, TeamVisibility{}, camera, 0, 0,
+                      kThumbnailWidth, kThumbnailHeight, overlays, fbo, options);
 #ifndef __EMSCRIPTEN__
-    // TBGWAF_THUMBNAIL_DUMP=<dir>: write each card's render as
-    // <dir>/builder-<index>.ppm (debug aid for the offscreen path, which no
-    // golden covers).
-    if (const char* dumpDir = std::getenv("TBGWAF_THUMBNAIL_DUMP")) {
-      std::vector<unsigned char> pixels(static_cast<size_t>(kThumbnailWidth) * kThumbnailHeight * 4);
-      glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-      glReadPixels(0, 0, kThumbnailWidth, kThumbnailHeight, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
-      glBindFramebuffer(GL_FRAMEBUFFER, 0);
-      std::ofstream out(std::string(dumpDir) + "/builder-" + std::to_string(index) + ".ppm",
-                        std::ios::binary);
-      out << "P6\n" << kThumbnailWidth << ' ' << kThumbnailHeight << "\n255\n";
-      for (int y = kThumbnailHeight - 1; y >= 0; --y) {  // GL rows are bottom-up.
-        for (int x = 0; x < kThumbnailWidth; ++x) {
-          const unsigned char* p = &pixels[(static_cast<size_t>(y) * kThumbnailWidth + x) * 4];
-          out.write(reinterpret_cast<const char*>(p), 3);
-        }
+  // TBGWAF_THUMBNAIL_DUMP=<dir>: write each card's render as
+  // <dir>/builder-<index>.ppm (debug aid for the offscreen path, which no
+  // golden covers).
+  if (const char* dumpDir = std::getenv("TBGWAF_THUMBNAIL_DUMP")) {
+    std::vector<unsigned char> pixels(static_cast<size_t>(kThumbnailWidth) * kThumbnailHeight * 4);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glReadPixels(0, 0, kThumbnailWidth, kThumbnailHeight, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    std::ofstream out(std::string(dumpDir) + "/builder-" + std::to_string(index) + ".ppm",
+                      std::ios::binary);
+    out << "P6\n" << kThumbnailWidth << ' ' << kThumbnailHeight << "\n255\n";
+    for (int y = kThumbnailHeight - 1; y >= 0; --y) {  // GL rows are bottom-up.
+      for (int x = 0; x < kThumbnailWidth; ++x) {
+        const unsigned char* p = &pixels[(static_cast<size_t>(y) * kThumbnailWidth + x) * 4];
+        out.write(reinterpret_cast<const char*>(p), 3);
       }
     }
-#else
-    (void)index;
-#endif
-  } else {
-    std::fprintf(stderr, "builder thumbnail framebuffer incomplete\n");
   }
-  glDeleteFramebuffers(1, &fbo);
-  glDeleteRenderbuffers(1, &depthStencil);
-  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+#else
+  (void)index;
+#endif
+  });
 }
 
 // The Builder's first card, and the scene TBGWAF_SMOKE_BUILDER plays: two
@@ -746,6 +767,47 @@ std::string DownloadReproLog(tactics::ReproRecorder& recorder, const std::string
 #endif
 }
 
+// Visual preset persistence (issue #515): localStorage on the web, a one-word
+// file in SDL's per-user pref dir natively. TBGWAF_VISUAL_PRESET=dark|light
+// overrides the stored choice at startup (headless runs, screenshots).
+#ifndef __EMSCRIPTEN__
+std::string VisualPresetFile() {
+  char* dir = SDL_GetPrefPath("tbgwaf", "tbgwaf");
+  if (!dir) return "";
+  std::string path = std::string(dir) + "visual_preset";
+  SDL_free(dir);
+  return path;
+}
+#endif
+
+gfx::VisualPreset LoadVisualPreset() {
+  gfx::VisualPreset preset = gfx::VisualPreset::Dark;
+  if (const char* env = std::getenv("TBGWAF_VISUAL_PRESET")) {
+    if (gfx::ParseVisualPreset(env, &preset)) return preset;
+    std::fprintf(stderr, "TBGWAF_VISUAL_PRESET '%s' unknown (dark/light)\n", env);
+  }
+#ifdef __EMSCRIPTEN__
+  return tbgwaf_visual_preset_load() ? gfx::VisualPreset::Light : gfx::VisualPreset::Dark;
+#else
+  std::ifstream in(VisualPresetFile());
+  std::string word;
+  if (in >> word) gfx::ParseVisualPreset(word.c_str(), &preset);
+  return preset;
+#endif
+}
+
+void StoreVisualPreset(gfx::VisualPreset preset) {
+#ifdef __EMSCRIPTEN__
+  tbgwaf_visual_preset_store(preset == gfx::VisualPreset::Light ? 1 : 0);
+#else
+  const std::string path = VisualPresetFile();
+  if (path.empty()) return;
+  std::ofstream out(path);
+  out << gfx::VisualPresetName(preset) << "\n";
+  if (!out) std::fprintf(stderr, "could not save the visual preset to %s\n", path.c_str());
+#endif
+}
+
 }  // namespace
 
 int main() {
@@ -837,6 +899,7 @@ int main() {
   // issue #130); TBGWAF_MAP=urban forces it off, urban-elevated forces it on;
   // urban-full forces every optional feature layer on.
   std::string mapType = "urban-auto";
+  std::string onlineMapKind = "urban";  // Server name of the map last picked on Map Select.
 #ifdef __EMSCRIPTEN__
   // Splash pick (the same ids the Map Select screen maps to below).
   if (const int choice = tbgwaf_map_choice(); choice == 1) mapType = "urban-auto-x1";
@@ -919,6 +982,7 @@ int main() {
   // can review the match while the other keeps planning (view-only; never
   // posts to the bus).
   std::array<tactics::TimelinePlayback, kMaxPanes> timelinePlayback;
+  bool halfSpeedToggleRequested = false;
 
   // Builder: the player-built scenes (in memory for the session; the first
   // card is a sample), each card's thumbnail texture and whether it needs a
@@ -1016,8 +1080,24 @@ int main() {
   // connectOnline). Empty on native builds and when the page names a room.
   std::string onlineServerUrl;
   bool connectedFromMenu = false;
+  bool connectedFromResume = false;  // The menu connection resumes a stored match.
   tactics::ui::RoomForm roomForm;
+  // My games: stored two-player matches, keyed by an anonymous
+  // per-device token (empty natively: there is no server connection there).
+  std::string deviceToken;
+  bool gamesSocketOpen = false;  // Web build only.
+  bool gamesAttempted = false;   // One fetch per visit to My games (no reconnect loop).
+  Uint32 gamesOpenedAt = 0;
+  tactics::ui::GamesMenu gamesMenu;
+  tactics::ui::ThumbnailCache gameThumbnails;  // Kept across visits and list refreshes.
+  bool gamesListChanged = false;  // Show the new list once before drawing thumbnails.
+  unsigned resumeThumbnail = 0;   // The resumed card's picture, for the loading screen.
 #ifdef __EMSCRIPTEN__
+  {
+    char* tokenRaw = tbgwaf_device_token();
+    deviceToken = tokenRaw;
+    std::free(tokenRaw);
+  }
   {
     char* urlRaw = tbgwaf_server_url();
     const std::string serverUrl(urlRaw);
@@ -1031,6 +1111,7 @@ int main() {
         fixedTeam = Team::Blue;  // One pane; a local mirror until a room is chosen.
       } else {
         remote = std::make_unique<tactics::net::RemoteClient>(&game, roomRaw, intentRaw, spectate);
+        remote->SetToken(deviceToken);
         char* botModeRaw = tbgwaf_server_bot_mode();
         remote->SetBotMode(botModeRaw);
         {
@@ -1052,6 +1133,14 @@ int main() {
     }
   }
 #endif
+  tactics::net::GamesClient gamesClient(deviceToken);
+  auto syncGameRows = [&]() {
+    gamesMenu.rows.clear();
+    for (const auto& entry : gamesClient.entries()) {
+      gamesMenu.rows.push_back({entry.id, tactics::net::GamesClient::Title(entry), entry.finished});
+    }
+    gamesListChanged = true;
+  };
   bool remoteMode = remote != nullptr;
   const bool networked = fixedTeam.has_value();
   // The Blue instance (or the lone native window) simulates rounds; the Red
@@ -1172,29 +1261,26 @@ int main() {
   // Local-only debug panel state (defaults: FOV and shadows on, FPS shown).
   bool showRotationDome = true;  // Debug-panel flag (issue #298); on by default.
   gfx::RenderDebugOptions debugOptions;
-  // AO view is on by default, including in the smoke test (software GL needs
-  // the longer smoke_test timeout).
-  // Default look: AO view in the "Dark mode" profile (white-hot arrangement,
-  // PR #421) with NPR outlines layered on top.
-  debugOptions.thermal = true;
-  debugOptions.npr = true;
   debugOptions.diorama = true;  // PR #485: tilt-shift + vignette on by default.
   debugOptions.distantCity = true;  // Issue #397: skyline beyond the playable map.
-  debugOptions.nprSettings = gfx::DefaultAppNprSettings();
-  bool darkMode = true;
-  gfx::ApplyThermalProfile(darkMode, &debugOptions);
+  // Visual preset (issue #515): the player's Dark / Light choice from the
+  // Visual panel, remembered across reloads (first visit: Dark, the AO view
+  // in the white-hot profile of PR #421 with NPR outlines on top). The AO
+  // view is on in both, including in the smoke test (software GL needs the
+  // longer smoke_test timeout).
+  gfx::VisualPreset visualPreset = LoadVisualPreset();
+  bool darkMode = visualPreset == gfx::VisualPreset::Dark;
   // Voxel AO quality (issue #447): the `ao=` URL param or TBGWAF_AO_* env
   // vars pin a preset (headless/scenario pinning); any explicit pin disables
-  // the frame-budget auto-fallback in the loop. Unpinned, Dark mode (the
-  // default look) starts on its tuned Mobile tier on every platform (PR #448
-  // review); light mode keeps the page's platform pick (Mobile/Desktop),
-  // Desktop natively.
-  gfx::AoQualityPreset aoPreset = gfx::AoQualityPreset::Desktop;
+  // the frame-budget auto-fallback in the loop. Unpinned, both visual
+  // presets start on their tuned Mobile tier on every platform (PR #448
+  // review, issue #515).
+  gfx::AoQualityPreset aoPreset = gfx::kVisualPresetAoTier;
   bool aoPinned = false;
 #ifdef __EMSCRIPTEN__
-  if (const int preset = tbgwaf_ao_preset(); preset >= 0) {
+  if (const int preset = tbgwaf_ao_preset(); preset >= 0 && tbgwaf_ao_pinned() != 0) {
     aoPreset = static_cast<gfx::AoQualityPreset>(preset);
-    aoPinned = tbgwaf_ao_pinned() != 0;
+    aoPinned = true;
   }
 #endif
   if (const char* presetEnv = std::getenv("TBGWAF_AO_PRESET")) {
@@ -1205,89 +1291,89 @@ int main() {
                    presetEnv);
     }
   }
-  if (darkMode && !aoPinned) aoPreset = gfx::AoQualityPreset::Mobile;
-  gfx::ApplyAoQualityPreset(aoPreset, &debugOptions.voxelAo);
-  if (darkMode) gfx::ApplyDarkModeVoxelAo(aoPreset, &debugOptions.voxelAo);
-  int aoPresetIndex = static_cast<int>(aoPreset);
+  const int startupAoPresetIndex = static_cast<int>(aoPreset);
+  int aoPresetIndex = startupAoPresetIndex;
   int aoOverBudgetFrames = 0;
   // Fine-grained overrides on top of the preset, each pinning the quality.
-  const auto aoOverride = [&](const char* env, const char* module, auto apply) {
-    double value = -1.0;
+  // Read once; re-applied whenever a visual preset is selected.
+  struct AoPin {
+    const char* env;
+    const char* module;
+    void (*apply)(gfx::VoxelAoSettings&, double);
+    double value;
+  };
+  std::array<AoPin, 8> aoPins = {{
+      {"TBGWAF_AO_VOXEL", "tbgwafAoVoxel",
+       [](gfx::VoxelAoSettings& a, double v) { a.enabled = v != 0.0; }, -1.0},
+      {"TBGWAF_AO_SSAO", "tbgwafAoSsao",
+       [](gfx::VoxelAoSettings& a, double v) { a.ssao = v != 0.0; }, -1.0},
+      {"TBGWAF_AO_RAYS", "tbgwafAoRays",
+       [](gfx::VoxelAoSettings& a, double v) { a.rayCount = std::clamp(static_cast<int>(v), 1, 256); },
+       -1.0},
+      {"TBGWAF_AO_GRID", "tbgwafAoGrid",
+       [](gfx::VoxelAoSettings& a, double v) {
+         a.voxelSize = std::clamp(static_cast<float>(v), 0.25f, 8.0f);
+       },
+       -1.0},
+      {"TBGWAF_AO_DIST", "tbgwafAoDist",
+       [](gfx::VoxelAoSettings& a, double v) {
+         a.maxDistance = std::clamp(static_cast<float>(v), 1.0f, 64.0f);
+       },
+       -1.0},
+      {"TBGWAF_AO_STRENGTH", "tbgwafAoStrength",
+       [](gfx::VoxelAoSettings& a, double v) {
+         a.strength = std::clamp(static_cast<float>(v), 0.0f, 4.0f);
+       },
+       -1.0},
+      {"TBGWAF_AO_BOUNCE", "tbgwafAoBounce",
+       [](gfx::VoxelAoSettings& a, double v) { a.bounce = v != 0.0; }, -1.0},
+      {"TBGWAF_AO_SCALE", "tbgwafAoScale",
+       [](gfx::VoxelAoSettings& a, double v) {
+         a.resolutionScale = std::clamp(static_cast<float>(v), 0.25f, 1.0f);
+       },
+       -1.0},
+  }};
+  for (AoPin& pin : aoPins) {
 #ifdef __EMSCRIPTEN__
-    value = tbgwaf_ao_number(module);
-#else
-    (void)module;
+    pin.value = tbgwaf_ao_number(pin.module);
 #endif
-    if (const char* text = std::getenv(env)) value = std::atof(text);
-    if (value >= 0.0) {
-      apply(value);
-      aoPinned = true;
+    if (const char* text = std::getenv(pin.env)) pin.value = std::atof(text);
+    if (pin.value >= 0.0) aoPinned = true;
+  }
+  const bool aoStartupPinned = aoPinned;
+  const auto applyAoPins = [&aoPins](gfx::VoxelAoSettings& voxelAo) {
+    for (const AoPin& pin : aoPins) {
+      if (pin.value >= 0.0) pin.apply(voxelAo, pin.value);
     }
   };
-  gfx::VoxelAoSettings& voxelAo = debugOptions.voxelAo;
-  aoOverride("TBGWAF_AO_VOXEL", "tbgwafAoVoxel", [&](double v) { voxelAo.enabled = v != 0.0; });
-  aoOverride("TBGWAF_AO_SSAO", "tbgwafAoSsao", [&](double v) { voxelAo.ssao = v != 0.0; });
-  aoOverride("TBGWAF_AO_RAYS", "tbgwafAoRays",
-             [&](double v) { voxelAo.rayCount = std::clamp(static_cast<int>(v), 1, 256); });
-  aoOverride("TBGWAF_AO_GRID", "tbgwafAoGrid",
-             [&](double v) { voxelAo.voxelSize = std::clamp(static_cast<float>(v), 0.25f, 8.0f); });
-  aoOverride("TBGWAF_AO_DIST", "tbgwafAoDist",
-             [&](double v) { voxelAo.maxDistance = std::clamp(static_cast<float>(v), 1.0f, 64.0f); });
-  aoOverride("TBGWAF_AO_STRENGTH", "tbgwafAoStrength",
-             [&](double v) { voxelAo.strength = std::clamp(static_cast<float>(v), 0.0f, 4.0f); });
-  aoOverride("TBGWAF_AO_BOUNCE", "tbgwafAoBounce", [&](double v) { voxelAo.bounce = v != 0.0; });
-  aoOverride("TBGWAF_AO_SCALE", "tbgwafAoScale", [&](double v) {
-    voxelAo.resolutionScale = std::clamp(static_cast<float>(v), 0.25f, 1.0f);
-  });
   // Per-preset look memory (PR #448 follow-up): the soft-lighting and AO
-  // sliders persist per preset within a session -- switching presets saves
-  // the current values into the old preset's slot and restores the new
-  // one's; the debug panel's "Reset to preset" rebuilds the active slot
-  // from the preset defaults.
-  struct PresetLook {
-    gfx::LightingSettings lighting;
-    gfx::VoxelAoSettings voxelAo;
-    gfx::AmbientOcclusionSettings contactAo;
-    float shadowVisibility = 0.0f;
-    float shadowDarkness = 0.5f;
+  // sliders persist per AO tier within a session -- switching tiers saves
+  // the current values into the old tier's slot and restores the new one's;
+  // the debug panel's "Reset to preset" rebuilds the active slot from the
+  // tier's defaults. The memory belongs to the active visual preset and is
+  // rebuilt on every switch, so Dark's tuning never leaks into Light.
+  gfx::VisualLookMemory presetLooks(visualPreset);
+  // Applies every setting of `preset` (issue #515). A tier hand-picked in
+  // the debug panel goes back to the preset's own; an `ao=` / TBGWAF_AO_*
+  // pin is kept (with its knob overrides re-applied) and an unpinned
+  // frame-budget fallback stays where it fell.
+  const auto selectVisualPreset = [&](gfx::VisualPreset preset) {
+    visualPreset = preset;
+    darkMode = preset == gfx::VisualPreset::Dark;
+    if (aoStartupPinned) {
+      aoPresetIndex = startupAoPresetIndex;
+    } else if (aoPinned) {
+      aoPresetIndex = static_cast<int>(gfx::kVisualPresetAoTier);
+      aoPinned = false;
+    }
+    aoOverBudgetFrames = 0;
+    presetLooks.Reset(preset);
+    gfx::ApplyVisualPreset(preset, static_cast<gfx::AoQualityPreset>(aoPresetIndex),
+                           &debugOptions);
+    applyAoPins(debugOptions.voxelAo);
+    presetLooks.Save(aoPresetIndex, debugOptions);
   };
-  const auto presetLookDefaults = [](int index, bool dark) {
-    PresetLook look;
-    // Contact-AO/shadow baselines come from the thermal profile; the
-    // lighting preset overrides them for the soft tiers.
-    gfx::RenderDebugOptions base;
-    gfx::ApplyThermalProfile(dark, &base);
-    look.contactAo = base.thermalAo;
-    look.shadowVisibility = base.thermalShadowVisibility;
-    look.shadowDarkness = base.thermalShadowDarkness;
-    gfx::ApplyAoQualityPreset(static_cast<gfx::AoQualityPreset>(index), &look.voxelAo);
-    if (dark) gfx::ApplyDarkModeVoxelAo(static_cast<gfx::AoQualityPreset>(index), &look.voxelAo);
-    gfx::ApplyLightingPreset(static_cast<gfx::AoQualityPreset>(index), &look.lighting,
-                             &look.contactAo, &look.shadowVisibility, &look.shadowDarkness);
-    return look;
-  };
-  std::array<PresetLook, 4> presetLooks;
-  for (int i = 0; i < 4; ++i) presetLooks[i] = presetLookDefaults(i, darkMode);
-  const auto applyPresetLook = [&debugOptions](const PresetLook& look) {
-    debugOptions.lighting = look.lighting;
-    debugOptions.voxelAo = look.voxelAo;
-    debugOptions.thermalAo = look.contactAo;
-    debugOptions.thermalShadowVisibility = look.shadowVisibility;
-    debugOptions.thermalShadowDarkness = look.shadowDarkness;
-  };
-  const auto saveCurrentLook = [&debugOptions, &presetLooks](int index) {
-    presetLooks[index] = {debugOptions.lighting, debugOptions.voxelAo, debugOptions.thermalAo,
-                          debugOptions.thermalShadowVisibility,
-                          debugOptions.thermalShadowDarkness};
-  };
-  {
-    // Apply the startup preset's look, but keep whatever the TBGWAF_AO_*
-    // env vars / URL params tuned on top of the voxel preset.
-    const gfx::VoxelAoSettings pinnedVoxelAo = debugOptions.voxelAo;
-    applyPresetLook(presetLooks[aoPresetIndex]);
-    debugOptions.voxelAo = pinnedVoxelAo;
-    saveCurrentLook(aoPresetIndex);
-  }
+  selectVisualPreset(visualPreset);
   bool showFps = true;
   // Server memory graph (debug-panel flag, on by default): 1 Hz server RSS
   // samples in a draggable top-right panel, remote matches only.
@@ -1567,6 +1653,60 @@ int main() {
         pendingServerScenes.reset();
       }
     }
+    // My games: a short-lived socket fetches this device's stored matches.
+    if (!onlineServerUrl.empty() && !remoteMode) {
+      const bool wantGamesSocket = screen == tbgwaf_flow::State::MyGames;
+      if (!wantGamesSocket) gamesAttempted = false;
+      if (wantGamesSocket && !gamesSocketOpen && !gamesAttempted && !sceneSocketOpen) {
+        gamesAttempted = true;
+        gamesMenu.loaded = false;
+        gamesMenu.status.clear();
+        tbgwaf_ws_open(onlineServerUrl.c_str());
+        gamesSocketOpen = true;
+        gamesOpenedAt = SDL_GetTicks();
+      }
+      while (gamesSocketOpen) {
+        char* raw = tbgwaf_ws_next();
+        if (!raw) break;
+        const std::string event(raw);
+        std::free(raw);
+        if (event == "O") {
+          gamesClient.OnOpen();
+          for (const std::string& frame : gamesClient.TakeOutgoing()) tbgwaf_ws_send(frame.c_str());
+        } else if (event == "C") {
+          if (gamesClient.OnClose()) {
+            syncGameRows();
+            gamesMenu.status = "Disconnected: reopen My games to check the delete.";
+          }
+          gamesSocketOpen = false;
+          if (!gamesMenu.loaded) gamesMenu.status = "Could not reach the server.";
+        } else if (event.size() > 1 && event[0] == 'M') {
+          if (gamesClient.OnMessage(event.substr(1))) {
+            gamesMenu.loaded = gamesClient.loaded();
+            gamesMenu.confirmDeleteId.clear();
+            syncGameRows();
+            gameThumbnails.Prune(gamesClient, [](unsigned texture) {
+              const GLuint id = texture;
+              glDeleteTextures(1, &id);
+            });
+          }
+          gamesMenu.status =
+              gamesClient.lastError().empty() ? "" : "Server: " + gamesClient.lastError();
+        }
+      }
+      if (wantGamesSocket && gamesSocketOpen && !gamesMenu.loaded &&
+          SDL_GetTicks() - gamesOpenedAt > 8000) {
+        tbgwaf_ws_close();
+        gamesClient.OnClose();
+        gamesSocketOpen = false;
+        gamesMenu.status = "Could not reach the server.";
+      }
+      if (!wantGamesSocket && gamesSocketOpen) {
+        tbgwaf_ws_close();
+        gamesClient.OnClose();
+        gamesSocketOpen = false;
+      }
+    }
     if (remoteMode) {
       while (char* raw = tbgwaf_ws_next()) {
         const std::string event(raw);
@@ -1589,12 +1729,19 @@ int main() {
       // back to the Room screen with the reason.
       if (connectedFromMenu && remote->status() == tactics::net::RemoteClient::Status::Rejected) {
         roomForm.error = remote->lastError();
+        if (connectedFromResume) gamesMenu.status = remote->lastError();
         tbgwaf_ws_close();
         remote.reset();
         remoteMode = false;
         isSimulator = true;
         connectedFromMenu = false;
-        screen = tbgwaf_flow::State::Room;
+        if (connectedFromResume) {
+          // The stored game is gone (database reset, or never existed).
+          screen = tbgwaf_flow::State::MyGames;
+        } else {
+          screen = tbgwaf_flow::State::Room;
+        }
+        connectedFromResume = false;
       }
     } else if (networked) {
       // Builder screens/games are local: the peer's messages are drained
@@ -1844,6 +1991,9 @@ int main() {
       } else if (event.type == SDL_KEYDOWN && (event.key.keysym.sym == SDLK_RETURN ||
                                                event.key.keysym.sym == SDLK_KP_ENTER)) {
         enterPending = true;
+      } else if (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_h &&
+                 !event.key.repeat && !ImGui::GetIO().WantCaptureKeyboard) {
+        halfSpeedToggleRequested = true;  // Replay half-speed shortcut.
       } else if (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_n &&
                  !ImGui::GetIO().WantCaptureKeyboard) {
         showNavMeshDebug = !showNavMeshDebug;
@@ -1859,6 +2009,46 @@ int main() {
     ImGui_ImplOpenGL3_NewFrame();
     ImGui_ImplSDL2_NewFrame();
     ImGui::NewFrame();
+    // Half-speed replay toggle (HUD button or H): one session-wide setting,
+    // applied to every pane's playback.
+    if (halfSpeedToggleRequested) {
+      const bool half = !timelinePlayback[0].HalfSpeed();
+      for (auto& playback : timelinePlayback) playback.SetHalfSpeed(half);
+      halfSpeedToggleRequested = false;
+    }
+
+    // Resume / Replay: until the server's state is in, the local game still
+    // holds whatever map was there before, so none of the scene is drawn.
+    if (screen == tbgwaf_flow::State::Gameplay && remoteMode && remote->resumeLoading()) {
+      const bool lost = remote->status() == tactics::net::RemoteClient::Status::Disconnected;
+      const bool back = tactics::ui::DrawResumeLoading(
+          windowWidth, windowHeight, resumeThumbnail,
+          lost ? "Could not reach the server." : "Resuming...");
+#ifdef __EMSCRIPTEN__
+      for (const std::string& frame : remote->TakeOutgoing()) tbgwaf_ws_send(frame.c_str());
+      if (back) {
+        tbgwaf_ws_close();
+        remote.reset();
+        remoteMode = false;
+        isSimulator = true;
+        connectedFromMenu = false;
+        connectedFromResume = false;
+        fixedTeam = Team::Blue;
+        screen = tbgwaf_flow::State::MyGames;
+      }
+#else
+      static_cast<void>(back);
+#endif
+      for (auto& camera : cameras) camera.Update(1.0e3f);  // No glide from the old map.
+      lastFrameTicks = SDL_GetTicks();  // Waiting is not round-playback time.
+      glViewport(0, 0, windowWidth, windowHeight);
+      glClearColor(0.08f, 0.09f, 0.11f, 1.0f);
+      glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+      ImGui::Render();
+      ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+      SDL_GL_SwapWindow(window);
+      return;
+    }
 
     // --- Builder editor (builder_edit): the scene being built, rendered
     // full-height left of the side panel, with its own camera. ---
@@ -1990,14 +2180,42 @@ int main() {
         builderMenu.lastLogAvailable = reproRecorder.Started();
         builderMenu.status = builderStatus;
       }
+      if (screen == tbgwaf_flow::State::MyGames && gamesMenu.loaded) {
+        gfx::RenderDebugOptions thumbnailOptions = debugOptions;
+        thumbnailOptions.stats = nullptr;
+        // One card per frame: rendering them all at once froze the page.
+        gameThumbnails.Update(
+            gamesClient.entries(), darkMode ? 1 : 0, gamesListChanged ? 0 : 1,
+            [&](const tactics::net::GamesClient::Entry& entry, unsigned* texture) {
+              GLuint id = *texture;
+              RenderGameThumbnail(renderer, entry, &id, thumbnailOptions);
+              *texture = id;
+            });
+        gamesListChanged = false;
+        for (auto& row : gamesMenu.rows) row.thumbnailTexture = gameThumbnails.Texture(row.id);
+      }
       std::optional<tbgwaf_flow::Event> flowEvent =
           tactics::ui::DrawMenu(screen, windowWidth, windowHeight, &mapSeed,
-                                !onlineServerUrl.empty(), &roomForm, &builderMenu);
+                                !onlineServerUrl.empty(), &roomForm, &builderMenu, &gamesMenu);
       if (builderMenu.downloadLastLog) {
         const std::string where = DownloadReproLog(reproRecorder, builderLogSceneId);
         builderStatus = where.empty() ? "Download failed" : "Saved " + where;
       }
       if (builderMenu.deleteIndex >= 0) deleteBuilderScene(builderMenu.deleteIndex);
+#ifdef __EMSCRIPTEN__
+      // My games Delete (confirmed): the server answers with the refreshed list.
+      if (gamesMenu.deleteIndex >= 0 &&
+          gamesMenu.deleteIndex < static_cast<int>(gamesMenu.rows.size())) {
+        if (gamesSocketOpen) {
+          gamesClient.Delete(gamesMenu.rows[gamesMenu.deleteIndex].id);
+          for (const std::string& frame : gamesClient.TakeOutgoing()) tbgwaf_ws_send(frame.c_str());
+          gamesMenu.status.clear();
+          syncGameRows();  // The card goes now, not when the server answers.
+        } else {
+          gamesMenu.status = "Not connected: reopen My games and try again.";
+        }
+      }
+#endif
       // Headless smoke run: walk the menu automatically so gameplay is
       // exercised (the builder smoke walks into the sample scene's editor).
       bool autoEnterGameplay = isSmokeTest;
@@ -2014,6 +2232,7 @@ int main() {
       if (autoEnterGameplay && !flowEvent) {
         switch (screen) {
           case tbgwaf_flow::State::Splash: flowEvent = tbgwaf_flow::Event::NewGame; break;
+          case tbgwaf_flow::State::Opponent: flowEvent = tbgwaf_flow::Event::StartLocal; break;
           case tbgwaf_flow::State::Room: break;  // Needs a typed code or a click.
           case tbgwaf_flow::State::GameMode:
             flowEvent = isSmokeBuilder ? tbgwaf_flow::Event::SelectBuilder
@@ -2041,20 +2260,56 @@ int main() {
         }
       }
       if (flowEvent && (*flowEvent == tbgwaf_flow::Event::CreateRoom ||
+                        *flowEvent == tbgwaf_flow::Event::CreateAiRoom ||
                         *flowEvent == tbgwaf_flow::Event::JoinRoom)) {
 #ifdef __EMSCRIPTEN__
         // Connect now: "create" has the server pick the code (shown in-game
         // while waiting); "join" enters an existing room by code. The server
         // picks the map, so the room goes straight to gameplay.
-        const bool create = *flowEvent == tbgwaf_flow::Event::CreateRoom;
+        const bool ai = *flowEvent == tbgwaf_flow::Event::CreateAiRoom;
+        const bool create = ai || *flowEvent == tbgwaf_flow::Event::CreateRoom;
         remote = std::make_unique<tactics::net::RemoteClient>(
             &game, create ? "" : roomForm.code, create ? "create" : "join", false);
+        remote->SetToken(deviceToken);
+        // The map and mode picked before the Opponent step (a joiner gets the host's).
+        if (create) remote->SetMatchSetup(onlineMapKind, mapSeed, ctfMode);
+        if (ai) remote->SetBotMode("player-v-ai");  // Stored and resumable like a human match.
+        connectedFromResume = false;
         remoteMode = true;
         isSimulator = false;
         connectedFromMenu = true;
         roomForm.error.clear();
         tbgwaf_ws_open(onlineServerUrl.c_str());
 #endif
+      }
+      if (flowEvent && *flowEvent == tbgwaf_flow::Event::OpenGame) {
+        // Resume (active) or replay (finished) a stored match with this
+        // device's token.
+        const std::string gameId =
+            gamesMenu.openIndex >= 0 && gamesMenu.openIndex < static_cast<int>(gamesMenu.rows.size())
+                ? gamesMenu.rows[gamesMenu.openIndex].id
+                : "";
+        if (gameId.empty() || onlineServerUrl.empty()) {
+          flowEvent.reset();  // Nothing to resume: stay on this screen.
+        } else {
+#ifdef __EMSCRIPTEN__
+          if (gamesSocketOpen) {
+            tbgwaf_ws_close();
+            gamesClient.OnClose();
+            gamesSocketOpen = false;
+          }
+          remote = std::make_unique<tactics::net::RemoteClient>(&game, "", "", false);
+          remote->SetToken(deviceToken);
+          remote->SetResume(gameId);
+          resumeThumbnail = gameThumbnails.Texture(gameId);
+          connectedFromResume = true;
+          remoteMode = true;
+          isSimulator = false;
+          connectedFromMenu = true;
+          roomForm.error.clear();
+          tbgwaf_ws_open(onlineServerUrl.c_str());
+#endif
+        }
       }
       if (flowEvent) {
         if (*flowEvent == tbgwaf_flow::Event::SelectRegular ||
@@ -2090,12 +2345,20 @@ int main() {
           else if (*flowEvent == tbgwaf_flow::Event::SelectOilRig) mapType = "oil-rig";
           else if (*flowEvent == tbgwaf_flow::Event::SelectUrbanX4) mapType = "urban-auto";
           else mapType = "urban-auto-x1";
+          onlineMapKind = *flowEvent == tbgwaf_flow::Event::SelectHills     ? "hills"
+                          : *flowEvent == tbgwaf_flow::Event::SelectUrbanX4 ? "urban-x4"
+                          : *flowEvent == tbgwaf_flow::Event::SelectOilRig  ? "oil-rig"
+                                                                           : "urban";
           game.Reset(makeMap());
           timeline.Reset(game);
           for (auto& playback : timelinePlayback) playback.Reset();
           fitMap();
         }
         if (flowEvent) screen = tbgwaf_flow::Next(screen, *flowEvent);
+        // Nobody to pick without a game server: the Opponent step is Local.
+        if (screen == tbgwaf_flow::State::Opponent && onlineServerUrl.empty()) {
+          screen = tbgwaf_flow::Next(screen, tbgwaf_flow::Event::StartLocal);
+        }
         lastFrameTicks = SDL_GetTicks();
       }
       glViewport(0, 0, windowWidth, windowHeight);
@@ -2127,9 +2390,9 @@ int main() {
       constexpr float kAoFrameBudgetMs = 40.0f;  // ~25 FPS.
       if (frameMs > kAoFrameBudgetMs) {
         if (++aoOverBudgetFrames >= 90) {
-          saveCurrentLook(aoPresetIndex);
+          presetLooks.Save(aoPresetIndex, debugOptions);
           --aoPresetIndex;
-          applyPresetLook(presetLooks[aoPresetIndex]);
+          presetLooks.Restore(aoPresetIndex, &debugOptions);
           std::fprintf(stderr, "AO quality fell back to '%s': frame time over %.0f ms budget\n",
                        gfx::AoQualityPresetName(static_cast<gfx::AoQualityPreset>(aoPresetIndex)),
                        static_cast<double>(kAoFrameBudgetMs));
@@ -2367,6 +2630,9 @@ int main() {
     // below) to sensor-green symbology; popped after the debug panel.
     if (debugOptions.thermal) ui::PushThermalHudStyle(debugOptions.thermalBlackHot);
     float roundPanelBottom = 2.0f;
+    // Visual preset picked this frame (Round panel popup / debug checkbox).
+    std::optional<gfx::VisualPreset> nextVisualPreset;
+    const bool lightPresetActive = visualPreset == gfx::VisualPreset::Light;
     // Where pane 0's squad cards and HUD buttons were drawn this frame, for
     // the HUD input tests (native driver / browser probe) that aim real taps
     // at them (and keep world taps clear of the floating action menu).
@@ -2399,7 +2665,11 @@ int main() {
                                              paneRects[pane], windowHeight, cameras[pane],
                                              pane == 0 ? &hudLayout0 : nullptr,
                                              pane == 0 ? &roundPanelBottom : nullptr,
-                                             netInfoPtr);
+                                             netInfoPtr, &lightPresetActive);
+      // A look setting, not a match action: honoured during replay too.
+      if (hud.lightPreset) {
+        nextVisualPreset = *hud.lightPreset ? gfx::VisualPreset::Light : gfx::VisualPreset::Dark;
+      }
       // Replay is view-only: while it is showing, HUD presses must not leak
       // into the live match (return to Live first).
       if (!replayActive[pane]) {
@@ -2534,6 +2804,7 @@ int main() {
       if (timelineUi.seekTick) playback.SeekTick(timeline, game, *timelineUi.seekTick);
       if (timelineUi.seekFrame) playback.SeekFrame(timeline, game, *timelineUi.seekFrame);
       if (timelineUi.togglePlay) playback.TogglePlay(timeline, game);
+      if (timelineUi.toggleSpeed) halfSpeedToggleRequested = true;
       if (timelineUi.live) playback.Deactivate();
     }
 
@@ -2914,23 +3185,39 @@ int main() {
                        showFps, showRotationDome,
                        showServerMemory, smoothedFps, frameMs, fovMs, frameStats, &bombPanel,
                        roundPanelBottom + 6.0f, wasmHeapBytes);
-    if (darkMode != wasDarkMode) gfx::ApplyThermalProfile(darkMode, &debugOptions);
-    if (aoPresetIndex != wasAoPreset) {
+    // The debug panel's "Dark mode" checkbox drives the same visual preset
+    // as the Round panel's Visual popup (issue #515).
+    if (!nextVisualPreset && darkMode != wasDarkMode) {
+      nextVisualPreset = darkMode ? gfx::VisualPreset::Dark : gfx::VisualPreset::Light;
+    }
+    if (nextVisualPreset) {
+      selectVisualPreset(*nextVisualPreset);
+      StoreVisualPreset(*nextVisualPreset);
+    } else if (aoPresetIndex != wasAoPreset) {
       // A hand-picked preset also stops the auto-fallback from re-downgrading.
       aoPinned = true;
       // Tuned sliders persist per preset: the outgoing preset keeps them,
       // the incoming one restores its own (defaults until edited).
-      saveCurrentLook(wasAoPreset);
-      applyPresetLook(presetLooks[aoPresetIndex]);
+      presetLooks.Save(wasAoPreset, debugOptions);
+      presetLooks.Restore(aoPresetIndex, &debugOptions);
     } else if (lightingReset) {
       // "Reset to preset": rebuild the active slot from the preset defaults.
-      presetLooks[aoPresetIndex] = presetLookDefaults(aoPresetIndex, darkMode);
-      applyPresetLook(presetLooks[aoPresetIndex]);
+      presetLooks.ResetSlot(aoPresetIndex);
+      presetLooks.Restore(aoPresetIndex, &debugOptions);
     } else if (debugOptions.voxelAo != wasVoxelAo) {
       // Any hand-tuned voxel knob pins too: the fallback would overwrite it
       // (and could re-enable a term the user just switched off).
       aoPinned = true;
     }
+#ifdef __EMSCRIPTEN__
+    // Follow the other canvas of the split view (and its stored choice).
+    if (const gfx::VisualPreset pagePreset = tbgwaf_visual_preset_load()
+                                                 ? gfx::VisualPreset::Light
+                                                 : gfx::VisualPreset::Dark;
+        !nextVisualPreset && pagePreset != visualPreset) {
+      selectVisualPreset(pagePreset);
+    }
+#endif
     if (remoteMode) {
       remote->SetMemoryWatch(showServerMemory);
       if (showServerMemory) {

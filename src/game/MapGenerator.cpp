@@ -6656,8 +6656,8 @@ void EmitFacades(Scene* scene, const CityPlan& city, const std::vector<Parcel>& 
             const glm::vec2 out(dir.y, -dir.x);
             constexpr float kInnerFace = 0.3f + 0.25f;  // Wall thickness + floor inset.
             constexpr float kBalconyDepth = 0.95f;
-            const glm::vec2 i0 = a + dir * u0 - out * (kInnerFace + 0.1f);
-            const glm::vec2 i1 = a + dir * u1 - out * (kInnerFace + 0.1f);
+            const glm::vec2 i0 = a + dir * u0 - out * kInnerFace;
+            const glm::vec2 i1 = a + dir * u1 - out * kInnerFace;
             const glm::vec2 o0 = a + dir * u0 + out * kBalconyDepth;
             const glm::vec2 o1 = a + dir * u1 + out * kBalconyDepth;
             const glm::vec2 probe = a + dir * (0.5f * (u0 + u1)) - out * (kInnerFace + 0.05f);

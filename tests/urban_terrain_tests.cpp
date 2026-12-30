@@ -76,6 +76,43 @@ float FootprintWidth(const Obstacle& o) {
   return longest > 1e-3f ? std::fabs(area) * 0.5f / longest : 0.0f;
 }
 
+// Samples along a wall's edge every `step` (arclength) inside the square
+// `half`, skipping `cornerClear` either side of each corner: the point, the
+// local raised unit normal and the local unit direction.
+struct EdgeSample {
+  glm::vec2 p, n, dir;
+};
+std::vector<EdgeSample> EdgeSamples(const TerrainWall& wall, float step, float half,
+                                    float cornerClear = 3.0f) {
+  std::vector<EdgeSample> out;
+  const std::vector<glm::vec2> line = TerrainWallPolyline(wall);
+  for (size_t k = 0; k + 1 < line.size(); ++k) {
+    const glm::vec2 a = line[k], b = line[k + 1];
+    const float length = glm::distance(a, b);
+    const glm::vec2 dir = (b - a) / length;
+    glm::vec2 n(-dir.y, dir.x);
+    if (glm::dot(n, wall.raisedNormal) < 0.0f) n = -n;
+    for (float t = cornerClear; t <= length - cornerClear; t += step) {
+      const glm::vec2 p = a + dir * t;
+      if (std::max(std::fabs(p.x), std::fabs(p.y)) > half) continue;
+      out.push_back({p, n, dir});
+    }
+  }
+  return out;
+}
+
+// Distance from `p` to a wall's edge polyline.
+float EdgeDistance(const TerrainWall& wall, glm::vec2 p) {
+  const std::vector<glm::vec2> line = TerrainWallPolyline(wall);
+  float best = 1e9f;
+  for (size_t k = 0; k + 1 < line.size(); ++k) {
+    const glm::vec2 a = line[k], e = line[k + 1] - a;
+    const float t = std::clamp(glm::dot(p - a, e) / glm::dot(e, e), 0.0f, 1.0f);
+    best = std::min(best, glm::distance(p, a + e * t));
+  }
+  return best;
+}
+
 void TestControlsAndDeterminism() {
   auto c = TerrainConfig();
   const Scene on = GenerateUrbanMap(7, c), repeat = GenerateUrbanMap(7, c);
@@ -123,9 +160,9 @@ void TestControlsAndDeterminism() {
 
 void TestPinnedTerrainFingerprints() {
   struct Expected { uint32_t seed; size_t walls; float minHeight, maxHeight; };
-  for (const Expected& e : {Expected{7, 2, 0.000000f, 4.680593f},
-                            Expected{42, 1, 0.000000f, 5.304327f},
-                            Expected{2024, 3, 0.000000f, 8.750013f}}) {
+  for (const Expected& e : {Expected{7, 2, 0.000000f, 7.058305f},
+                            Expected{42, 1, 0.000000f, 6.096013f},
+                            Expected{2024, 2, 0.000000f, 10.125371f}}) {
     currentSeed = e.seed;
     const Scene s = GenerateUrbanMap(e.seed, TerrainConfig());
     const auto range = std::minmax_element(s.ground.heights.begin(), s.ground.heights.end());
@@ -216,6 +253,96 @@ void TestSeedInvariants() {
   }
 }
 
+// Issue #517: level edges are bent polylines (graphs over their main axis,
+// corners at any angle), never closer than two level bands plus a strip to
+// each other, the tiers they split are valid convex pieces, no block
+// straddles an edge or comes within the band of it, and the at-grade
+// highway climbs within the ramp grade.
+void TestBentLevelEdges() {
+  const auto c = TerrainConfig();
+  int acute = 0, right = 0, obtuse = 0, onMapCorners = 0, walls = 0;
+  for (currentSeed = 1; currentSeed <= 60; ++currentSeed) {
+    const Scene s = GenerateUrbanMap(currentSeed, c);
+    const float half = s.mapHalfExtent;
+    for (const TerrainWall& wall : s.terrainWalls) {
+      ++walls;
+      const std::vector<glm::vec2>& line = wall.points;
+      CHECK(line.size() >= 5);  // Tails, the straight artery stretch and at least two corners.
+      CHECK(std::fabs(glm::dot(wall.dir, wall.raisedNormal)) < 1e-4f);
+      for (size_t k = 0; k + 1 < line.size(); ++k) {
+        // A graph over the main axis, so every line along the normal
+        // meets it once and its sides are well defined.
+        CHECK(glm::dot(wall.dir, line[k + 1] - line[k]) > 1.0f);
+      }
+      for (size_t k = 1; k + 1 < line.size(); ++k) {
+        const glm::vec2 in = glm::normalize(line[k] - line[k - 1]);
+        const glm::vec2 out = glm::normalize(line[k + 1] - line[k]);
+        const float interior =
+            180.0f - std::acos(std::clamp(glm::dot(in, out), -1.0f, 1.0f)) * 57.29578f;
+        if (std::max(std::fabs(line[k].x), std::fabs(line[k].y)) < half - 5.0f) {
+          ++onMapCorners;
+          if (interior < 80.0f) ++acute;
+          else if (interior <= 100.0f) ++right;
+          else ++obtuse;
+        }
+      }
+      // The edge itself is where the level steps.
+      for (const EdgeSample& e : EdgeSamples(wall, 7.0f, half - 2.0f)) {
+        CHECK(TerrainWallOffset(wall, e.p + e.n * 0.5f) > 0.0f);
+        CHECK(TerrainWallOffset(wall, e.p - e.n * 0.5f) < 0.0f);
+      }
+    }
+    // Edges never cross or crowd each other.
+    for (size_t i = 0; i < s.terrainWalls.size(); ++i) {
+      for (size_t j = i + 1; j < s.terrainWalls.size(); ++j) {
+        for (const EdgeSample& e : EdgeSamples(s.terrainWalls[i], 1.0f, 3.0f * half, 0.0f)) {
+          CHECK(EdgeDistance(s.terrainWalls[j], e.p) >= 2.0f * 6.4f + 2.0f - 0.05f);
+        }
+      }
+    }
+    // Tiers: convex, real pieces whose height is every raised side they lie on.
+    const std::vector<glm::vec2> square = {{-half, -half}, {half, -half}, {half, half}, {-half, half}};
+    float tierArea = 0.0f;
+    for (const TerrainTier& tier : TerrainTiers(s.terrainWalls, {}, square)) {
+      CHECK(tier.polygon.size() >= 3);
+      const float area = PolygonSignedArea(tier.polygon);
+      tierArea += std::fabs(area);
+      for (size_t i = 0; i < tier.polygon.size(); ++i) {
+        const glm::vec2 a = tier.polygon[i], b = tier.polygon[(i + 1) % tier.polygon.size()];
+        const glm::vec2 q = tier.polygon[(i + 2) % tier.polygon.size()];
+        const float turn = (b - a).x * (q - b).y - (b - a).y * (q - b).x;
+        CHECK(turn * area >= -1e-2f);
+      }
+    }
+    CHECK(std::fabs(tierArea - 4.0f * half * half) < 1.0f);
+    // Blocks keep off the level bands, each wholly on one side of every edge.
+    for (const UrbanBlock& block : UrbanBlocks(currentSeed, c)) {
+      for (const TerrainWall& wall : s.terrainWalls) {
+        const float side = TerrainWallOffset(wall, block.vertices[0]);
+        for (size_t i = 0; i < block.vertices.size(); ++i) {
+          const glm::vec2 a = block.vertices[i], b = block.vertices[(i + 1) % block.vertices.size()];
+          for (int k = 0; k <= 8; ++k) {
+            const glm::vec2 p = glm::mix(a, b, k / 8.0f);
+            CHECK(TerrainWallOffset(wall, p) * side > 0.0f);
+            CHECK(EdgeDistance(wall, p) >= 3.2f - 0.05f);
+          }
+        }
+      }
+    }
+    // The at-grade artery climbs each level within the ramp grade.
+    const auto roads = UrbanRoads(currentSeed, c);
+    const auto& line = roads[0].centerline;
+    for (size_t i = 0; i + 1 < line.size(); ++i) {
+      const float run = glm::distance(glm::vec2(line[i].x, line[i].z), glm::vec2(line[i + 1].x, line[i + 1].z));
+      if (run > 1e-3f) CHECK(std::fabs(line[i + 1].y - line[i].y) / run <= 0.30f + 0.01f);
+    }
+  }
+  std::printf("bent edges: %d walls, %d on-map corners (%d acute, %d right, %d obtuse)\n", walls,
+              onMapCorners, acute, right, obtuse);
+  CHECK(onMapCorners >= walls);
+  CHECK(acute > 0 && right > 0 && obtuse > 0);
+}
+
 void TestReachabilitySeed(uint32_t only) {
   for (uint32_t seed : {7u, 42u, 2024u, 16u}) {
     if (seed != only) continue;
@@ -230,17 +357,21 @@ void TestReachabilitySeed(uint32_t only) {
     // whatever stairs and ramps the route needs. Blocks spilling past the
     // playable square (issue #398) may keep all their sidewalk probes
     // off-map, where the navmesh ends; the guarantee holds on-map only.
+    // So do blocks in the square's corners past the playable disc.
     for (const UrbanBlock& block : UrbanBlocks(seed, c)) {
-      bool spills = false;
-      for (const glm::vec2& v : block.vertices) {
+      bool spills = false, onMap = false;
+      for (size_t edge = 0; edge < block.vertices.size(); ++edge) {
+        const glm::vec2 v = block.vertices[edge];
         spills |= std::max(std::fabs(v.x), std::fabs(v.y)) > s.mapHalfExtent - 1e-3f;
+        const glm::vec2 m = 0.5f * (v + block.vertices[(edge + 1) % block.vertices.size()]);
+        onMap |= InsidePlayableArea(s, m.x, m.y, 1.0f);
       }
-      if (spills) continue;
+      if (spills || !onMap) continue;
       bool reachable = false, walkable = false;
       for (size_t edge = 0; edge < block.vertices.size() && !reachable; ++edge) {
         const auto a = block.vertices[edge], b = block.vertices[(edge + 1) % block.vertices.size()];
         const glm::vec2 d = glm::normalize(b - a), p = (a + b) * 0.5f + glm::vec2(-d.y, d.x) * 0.75f;
-        if (!nav.IsWalkable(p.x, p.y)) continue;
+        if (!InsidePlayableArea(s, p.x, p.y, 0.5f) || !nav.IsWalkable(p.x, p.y)) continue;
         walkable = true;
         bool ok = true;
         for (int id : {0, 3}) {
@@ -280,20 +411,26 @@ void TestWallCoverAndCollision() {
   const Scene s = GenerateUrbanMap(7, TerrainConfig());
   NavMesh nav;
   nav.Build(s.obstacles, s.mapHalfExtent, constants::kAgentRadius, &s.ground, &s.walkSurfaces);
+  // The cliff walls are unseen nav-only prisms; street items standing by
+  // the brink on the level would spoil the top-line probe, so it checks
+  // the cliff's own walls.
+  std::vector<Obstacle> cliffWalls;
+  for (const Obstacle& o : s.obstacles) {
+    if (o.navOnly) cliffWalls.push_back(o);
+  }
   int checked = 0;
   for (const TerrainWall& wall : s.terrainWalls) {
-    const glm::vec2 n = wall.raisedNormal;
-    for (float t = -s.mapHalfExtent; t <= s.mapHalfExtent; t += 4.0f) {
-      // Walk the step line; wherever the cliff stands (its nav wall blocks
-      // the line), it blocks low LOS across and leaves the top line clear.
-      const glm::vec2 onLine = wall.origin + wall.dir * t;
-      // The wall's origin is the step line, where the unseen cliff wall stands.
-      const glm::vec2 box = onLine;
-      if (std::max(std::fabs(box.x), std::fabs(box.y)) > s.mapHalfExtent - 10.0f) continue;
+    for (const EdgeSample& sample : EdgeSamples(wall, 4.0f, s.mapHalfExtent - 10.0f, 4.0f)) {
+      // Walk the edge; wherever the cliff stands (its nav wall blocks the
+      // edge), it blocks low LOS across and leaves the top line clear.
+      const glm::vec2 n = sample.n;
+      const glm::vec2 box = sample.p;
+      // Past the playable circle the boundary ring stands instead.
+      if (!InsidePlayableArea(s, box.x, box.y, 3.0f)) continue;
       if (nav.IsWalkable(box.x, box.y)) continue;  // A gap or off the cliff.
       // A sliver beside a ramp opening is unwalkable too (the cliff beside
       // the ramp) but has no wall: only a continuous cliff counts.
-      const glm::vec2 before = box - wall.dir * 1.5f, after = box + wall.dir * 1.5f;
+      const glm::vec2 before = box - sample.dir * 1.5f, after = box + sample.dir * 1.5f;
       if (nav.IsWalkable(before.x, before.y) || nav.IsWalkable(after.x, after.y)) continue;
       // Probes just inside the level's sidewalk ring and just outside the
       // stair strip, where the profile must be a clean full step: a flight,
@@ -313,7 +450,7 @@ void TestWallCoverAndCollision() {
       const glm::vec3 high(high2.x, lowY + 0.6f, high2.y);
       CHECK(!LineOfSightClear(low, high, s.obstacles));
       CHECK(LineOfSightClear({low.x, highY + 0.2f, low.z},
-                             {high.x, highY + 0.2f, high.z}, s.obstacles));
+                             {high.x, highY + 0.2f, high.z}, cliffWalls));
       ++checked;
     }
   }
@@ -398,10 +535,9 @@ void TestHighwayProfilesOverLevels() {
       // The step line is the wall strip's raised edge; the artery sample
       // nearest it is either at grade (ramped through) or well up on the
       // deck (flown over).
-      const glm::vec2 line = wall.origin;
       float best = 1e9f, lift = 0.0f;
       for (const auto& p : roads[0].centerline) {
-        const float d = std::fabs(glm::dot(glm::vec2(p.x, p.z) - line, wall.raisedNormal));
+        const float d = std::fabs(TerrainWallOffset(wall, glm::vec2(p.x, p.z)));
         if (d < best) {
           best = d;
           lift = p.y - s.ground.HeightAt(p.x, p.z);
@@ -446,23 +582,29 @@ void TestStreetsKeepClearOfLevels() {
       if (street.cls == UrbanStreetClass::Highway) continue;
       const glm::vec2 a(street.a.x, street.a.z), b(street.b.x, street.b.z);
       float expectedRise = 0.0f;  // Over every level it ramps through.
-      for (const TerrainWall& wall : s.terrainWalls) {
-        const float da = glm::dot(wall.raisedNormal, a - wall.origin);
-        const float db = glm::dot(wall.raisedNormal, b - wall.origin);
-        if ((da < 0.0f) != (db < 0.0f)) {
-          expectedRise += wall.rise * ((db >= 0.0f ? 1.0f : 0.0f) - (da >= 0.0f ? 1.0f : 0.0f));
-          continue;
-        }
-        // Both ends on one side: the band (3.2) plus the street's half width.
-        CHECK(std::min(std::fabs(da), std::fabs(db)) >= 3.2f + street.width * 0.5f - 0.05f);
-      }
       // A street bored under a level climbs inside the tunnel, between the
-      // tiers either side of the bore, not over the level above it.
+      // tiers either side of the bore, not over the level above it. (A bore
+      // may pass under a bend of one edge, both ends on its low side.)
       bool bored = false;
       for (const TerrainTunnel& tunnel : s.terrainTunnels) {
         for (int i = 0; i <= 20 && !bored; ++i) {
           bored = PointInConvexPolygon(glm::mix(a, b, static_cast<float>(i) / 20.0f), tunnel.bore);
         }
+      }
+      for (const TerrainWall& wall : s.terrainWalls) {
+        const float da = TerrainWallOffset(wall, a);
+        const float db = TerrainWallOffset(wall, b);
+        if ((da < 0.0f) != (db < 0.0f)) {
+          expectedRise += wall.rise * ((db >= 0.0f ? 1.0f : 0.0f) - (da >= 0.0f ? 1.0f : 0.0f));
+          continue;
+        }
+        // Both ends on one side: all along it the band (3.2) plus the
+        // street's half width stays clear (a bend may reach toward it).
+        float nearest = 1e9f;
+        for (int i = 0; i <= 64; ++i) {
+          nearest = std::min(nearest, EdgeDistance(wall, glm::mix(a, b, i / 64.0f)));
+        }
+        if (!bored) CHECK(nearest >= 3.2f + street.width * 0.5f - 0.05f);
       }
       if (!bored) CHECK(std::fabs((street.b.y - street.a.y) - expectedRise) < 0.3f);
     }
@@ -584,7 +726,7 @@ void TestTerrainZiplines() {
 
 void TestTerrainTunnels() {
   int highway = 0, local = 0, downhillExit = 0;
-  for (const uint32_t seed : {31u, 72u}) {
+  for (const uint32_t seed : {70u, 72u}) {
     currentSeed = seed;
     const Scene s = GenerateUrbanMap(seed, TerrainConfig());
     CHECK(!s.terrainTunnels.empty());
@@ -680,8 +822,8 @@ void TestTerrainTunnels() {
   // stand on the roof, not on the road in the tunnel below.
   MapGeneratorConfig city;
   city.features.terrain.mode = FeatureMode::On;
-  currentSeed = 31;
-  const Scene s = GenerateUrbanMap(31, city);
+  currentSeed = 4;
+  const Scene s = GenerateUrbanMap(4, city);
   int overBore = 0;
   for (const Obstacle& o : s.obstacles) {
     if (!IsStreetFixture(o.kind)) continue;
@@ -929,15 +1071,16 @@ void TestLevelEdgeDistances() {
   CHECK(std::fabs(at(6.0f, 0.0f) - 1.0f) < 0.02f);
 }
 
-// Seed 21 raises stair-and-shell buildings over a tunnel bore (seed 87 did before
-// the round map's square grew, issue #398): its ground
+// Seed 11 raises stair-and-shell buildings over a tunnel bore (seed 21 did
+// before the level edges bent, issue #517; seed 87 before the round map's
+// square grew, issue #398): its ground
 // floor is the roof level and its stair foot stands on the roof, not on the
 // road in the bore. A route to the upper floor must climb the stair from the
 // roof (never hop up from the road below), and a figure on the roof must not
 // walk through the building's walls.
 void TestBuildingOverTunnelRoof() {
-  currentSeed = 21;
-  const Scene s = GenerateUrbanMap(21, TerrainConfig());
+  currentSeed = 11;
+  const Scene s = GenerateUrbanMap(11, TerrainConfig());
   NavMesh nav;
   nav.Build(s.obstacles, s.mapHalfExtent, constants::kAgentRadius, &s.ground,
             &s.walkSurfaces, &s.terrainTunnels);
@@ -1020,10 +1163,10 @@ void TestBuildingOverTunnelRoof() {
 
 // A figure on the tier beside a tunnel roof steps onto the slab anywhere along
 // its long edges, not only at the declared connection points: the movement
-// frontier must carry across the slab edge (seed 87, start near an edge end).
+// frontier must carry across the slab edge (seed 84, start near an edge end).
 void TestRoofReachableFromAnyEdgePoint() {
-  currentSeed = 87;
-  const Scene s = GenerateUrbanMap(87, TerrainConfig());
+  currentSeed = 84;
+  const Scene s = GenerateUrbanMap(84, TerrainConfig());
   NavMesh nav;
   nav.Build(s.obstacles, s.mapHalfExtent, constants::kAgentRadius, &s.ground,
             &s.walkSurfaces, &s.terrainTunnels);
@@ -1077,6 +1220,7 @@ int main(int argc, char** argv) {
       TBG_TEST(TestNoWalkableCliffLinks_7_9),
       TBG_TEST(TestNoWalkableCliffLinks_10_12),
       TBG_TEST(TestControlsAndDeterminism),
+      TBG_TEST(TestBentLevelEdges),
       TBG_TEST(TestPinnedTerrainFingerprints),
       TBG_TEST(TestSeedInvariants),
       TBG_TEST(TestReachability_7),

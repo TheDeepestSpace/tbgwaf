@@ -671,19 +671,21 @@ void TestWalkOutBends() {
 
 void TestUrbanStairClicks() {
   // Seed 2929826991, west-side staircases (reported on PR #435): the move
-  // boundary covered these stair feet while the click's route came back
+  // boundary covered stair feet while the click's route came back
   // over budget. The window walk-outs bend, and overlapping padded wall
   // pieces swallow the visibility graph's corners, so its routes detoured
-  // around corridors the reach field walks straight through.
+  // around corridors the reach field walks straight through. The clicks
+  // below were re-picked after #517 reshaped this seed's terrain.
   const Scene scene = GenerateUrbanMap(2929826991u);
   const float speed = constants::kMoveSpeed;
   const float budget = speed * constants::kRoundDuration;
   const struct {
     glm::vec3 start, goal;
   } cases[] = {
-      {{-88.16f, 0, 95.95f}, {-87.91f, 11.15f, 88.20f}},
-      {{-116.84f, 0, 55.38f}, {-123.84f, 11.15f, 52.38f}},
-      {{-121.66f, 0, -19.55f}, {-125.66f, 11.15f, -21.55f}},
+      {{-113.16f, 0, 94.58f}, {-100.39f, 5.58f, 97.19f}},
+      {{-121.02f, 0, 59.58f}, {-117.73f, 6.23f, 52.98f}},
+      {{-121.10f, 0, 8.68f}, {-109.79f, 13.97f, -0.64f}},
+      {{-129.46f, 0, 69.94f}, {-133.01f, 5.83f, 69.01f}},
   };
   for (const auto& test : cases) {
     glm::vec3 start = test.start;

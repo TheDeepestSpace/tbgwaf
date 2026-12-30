@@ -2768,6 +2768,7 @@ void TestFurnitureHugsSidewalksAndRespectsClearances() {
   const MapGeneratorConfig off = FurnitureConfig(FeatureMode::Off);
   int hydrants = 0;
   int meters = 0;
+  int mailboxes = 0;
   for (uint32_t seed : kSeeds) {
     const Scene bare = GenerateUrbanMap(seed, off);
     const Scene scene = GenerateUrbanMap(seed, on);
@@ -2799,14 +2800,17 @@ void TestFurnitureHugsSidewalksAndRespectsClearances() {
       const float halfOut = 0.5f * std::max(size.x, size.z);
       const bool hydrant = o.fixtureModel == StreetFixtureModel::FireHydrant;
       const bool meter = o.fixtureModel == StreetFixtureModel::ParkingMeter;
-      if (hydrant || meter) {
+      const bool mailbox = o.fixtureModel == StreetFixtureModel::Mailbox;
+      if (hydrant || meter || mailbox) {
         hydrants += hydrant;
         meters += meter;
-        const float height = meter ? 1.35f : 0.70f;
-        const float width = meter ? 0.22f : 0.26f;
+        mailboxes += mailbox;
+        const glm::vec3 expected = mailbox ? glm::vec3(0.34f, 1.05f, 0.26f)
+                                  : meter ? glm::vec3(0.22f, 1.35f, 0.22f)
+                                          : glm::vec3(0.26f, 0.70f, 0.26f);
         CHECK(std::fabs(o.fixtureBaseY - o.bounds.min.y - 0.12f) < kEps);
-        CHECK(std::fabs(o.bounds.max.y - o.fixtureBaseY - height) < kEps);
-        CHECK(std::fabs(size.x - width) < kEps && std::fabs(size.z - width) < kEps);
+        CHECK(glm::distance(glm::vec3(size.x, o.bounds.max.y - o.fixtureBaseY, size.z),
+                            expected) < kEps);
       }
       bool onSidewalk = false;
       for (const UrbanBlock& block : blocks) {
@@ -2818,8 +2822,8 @@ void TestFurnitureHugsSidewalksAndRespectsClearances() {
                                               block.vertices[(e + 1) % block.vertices.size()]));
         }
         onSidewalk |= edgeDistance <= on.sidewalkWidth;
-        if (hydrant || meter) {
-          // The hydrant outlet (-Z) faces the curb, the meter dial (+Z) the sidewalk.
+        if (hydrant || meter || mailbox) {
+          // The hydrant outlet (-Z) faces the curb, the meter dial and mail slot (+Z) the sidewalk.
           const glm::vec2 outward(std::sin(o.fixtureYaw), -std::cos(o.fixtureYaw));
           CHECK(DistanceToConvexPolygon(center + outward * (edgeDistance + 0.1f),
                                         block.vertices) > 0.099f);
@@ -2839,6 +2843,7 @@ void TestFurnitureHugsSidewalksAndRespectsClearances() {
 
   CHECK(hydrants > 0);
   CHECK(meters > 0);
+  CHECK(mailboxes > 0);
   // Auto is unconditional: it matches the forced-On scene for every seed.
   for (uint32_t seed = 1; seed <= 12; ++seed) {
     MapGeneratorConfig base = OldSizeConfig();

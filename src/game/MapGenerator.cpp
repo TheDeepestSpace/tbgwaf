@@ -6797,7 +6797,7 @@ constexpr FurnitureSpec kFurnitureSpecs[] = {
     {StreetFixtureModel::FireHydrant},
     {StreetFixtureModel::None, {0.12f, 2.40f, 0.12f}},  // Street sign post.
     {StreetFixtureModel::None, {0.16f, 5.40f, 0.16f}},  // Lamp post.
-    {StreetFixtureModel::None, {0.34f, 1.05f, 0.26f}},  // Mailbox.
+    {StreetFixtureModel::Mailbox},
 };
 constexpr FurnitureSpec kParkingMeter{StreetFixtureModel::ParkingMeter};
 constexpr int kFurnitureKinds = static_cast<int>(sizeof(kFurnitureSpecs) / sizeof(FurnitureSpec));

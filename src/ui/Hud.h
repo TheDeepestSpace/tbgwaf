@@ -78,6 +78,9 @@ struct HudActions {
   // Set when the pane's Playbook view edited its team's squad-wide reaction
   // table; a config edit, not a turn action.
   std::optional<tactics::SquadPlaybook> playbook;
+  // Visual preset picked in the Round panel's Visual popup (issue #515):
+  // false = Dark, true = Light. Set only on the frame the choice changes.
+  std::optional<bool> lightPreset;
 };
 
 // Window-space centers of the HUD buttons actually drawn this frame, keyed
@@ -116,10 +119,20 @@ struct NetHudInfo {
 // above the timeline and taps only move the marker; off (mouse), a click
 // commits and no buttons are drawn.
 void SetTouchHud(bool touch);
+
+// `lightPreset` (issue #515; null = no button, as in the visual goldens):
+// the active visual preset. A "Visual" button on the Commit row opens a
+// small popup offering only Dark / Light; a pick is reported through
+// HudActions::lightPreset (the caller applies it).
 HudActions DrawHud(const tactics::GameLogic& game, tactics::Team team, bool planning,
                    const PaneRect& rect, int windowHeight, const gfx::OrbitCamera& camera,
                    HudLayout* layout = nullptr, float* roundPanelBottom = nullptr,
-                   const NetHudInfo* net = nullptr);
+                   const NetHudInfo* net = nullptr, const bool* lightPreset = nullptr);
+
+// The Visual popup's body: touch-sized Dark / Light buttons, the active one
+// highlighted. Returns true (and updates `lightPreset`) when a different
+// preset was pressed. Their centers go into `layout` when non-null.
+bool DrawVisualPresetButtons(bool& lightPreset, HudLayout* layout = nullptr);
 
 // Figure state symbology (replaces the old 3D ground rings): a 2D
 // drone-tracker box over each own figure, sized from its projected

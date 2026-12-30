@@ -9,7 +9,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 BUILD_DIR="${1:-build}"
 
-cmake --build "$BUILD_DIR" --target tactics_visual_tests tactics_map_visual_tests
+cmake --build "$BUILD_DIR" --target tactics_visual_tests tactics_map_visual_tests \
+  tactics_integration_visual tbgwaf_server_testctl
 
 LIBGL_ALWAYS_SOFTWARE=1 SDL_VIDEODRIVER=x11 \
   xvfb-run --auto-servernum --server-args='-screen 0 1280x1024x24' \
@@ -19,5 +20,10 @@ LIBGL_ALWAYS_SOFTWARE=1 SDL_VIDEODRIVER=x11 \
   xvfb-run --auto-servernum --server-args='-screen 0 1280x1024x24' \
   "$BUILD_DIR/tactics_map_visual_tests" --update-baselines
 
-echo "Done. Review the changed PNGs under tests/goldens/ and tests/map_goldens/" \
+LIBGL_ALWAYS_SOFTWARE=1 SDL_VIDEODRIVER=x11 \
+  xvfb-run --auto-servernum --server-args='-screen 0 1280x1024x24' \
+  "$BUILD_DIR/tactics_integration_visual" --no-video --update-baselines \
+  --server "$BUILD_DIR/tbgwaf_server_testctl" --out "$BUILD_DIR/integration_visual_out"
+
+echo "Done. Review the changed PNGs under tests/goldens/, tests/map_goldens/ and tests/integration_goldens/" \
      "and commit them."

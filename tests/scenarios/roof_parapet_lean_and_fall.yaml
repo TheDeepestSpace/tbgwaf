@@ -62,3 +62,6 @@ script:
   - action: commit
   - assert: {unit: 0, alive: false}
   - assert: {unit: 1, alive: true}
+  # Issue #522: no drawn body part (head, torso, limbs) inside or through
+  # the parapet in any frame of the fall -- it drapes over or crumples.
+  - assert: {unit: 0, ragdoll_clear_of_rails: true, tolerance: 0.02}

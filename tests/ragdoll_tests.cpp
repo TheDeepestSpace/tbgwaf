@@ -9,6 +9,7 @@
 #include "gfx/FigureRig.h"
 #include "game/Geometry.h"
 #include "gfx/Ragdoll.h"
+#include "RagdollBodyCheck.h"
 
 namespace {
 
@@ -300,6 +301,56 @@ void TestRoofParapetBlocksBody() {
   gfx::SetRagdollObstacles({});
 }
 
+// Issue #522: the drawn body (head sphere, torso, limbs -- not just the
+// joints) never ends up inside or through a roof parapet in any frame of a
+// fall into it: it drapes over the top or crumples against the wall. Covers
+// walkable-roof (0.9) and taller (1.1) parapets, a few stand-off distances
+// and shot strengths, so a head thrown over the top while the neck stays
+// behind (or a thin wall slipping between two joints) is caught.
+void TestBodyNeverInsideParapet() {
+  tactics::Obstacle roof;  // Building block, roof top at y = 5.
+  roof.bounds.min = glm::vec3(0.0f, 0.0f, -10.0f);
+  roof.bounds.max = glm::vec3(11.0f, 5.0f, 10.0f);
+  tactics::HeightField none;
+  gfx::SetRagdollKeepInFlight(false);
+  gfx::SetRagdollGround({}, none);
+  gfx::SetRagdollObstacles({roof});
+  float worst = 0.0f;
+  for (const float height : {0.9f, 1.1f}) {
+    tactics::MassingDetail parapet;
+    parapet.kind = tactics::MassingDetail::Kind::Parapet;
+    parapet.footprint = {glm::vec2(10.75f, -10.0f), glm::vec2(11.0f, -10.0f),
+                         glm::vec2(11.0f, 10.0f), glm::vec2(10.75f, 10.0f)};
+    parapet.y0 = 5.0f;
+    parapet.y1 = 5.0f + height;
+    gfx::SetRagdollRails({parapet});
+    for (const float x : {10.0f, 10.2f, 10.4f}) {
+      for (const float axisLen : {1.0f, tactics::constants::kBlastAxisLength}) {
+        for (int id = 1; id <= 12; ++id) {
+          tactics::Unit u = Downed(id, 0.0f);
+          u.position = glm::vec3(x, 5.0f, 0.0f);  // Shot travels +X, into the parapet.
+          u.knockdownAxis *= axisLen;
+          const ragdoll_check::Penetration p = ragdoll_check::DeepestBodyPenetration(u, {parapet});
+          if (p.depth > 0.02f) {
+            std::fprintf(stderr,
+                         "  parapet %.1f, x %.2f, axis %.1f, id %d: body %.3f deep at frame %d "
+                         "(%.2f, %.2f, %.2f)\n",
+                         height, x, axisLen, id, p.depth, p.step, p.at.x, p.at.y, p.at.z);
+          }
+          worst = std::max(worst, p.depth);
+          // Still held on the roof by it.
+          const gfx::RagdollPose rest = gfx::SampleRagdollStep(u, gfx::kRagdollSteps);
+          CHECK(rest[gfx::kRagPelvis].y > 4.9f);
+        }
+      }
+    }
+  }
+  std::printf("TestBodyNeverInsideParapet: deepest body penetration %.4f m\n", worst);
+  CHECK(worst <= 0.02f);
+  gfx::SetRagdollRails({});
+  gfx::SetRagdollObstacles({});
+}
+
 // Dying flush against a wall must not turn the wall push-out into velocity
 // (the body used to be flung away and through the map).
 void TestWallPushOutDoesNotLaunchBody() {
@@ -560,6 +611,7 @@ int main() {
   TestRestsOnRamp();
   TestDeckRailBlocksBody();
   TestRoofParapetBlocksBody();
+  TestBodyNeverInsideParapet();
   TestSettlesAtRampTop();
   TestGunReleaseAndDrop();
   TestOnlyDownedUnitsRagdoll();

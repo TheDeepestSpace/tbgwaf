@@ -193,6 +193,32 @@ struct RailCollider {
   std::vector<glm::vec2> footprint;  // Convex, counter-clockwise.
   float yLo = 0.0f, yHi = 0.0f;
 };
+
+// Body capsules against the rails (issue #522): segment a-b swept by
+// `radius`, sized to the parts BuildRagdollFigure draws (FigureRig.cpp), so
+// the whole drawn body -- not just its joints -- stays out of a rail. A thin
+// parapet could otherwise sit between two joints (head on the far side, neck
+// buried in the wall). a == b is a sphere.
+struct BodyCapsule {
+  int a, b;
+  float radius;
+};
+const BodyCapsule kBodyCapsules[] = {
+    {kRagHead, kRagHead, 0.36f},           // Head sphere (kHeadRadius).
+    {kRagHead, kRagNeck, 0.14f},           // Neck: head into the torso top.
+    {kRagNeck, kRagPelvis, 0.23f},         // Torso ellipsoid core (half depth)...
+    {kRagShoulderL, kRagHipL, 0.12f},      // ...and its flanks (half width 0.31).
+    {kRagShoulderR, kRagHipR, 0.12f},
+    {kRagShoulderL, kRagShoulderR, 0.14f},
+    {kRagShoulderL, kRagElbowL, 0.11f},    // Upper arms (kArmRadius)...
+    {kRagShoulderR, kRagElbowR, 0.11f},
+    {kRagElbowL, kRagHandL, 0.10f},        // ...forearms (0.92x).
+    {kRagElbowR, kRagHandR, 0.10f},
+    {kRagHipL, kRagKneeL, 0.14f},          // Thighs (kLegRadius)...
+    {kRagHipR, kRagKneeR, 0.14f},
+    {kRagKneeL, kRagFootL, 0.135f},        // ...shins (0.94x).
+    {kRagKneeR, kRagFootR, 0.135f},
+};
 std::vector<RailCollider>& Rails() {
   static std::vector<RailCollider> rails;
   return rails;
@@ -310,43 +336,158 @@ glm::vec3 PushOutOfFigures(glm::vec3& p, float r) {
   return total;
 }
 
-// Pushes a point of radius `r` out of any deck rail it overlaps, back through
-// the face on the side `prev` (its previous position) came from, so a thin
-// rail can't be tunnelled through or the body popped out the far side.
-// Returns the normal used (zero if none).
-glm::vec3 PushOutOfRails(glm::vec3& p, const glm::vec3& prev, float r) {
+// Exact signed distance (outside positive) from `p` to a rail's prism, and
+// its outward gradient in `normal`. The prism is convex, so this is convex
+// along any line (one minimum along a bone).
+float RailDistance(const RailCollider& rail, const glm::vec3& p, glm::vec3* normal) {
+  const glm::vec2 q(p.x, p.z);
+  const size_t n = rail.footprint.size();
+  float maxLine = -1e30f;  // Largest edge-line distance (the inside distance).
+  glm::vec2 lineN(0.0f);
+  float best2 = 1e30f;     // Squared distance to the outline (used when outside).
+  glm::vec2 bestQ = q;
+  for (size_t i = 0; i < n; ++i) {
+    const glm::vec2 a = rail.footprint[i], b = rail.footprint[(i + 1) % n];
+    const glm::vec2 e = b - a;
+    const float len2 = glm::dot(e, e);
+    if (len2 < 1e-12f) continue;
+    const float len = std::sqrt(len2);
+    const glm::vec2 en(e.y / len, -e.x / len);  // Outward for CCW.
+    const float d = glm::dot(en, q - a);
+    if (d > maxLine) { maxLine = d; lineN = en; }
+    const glm::vec2 c = a + e * glm::clamp(glm::dot(q - a, e) / len2, 0.0f, 1.0f);
+    const float c2 = glm::dot(q - c, q - c);
+    if (c2 < best2) { best2 = c2; bestQ = c; }
+  }
+  glm::vec2 nxz = lineN;
+  float dxz = maxLine;
+  if (maxLine > 0.0f) {  // Outside the footprint: true distance to its outline.
+    dxz = std::sqrt(best2);
+    nxz = dxz > 1e-6f ? (q - bestQ) / dxz : lineN;
+  }
+  const float dyTop = p.y - rail.yHi, dyBot = rail.yLo - p.y;
+  const float dy = std::max(dyTop, dyBot);
+  const float ny = dyTop >= dyBot ? 1.0f : -1.0f;
+  if (dxz > 0.0f && dy > 0.0f) {
+    const float d = std::sqrt(dxz * dxz + dy * dy);
+    *normal = glm::vec3(nxz.x * dxz, ny * dy, nxz.y * dxz) / d;
+    return d;
+  }
+  if (dxz >= dy) {
+    *normal = glm::vec3(nxz.x, 0.0f, nxz.y);
+    return dxz;
+  }
+  *normal = glm::vec3(0.0f, ny, 0.0f);
+  return dy;
+}
+
+// The face of the rail `prev` (where the contact point was last step) lies
+// furthest outside of -- the side it came from -- as an outward normal and
+// that face's plane offset. Picks the exit for a point already inside, so a
+// thin rail is never tunnelled through nor the body popped out the far side.
+glm::vec3 RailEntryFace(const RailCollider& rail, const glm::vec3& prev, float* offset) {
+  glm::vec3 bestN(0.0f, 1.0f, 0.0f);
+  float bestD = prev.y - rail.yHi;
+  *offset = rail.yHi;
+  if (rail.yLo - prev.y > bestD) {
+    bestD = rail.yLo - prev.y;
+    bestN = glm::vec3(0.0f, -1.0f, 0.0f);
+    *offset = -rail.yLo;
+  }
+  const size_t n = rail.footprint.size();
+  for (size_t i = 0; i < n; ++i) {
+    const glm::vec2 a = rail.footprint[i], b = rail.footprint[(i + 1) % n];
+    const glm::vec2 e = b - a;
+    const float len = glm::length(e);
+    if (len < 1e-6f) continue;
+    const glm::vec2 en(e.y / len, -e.x / len);
+    const float d = glm::dot(en, glm::vec2(prev.x, prev.z) - a);
+    if (d > bestD) {
+      bestD = d;
+      bestN = glm::vec3(en.x, 0.0f, en.y);
+      *offset = glm::dot(en, a);
+    }
+  }
+  return bestN;
+}
+
+// Pushes the capsule a-b (radius r; a sphere when &a == &b) out of every
+// rail it overlaps. The deepest point along the segment is found by
+// golden-section search (the distance is convex along it), then a and b are
+// moved so that point clears the rail by r. A point on the segment's axis
+// already inside the rail leaves through the face its previous position came
+// from. `wa`/`wb` receive each end's share of the push (0 = untouched) and
+// `normal` the last contact normal (zero if none).
+glm::vec3 PushCapsuleOutOfRails(glm::vec3& a, glm::vec3& b, const glm::vec3& prevA,
+                                const glm::vec3& prevB, float r, float* wa, float* wb) {
   glm::vec3 normal(0.0f);
-  // Generous margin: earlier rails may push p (each by up to r plus a rail's
-  // thickness) before later ones are tested, as in a full scan.
+  *wa = *wb = 0.0f;
+  const bool sphere = &a == &b;
+  const glm::vec3 mid = (a + b) * 0.5f;
+  const float half = 0.5f * glm::length(b - a);
+  // Generous margin: earlier rails may push the capsule (by up to r plus a
+  // rail's thickness) before later ones are tested, as in a full scan.
   std::vector<int>& near = RailScratch();
-  RailGrid().Query(p.x, p.z, r + 1.0f, &near);
+  RailGrid().Query(mid.x, mid.z, half + r + 1.0f, &near);
   for (const int index : near) {
     const RailCollider& rail = Rails()[static_cast<size_t>(index)];
-    if (p.y > rail.yHi + r || p.y < rail.yLo - r) continue;
-    const size_t n = rail.footprint.size();
-    // Signed distance (outside positive) of p and prev to each edge line.
-    float maxP = -1e30f;
-    float bestPrev = -1e30f;
-    glm::vec2 bestN(0.0f);
-    float bestD = 0.0f;  // Offset of the chosen edge line, from the origin.
-    for (size_t i = 0; i < n; ++i) {
-      const glm::vec2 a = rail.footprint[i], b = rail.footprint[(i + 1) % n];
-      const glm::vec2 e = b - a;
-      const float len = glm::length(e);
-      if (len < 1e-6f) continue;
-      const glm::vec2 en(e.y / len, -e.x / len);  // Outward for CCW.
-      const float d = glm::dot(en, a);
-      maxP = std::max(maxP, glm::dot(en, glm::vec2(p.x, p.z)) - d);
-      const float dp = glm::dot(en, glm::vec2(prev.x, prev.z)) - d;
-      if (dp > bestPrev) { bestPrev = dp; bestN = en; bestD = d; }
+    const glm::vec3 m = (a + b) * 0.5f;
+    const float h = 0.5f * glm::length(b - a);
+    glm::vec3 n;
+    // 1-Lipschitz: no point of the segment is closer than this.
+    if (RailDistance(rail, m, &n) - h >= r) continue;
+    float t = 0.0f;
+    float d = 0.0f;
+    if (sphere) {
+      d = RailDistance(rail, a, &n);
+    } else {
+      // Golden-section search for the deepest point along the segment.
+      constexpr float kInvPhi = 0.61803398875f;
+      float lo = 0.0f, hi = 1.0f;
+      float x1 = hi - kInvPhi, x2 = lo + kInvPhi;
+      float f1 = RailDistance(rail, a + (b - a) * x1, &n);
+      float f2 = RailDistance(rail, a + (b - a) * x2, &n);
+      for (int it = 0; it < 14; ++it) {
+        if (f1 <= f2) {
+          hi = x2; x2 = x1; f2 = f1;
+          x1 = hi - kInvPhi * (hi - lo);
+          f1 = RailDistance(rail, a + (b - a) * x1, &n);
+        } else {
+          lo = x1; x1 = x2; f1 = f2;
+          x2 = lo + kInvPhi * (hi - lo);
+          f2 = RailDistance(rail, a + (b - a) * x2, &n);
+        }
+      }
+      t = 0.5f * (lo + hi);
+      // The ends themselves (the minimum may sit on a flat stretch there).
+      const float d0 = RailDistance(rail, a, &n), d1 = RailDistance(rail, b, &n);
+      d = RailDistance(rail, a + (b - a) * t, &n);
+      if (d0 < d) { d = d0; t = 0.0f; }
+      if (d1 < d) { d = d1; t = 1.0f; }
+      d = RailDistance(rail, a + (b - a) * t, &n);
     }
-    if (maxP >= r) continue;  // Clear of the rail (or beyond its end).
-    const float dist = glm::dot(bestN, glm::vec2(p.x, p.z)) - bestD;
-    const float push = r - dist;
-    if (push <= 0.0f) continue;
-    p.x += bestN.x * push;
-    p.z += bestN.y * push;
-    normal = glm::vec3(bestN.x, 0.0f, bestN.y);
+    if (d >= r) continue;
+    const glm::vec3 c = a + (b - a) * t;
+    float push = r - d;
+    if (d <= 0.0f) {  // Axis inside the rail: back out the side it came from.
+      float offset = 0.0f;
+      n = RailEntryFace(rail, prevA + (prevB - prevA) * t, &offset);
+      push = r - (glm::dot(n, c) - offset);
+      if (push <= 0.0f) continue;
+    }
+    if (sphere) {
+      a += n * push;
+      *wa = 1.0f;
+    } else {
+      // Move the ends so the contact point moves by exactly `push`.
+      const float u = 1.0f - t;
+      const float s = 1.0f / (u * u + t * t);
+      a += n * (push * u * s);
+      b += n * (push * t * s);
+      *wa = std::max(*wa, std::min(1.0f, u * s));
+      *wb = std::max(*wb, std::min(1.0f, t * s));
+    }
+    normal = n;
   }
   return normal;
 }
@@ -471,6 +612,18 @@ Trajectory Simulate(const Unit& unit) {
     const glm::vec3 v = launchVelocity(unit.knockdownAxis, dir) * kLaunchWeight[i];
     prev[i] = pos[i] - v * kRagdollStep;
   }
+  // The living pose may reach into a rail (a figure leaning on a parapet
+  // rests its arms in it): clear the body's capsules of the rails before the
+  // first frame, keeping each joint's launch velocity (#522).
+  for (int it = 0; it < kConstraintIterations; ++it) {
+    for (const BodyCapsule& cap : kBodyCapsules) {
+      const glm::vec3 a0 = pos[cap.a], b0 = pos[cap.b];
+      float wa = 0.0f, wb = 0.0f;
+      PushCapsuleOutOfRails(pos[cap.a], pos[cap.b], a0, b0, cap.radius, &wa, &wb);
+      prev[cap.a] += pos[cap.a] - a0;
+      if (cap.b != cap.a) prev[cap.b] += pos[cap.b] - b0;
+    }
+  }
   traj.frames.reserve(kRagdollSteps + 1);
   traj.frames.push_back(pos);
 
@@ -558,7 +711,9 @@ Trajectory Simulate(const Unit& unit) {
       gunPos += gunVel * kRagdollStep;
       {
         glm::vec3 n = PushOutOfWalls(gunPos, gunRefY, 0.15f);
-        const glm::vec3 rn = PushOutOfRails(gunPos, gunPos - gunVel * kRagdollStep, 0.15f);
+        float wa = 0.0f, wb = 0.0f;
+        const glm::vec3 rn = PushCapsuleOutOfRails(gunPos, gunPos, gunPos - gunVel * kRagdollStep,
+                                                   gunPos - gunVel * kRagdollStep, 0.15f, &wa, &wb);
         if (rn != glm::vec3(0.0f)) n = rn;
         const float into = glm::dot(gunVel, n);
         if (into < 0.0f) gunVel -= (1.0f + kGunRestitution) * into * n;
@@ -624,12 +779,29 @@ Trajectory Simulate(const Unit& unit) {
         pos[l.a] += d * diff;
         pos[l.b] -= d * diff;
       }
+      // Rails collide with the body's capsules, not its joints (#522).
+      std::array<bool, kRagJointCount> onRail{};
+      for (const BodyCapsule& cap : kBodyCapsules) {
+        float wa = 0.0f, wb = 0.0f;
+        const glm::vec3 rn = PushCapsuleOutOfRails(pos[cap.a], pos[cap.b], prev[cap.a],
+                                                   prev[cap.b], cap.radius, &wa, &wb);
+        if (rn == glm::vec3(0.0f)) continue;
+        // Kill the velocity into the rail at each moved end; one resting on
+        // its top (draped over a parapet) also takes floor friction.
+        const int ends[2] = {cap.a, cap.b};
+        const float w[2] = {wa, wb};
+        for (int e = 0; e < (cap.a == cap.b ? 1 : 2); ++e) {
+          if (w[e] <= 0.0f) continue;
+          const int j = ends[e];
+          const float into = glm::dot(pos[j] - prev[j], rn);
+          if (into < 0.0f) prev[j] += into * rn * w[e];
+          if (rn.y > 0.5f) onRail[j] = true;
+        }
+      }
       for (int i = 0; i < kRagJointCount; ++i) {
         const float r = kGroundOffset[i];
         const float refY = prev[i].y;
-        glm::vec3 n = PushOutOfWalls(pos[i], refY, r);
-        const glm::vec3 rn = PushOutOfRails(pos[i], prev[i], r);
-        if (rn != glm::vec3(0.0f)) n = rn;
+        const glm::vec3 n = PushOutOfWalls(pos[i], refY, r);
         if (n != glm::vec3(0.0f)) {
           // Kill the velocity into the wall (Verlet: move prev onto pos along n).
           const float into = glm::dot(pos[i] - prev[i], n);
@@ -643,7 +815,7 @@ Trajectory Simulate(const Unit& unit) {
         }
         const float floorY = FloorAt(pos[i].x, pos[i].z, refY, r, groundY) + r;
         if (pos[i].y < floorY) pos[i].y = floorY;
-        onFloor[i] = pos[i].y <= floorY + 1e-3f;
+        onFloor[i] = pos[i].y <= floorY + 1e-3f || onRail[i];
       }
     }
     float maxSpeed = 0.0f;

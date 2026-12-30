@@ -344,9 +344,15 @@ else()
   )
   FetchContent_MakeAvailable(yaml-cpp)
 
+  # GL-free figure rig + ragdoll (issue #522): the scenario runner checks a
+  # downed figure's drawn body against the rails without a renderer.
+  add_library(tactics_rig STATIC src/gfx/FigureRig.cpp src/gfx/Ragdoll.cpp)
+  target_include_directories(tactics_rig PUBLIC src)
+  target_link_libraries(tactics_rig PUBLIC tactics_logic glm::glm)
+
   add_library(tactics_scenario STATIC tests/scenario/Scenario.cpp)
   target_include_directories(tactics_scenario PUBLIC src tests)
-  target_link_libraries(tactics_scenario PUBLIC tactics_logic tactics_net yaml-cpp::yaml-cpp)
+  target_link_libraries(tactics_scenario PUBLIC tactics_logic tactics_net tactics_rig yaml-cpp::yaml-cpp)
 
   add_executable(tactics_scenario_tests tests/scenario_tests.cpp)
   target_include_directories(tactics_scenario_tests PRIVATE src tests)
@@ -500,10 +506,8 @@ else()
       src/gfx/Shader.cpp
       src/gfx/Mesh.cpp
       src/gfx/Camera.cpp
-      src/gfx/FigureRig.cpp
       src/gfx/AmbientOcclusion.cpp
       src/gfx/VoxelAo.cpp
-      src/gfx/Ragdoll.cpp
       src/gfx/SceneRenderer.cpp
       src/gfx/BuildingExterior.cpp
       src/gfx/StreetFixtureMesh.cpp
@@ -511,7 +515,7 @@ else()
       src/gfx/FrontierField.cpp
     )
     target_include_directories(tactics_gfx PUBLIC src)
-    target_link_libraries(tactics_gfx PUBLIC tactics_logic PkgConfig::GLESV2 glm::glm)
+    target_link_libraries(tactics_gfx PUBLIC tactics_logic tactics_rig PkgConfig::GLESV2 glm::glm)
 
     add_executable(tactics_building_exterior_tests tests/building_exterior_tests.cpp)
     target_link_libraries(tactics_building_exterior_tests PRIVATE tactics_gfx)

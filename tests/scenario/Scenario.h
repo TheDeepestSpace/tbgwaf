@@ -237,6 +237,12 @@ struct ScenarioAssertion {
   // `no_orphan_openings: true` (issue #437): every live window/door frame and
   // awning has standing wall material against it -- nothing hangs in air.
   bool noOrphanOpenings = false;
+  // Paired with `unit`, `ragdoll_clear_of_rails: true` (issue #522): the
+  // downed figure's drawn body (head, torso, limbs) stays out of every live
+  // deck rail / roof parapet in every frame of its ragdoll fall, within
+  // `tolerance` (deepest sample, metres). Colliders are set from the scene the
+  // same way the renderer sets them.
+  bool ragdollClearOfRails = false;
 };
 
 struct ScenarioStep {

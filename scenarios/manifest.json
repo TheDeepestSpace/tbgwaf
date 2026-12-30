@@ -1,5 +1,5 @@
 {
-  "commit": "fb46e042527aed4737c565892647be55a25da0f5",
+  "commit": "d1376511533aad2698addad6c37222a32c10d274",
   "scenarios": {
     "tests/scenarios/bomb_building_collapse_kills_figure.yaml": {
       "stem": "bomb_building_collapse_kills_figure",
@@ -668,6 +668,11 @@
     },
     "tests/scenarios/throw_range_and_supply.yaml": {
       "stem": "throw_range_and_supply",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/timeline_half_speed_replay.yaml": {
+      "stem": "timeline_half_speed_replay",
       "ok": true,
       "have_video": true
     },

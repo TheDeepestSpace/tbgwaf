@@ -181,6 +181,13 @@ class LitTriangleMesh {
   void DrawVisible(const ChunkFilter& visible,
                    const std::function<bool(int group)>& skipGroup = nullptr) const;
   bool HasGeometry() const { return indexCount_ > 0; }
+  // World-space box around every indexed vertex; false for an empty mesh.
+  bool Bounds(glm::vec3* min, glm::vec3* max) const {
+    if (indexCount_ == 0) return false;
+    *min = boundsMin_;
+    *max = boundsMax_;
+    return true;
+  }
 
  private:
   struct Range {
@@ -203,6 +210,7 @@ class LitTriangleMesh {
   GLuint ebo_ = 0;
   GLuint bevelVbo_ = 0;  // Lazily created by SetBevelBoxes.
   GLsizei indexCount_ = 0;
+  glm::vec3 boundsMin_{0.0f}, boundsMax_{0.0f};
   GLuint materials_ = 0;
   GLuint frames_ = 0;
   std::vector<Chunk> chunks_;

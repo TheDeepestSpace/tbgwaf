@@ -23,6 +23,21 @@
 
 namespace gfx {
 
+// Sun shadow-map projection (issue #519). The orthographic window is a
+// `windowHalfExtent` square around `focus` (snapped to whole texels so the
+// grid stays put while panning); its depth range spans exactly the slab of
+// the window's light column between `casterMinY` and `casterMaxY`, plus a
+// small margin, so nothing inside that height band is clipped and the
+// depth range follows what is in view rather than the map's size.
+struct SunShadowFit {
+  glm::mat4 lightSpace{1.0f};
+  float depthRange = 1.0f;   // Light depth (world units) spanned by [0, 1].
+  float texelMeters = 1.0f;  // World size of one shadow-map texel.
+};
+SunShadowFit FitSunShadow(const glm::vec3& lightDir, const glm::vec3& focus,
+                          float windowHalfExtent, float casterMinY, float casterMaxY,
+                          int mapSize);
+
 // Stage-B fog-of-war: a unit is drawable/pickable in a given team's view if
 // it's on the viewing team (you always see your own figures) or, when fog
 // is active, currently inside that team's combined FOV. Shared between the
@@ -389,6 +404,8 @@ class SceneRenderer {
   GLuint shadowDepthTex_ = 0;
   glm::vec3 lightDir_{0.0f, -1.0f, 0.0f};
   glm::mat4 lightSpaceMatrix_{1.0f};
+  float shadowDepthRange_ = 1.0f;
+  float shadowTexelMeters_ = 1.0f;
 
   // Issue #110 shadow-map FOV prototype. Two eye-space depth maps per unit
   // (left/right halves of the cone), plus the projective mask shader and a

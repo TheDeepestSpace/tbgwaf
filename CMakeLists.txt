@@ -695,6 +695,19 @@ else()
         TIMEOUT 120
         ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;SDL_VIDEODRIVER=x11"
       )
+      # Issue #519: sun shadow edges follow the casting roof edge at any map size.
+      add_executable(tactics_shadow_bias_render_tests tests/visual/shadow_bias_render_tests.cpp)
+      target_link_libraries(tactics_shadow_bias_render_tests PRIVATE tactics_gfx PkgConfig::SDL2
+                                                                  PkgConfig::EGL)
+      add_test(
+        NAME shadow_bias_render_tests
+        COMMAND ${XVFB_RUN_EXECUTABLE} --auto-servernum
+                $<TARGET_FILE:tactics_shadow_bias_render_tests>
+      )
+      set_tests_properties(shadow_bias_render_tests PROPERTIES
+        TIMEOUT 240
+        ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;SDL_VIDEODRIVER=x11"
+      )
       # Voxel AO hybrid (issue #447): toggle/determinism/bounce/re-bake
       # assertions without goldens.
       add_executable(tactics_voxel_ao_render_tests tests/visual/voxel_ao_render_tests.cpp)

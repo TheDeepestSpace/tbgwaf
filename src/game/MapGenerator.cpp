@@ -6683,6 +6683,7 @@ void EmitFacades(Scene* scene, const CityPlan& city, const std::vector<Parcel>& 
                                                {i1.x, floorY, i1.y}, {i0.x, floorY, i0.y}},
                                               /*connectsToGround=*/false);
               scene->walkSurfaces[balcony].building = static_cast<int>(bi);
+              scene->walkSurfaces[balcony].facadeDrawn = true;  // The Landing slab.
               scene->walkSurfaces[balcony].neighbors.push_back(floorPiece);
               scene->walkSurfaces[floorPiece].neighbors.push_back(balcony);
               scene->facadeOpenings.push_back(FacadeOpening{

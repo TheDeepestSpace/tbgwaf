@@ -2262,6 +2262,7 @@ unsigned long long DeckFingerprint(const tactics::Scene& scene) {
     mix(s.groundConnections.data(), s.groundConnections.size() * sizeof(glm::vec3));
     mix(&s.stair, sizeof(s.stair));
     mix(&s.climbProxy, sizeof(s.climbProxy));
+    mix(&s.facadeDrawn, sizeof(s.facadeDrawn));
   }
   return h;
 }
@@ -2293,13 +2294,22 @@ void BuildBeams(const tactics::Scene& scene, tactics::Beam::Paint paint, LitTria
 // edges hidden): decks, ramps, roof slabs, stoops and rear platforms are
 // scene-static, so re-tessellating them per frame (and per pane) is wasted
 // work once facade stoops multiply their count (issue #152).
-void BuildDeckMesh(const tactics::Scene& scene, LitTriangleMesh* mesh) {
-  LitVertices vertices;
-  std::vector<GLuint> indices;
-  std::vector<int> groups;
+// `facadeDrawn` balcony slabs go to `casterOnly` instead: the facade draws
+// their visible top, but the facade isn't a shadow caster, so the slab
+// still casts from the depth pass.
+void BuildDeckMesh(const tactics::Scene& scene, LitTriangleMesh* mesh,
+                   LitTriangleMesh* casterOnly) {
+  LitVertices vertices, casterVertices;
+  std::vector<GLuint> indices, casterIndices;
+  std::vector<int> groups, casterGroups;
   for (size_t i = 0; i < scene.walkSurfaces.size(); ++i) {
     if (scene.walkSurfaces[i].terrain) continue;
-    if (scene.walkSurfaces[i].climbProxy) {
+    if (scene.walkSurfaces[i].facadeDrawn) {
+      AppendSurfacePatch(scene.walkSurfaces[i].vertices, kDeckThickness, &casterVertices,
+                         &casterIndices);
+      casterGroups.resize(casterIndices.size() / 3, static_cast<int>(i));
+    }
+    if (scene.walkSurfaces[i].climbProxy || scene.walkSurfaces[i].facadeDrawn) {
       groups.resize(indices.size() / 3, static_cast<int>(i));
       continue;
     }
@@ -2312,6 +2322,7 @@ void BuildDeckMesh(const tactics::Scene& scene, LitTriangleMesh* mesh) {
     groups.resize(indices.size() / 3, static_cast<int>(i));
   }
   mesh->SetChunkedMesh(vertices, indices, BuildingGrid(scene), &groups);
+  casterOnly->SetChunkedMesh(casterVertices, casterIndices, BuildingGrid(scene), &casterGroups);
 }
 
 // One walk surface exactly as the deck mesh draws it (slab with shared chain
@@ -4404,6 +4415,7 @@ bool SceneRenderer::Init() {
   massingMesh_.Init();
   facadeMesh_.Init();
   deckMesh_.Init();
+  deckCasterMesh_.Init();
   for (auto& mesh : beamMeshes_) mesh.Init();
   obstacleMesh_.Init();
   obstacleCasterMesh_.Init();
@@ -4504,6 +4516,7 @@ void SceneRenderer::Destroy() {
   facadeRecessHoles_.clear();
   facadeKey_ = 0;
   deckMesh_.Destroy();
+  deckCasterMesh_.Destroy();
   for (auto& mesh : beamMeshes_) mesh.Destroy();
   beamKey_.clear();
   obstacleMesh_.Destroy();
@@ -5177,7 +5190,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   {
     const unsigned long long deckKey = DeckFingerprint(game.GetScene());
     if (deckKey != deckKey_) {
-      BuildDeckMesh(game.GetScene(), &deckMesh_);
+      BuildDeckMesh(game.GetScene(), &deckMesh_, &deckCasterMesh_);
       deckKey_ = deckKey;
     }
   }
@@ -5249,6 +5262,10 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     if (deckMesh_.HasGeometry()) {
       depthShader_.SetMat4("uLightMVP", lightSpaceMatrix_);
       deckMesh_.DrawVisible(inShadowMap);
+    }
+    if (deckCasterMesh_.HasGeometry()) {
+      depthShader_.SetMat4("uLightMVP", lightSpaceMatrix_);
+      deckCasterMesh_.DrawVisible(inShadowMap);
     }
     for (const auto& mesh : beamMeshes_) {
       if (!mesh.HasGeometry()) continue;
@@ -6312,7 +6329,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       // A plain building hides its whole interior behind the prism, the
       // roof-access flight included (PR #436 review).
       if (fadeSurface[i] && !walkSurfaces[i].dead && !walkSurfaces[i].climbProxy &&
-          !isPlainSolid(b)) {
+          !walkSurfaces[i].facadeDrawn && !isPlainSolid(b)) {
         const bool inInterior = b >= 0 && !isPlain(b);
         (inInterior ? interior : shell)
             .push_back({glm::distance(cameraPos, tactics::SurfaceCenter(walkSurfaces[i])), -1,

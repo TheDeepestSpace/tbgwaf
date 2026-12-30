@@ -3506,6 +3506,9 @@ void TestEnterableBuildingsHaveDoorways() {
                                     b.floorSurfaces.end();
             if (balcony) {
               CHECK(std::fabs(other.vertices.front().y - s.vertices.front().y) < kEps);
+              // The facade Landing draws the slab; the deck batch must skip
+              // it or the two coplanar tops z-fight across the balcony.
+              CHECK(other.facadeDrawn);
               // The slab stops at the floor piece's edge: no coplanar overlap
               // (z-fighting) in the doorway. Its centroid lies off the floor.
               glm::vec2 c(0.0f);

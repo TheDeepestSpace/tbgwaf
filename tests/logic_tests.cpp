@@ -5202,6 +5202,37 @@ void TestBombFloorHoleDropsFigure() {
   CHECK(bystander && bystander->alive);
 }
 
+// A bomb one storey below figures (#446): the slab shields them from the kill,
+// but when it breaks their floor from below they are thrown like blast victims
+// (the knockdown axis carries 1 + push, so the ragdoll launches away + up),
+// and the slab's own chunks fly up instead of being punched down.
+void TestBombBelowFloorThrowsFigureAndLiftsChunks() {
+  GameLogic game(BombFloorScene());
+  game.DebugPlaceBomb(glm::vec3(0.0f, 1.0f, 0.0f), 4.0f);
+  CHECK(game.DebugDetonateBomb());
+  const Unit* fallen = game.FindUnit(0);
+  CHECK(fallen && !fallen->alive);
+  CHECK(fallen && fallen->knockdownElapsed >= 0.0f);
+  CHECK(fallen && glm::length(fallen->knockdownAxis) > 1.1f);  // Blast throw, not a topple.
+  CHECK(fallen && std::fabs(fallen->knockdownDrop - 3.0f) < 0.2f);
+  // Some slab chunk gains height off its launch (the blast is under it).
+  bool rose = false;
+  for (const WorldChange& c : game.WorldLog()) {
+    if (c.kind != WorldChangeKind::Debris) continue;
+    for (const DebrisFlight& f : c.flights) {
+      if (f.keys.size() < 3) continue;
+      const float y0 = f.keys[0].position.y;
+      if (y0 < 2.0f) continue;  // Only the slab's own cells.
+      for (size_t k = 1; k < std::min<size_t>(f.keys.size(), 8); ++k) {
+        rose |= f.keys[k].position.y > y0 + 0.15f;
+      }
+    }
+  }
+  CHECK(rose);
+  const Unit* bystander = game.FindUnit(1);
+  CHECK(bystander && bystander->alive);
+}
+
 // A WallHole carrying a fracture outline cuts angled pieces: the leftover
 // obstacles carry wall-plane profiles, and LOS honours the slanted torn
 // edges exactly (clear inside the outline, blocked outside it, including
@@ -6707,7 +6738,9 @@ void TestCollapseChainDamagesNeighbour() {
   BombSpec bomb;
   bomb.position = glm::vec3(0.0f, 1.2f, 0.0f);
   bomb.radius = 5.0f;
-  bomb.seed = ExplosionSeed(5u, 1, 0);
+  // Whether a chunk reaches the shed is seed-dependent; this seed does (most
+  // do -- 5, the old pick, stopped once slabs above the bomb launch upward).
+  bomb.seed = ExplosionSeed(9u, 1, 0);
   const std::vector<WorldChange> plan = PlanDestruction(scene, bomb);
   CHECK(!plan.empty());
   const std::vector<WorldChange> replay = PlanDestruction(scene, bomb);
@@ -6747,7 +6780,7 @@ void TestDestructionPlanRunsForwardInTime() {
   BombSpec bomb;
   bomb.position = glm::vec3(0.0f, 1.2f, 0.0f);
   bomb.radius = 5.0f;
-  bomb.seed = ExplosionSeed(5u, 1, 0);
+  bomb.seed = ExplosionSeed(9u, 1, 0);
   const std::vector<WorldChange> plan = PlanDestruction(scene, bomb);
   CHECK(!plan.empty());
   float last = 0.0f, firstHit = -1.0f, firstMound = -1.0f;
@@ -6768,7 +6801,7 @@ void TestDestructionPlanRunsForwardInTime() {
   // Inside a round the stamps stay ordered after GameLogic makes them
   // absolute (and clamps them to the turn's end).
   GameLogic game(scene);
-  game.SetMatchSeed(5u);
+  game.SetMatchSeed(9u);
   game.DebugPlaceBomb(bomb.position, bomb.radius);
   CHECK(game.DebugDetonateBomb());
   for (size_t i = 1; i < game.WorldLog().size(); ++i) {
@@ -6792,7 +6825,7 @@ void TestDestructionNeverPicksUpDebrisInFlight() {
   BombSpec bomb;
   bomb.position = glm::vec3(0.0f, 1.2f, 0.0f);
   bomb.radius = 5.0f;
-  bomb.seed = ExplosionSeed(5u, 1, 0);
+  bomb.seed = ExplosionSeed(9u, 1, 0);
   const std::vector<WorldChange> plan = PlanDestruction(scene, bomb);
   CHECK(!plan.empty());
   Scene s = scene;
@@ -6850,7 +6883,7 @@ void TestCollapseFollowOnsWaitForRoundClock() {
     return true;
   };
   GameLogic game(scene);
-  game.SetMatchSeed(5u);
+  game.SetMatchSeed(9u);
   game.ClickUnit(0, Team::Blue);
   game.ChoosePass();
   game.ClickUnit(1, Team::Red);
@@ -6913,7 +6946,7 @@ void TestCollapseFollowOnsWaitForRoundClock() {
   // A second blast never plans against a scene with changes still pending:
   // they are applied first, so its indices hold.
   GameLogic early(scene);
-  early.SetMatchSeed(5u);
+  early.SetMatchSeed(9u);
   early.ClickUnit(0, Team::Blue);
   early.ChoosePass();
   early.ClickUnit(1, Team::Red);
@@ -7394,6 +7427,7 @@ int main() {
   TestMassingCutBreaksParapet();
   TestFloorHolePiecesAndLinks();
   TestBombFloorHoleDropsFigure();
+  TestBombBelowFloorThrowsFigureAndLiftsChunks();
   TestArmedBombDetonatesMidRound();
   TestExplosionAccountsForEveryChunk();
   TestExplosionOnBuildingKeepsFarWindowFrames();

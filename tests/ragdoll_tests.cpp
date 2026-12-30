@@ -247,6 +247,59 @@ void TestDeckRailBlocksBody() {
   gfx::SetRagdollGround({}, none);
 }
 
+// Issue #514: a figure killed leaning on a roof parapet, shot outward, slumps
+// against the parapet on the roof instead of passing through it to the
+// street. Parapets are massing (not obstacles), collided like deck rails.
+// Control: with the same strip as an ignored massing kind the body does go
+// over the edge, so the parapet is what holds it.
+void TestRoofParapetBlocksBody() {
+  tactics::Obstacle roof;  // Building block, roof top at y = 5.
+  roof.bounds.min = glm::vec3(0.0f, 0.0f, -10.0f);
+  roof.bounds.max = glm::vec3(11.0f, 5.0f, 10.0f);
+  tactics::HeightField none;
+  gfx::SetRagdollKeepInFlight(false);
+  gfx::SetRagdollGround({}, none);
+  gfx::SetRagdollObstacles({roof});
+  tactics::MassingDetail parapet;
+  parapet.kind = tactics::MassingDetail::Kind::Parapet;
+  parapet.footprint = {glm::vec2(10.7f, -10.0f), glm::vec2(11.0f, -10.0f),
+                       glm::vec2(11.0f, 10.0f), glm::vec2(10.7f, 10.0f)};
+  parapet.y0 = 5.0f;
+  parapet.y1 = 6.1f;
+  parapet.building = 0;
+  const auto fallsOff = [](int id) {
+    tactics::Unit u = Downed(id, tactics::constants::kKnockdownMaxSeconds);
+    u.position = glm::vec3(10.4f, 5.0f, 0.0f);  // Leaning on it; shot travels +X.
+    bool through = false;
+    for (int s = 0; s <= gfx::kRagdollSteps; ++s) {
+      for (const glm::vec3& p : gfx::SampleRagdollStep(u, s)) {
+        through |= p.x > 11.0f && p.y < 6.0f;  // Past the parapet's outer face, below its top.
+      }
+    }
+    // At rest: on the roof, on the roof side of the parapet (the launch pose's
+    // gun hand may start over it).
+    const gfx::RagdollPose rest = gfx::SampleRagdoll(u);
+    for (const glm::vec3& p : rest) through |= p.x > 10.75f;
+    return through || rest[gfx::kRagPelvis].y < 4.9f;
+  };
+  gfx::SetRagdollRails({parapet});
+  for (int id = 1; id <= 20; ++id) CHECK(!fallsOff(id));
+  parapet.kind = tactics::MassingDetail::Kind::Awning;  // Not a collider.
+  gfx::SetRagdollRails({parapet});
+  int off = 0;
+  for (int id = 1; id <= 20; ++id) off += fallsOff(id) ? 1 : 0;
+  CHECK(off > 0);
+  // A dead (blasted away) parapet no longer holds the body.
+  parapet.kind = tactics::MassingDetail::Kind::Parapet;
+  parapet.dead = true;
+  gfx::SetRagdollRails({parapet});
+  int offDead = 0;
+  for (int id = 1; id <= 20; ++id) offDead += fallsOff(id) ? 1 : 0;
+  CHECK(offDead == off);
+  gfx::SetRagdollRails({});
+  gfx::SetRagdollObstacles({});
+}
+
 // Dying flush against a wall must not turn the wall push-out into velocity
 // (the body used to be flung away and through the map).
 void TestWallPushOutDoesNotLaunchBody() {
@@ -506,6 +559,7 @@ int main() {
   TestInFlightFallKeepsStartingColliders();
   TestRestsOnRamp();
   TestDeckRailBlocksBody();
+  TestRoofParapetBlocksBody();
   TestSettlesAtRampTop();
   TestGunReleaseAndDrop();
   TestOnlyDownedUnitsRagdoll();

@@ -185,9 +185,10 @@ std::vector<int>& GridScratch() {
   return scratch;
 }
 
-// Bridge deck rails (MassingDetail::Kind::DeckRail): thin convex prisms that
-// are not in Scene::obstacles, so they need their own collider. Changing them
-// drops every cached trajectory.
+// Bridge deck rails and roof parapets (MassingDetail::Kind::DeckRail /
+// Parapet, issue #514): thin convex prisms that are not in Scene::obstacles,
+// so they need their own collider. Changing them drops every cached
+// trajectory.
 struct RailCollider {
   std::vector<glm::vec2> footprint;  // Convex, counter-clockwise.
   float yLo = 0.0f, yHi = 0.0f;
@@ -195,6 +196,17 @@ struct RailCollider {
 std::vector<RailCollider>& Rails() {
   static std::vector<RailCollider> rails;
   return rails;
+}
+// Every roof carries a parapet ring, so a city has thousands of rail pieces:
+// bucket them like the obstacles (#413) instead of scanning them all per
+// joint per iteration.
+ColliderGrid& RailGrid() {
+  static ColliderGrid grid;
+  return grid;
+}
+std::vector<int>& RailScratch() {
+  static std::vector<int> scratch;
+  return scratch;
 }
 
 // Ramps, decks and the terrain heightfield, set by the renderer alongside the
@@ -304,7 +316,12 @@ glm::vec3 PushOutOfFigures(glm::vec3& p, float r) {
 // Returns the normal used (zero if none).
 glm::vec3 PushOutOfRails(glm::vec3& p, const glm::vec3& prev, float r) {
   glm::vec3 normal(0.0f);
-  for (const RailCollider& rail : Rails()) {
+  // Generous margin: earlier rails may push p (each by up to r plus a rail's
+  // thickness) before later ones are tested, as in a full scan.
+  std::vector<int>& near = RailScratch();
+  RailGrid().Query(p.x, p.z, r + 1.0f, &near);
+  for (const int index : near) {
+    const RailCollider& rail = Rails()[static_cast<size_t>(index)];
     if (p.y > rail.yHi + r || p.y < rail.yLo - r) continue;
     const size_t n = rail.footprint.size();
     // Signed distance (outside positive) of p and prev to each edge line.
@@ -700,7 +717,13 @@ void SetRagdollFigures(const std::vector<RagdollFigureCollider>& figures) {
 void SetRagdollRails(const std::vector<tactics::MassingDetail>& massing) {
   std::vector<RailCollider> rails;
   for (const tactics::MassingDetail& d : massing) {
-    if (d.kind != tactics::MassingDetail::Kind::DeckRail || d.footprint.size() < 3) continue;
+    // Roof parapets (issue #514) are walls a body at the roof edge falls
+    // against. Other massing stays out: roof fixtures are knee-high clutter,
+    // a bulkhead's walls are already obstacles and its cap is overhead,
+    // awnings and pier caps hang over the street.
+    const bool collides = d.kind == tactics::MassingDetail::Kind::DeckRail ||
+                          d.kind == tactics::MassingDetail::Kind::Parapet;
+    if (!collides || d.dead || d.footprint.size() < 3) continue;
     rails.push_back({d.footprint, d.y0, d.y1});
   }
   std::vector<RailCollider>& cur = Rails();
@@ -712,6 +735,19 @@ void SetRagdollRails(const std::vector<tactics::MassingDetail>& massing) {
                                });
   if (same) return;
   cur = std::move(rails);
+  std::vector<tactics::AABB> bounds;
+  bounds.reserve(cur.size());
+  for (const RailCollider& rail : cur) {
+    tactics::AABB b;
+    b.min = glm::vec3(rail.footprint[0].x, rail.yLo, rail.footprint[0].y);
+    b.max = glm::vec3(rail.footprint[0].x, rail.yHi, rail.footprint[0].y);
+    for (const glm::vec2& q : rail.footprint) {
+      b.min = glm::min(b.min, glm::vec3(q.x, rail.yLo, q.y));
+      b.max = glm::max(b.max, glm::vec3(q.x, rail.yHi, q.y));
+    }
+    bounds.push_back(b);
+  }
+  RailGrid().Build(bounds);
   OnCollidersChanged();
 }
 

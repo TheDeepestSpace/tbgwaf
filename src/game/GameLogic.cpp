@@ -3369,6 +3369,17 @@ bool GameLogic::GrenadePointVisibleTo(Team team, const glm::vec3& position) cons
                               scene_.walkSurfaces, scene_.ground);
 }
 
+std::vector<GameLogic::GrenadeMarker> GameLogic::GrenadeMarkers(Team viewingTeam,
+                                                               bool fogActive) const {
+  std::vector<GrenadeMarker> out;
+  for (const GameSnapshot::Grenade& grenade : grenadeViews_) {
+    const bool enemy = grenade.team != viewingTeam;
+    if (enemy && fogActive && !GrenadePointVisibleTo(viewingTeam, grenade.position)) continue;
+    out.push_back({grenade.thrower, grenade.position, enemy});
+  }
+  return out;
+}
+
 void GameLogic::RefreshGrenadeViews() {
   grenadeViews_.clear();
   for (const ActiveGrenade& grenade : activeGrenades_) {

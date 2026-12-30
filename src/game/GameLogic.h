@@ -685,6 +685,15 @@ class GameLogic {
   // Fog rule for grenades: an enemy grenade is shown/sent to a team only
   // while the grenade itself is inside that team's FOV.
   bool GrenadePointVisibleTo(Team team, const glm::vec3& position) const;
+  // The in-flight grenades `viewingTeam`'s HUD marks: all of its own, plus an
+  // enemy's only while one of its figures sees it (every one when `fogActive`
+  // is false). `warning` marks an enemy's. Gone as soon as it detonates.
+  struct GrenadeMarker {
+    int thrower = -1;
+    glm::vec3 position{0.0f};
+    bool warning = false;
+  };
+  std::vector<GrenadeMarker> GrenadeMarkers(Team viewingTeam, bool fogActive = true) const;
 
   // Friendly fire config flag: when off, same-team figures are transparent
   // to the free-aim ballistic trace. On by default.

@@ -492,6 +492,47 @@ void TestSquadNumbersOnTrackers() {
   ImGui::EndFrame();
 }
 
+// In-flight grenade markers: a team's own always, an enemy's only while seen
+// (with the warning), nothing once it is gone; the box is square anywhere.
+void TestGrenadeMarkers() {
+  GameLogic game = WarningGame();  // Blue at -12 faces red at 12.
+  auto snap = game.ExportState();
+  snap.grenades = {{1, Team::Red, {0.0f, 1.0f, 0.0f}},    // In blue's view.
+                   {1, Team::Red, {-20.0f, 1.0f, 0.0f}},  // Behind blue.
+                   {0, Team::Blue, {-20.0f, 1.0f, 3.0f}}};
+  CHECK(game.ImportState(snap));
+  const auto markers = game.GrenadeMarkers(Team::Blue);
+  CHECK(markers.size() == 2);
+  CHECK(markers[0].warning && markers[0].position.x == 0.0f);
+  CHECK(!markers[1].warning && markers[1].thrower == 0);  // Own, though unseen.
+  CHECK(game.GrenadeMarkers(Team::Blue, /*fogActive=*/false).size() == 3);
+
+  gfx::OrbitCamera camera;
+  camera.FitToExtent(30.0f);
+  camera.Update(1.0e3f);
+  const ui::PaneRect rect{0, 960};
+  for (const float x : {0.0f, -9.0f, 7.0f}) {
+    glm::vec2 mn, mx;
+    CHECK(ui::GrenadeMarkerRect({x, 1.0f, -x}, rect, 540, camera, &mn, &mx));
+    CHECK(mx.x - mn.x == mx.y - mn.y && mx.x - mn.x >= 12.0f);
+    const glm::vec2 c = ui::WorldToWindow({x, 1.0f, -x}, camera, rect, 540);
+    CHECK(glm::distance((mn + mx) * 0.5f, c) <= 2.0f);
+  }
+
+  const auto vertices = [&](const tactics::TeamVisibility* vis) {
+    BeginFrame(960.0f, 540.0f);
+    ui::DrawGrenadeMarkers(game, Team::Blue, rect, 540, camera, vis);
+    const int count = ImGui::GetBackgroundDrawList()->VtxBuffer.Size;
+    ImGui::EndFrame();
+    return count;
+  };
+  const tactics::TeamVisibility fog = game.ComputeVisibility(Team::Blue);
+  CHECK(vertices(&fog) > 0);
+  snap.grenades.clear();  // Detonated: no linger.
+  CHECK(game.ImportState(snap));
+  CHECK(vertices(&fog) == 0);
+}
+
 // The shared match HUD leaves ImGui's style stack as it found it, thermal
 // style on or off (the playable preview asserted "missing PopStyleColor").
 void TestMatchHudBalancesStyleStack() {
@@ -573,6 +614,7 @@ int main(int argc, char** argv) {
       TBG_TEST(TestTrackerRectBoundsRagdollPose),
       TBG_TEST(TestDeadMarkDrawnAfterLosingSight),
       TBG_TEST(TestSquadNumbersOnTrackers),
+      TBG_TEST(TestGrenadeMarkers),
   };
   const bool ok = RunSelectedTests(argc, argv, cases);
   ImGui::DestroyContext();

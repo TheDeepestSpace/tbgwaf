@@ -200,6 +200,15 @@ struct ScenarioAssertion {
   std::optional<bool> deadMark;
   std::optional<glm::vec3> deadMarkAt;
 
+  // In-flight grenade marker (GameLogic::GrenadeMarkers), paired with `unit`
+  // (the thrower): `grenade_marker_for` team's HUD does (grenade_marker=true)
+  // / does not (false) bracket that figure's grenade; `grenade_warning` is
+  // whether it also carries the warning triangle. The visual runner checks
+  // that both are actually drawn.
+  std::optional<Team> grenadeMarkerForTeam;
+  std::optional<bool> grenadeMarker;
+  std::optional<bool> grenadeWarning;
+
   std::optional<int> round;
 
   // Number of ticks on the match's turn timeline (game start + one per

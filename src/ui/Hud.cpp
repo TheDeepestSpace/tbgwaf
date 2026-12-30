@@ -741,10 +741,11 @@ void SnapTrackerBox(ImVec2& mn, ImVec2& mx) {
   mx = ImVec2(std::floor(mid.x + hw) + 0.5f, std::floor(mid.y + hh) + 0.5f);
 }
 
-// Square corner brackets, each leg 28% of its side (at least 5 px).
-void DrawTrackerBrackets(ImDrawList* dl, ImVec2 mn, ImVec2 mx, ImU32 color, float thickness) {
-  const float lx = std::max(5.0f, (mx.x - mn.x) * 0.28f);
-  const float ly = std::max(5.0f, (mx.y - mn.y) * 0.28f);
+// Square corner brackets, each leg 28% of its side (at least `minLeg` px).
+void DrawTrackerBrackets(ImDrawList* dl, ImVec2 mn, ImVec2 mx, ImU32 color, float thickness,
+                         float minLeg = 5.0f) {
+  const float lx = std::max(minLeg, (mx.x - mn.x) * 0.28f);
+  const float ly = std::max(minLeg, (mx.y - mn.y) * 0.28f);
   auto Corner = [&](ImVec2 p, float dx, float dy) {
     dl->AddLine(p, ImVec2(p.x + dx * lx, p.y), color, thickness);
     dl->AddLine(p, ImVec2(p.x, p.y + dy * ly), color, thickness);
@@ -1216,23 +1217,59 @@ void DrawDeadFigureMarks(const GameLogic& game, Team team, const PaneRect& rect,
   dl->PopClipRect();
 }
 
-bool OpponentWarningCenter(const glm::vec3& position, const PaneRect& rect, int windowHeight,
-                           const gfx::OrbitCamera& camera, glm::vec2* center) {
-  ImVec2 mn, mx;
-  if (!StandingBoxAt(position, camera, rect, windowHeight, &mn, &mx)) return false;
-  constexpr float kBoxPad = 4.0f;  // The tracker's framing (FigureTrackerRect).
+namespace {
+
+// Where the warning triangle goes above a box whose top edge is `boxTop` and
+// whose horizontal middle is `cx`: centred, its base just clear of the box,
+// pinned to the pane edge when off-pane, on whole pixels.
+glm::vec2 WarningCenterAbove(float cx, float boxTop, const PaneRect& rect, int windowHeight) {
   const float halfW = kWarningWidth * 0.5f, halfH = kWarningHeight * 0.5f;
-  // Centred over the figure, its base just clear of the tracker box top.
-  float cx = 0.5f * (mn.x + mx.x);
-  float cy = mn.y - kBoxPad - kWarningGap - halfH;
+  float cy = boxTop - kWarningGap - halfH;
   // Off-pane: pinned to the pane edge, whole icon inside.
   constexpr float kInset = 2.0f;
   cx = std::clamp(cx, static_cast<float>(rect.x) + halfW + kInset,
                   static_cast<float>(rect.x + rect.width) - halfW - kInset);
   cy = std::clamp(cy, halfH + kInset, static_cast<float>(windowHeight) - halfH - kInset);
   // Whole-pixel edges, so the cutout lands on exact pixel columns/rows.
-  center->x = std::round(cx - halfW) + halfW;
-  center->y = std::round(cy - halfH) + halfH;
+  return glm::vec2(std::round(cx - halfW) + halfW, std::round(cy - halfH) + halfH);
+}
+
+// The warning triangle itself, centred at `c` (from WarningCenterAbove).
+void DrawWarningIcon(ImDrawList* dl, const glm::vec2& c, ImU32 fill) {
+  std::vector<ImVec2> outline;
+  // Pixel grid of the icon: whole-pixel left/top edges (see
+  // OpponentWarningCenter), odd width so the 3 px bar is truly centred.
+  const float left = c.x - kWarningWidth * 0.5f, top = c.y - kWarningHeight * 0.5f;
+  const float right = left + kWarningWidth, bottom = top + kWarningHeight;
+  RoundedTriangle({ImVec2(c.x, top), ImVec2(right, bottom), ImVec2(left, bottom)},
+                  kWarningCorner, &outline);
+  // The "!" is a see-through cutout: the triangle is filled through clip
+  // rects that leave out the bar (rows 8-14) and the dot (rows 17-19) of
+  // the centre 3 px column, so the scene shows through.
+  const float bar0 = c.x - 1.5f, bar1 = c.x + 1.5f;
+  const float m = 2.0f;  // AA fringe margin around the outline.
+  const ImVec4 pieces[] = {
+      {left - m, top - m, bar0, bottom + m},     // Left of the "!".
+      {bar1, top - m, right + m, bottom + m},    // Right of it.
+      {bar0, top - m, bar1, top + 8.0f},         // Above the bar.
+      {bar0, top + 15.0f, bar1, top + 17.0f},    // Between bar and dot.
+      {bar0, top + 20.0f, bar1, bottom + m},     // Below the dot.
+  };
+  for (const ImVec4& r : pieces) {
+    dl->PushClipRect(ImVec2(r.x, r.y), ImVec2(r.z, r.w), true);
+    dl->AddConvexPolyFilled(outline.data(), static_cast<int>(outline.size()), fill);
+    dl->PopClipRect();
+  }
+}
+
+}  // namespace
+
+bool OpponentWarningCenter(const glm::vec3& position, const PaneRect& rect, int windowHeight,
+                           const gfx::OrbitCamera& camera, glm::vec2* center) {
+  ImVec2 mn, mx;
+  if (!StandingBoxAt(position, camera, rect, windowHeight, &mn, &mx)) return false;
+  constexpr float kBoxPad = 4.0f;  // The tracker's framing (FigureTrackerRect).
+  *center = WarningCenterAbove(0.5f * (mn.x + mx.x), mn.y - kBoxPad, rect, windowHeight);
   return true;
 }
 
@@ -1244,38 +1281,61 @@ void DrawOpponentWarnings(const GameLogic& game, Team team, const PaneRect& rect
   const TrackerPalette pal = TrackerColors(1.0f, /*overScene=*/true);
   ImDrawList* dl = ImGui::GetBackgroundDrawList();
   dl->PushClipRect(clipMin, clipMax, true);
-  std::vector<ImVec2> outline;
   for (const auto& w : game.OpponentWarnings(team, visibility)) {
     glm::vec2 c;
     if (!OpponentWarningCenter(w.position, rect, windowHeight, camera, &c)) continue;
-    // Pixel grid of the icon: whole-pixel left/top edges (see
-    // OpponentWarningCenter), odd width so the 3 px bar is truly centred.
-    const float left = c.x - kWarningWidth * 0.5f, top = c.y - kWarningHeight * 0.5f;
-    const float right = left + kWarningWidth, bottom = top + kWarningHeight;
-    RoundedTriangle({ImVec2(c.x, top), ImVec2(right, bottom), ImVec2(left, bottom)},
-                    kWarningCorner, &outline);
     // One solid shape in the confirmed tracker green (shared palette, so the
     // thermal/light-scene variants follow), faded with the marker.
     const float alpha =
         static_cast<float>((pal.confirmed >> IM_COL32_A_SHIFT) & 0xFF) * w.alpha;
-    const ImU32 fill = (pal.confirmed & ~IM_COL32_A_MASK) |
-                       (static_cast<ImU32>(alpha) << IM_COL32_A_SHIFT);
-    // The "!" is a see-through cutout: the triangle is filled through clip
-    // rects that leave out the bar (rows 8-14) and the dot (rows 17-19) of
-    // the centre 3 px column, so the scene shows through.
-    const float bar0 = c.x - 1.5f, bar1 = c.x + 1.5f;
-    const float m = 2.0f;  // AA fringe margin around the outline.
-    const ImVec4 pieces[] = {
-        {left - m, top - m, bar0, bottom + m},     // Left of the "!".
-        {bar1, top - m, right + m, bottom + m},    // Right of it.
-        {bar0, top - m, bar1, top + 8.0f},         // Above the bar.
-        {bar0, top + 15.0f, bar1, top + 17.0f},    // Between bar and dot.
-        {bar0, top + 20.0f, bar1, bottom + m},     // Below the dot.
-    };
-    for (const ImVec4& r : pieces) {
-      dl->PushClipRect(ImVec2(r.x, r.y), ImVec2(r.z, r.w), true);
-      dl->AddConvexPolyFilled(outline.data(), static_cast<int>(outline.size()), fill);
-      dl->PopClipRect();
+    DrawWarningIcon(dl, c,
+                    (pal.confirmed & ~IM_COL32_A_MASK) |
+                        (static_cast<ImU32>(alpha) << IM_COL32_A_SHIFT));
+  }
+  dl->PopClipRect();
+}
+
+bool GrenadeMarkerRect(const glm::vec3& position, const PaneRect& rect, int windowHeight,
+                       const gfx::OrbitCamera& camera, glm::vec2* outMin, glm::vec2* outMax) {
+  tactics::BodyShape sphere;
+  sphere.rounded = true;
+  sphere.model = glm::scale(glm::translate(glm::mat4(1.0f), position),
+                            glm::vec3(tactics::constants::kGrenadeRadius));
+  ImVec2 mn, mx;
+  if (!ShapesScreenBounds({sphere}, camera, rect, windowHeight, &mn, &mx)) return false;
+  // One side for both axes (perspective stretches an off-axis sphere a
+  // little), never so small that the corner brackets close into a frame.
+  constexpr float kBoxPad = 4.0f, kMinSide = 12.0f;
+  const float side =
+      std::max(kMinSide, std::ceil(std::max(mx.x - mn.x, mx.y - mn.y) + 2.0f * kBoxPad));
+  outMin->x = std::floor(0.5f * (mn.x + mx.x - side)) + 0.5f;
+  outMin->y = std::floor(0.5f * (mn.y + mx.y - side)) + 0.5f;
+  *outMax = *outMin + glm::vec2(side);
+  return outMax->x >= static_cast<float>(rect.x) &&
+         outMin->x <= static_cast<float>(rect.x + rect.width) && outMax->y >= 0.0f &&
+         outMin->y <= static_cast<float>(windowHeight);
+}
+
+glm::vec2 GrenadeWarningCenter(const glm::vec2& boxMin, const glm::vec2& boxMax,
+                               const PaneRect& rect, int windowHeight) {
+  return WarningCenterAbove(0.5f * (boxMin.x + boxMax.x), boxMin.y, rect, windowHeight);
+}
+
+void DrawGrenadeMarkers(const GameLogic& game, Team team, const PaneRect& rect,
+                        int windowHeight, const gfx::OrbitCamera& camera,
+                        const tactics::TeamVisibility* visibility) {
+  const ImVec2 clipMin(static_cast<float>(rect.x), 0.0f);
+  const ImVec2 clipMax(static_cast<float>(rect.x + rect.width), static_cast<float>(windowHeight));
+  const TrackerPalette pal = TrackerColors(1.0f, /*overScene=*/true);
+  ImDrawList* dl = ImGui::GetBackgroundDrawList();
+  dl->PushClipRect(clipMin, clipMax, true);
+  for (const auto& g : game.GrenadeMarkers(team, visibility != nullptr)) {
+    glm::vec2 mn, mx;
+    if (!GrenadeMarkerRect(g.position, rect, windowHeight, camera, &mn, &mx)) continue;
+    DrawTrackerBrackets(dl, ImVec2(mn.x, mn.y), ImVec2(mx.x, mx.y), pal.confirmed, 2.0f,
+                        /*minLeg=*/3.0f);
+    if (g.warning) {
+      DrawWarningIcon(dl, GrenadeWarningCenter(mn, mx, rect, windowHeight), pal.confirmed);
     }
   }
   dl->PopClipRect();
@@ -2038,6 +2098,7 @@ void DrawMatchHud(const MatchHudParams& params,
     DrawFigureTrackers(game, p.team, p.planning, p.rect, params.windowHeight, camera, p.time,
                        p.visibility);
     DrawOpponentWarnings(game, p.team, p.rect, params.windowHeight, camera, p.visibility);
+    DrawGrenadeMarkers(game, p.team, p.rect, params.windowHeight, camera, p.visibility);
     out.hud = DrawHud(game, p.team, p.planning, p.rect, params.windowHeight, camera, p.hudLayout,
                       p.roundPanelBottom, p.net);
     if (p.squadPanel) {

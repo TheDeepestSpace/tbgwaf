@@ -289,6 +289,21 @@ TimelineActions DrawTimeline(const tactics::TurnTimeline& timeline,
                              const PaneRect& rect, int windowHeight,
                              HudLayout* layout = nullptr);
 
+// Screen box of an in-flight grenade's marker: always square, the projected
+// sphere plus a small margin. False when behind the camera or off the pane.
+bool GrenadeMarkerRect(const glm::vec3& position, const PaneRect& rect, int windowHeight,
+                       const gfx::OrbitCamera& camera, glm::vec2* outMin, glm::vec2* outMax);
+
+// Screen-space centre of the warning triangle above a grenade marker box.
+glm::vec2 GrenadeWarningCenter(const glm::vec2& boxMin, const glm::vec2& boxMax,
+                               const PaneRect& rect, int windowHeight);
+
+// Corner brackets around every grenade in GameLogic::GrenadeMarkers, plus the
+// warning triangle above an enemy's. `visibility` only selects fog on/off.
+void DrawGrenadeMarkers(const tactics::GameLogic& game, tactics::Team team, const PaneRect& rect,
+                        int windowHeight, const gfx::OrbitCamera& camera,
+                        const tactics::TeamVisibility* visibility = nullptr);
+
 // --- The in-match HUD, shared by the interactive app and the visual runner ---
 // One pane's worth of in-match HUD input. Everything the app alone owns (menu,
 // debug panel, builder, server memory, leave room, net status, debug
@@ -331,7 +346,7 @@ struct MatchHudParams {
 };
 
 // Draws the whole in-match HUD: per pane the figure trackers, opponent
-// warning triangles, HUD, squad panel and timeline, then the pane divider
+// warning triangles, grenade markers, HUD, squad panel and timeline, then the pane divider
 // (two panes). Pushes/pops the thermal style around it. `apply`, when given,
 // is called right after each pane is drawn with that pane's presses.
 void DrawMatchHud(const MatchHudParams& params,

@@ -476,6 +476,34 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
         ++imageFailures;
       }
       if (!verifyWarnings) return;
+      // Likewise every grenade marker: a bracket corner at each corner of its
+      // box, and the triangle's apex above an enemy's.
+      const auto vertexNear = [](float x, float y) {
+        for (const ImDrawVert& v : ImGui::GetBackgroundDrawList()->VtxBuffer) {
+          if (std::fabs(v.pos.x - x) <= 4.0f && std::fabs(v.pos.y - y) <= 4.0f) return true;
+        }
+        return false;
+      };
+      for (int pane = 0; pane < ui::kPaneCount; ++pane) {
+        const ui::MatchPaneParams& mp = panes[pane];
+        for (const auto& g : mp.game->GrenadeMarkers(mp.team, mp.visibility != nullptr)) {
+          glm::vec2 mn, mx;
+          if (!ui::GrenadeMarkerRect(g.position, mp.rect, kWindowHeight, cameras[pane], &mn,
+                                     &mx)) {
+            continue;
+          }
+          bool drawn = vertexNear(mn.x, mn.y) && vertexNear(mx.x, mx.y);
+          if (g.warning) {
+            const glm::vec2 c = ui::GrenadeWarningCenter(mn, mx, mp.rect, kWindowHeight);
+            drawn = drawn && vertexNear(c.x, c.y - ui::kWarningHeight * 0.5f);
+          }
+          if (!drawn) {
+            std::fprintf(stderr, "FAIL %s: %s pane: grenade marker not drawn at (%.0f, %.0f)\n",
+                         stem.c_str(), TeamName(mp.team), mn.x, mn.y);
+            ++imageFailures;
+          }
+        }
+      }
       // Every opponent warning the pane should show (issue #491) must have
       // been drawn at its projected spot: some vertex of the background draw
       // list sits at the icon's apex above the expected centre (AA fringe: 4 px).

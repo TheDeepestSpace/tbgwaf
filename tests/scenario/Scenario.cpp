@@ -335,6 +335,12 @@ ScenarioAssertion ParseAssertion(const YAML::Node& node) {
     assertion.deadMarkAt = ParseVec3(node["dead_mark_at"], "assert.dead_mark_at");
     if (!assertion.deadMark) assertion.deadMark = true;
   }
+  if (node["grenade_marker_for"]) {
+    assertion.grenadeMarkerForTeam =
+        ParseTeam(node["grenade_marker_for"].as<std::string>(), "assert.grenade_marker_for");
+  }
+  if (node["grenade_marker"]) assertion.grenadeMarker = node["grenade_marker"].as<bool>();
+  if (node["grenade_warning"]) assertion.grenadeWarning = node["grenade_warning"].as<bool>();
   if (node["ghost_alpha"]) assertion.ghostAlpha = node["ghost_alpha"].as<float>();
   if (node["round"]) assertion.round = node["round"].as<int>();
   if (node["timeline_ticks"]) assertion.timelineTicks = node["timeline_ticks"].as<int>();
@@ -401,7 +407,7 @@ ScenarioAssertion ParseAssertion(const YAML::Node& node) {
        assertion.coverPose || assertion.planned || assertion.planLegs ||
        assertion.visible ||
        assertion.remembered || assertion.ghostAlpha || assertion.warning ||
-       assertion.deadMark || assertion.chainActions ||
+       assertion.deadMark || assertion.grenadeMarker || assertion.chainActions ||
        assertion.carrySeconds || assertion.budgetUsed || assertion.moveRange ||
        assertion.carryType || assertion.peeking || assertion.needsPlan) &&
       !assertion.unit) {
@@ -419,6 +425,12 @@ ScenarioAssertion ParseAssertion(const YAML::Node& node) {
   }
   if (assertion.deadMarkAt && !*assertion.deadMark) {
     throw std::runtime_error("assert 'dead_mark_at' contradicts 'dead_mark: false'");
+  }
+  if (assertion.grenadeMarker.has_value() != assertion.grenadeMarkerForTeam.has_value()) {
+    throw std::runtime_error("assert 'grenade_marker' and 'grenade_marker_for' must be set together");
+  }
+  if (assertion.grenadeWarning && !assertion.grenadeMarker) {
+    throw std::runtime_error("assert 'grenade_warning' requires 'grenade_marker'");
   }
   if (assertion.visible.has_value() != assertion.visibleToTeam.has_value()) {
     throw std::runtime_error("assert 'visible' and 'visible_to' must be set together");
@@ -1001,6 +1013,22 @@ void CheckAssertionImpl(const GameLogic& game, const ScenarioAssertion& a, int s
           Fail("unit " + std::to_string(*a.unit) + " expected warning_for " +
                ToString(a.warningForTeam) + "=" + (*a.warning ? "true" : "false") + " but was " +
                (shown ? "true" : "false"));
+        }
+      }
+      if (a.grenadeMarker) {
+        bool shown = false, warned = false;
+        for (const auto& g : game.GrenadeMarkers(*a.grenadeMarkerForTeam)) {
+          if (g.thrower != *a.unit) continue;
+          shown = true;
+          warned = warned || g.warning;
+        }
+        const std::string who = "unit " + std::to_string(*a.unit) + " grenade, for " +
+                                ToString(a.grenadeMarkerForTeam) + ": ";
+        if (shown != *a.grenadeMarker) {
+          Fail(who + "expected " + (*a.grenadeMarker ? "a marker" : "no marker"));
+        }
+        if (a.grenadeWarning && warned != *a.grenadeWarning) {
+          Fail(who + "expected " + (*a.grenadeWarning ? "a warning" : "no warning"));
         }
       }
       if (a.deadMark) {

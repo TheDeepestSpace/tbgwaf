@@ -99,14 +99,23 @@ EM_JS(void, tbgwaf_bind_canvas, (), {
   // Gesture input SDL doesn't expose: touch pinch/drag and trackpad wheel
   // gestures. Accumulated here, drained once per frame by tbgwaf_take_gesture.
   const c = Module.canvas;
-  const g = Module.tbgwafGesture = {legacyRotate: false, rotX: 0, rotY: 0, zoom: 0, panX: 0, panY: 0, x: 0, active: false};
+  const g = Module.tbgwafGesture = {legacyRotate: false, aimWheel: false, rotX: 0, rotY: 0, zoom: 0, fuse: 0, panX: 0, panY: 0, x: 0, active: false};
   c.style.touchAction = "none";
   // Capture phase + stopImmediatePropagation keeps SDL's own wheel handler
   // from also acting on events we consume.
   c.addEventListener("wheel", (e) => {
-    // Aiming a throw: every plain scroll goes to SDL, where it slides the
-    // blast point along the arc (airburst, issue #513).
-    if (g.aimWheel && !e.ctrlKey) return;
+    // Aiming a throw: Shift+scroll (mouse wheel or trackpad) slides the
+    // blast point along the arc (airburst, issue #513), in wheel ticks with
+    // scroll up = later. Browsers often turn Shift+wheel into a horizontal
+    // scroll, so deltaX counts when deltaY is 0. Plain scroll is untouched.
+    if (g.aimWheel && e.shiftKey && !e.ctrlKey) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      const d = e.deltaY !== 0 ? e.deltaY : e.deltaX;
+      g.fuse -= d / (e.deltaMode === 0 ? 100 : e.deltaMode === 1 ? 3 : 1);
+      g.x = e.clientX - c.getBoundingClientRect().left;
+      return;
+    }
     const trackpadScroll = e.deltaMode === 0 && !e.ctrlKey &&
         (e.deltaX !== 0 || !Number.isInteger(e.deltaY) || Math.abs(e.deltaY) < 50);
     if (!e.ctrlKey && !trackpadScroll) return;  // Mouse wheel: SDL zooms as before.
@@ -146,8 +155,8 @@ EM_JS(void, tbgwaf_bind_canvas, (), {
     c.addEventListener(t, (e) => e.preventDefault(), {passive: false});
 });
 
-// While a throw is being aimed, plain wheel/trackpad scrolls reach SDL
-// (airburst fuse) instead of rotating the camera.
+// While a throw is being aimed, Shift+scroll sets the airburst fuse (see
+// tbgwaf_bind_canvas); plain scroll keeps rotating/zooming the camera.
 EM_JS(void, tbgwaf_set_aim_wheel, (int on), {
   if (Module.tbgwafGesture) Module.tbgwafGesture.aimWheel = !!on;
 });
@@ -157,13 +166,15 @@ EM_JS(void, tbgwaf_set_legacy_rotate, (int on), {
   if (Module.tbgwafGesture) Module.tbgwafGesture.legacyRotate = !!on;
 });
 
-// Drains accumulated gesture deltas (CSS px / wheel units). Returns 1 if any.
+// Drains accumulated gesture deltas (CSS px / wheel units; out[4] = the
+// Shift+scroll fuse ticks). Returns 1 if any.
 EM_JS(int, tbgwaf_take_gesture, (float* out), {
   const g = Module.tbgwafGesture;
-  if (!g || (!g.rotX && !g.rotY && !g.zoom)) return 0;
+  if (!g || (!g.rotX && !g.rotY && !g.zoom && !g.fuse)) return 0;
   HEAPF32[out >> 2] = g.rotX; HEAPF32[(out >> 2) + 1] = g.rotY;
   HEAPF32[(out >> 2) + 2] = g.zoom; HEAPF32[(out >> 2) + 3] = g.x;
-  g.rotX = g.rotY = g.zoom = 0;
+  HEAPF32[(out >> 2) + 4] = g.fuse;
+  g.rotX = g.rotY = g.zoom = g.fuse = 0;
   return 1;
 });
 
@@ -1810,6 +1821,27 @@ int main() {
     auto cameraForPane = [&](int pane) -> gfx::OrbitCamera& {
       return builderEditing ? builderCamera : cameras[pane];
     };
+    // Shift+scroll while aiming a throw (issue #513): slides the blast point
+    // along the arc -- back toward the hand scrolling down (an airburst),
+    // forward up to the full fuse. `ticks` are wheel notches (fractional
+    // for trackpads); whole sim steps only, so fractions accumulate. False
+    // (nothing done) unless `pane`'s team is aiming a throw live.
+    auto aimFuseWheel = [&](int pane, float ticks) {
+      const tactics::Unit* aimer = game.FindUnit(game.SelectedUnitId().value_or(-1));
+      if (builderEditing || game.Mode() != InputMode::AwaitingThrowTarget || !aimer ||
+          aimer->team != paneTeam(pane) || timelinePlayback[pane].Active()) {
+        return false;
+      }
+      constexpr float kFuseSecondsPerTick = 0.1f;
+      const float step = tactics::constants::kSimStepSeconds;
+      throwFuseWheel += ticks * kFuseSecondsPerTick;
+      const float steps = std::trunc(throwFuseWheel / step);
+      if (steps != 0.0f) {
+        throwFuseWheel -= steps * step;
+        game.SetThrowFuse(game.ThrowAimFuse() + steps * step, paneTeam(pane));
+      }
+      return true;
+    };
     std::array<PaneRect, kMaxPanes> paneRects;
     for (int pane = 0; pane < paneCount; ++pane) {
       paneRects[pane] = ComputePaneRect(pane, paneCount, windowWidth);
@@ -1835,16 +1867,18 @@ int main() {
     {
       // Touch pinch/drag and trackpad scroll/pinch gestures (see
       // tbgwaf_bind_canvas). Scroll/two-finger drag rotates; pinch zooms.
-      float g[4];
+      float g[5];
       if (tbgwaf_take_gesture(g) && !ImGui::GetIO().WantCaptureMouse) {
         constexpr float kRotateSpeed = 0.005f;
         constexpr float kPinchZoom = 0.01f;  // Fraction of distance per unit.
         const float scale = tbgwaf_canvas_css_width() > 0
                                 ? static_cast<float>(windowWidth / tbgwaf_canvas_css_width())
                                 : 1.0f;
-        gfx::OrbitCamera& camera = cameras[PaneForX(static_cast<int>(g[3] * scale), paneCount, windowWidth)];
+        const int gesturePane = PaneForX(static_cast<int>(g[3] * scale), paneCount, windowWidth);
+        gfx::OrbitCamera& camera = cameras[gesturePane];
         camera.Rotate(-g[0] * kRotateSpeed, g[1] * kRotateSpeed);
         camera.Zoom(g[2] * kPinchZoom * camera.TargetDistance());
+        if (g[4] != 0.0f) aimFuseWheel(gesturePane, g[4]);
       }
     }
 #endif
@@ -1982,22 +2016,17 @@ int main() {
           const float wheelY = static_cast<float>(event.wheel.y);
 #endif
           const int wheelPane = PaneForX(mouseX, paneCount, windowWidth);
-          const tactics::Unit* aimer = game.FindUnit(game.SelectedUnitId().value_or(-1));
-          if (game.Mode() == InputMode::AwaitingThrowTarget && aimer &&
-              aimer->team == paneTeam(wheelPane) && !timelinePlayback[wheelPane].Active()) {
-            // Aiming a throw (issue #513): the wheel slides the blast point
-            // along the arc -- back toward the hand scrolling down (an
-            // airburst), forward up to the full fuse. Whole sim steps only,
-            // so fractional trackpad deltas accumulate.
-            constexpr float kFuseSecondsPerTick = 0.1f;
-            const float step = tactics::constants::kSimStepSeconds;
-            throwFuseWheel += wheelY * kFuseSecondsPerTick;
-            const float steps = std::trunc(throwFuseWheel / step);
-            if (steps != 0.0f) {
-              throwFuseWheel -= steps * step;
-              game.SetThrowFuse(game.ThrowAimFuse() + steps * step, paneTeam(wheelPane));
-            }
-          } else {
+          // Shift+scroll while aiming a throw sets the airburst fuse (issue
+          // #513); any other scroll zooms, aiming or not. Shift often turns
+          // the wheel horizontal (macOS), so x counts when y is 0.
+#if SDL_VERSION_ATLEAST(2, 0, 18)
+          const float wheelX = event.wheel.preciseX;
+#else
+          const float wheelX = static_cast<float>(event.wheel.x);
+#endif
+          const float fuseTicks = wheelY != 0.0f ? wheelY : -wheelX;
+          if (!((SDL_GetModState() & KMOD_SHIFT) && fuseTicks != 0.0f &&
+                aimFuseWheel(wheelPane, fuseTicks))) {
             gfx::OrbitCamera& camera = cameraForPane(wheelPane);
             camera.Zoom(-wheelY * kZoomSpeed * camera.TargetDistance());
           }

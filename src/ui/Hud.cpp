@@ -418,7 +418,7 @@ HudActions DrawHud(const GameLogic& game, Team team, bool planning, const PaneRe
         ImGui::TextWrapped(
             "Click a surface point to place the landing mark (past throw range it stops at "
             "the farthest reachable point); the arc and blast radius preview, dotted where "
-            "it plays out next turn. Scroll or drag the Blast slider to set it off earlier "
+            "it plays out next turn. Shift+scroll or drag the Blast slider to set it off earlier "
             "(airburst). Then Throw to confirm. Esc cancels.");
         break;
       case InputMode::Executing:
@@ -547,7 +547,7 @@ HudActions DrawHud(const GameLogic& game, Team team, bool planning, const PaneRe
           }
           if (IconButton(OrderIcon::Cancel)) actions.cancel = true;
           if (game.Mode() == InputMode::AwaitingThrowTarget) {
-            // Airburst (issue #513): the drag/touch twin of the scroll wheel --
+            // Airburst (issue #513): the drag/touch twin of Shift+scroll --
             // slide left to set the grenade off earlier along its arc.
             float fuse = game.ThrowAimFuse();
             ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(6.0f, 8.0f));

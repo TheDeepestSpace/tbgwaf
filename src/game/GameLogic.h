@@ -618,8 +618,8 @@ class GameLogic {
   // Airburst (issue #513): the fuse of the throw being aimed, seconds from
   // release to blast (planning-local like the aim marker; reset to the full
   // fuse by ChooseThrow). Normalized (NormalizeThrowFuse); only the
-  // aiming figure's team may set it, only while AwaitingThrowTarget. Scroll
-  // and the HUD's blast slider slide the blast point back along the arc.
+  // aiming figure's team may set it, only while AwaitingThrowTarget.
+  // Shift+scroll and the HUD's blast slider slide the blast point back along the arc.
   void SetThrowFuse(float seconds, Team byTeam);
   // The effective fuse of the aim in progress (kGrenadeFuseSeconds by default).
   float ThrowAimFuse() const;

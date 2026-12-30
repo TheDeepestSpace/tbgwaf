@@ -757,8 +757,9 @@ flowchart TD
     the aim stops at the farthest reachable point that way, e.g. on a
     rooftop); the predicted flight (arc, bounces off geometry), a small ball
     at the blast point and the blast radius preview, then confirm with
-    **Throw**. Scroll (or drag the **Blast** slider) to slide the blast
-    point back along the arc for an airburst. Needs a grenade in the
+    **Throw**. **Shift+scroll** (mouse wheel or trackpad; or drag the
+    **Blast** slider) to slide the blast point back along the arc for an
+    airburst. Plain scroll still moves the camera while aiming. Needs a grenade in the
     figure's supply (2 each; committing the throw spends one). When the
     round executes the grenade flies the previewed arc and detonates on its
     fuse (2 s unless shortened). A throw chained late in the turn may go

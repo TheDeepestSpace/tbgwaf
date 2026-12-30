@@ -131,10 +131,11 @@ enum class FigureTrackerState { Pending, Selected, Confirmed };
 // the marching dashes from `time` (seconds); off, both hold still.
 void DrawFigureTracker(const tactics::Unit& unit, FigureTrackerState state, bool animate,
                        double time, const PaneRect& rect, int windowHeight,
-                       const gfx::OrbitCamera& camera);
+                       const gfx::OrbitCamera& camera, int squadNumber = 0);
 
 // The exact screen rectangle (window pixels, the one DrawFigureTracker
-// draws: padded, floored, pixel-snapped, clamped to the pane) for `unit`.
+// draws: the projected bounds of the figure's posed model or ragdoll, padded,
+// floored, pixel-snapped, clamped to the pane) for `unit`.
 // False when the figure is behind the camera or entirely off the pane.
 bool FigureTrackerRect(const tactics::Unit& unit, const gfx::OrbitCamera& camera,
                        const PaneRect& rect, int windowHeight, glm::vec2* outMin,
@@ -148,7 +149,8 @@ bool FigureTrackerRect(const tactics::Unit& unit, const gfx::OrbitCamera& camera
 int PickFigureByTracker(const std::vector<tactics::Unit>& units, const gfx::OrbitCamera& camera,
                         const PaneRect& rect, int windowHeight, glm::vec2 point);
 
-// Trackers for `team`'s living figures in its own pane, plus a Pending box
+// Trackers for `team`'s living figures in its own pane, numbered 1, 2, 3 ...
+// in squad card order at their top-left corner, plus a Pending box
 // over every seen living enemy figure (`visibility` is the pane team's
 // fog-of-war set; null means fog is off and every enemy is seen). The
 // Selected/Confirmed symbology only shows while `planning`; otherwise
@@ -183,8 +185,9 @@ void DrawOpponentWarnings(const tactics::GameLogic& game, tactics::Team team,
                           const gfx::OrbitCamera& camera,
                           const tactics::TeamVisibility* visibility = nullptr);
 
-// Dead-figure marks (GameLogic::DeadMarks): an X'd tracker rectangle where
-// each dead teammate lies and where each dead opponent's body was last seen.
+// Dead-figure marks (GameLogic::DeadMarks): an X'd tracker rectangle around
+// each dead teammate's body (with its squad number) and around each dead
+// opponent's body as last seen.
 // Background draw list (no input); drawn by DrawFigureTrackers.
 void DrawDeadFigureMarks(const tactics::GameLogic& game, tactics::Team team,
                          const PaneRect& rect, int windowHeight,
@@ -244,8 +247,7 @@ struct SquadPanelLayout {
 // selected figure awaits a move destination or shoot target its card keeps
 // that row, greyed out, and confirming / cancelling stay in the in-world
 // flow (floating action menu, placed-target confirm button, keys).
-// Hovering a card puts a drone-style tracker box (square corner brackets +
-// track label) on its figure (own figures are never fogged). The order row
+// Hovering a card brightens its frame. The order row
 // is live only while `planning`; otherwise (round executing / replay /
 // commit locked, or a dead figure) it is shown greyed out -- the real-time
 // HUD is the same cards at the same size; card clicks (focus) and hover
@@ -259,7 +261,6 @@ struct SquadPanelLayout {
 // cards and their order buttons were drawn this frame (SquadPanelLayout).
 SquadPanelActions DrawSquadPanel(const tactics::GameLogic& game, tactics::Team team,
                                  bool planning, const PaneRect& rect, int windowHeight,
-                                 const gfx::OrbitCamera& camera,
                                  std::optional<bool> forceCollapsed = std::nullopt,
                                  std::optional<int> forceHoverUnit = std::nullopt,
                                  double time = 0.0, SquadPanelLayout* layout = nullptr);

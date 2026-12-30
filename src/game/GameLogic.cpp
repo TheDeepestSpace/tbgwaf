@@ -287,8 +287,8 @@ void GameLogic::ResetSightingMemory() {
     contacts_[t].assign(unitSlots, {});
     sightedLastFrame_[t].assign(unitSlots, false);
     sightingTimer_[t].assign(unitSlots, 0.0f);
-    deadMarks_[t].assign(unitSlots, std::nullopt);
   }
+  ResetDeadMarks();
   lastUnitPosition_.assign(unitSlots, glm::vec3(0.0f));
   hasLastUnitPosition_ = false;
   wasExecuting_ = false;
@@ -297,6 +297,10 @@ void GameLogic::ResetSightingMemory() {
   replayTracers_.clear();
   replayTracersSeen_ = 0;
   replayTracerRound_ = -1;
+}
+
+void GameLogic::ResetDeadMarks() {
+  for (auto& marks : deadMarks_) marks.assign(scene_.units.size(), std::nullopt);
 }
 
 void GameLogic::ClearSightings() {
@@ -432,7 +436,11 @@ std::vector<GameLogic::OpponentWarning> GameLogic::OpponentWarnings(
       m.seenRound = executing ? roundNumber_ : roundNumber_ - 1;
       m.seenDead = !samples.back().alive;
     }
-    if (m.seenRound < 0 || m.seenDead) continue;
+    // A seen body ends the warning even if the unit reads alive again (a
+    // networked client is told nothing about a body out of view).
+    const bool bodySeen = static_cast<size_t>(unit.id) < deadMarks_[t].size() &&
+                          deadMarks_[t][unit.id].has_value();
+    if (m.seenRound < 0 || m.seenDead || bodySeen) continue;
     const bool inView = !visibility || visibility->UnitVisible(unit.id);
     if (!unit.alive && inView) continue;
     // In view: follow the figure itself every frame, not the sample cadence.
@@ -483,7 +491,7 @@ void GameLogic::UpdateDeadMarks(Team viewer, const TeamVisibility& visibility) {
       continue;
     }
     const BodySighting b = LocateBody(unit, viewer, visibility);
-    if (b.visible) deadMarks_[t][unit.id] = b.position;
+    if (b.visible) deadMarks_[t][unit.id] = DeadMark{unit.id, b.position, b.shapes};
   }
 }
 
@@ -493,13 +501,14 @@ std::vector<GameLogic::DeadMark> GameLogic::DeadMarks(
   const int t = static_cast<int>(viewingTeam);
   const TeamVisibility none;
   for (const Unit& unit : scene_.units) {
-    if (unit.alive || unit.id < 0) continue;
-    if (unit.team == viewingTeam || !visibility) {
-      out.push_back({unit.id, LocateBody(unit, viewingTeam, none).position});
-      continue;
-    }
-    if (static_cast<size_t>(unit.id) < deadMarks_[t].size() && deadMarks_[t][unit.id]) {
-      out.push_back({unit.id, *deadMarks_[t][unit.id]});
+    if (unit.id < 0) continue;
+    // Own bodies, and every body with fog off, are marked live.
+    if (!unit.alive && (unit.team == viewingTeam || !visibility)) {
+      BodySighting b = LocateBody(unit, viewingTeam, none);
+      out.push_back({unit.id, b.position, std::move(b.shapes)});
+    } else if (unit.team != viewingTeam && static_cast<size_t>(unit.id) < deadMarks_[t].size() &&
+               deadMarks_[t][unit.id]) {
+      out.push_back(*deadMarks_[t][unit.id]);
     }
   }
   return out;

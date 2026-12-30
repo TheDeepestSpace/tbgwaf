@@ -630,7 +630,8 @@ constexpr float kTurnBank = 0.35f;            // Lean per radian of lag while mo
 
 // Downed figure (issue #217): the same parts as the standing rig, but placed
 // by the render-side ragdoll's joint positions instead of the animation.
-FigureParts BuildRagdollFigure(const Unit& unit, bool compactWeapon) {
+FigureParts BuildRagdollFigure(const Unit& unit, bool compactWeapon,
+                              bool withDroppedWeapon = true) {
   const glm::vec4 teamColor = unit.team == Team::Blue ? glm::vec4(0.2f, 0.45f, 0.95f, 1.0f)
                                                       : glm::vec4(0.9f, 0.25f, 0.22f, 1.0f);
   const RagdollPose p = SampleRagdoll(unit);
@@ -681,7 +682,9 @@ FigureParts BuildRagdollFigure(const Unit& unit, bool compactWeapon) {
   // figure let go of it: then it is a free body from the ragdoll sim.
   const RagdollGun gun = SampleRagdollGun(unit);
   glm::vec3 x = p[kRagHandR] - p[kRagElbowR];
-  if (gun.dropped) {
+  if (gun.dropped && !withDroppedWeapon) {
+    // Not part of the body.
+  } else if (gun.dropped) {
     glm::mat4 weapon = glm::mat4_cast(gun.rot);
     weapon[3] = glm::vec4(gun.pos, 1.0f);
     AppendWeapon(&parts, weapon, unit.weapon, compactWeapon);
@@ -1362,6 +1365,18 @@ FigureParts BuildFigureImpl(const Unit& unit, bool compactWeapon) {
 }
 
 FigureParts BuildFigure(const Unit& unit) { return BuildFigureImpl(unit, false); }
+
+std::vector<tactics::BodyShape> FigureShapes(const Unit& unit) {
+  const FigureParts parts = RagdollActive(unit)
+                                ? BuildRagdollFigure(unit, false, /*withDroppedWeapon=*/false)
+                                : BuildFigure(unit);
+  std::vector<tactics::BodyShape> shapes;
+  shapes.reserve(parts.size());
+  for (const FigurePart& part : parts) {
+    shapes.push_back({part.model, part.primitive == FigurePrimitive::Rounded});
+  }
+  return shapes;
+}
 
 FigureParts BuildFigureWireframe(const Unit& unit) { return BuildFigureImpl(unit, true); }
 

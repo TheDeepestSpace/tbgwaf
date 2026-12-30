@@ -516,6 +516,7 @@ class GameLogic {
   struct BodySighting {
     bool visible = false;
     glm::vec3 position{0.0f};  // Lowest point of the body (where it rests).
+    std::vector<BodyShape> shapes;  // The posed body; empty without a locator.
   };
   using BodyLocator = std::function<BodySighting(const GameLogic& game, const Unit& body,
                                                  Team viewer, const TeamVisibility& visibility)>;
@@ -523,14 +524,16 @@ class GameLogic {
   BodySighting LocateBody(const Unit& body, Team viewer, const TeamVisibility& visibility) const;
 
   // Dead-figure marks (X'd tracker rectangles), for `viewingTeam`'s HUD. Own
-  // dead figures are marked where their body is. A dead opponent is marked
-  // only once the team has seen the body, locked at the last spot it was
-  // seen at (mid-fall included) until the game ends; it moves only when a
-  // teammate sees the body again. Null `visibility` = fog off: every dead
-  // opponent is marked where its body is.
+  // dead figures are marked on their body. A dead opponent is marked only
+  // once the team has seen the body, frozen at the pose it was last seen in
+  // (mid-fall included) until the game ends; it changes only when a teammate
+  // sees the body again. The mark outlives the unit data: a networked client
+  // is told nothing about a figure out of view, body or not. Null
+  // `visibility` = fog off: every dead opponent is marked on its body.
   struct DeadMark {
     int unitId = -1;
     glm::vec3 position{0.0f};
+    std::vector<BodyShape> shapes;
   };
   std::vector<DeadMark> DeadMarks(Team viewingTeam,
                                   const tactics::TeamVisibility* visibility = nullptr) const;
@@ -571,6 +574,8 @@ class GameLogic {
   // Executing, yet still needs its own memory built from imported state).
   void UpdateSightingMemory(float dtSeconds);
   void ResetSightingMemory();
+  // Forgets the seen bodies only (a replay rewinding to before a death).
+  void ResetDeadMarks();
   // Drops the remembered ghosts and re-arms the fade clocks from the current
   // mode (used when a replay seeks to another frame). With `keepFading`
   // (replay mode, seeking forward) the current ghosts/bullets are kept so
@@ -1421,7 +1426,7 @@ class GameLogic {
   std::vector<bool> sightedLastFrame_[2];
   std::vector<float> sightingTimer_[2];
   // Last spot each team saw each dead opponent's body; indexed [team][id].
-  std::vector<std::optional<glm::vec3>> deadMarks_[2];
+  std::vector<std::optional<DeadMark>> deadMarks_[2];
   void UpdateDeadMarks(Team viewer, const TeamVisibility& visibility);
   std::vector<glm::vec3> lastUnitPosition_;  // Previous frame's position per unit id.
   bool hasLastUnitPosition_ = false;

@@ -800,48 +800,101 @@ void DrawMarchingRect(ImDrawList* dl, ImVec2 mn, ImVec2 mx, ImU32 color, float t
   }
 }
 
-// Movement-detector style target box (drone-footage symbology) around a
-// screen-space extent: square corner brackets, a faint full frame, inward
-// ticks on each side's midpoint and a small track label. No rounding.
-void DrawTrackerBox(ImDrawList* dl, ImVec2 mn, ImVec2 mx, ImU32 color, ImU32 faint,
-                    const char* label) {
-  SnapTrackerBox(mn, mx);
-  dl->AddRect(mn, mx, faint, 0.0f, 0, 1.0f);
-  DrawTrackerBrackets(dl, mn, mx, color, 2.0f);
-  DrawTrackerTicks(dl, mn, mx, color);
-  dl->AddText(ImVec2(mn.x, mn.y - ImGui::GetTextLineHeight() - 2.0f), color, label);
-}
-
-// Screen-space extent of `unit`'s bounding box through the pane camera.
-// False when any corner is behind the camera (no sane 2D box then).
-// During a peek the drawn body steps and leans past the corner
-// (Unit::PeekLeanOffset; the sim position stays on the tile), so the box is
-// the union over the parked and the leaned body -- it follows the figure
-// out and back instead of sitting on the empty tile.
-bool FigureScreenBox(const Unit& unit, const gfx::OrbitCamera& camera, const PaneRect& rect,
-                     int windowHeight, ImVec2* outMin, ImVec2* outMax) {
-  using tactics::constants::kAgentRadius;
+// Screen-space bounds of a posed figure's drawn shapes through the pane
+// camera: exact for boxes (corners) and ellipsoids (the NDC lines tangent to
+// the projected sphere). False when empty or any shape reaches behind the
+// camera (no sane 2D box then).
+bool ShapesScreenBounds(const std::vector<tactics::BodyShape>& shapes,
+                        const gfx::OrbitCamera& camera, const PaneRect& rect, int windowHeight,
+                        ImVec2* outMin, ImVec2* outMax) {
   const glm::mat4 viewProj =
       camera.ProjectionMatrix(static_cast<float>(rect.width) / static_cast<float>(windowHeight)) *
       camera.ViewMatrix();
-  glm::vec2 mn(1e9f), mx(-1e9f);
-  const glm::vec3 lean = unit.PeekLeanOffset();
-  const int shifts = glm::dot(lean, lean) > 0.0f ? 2 : 1;
-  for (int shift = 0; shift < shifts; ++shift) {
-    for (int corner = 0; corner < 8; ++corner) {
-      const glm::vec3 world = unit.position + (shift ? lean : glm::vec3(0.0f)) +
-                              glm::vec3(corner & 1 ? kAgentRadius : -kAgentRadius,
-                                        corner & 2 ? tactics::constants::kUnitHeight : 0.0f,
-                                        corner & 4 ? kAgentRadius : -kAgentRadius);
-      if ((viewProj * glm::vec4(world, 1.0f)).w <= 1e-3f) return false;
-      const glm::vec2 p = WorldToWindow(world, camera, rect, windowHeight);
-      mn = glm::min(mn, p);
-      mx = glm::max(mx, p);
+  glm::vec2 mn(1e9f), mx(-1e9f);  // NDC.
+  for (const tactics::BodyShape& shape : shapes) {
+    const glm::mat4 m = viewProj * shape.model;
+    if (!shape.rounded) {
+      for (int corner = 0; corner < 8; ++corner) {
+        const glm::vec4 clip = m * glm::vec4(corner & 1 ? 1.0f : 0.0f, corner & 2 ? 1.0f : 0.0f,
+                                             corner & 4 ? 1.0f : 0.0f, 1.0f);
+        if (clip.w <= 1e-3f) return false;
+        const glm::vec2 p = glm::vec2(clip) / clip.w;
+        mn = glm::min(mn, p);
+        mx = glm::max(mx, p);
+      }
+      continue;
+    }
+    // Unit sphere: the plane x_clip = u * w_clip touches it where
+    // a u^2 - 2 b u + c = 0 (same for y).
+    const glm::mat4 rows = glm::transpose(m);
+    const glm::vec4 w = rows[3];
+    const float a = w.w * w.w - glm::dot(glm::vec3(w), glm::vec3(w));
+    if (w.w <= 1e-3f || a <= 1e-6f) return false;
+    for (int axis = 0; axis < 2; ++axis) {
+      const glm::vec4 r = rows[axis];
+      const float b = r.w * w.w - glm::dot(glm::vec3(r), glm::vec3(w));
+      const float c = r.w * r.w - glm::dot(glm::vec3(r), glm::vec3(r));
+      const float half = std::sqrt(std::max(0.0f, b * b - a * c));
+      mn[axis] = std::min(mn[axis], (b - half) / a);
+      mx[axis] = std::max(mx[axis], (b + half) / a);
     }
   }
-  *outMin = ImVec2(mn.x, mn.y);
-  *outMax = ImVec2(mx.x, mx.y);
+  if (shapes.empty()) return false;
+  // NDC to window pixels (y down).
+  const auto toWindow = [&](float x, float y) {
+    return ImVec2(rect.x + (x + 1.0f) * 0.5f * rect.width, (1.0f - y) * 0.5f * windowHeight);
+  };
+  *outMin = toWindow(mn.x, mx.y);
+  *outMax = toWindow(mx.x, mn.y);
   return true;
+}
+
+// The tracker rectangle around `shapes`: their screen bounds plus a small
+// margin, floored, pixel-snapped and clamped to the pane. False when behind
+// the camera or entirely off the pane.
+bool TrackerRectAround(const std::vector<tactics::BodyShape>& shapes,
+                       const gfx::OrbitCamera& camera, const PaneRect& rect, int windowHeight,
+                       glm::vec2* outMin, glm::vec2* outMax) {
+  ImVec2 mn, mx;
+  if (!ShapesScreenBounds(shapes, camera, rect, windowHeight, &mn, &mx)) return false;
+  constexpr float kBoxPad = 4.0f;
+  mn = ImVec2(mn.x - kBoxPad, mn.y - kBoxPad);
+  mx = ImVec2(mx.x + kBoxPad, mx.y + kBoxPad);
+  SnapTrackerBox(mn, mx);
+  // Off-pane figures get no box (and none bleeds into the other pane).
+  const ImVec2 clipMin(static_cast<float>(rect.x), 0.0f);
+  const ImVec2 clipMax(static_cast<float>(rect.x + rect.width), static_cast<float>(windowHeight));
+  if (mx.x < clipMin.x || mn.x > clipMax.x || mx.y < clipMin.y || mn.y > clipMax.y) return false;
+  // A figure projected at a grazing angle (tiny positive clip w) can span
+  // millions of pixels while still crossing the pane; drawing its dashes
+  // would emit millions of segments. Everything beyond the pane is clipped
+  // anyway, so clamp the box near the pane bounds.
+  constexpr float kClampSlack = 64.0f;
+  mn = ImVec2(std::max(mn.x, clipMin.x - kClampSlack), std::max(mn.y, clipMin.y - kClampSlack));
+  mx = ImVec2(std::min(mx.x, clipMax.x + kClampSlack), std::min(mx.y, clipMax.y + kClampSlack));
+  *outMin = glm::vec2(mn.x, mn.y);
+  *outMax = glm::vec2(mx.x, mx.y);
+  return true;
+}
+
+// The squad number of an own-team tracker: just above the box's top-left
+// corner, with a dark drop shadow so it reads over any scene.
+void DrawSquadNumber(ImDrawList* dl, const ImVec2& mn, int number, ImU32 color, ImU32 shadow) {
+  char label[8];
+  std::snprintf(label, sizeof(label), "%d", number);
+  const ImVec2 at(mn.x, mn.y - ImGui::GetTextLineHeight() - 1.0f);
+  dl->AddText(ImVec2(at.x + 1.0f, at.y + 1.0f), shadow, label);
+  dl->AddText(at, color, label);
+}
+
+// 1-based slot of `unit` among its team in unit-id order (dead figures keep
+// theirs): the squad panel's card order.
+int SquadNumber(const std::vector<Unit>& units, const Unit& unit) {
+  int number = 1;
+  for (const Unit& other : units) {
+    if (other.team == unit.team && other.id < unit.id) ++number;
+  }
+  return number;
 }
 
 // Order glyph for a figure's planned action (Move / Shoot / Throw / Peek
@@ -980,26 +1033,7 @@ float DrawCardBudget(ImDrawList* dl, const GameLogic& game, const Unit& unit, co
 
 bool FigureTrackerRect(const Unit& unit, const gfx::OrbitCamera& camera, const PaneRect& rect,
                        int windowHeight, glm::vec2* outMin, glm::vec2* outMax) {
-  ImVec2 mn, mx;
-  if (!FigureScreenBox(unit, camera, rect, windowHeight, &mn, &mx)) return false;
-  constexpr float kBoxPad = 4.0f;  // Same framing as the card-hover tracker.
-  mn = ImVec2(mn.x - kBoxPad, mn.y - kBoxPad);
-  mx = ImVec2(mx.x + kBoxPad, mx.y + kBoxPad);
-  SnapTrackerBox(mn, mx);
-  // Off-pane figures get no box (and none bleeds into the other pane).
-  const ImVec2 clipMin(static_cast<float>(rect.x), 0.0f);
-  const ImVec2 clipMax(static_cast<float>(rect.x + rect.width), static_cast<float>(windowHeight));
-  if (mx.x < clipMin.x || mn.x > clipMax.x || mx.y < clipMin.y || mn.y > clipMax.y) return false;
-  // A figure projected at a grazing angle (tiny positive clip w) can span
-  // millions of pixels while still crossing the pane; drawing its dashes
-  // would emit millions of segments. Everything beyond the pane is clipped
-  // anyway, so clamp the box near the pane bounds.
-  constexpr float kClampSlack = 64.0f;
-  mn = ImVec2(std::max(mn.x, clipMin.x - kClampSlack), std::max(mn.y, clipMin.y - kClampSlack));
-  mx = ImVec2(std::min(mx.x, clipMax.x + kClampSlack), std::min(mx.y, clipMax.y + kClampSlack));
-  *outMin = glm::vec2(mn.x, mn.y);
-  *outMax = glm::vec2(mx.x, mx.y);
-  return true;
+  return TrackerRectAround(gfx::FigureShapes(unit), camera, rect, windowHeight, outMin, outMax);
 }
 
 int PickFigureByTracker(const std::vector<Unit>& units, const gfx::OrbitCamera& camera,
@@ -1034,7 +1068,8 @@ int PickFigureByTracker(const std::vector<Unit>& units, const gfx::OrbitCamera& 
 }
 
 void DrawFigureTracker(const Unit& unit, FigureTrackerState state, bool animate, double time,
-                       const PaneRect& rect, int windowHeight, const gfx::OrbitCamera& camera) {
+                       const PaneRect& rect, int windowHeight, const gfx::OrbitCamera& camera,
+                       int squadNumber) {
   glm::vec2 boxMin, boxMax;
   if (!FigureTrackerRect(unit, camera, rect, windowHeight, &boxMin, &boxMax)) return;
   const ImVec2 mn(boxMin.x, boxMin.y), mx(boxMax.x, boxMax.y);
@@ -1075,6 +1110,7 @@ void DrawFigureTracker(const Unit& unit, FigureTrackerState state, bool animate,
                     ImVec2(tagMax.x - 2.0f, tagMax.y - 2.0f), ink);
     }
   }
+  if (squadNumber > 0) DrawSquadNumber(dl, mn, squadNumber, pal.confirmed, pal.tagBg);
   dl->PopClipRect();
 }
 
@@ -1095,7 +1131,7 @@ void DrawFigureTrackers(const GameLogic& game, Team team, bool planning, const P
       continue;
     }
     DrawFigureTracker(unit, TrackerStateFor(game, unit, planning), planning, time, rect,
-                      windowHeight, camera);
+                      windowHeight, camera, SquadNumber(game.GetScene().units, unit));
   }
   DrawDeadFigureMarks(game, team, rect, windowHeight, camera, visibility);
 }
@@ -1106,13 +1142,14 @@ namespace {
 constexpr float kWarningGap = 6.0f;
 constexpr float kWarningCorner = 3.0f;  // Corner rounding radius, px.
 
-// Upright figure box (as the tracker frames it) for a figure standing at
-// `feet`: unpadded projection; false when behind the camera.
+// Screen bounds (unpadded) of a figure standing idle at `feet`; false when
+// behind the camera. Deliberately not the live pose, so a followed warning
+// doesn't bob with the walk cycle and a lingering one leaks nothing.
 bool StandingBoxAt(const glm::vec3& feet, const gfx::OrbitCamera& camera, const PaneRect& rect,
                    int windowHeight, ImVec2* mn, ImVec2* mx) {
   Unit proxy;
   proxy.position = feet;
-  return FigureScreenBox(proxy, camera, rect, windowHeight, mn, mx);
+  return ShapesScreenBounds(gfx::FigureShapes(proxy), camera, rect, windowHeight, mn, mx);
 }
 
 // Convex outline of a triangle with corners rounded to `radius` (tangent
@@ -1159,12 +1196,22 @@ void DrawDeadFigureMarks(const GameLogic& game, Team team, const PaneRect& rect,
   const ImU32 color = TrackerColors(0.85f, /*overScene=*/true).pending;
   ImDrawList* dl = ImGui::GetBackgroundDrawList();
   dl->PushClipRect(clipMin, clipMax, true);
+  const ImU32 shadow = TrackerColors(1.0f, /*overScene=*/true).tagBg;
   for (const GameLogic::DeadMark& mark : game.DeadMarks(team, visibility)) {
-    Unit proxy;
-    proxy.position = mark.position;
+    const Unit* unit = game.FindUnit(mark.unitId);
+    std::vector<tactics::BodyShape> shapes = mark.shapes;
+    if (shapes.empty() && unit) {  // No body locator installed: pose it here.
+      Unit body = *unit;
+      body.position = mark.position;
+      shapes = gfx::FigureShapes(body);
+    }
     glm::vec2 mn, mx;
-    if (!FigureTrackerRect(proxy, camera, rect, windowHeight, &mn, &mx)) continue;
+    if (!TrackerRectAround(shapes, camera, rect, windowHeight, &mn, &mx)) continue;
     DrawDeadMark(dl, ImVec2(mn.x, mn.y), ImVec2(mx.x, mx.y), color);
+    if (unit && unit->team == team) {
+      DrawSquadNumber(dl, ImVec2(mn.x, mn.y), SquadNumber(game.GetScene().units, *unit), color,
+                      shadow);
+    }
   }
   dl->PopClipRect();
 }
@@ -1241,7 +1288,6 @@ int StyleStackDepth() {
 
 SquadPanelActions DrawSquadPanel(const GameLogic& game, Team team, bool planning,
                                  const PaneRect& rect, int windowHeight,
-                                 const gfx::OrbitCamera& camera,
                                  std::optional<bool> forceCollapsed,
                                  std::optional<int> forceHoverUnit, double time,
                                  SquadPanelLayout* layout) {
@@ -1315,11 +1361,6 @@ SquadPanelActions DrawSquadPanel(const GameLogic& game, Team team, bool planning
   const ImU32 bright = thermal ? IM_COL32(110, 255, 130, 255) : IM_COL32(235, 235, 245, 255);
   const ImU32 dim = thermal ? IM_COL32(60, 110, 70, 255) : IM_COL32(110, 110, 125, 255);
   const ImU32 faint = thermal ? IM_COL32(45, 90, 55, 255) : IM_COL32(80, 80, 95, 255);
-  // Card-hover TRK box: drawn over the 3D view, so it takes the light-mode
-  // dark green on the pale black-hot scene (see TrackerColors).
-  const bool lightScene = thermal && g_thermalLightScene;
-  const ImU32 track = lightScene ? IM_COL32(5, 115, 36, 255) : IM_COL32(60, 230, 90, 255);
-  const ImU32 trackFaint = lightScene ? IM_COL32(5, 115, 36, 110) : IM_COL32(60, 230, 90, 90);
 
   for (size_t i = 0; i < squad.size(); ++i) {
     const Unit& unit = *squad[i];
@@ -1404,22 +1445,6 @@ SquadPanelActions DrawSquadPanel(const GameLogic& game, Team team, bool planning
     }
     DrawWeaponIcon(dl, unit.weapon, ImVec2(photoMax.x - 3.0f - 30.0f, photoMax.y - 3.0f - 12.0f),
                    ImVec2(30.0f, 12.0f), ink);
-
-    // Hovering the card boxes its figure in the HUD: project the figure's
-    // bounding box through the pane camera and frame the screen-space
-    // extent. Own figures are never fogged, so the box always points at a
-    // drawn figure.
-    ImVec2 trackMin, trackMax;
-    if (hovered && FigureScreenBox(unit, camera, rect, windowHeight, &trackMin, &trackMax)) {
-      constexpr float kBoxPad = 4.0f;
-      char trackLabel[24];
-      std::snprintf(trackLabel, sizeof(trackLabel), "TRK %02d%s", static_cast<int>(i) + 1,
-                    unit.alive ? "" : " KIA");
-      DrawTrackerBox(ImGui::GetForegroundDrawList(),
-                     ImVec2(trackMin.x - kBoxPad, trackMin.y - kBoxPad),
-                     ImVec2(trackMax.x + kBoxPad, trackMax.y + kBoxPad), track, trackFaint,
-                     trackLabel);
-    }
 
     // Order rows: live only in planning, and only for a living figure. Built
     // from the figures' settled positions -- never recomputed while the
@@ -2003,7 +2028,7 @@ void DrawMatchHud(const MatchHudParams& params,
     out.hud = DrawHud(game, p.team, p.planning, p.rect, params.windowHeight, camera, p.hudLayout,
                       p.roundPanelBottom, p.net);
     if (p.squadPanel) {
-      out.squad = DrawSquadPanel(game, p.team, p.planning, p.rect, params.windowHeight, camera,
+      out.squad = DrawSquadPanel(game, p.team, p.planning, p.rect, params.windowHeight,
                                  p.squadForceCollapsed, p.squadForceHoverUnit, p.time,
                                  p.squadLayout);
     }

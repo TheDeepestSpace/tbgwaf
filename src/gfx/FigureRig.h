@@ -42,6 +42,10 @@ using FigureParts = std::vector<FigurePart>;
 // one-handed at low ready with both arms swinging while running.
 FigureParts BuildFigure(const tactics::Unit& unit);
 
+// The shapes BuildFigure draws, for screen-space framing (HUD tracker
+// rectangles). A weapon dropped by a downed figure is left out.
+std::vector<tactics::BodyShape> FigureShapes(const tactics::Unit& unit);
+
 // Joint positions (world space) of the figure as animated for the unit's
 // current state, ignoring its downed status: the ragdoll's starting pose.
 RagdollPose AnimatedPose(const tactics::Unit& unit);

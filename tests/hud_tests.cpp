@@ -17,6 +17,7 @@
 #include "game/Types.h"
 #include "game/Unit.h"
 #include "gfx/Camera.h"
+#include "gfx/Ragdoll.h"
 #include "test_shard.h"
 #include "test_util.h"
 #include "ui/Hud.h"
@@ -99,7 +100,7 @@ void TestSquadPanelReportsCardLayout() {
     const double time = static_cast<double>(i) * 0.137;
     BeginFrame(960.0f, 540.0f);
     ui::SquadPanelLayout layout;
-    ui::DrawSquadPanel(game, Team::Blue, /*planning=*/true, rect, 540, camera,
+    ui::DrawSquadPanel(game, Team::Blue, /*planning=*/true, rect, 540,
                        /*forceCollapsed=*/false, std::nullopt, time, &layout);
     ImGui::EndFrame();
     if (i == 0) {
@@ -123,7 +124,7 @@ void TestSquadPanelCollapsedLayout() {
   const ui::PaneRect rect{0, 960};
   BeginFrame(960.0f, 540.0f);
   ui::SquadPanelLayout layout;
-  ui::DrawSquadPanel(game, Team::Blue, true, rect, 540, camera, /*forceCollapsed=*/true,
+  ui::DrawSquadPanel(game, Team::Blue, true, rect, 540, /*forceCollapsed=*/true,
                      std::nullopt, 0.0, &layout);
   ImGui::EndFrame();
   CHECK(layout.collapsed);
@@ -377,6 +378,120 @@ void TestDeadTeammateTrackerIsCrossed() {
   CHECK(game.DeadMarks(Team::Red, &fog).empty());
 }
 
+namespace {
+
+// A downed figure whose fall has finished.
+Unit Fallen(Unit unit) {
+  unit.alive = false;
+  unit.knockdownAxis = glm::vec3(-0.62f, 0.0f, 0.78f);
+  unit.knockdownElapsed = 6.0f;
+  return unit;
+}
+
+// Whether `dl` has a vertex of `digit`'s glyph quad just above the top-left
+// corner `at` of a tracker rectangle.
+bool HasNumberAt(const ImDrawList* dl, int digit, const glm::vec2& at) {
+  const ImFontGlyph* glyph = ImGui::GetFont()->FindGlyph(static_cast<ImWchar>('0' + digit));
+  for (const ImDrawVert& v : dl->VtxBuffer) {
+    if (v.uv.x == glyph->U0 && v.uv.y == glyph->V0 && v.pos.x >= at.x - 1.0f &&
+        v.pos.x <= at.x + 8.0f && v.pos.y >= at.y - 20.0f && v.pos.y <= at.y) {
+      return true;
+    }
+  }
+  return false;
+}
+
+}  // namespace
+
+// The tracker rectangle frames the figure as posed: a ragdoll's joints all lie
+// inside it, and a body lying down gets a box unlike the standing one.
+void TestTrackerRectBoundsRagdollPose() {
+  Unit standing;
+  standing.position = {1.0f, 0.0f, 2.0f};
+  const Unit body = Fallen(standing);
+  gfx::OrbitCamera camera;
+  const ui::PaneRect rect{0, 960};
+  glm::vec2 smn, smx, mn, mx;
+  CHECK(ui::FigureTrackerRect(standing, camera, rect, 540, &smn, &smx));
+  CHECK(ui::FigureTrackerRect(body, camera, rect, 540, &mn, &mx));
+  for (const glm::vec3& joint : gfx::SampleRagdoll(body)) {
+    const glm::vec2 p = ui::WorldToWindow(joint, camera, rect, 540);
+    CHECK(p.x >= mn.x && p.x <= mx.x && p.y >= mn.y && p.y <= mx.y);
+  }
+  CHECK(mx.x - mn.x > mx.y - mn.y);  // Lying across the screen.
+  CHECK(smx.y - smn.y > smx.x - smn.x);
+}
+
+// An X'd rectangle stays, unchanged, after the body goes out of view: also
+// when a networked client then knows nothing of the figure (it reads alive,
+// parked far away), and it changes only when the body is seen again.
+void TestDeadMarkDrawnAfterLosingSight() {
+  gfx::InstallRagdollBodyLocator();
+  Scene scene = ThreeBlueScene();
+  GameLogic game(scene);
+  Unit& red = *game.FindUnit(3);
+  red.position = {0.0f, 0.0f, 4.0f};
+  const glm::vec3 facing = glm::vec3(0.0f, 0.0f, 1.0f);
+  for (int i = 0; i < 3; ++i) game.FindUnit(i)->facingYaw = std::atan2(facing.z, facing.x);
+  red = Fallen(red);
+  gfx::OrbitCamera camera;
+  const ui::PaneRect rect{0, 960};
+  // The bounding box of everything drawn for blue's view of the marks.
+  const auto drawn = [&](const tactics::TeamVisibility& vis) {
+    BeginFrame(960.0f, 540.0f);
+    ui::DrawDeadFigureMarks(game, Team::Blue, rect, 540, camera, &vis);
+    glm::vec4 box(1e9f, 1e9f, -1e9f, -1e9f);
+    for (const ImDrawVert& v : ImGui::GetBackgroundDrawList()->VtxBuffer) {
+      box = glm::vec4(std::min(box.x, v.pos.x), std::min(box.y, v.pos.y),
+                      std::max(box.z, v.pos.x), std::max(box.w, v.pos.y));
+    }
+    ImGui::EndFrame();
+    return box;
+  };
+  game.UpdateSightingMemory(0.0f);
+  const glm::vec4 seen = drawn(game.ComputeVisibility(Team::Blue));
+  CHECK(seen.z > seen.x);  // Drawn.
+
+  // Blue turns away: the body is out of view.
+  for (int i = 0; i < 3; ++i) game.FindUnit(i)->facingYaw += 3.14159265f;
+  game.UpdateSightingMemory(1.0f);
+  CHECK(drawn(game.ComputeVisibility(Team::Blue)) == seen);
+
+  // What RemoteClient does with a figure the server omits.
+  red.alive = true;
+  red.position = {10000.0f, 0.0f, 10000.0f};
+  game.UpdateSightingMemory(1.0f);
+  const tactics::TeamVisibility fog = game.ComputeVisibility(Team::Blue);
+  CHECK(drawn(fog) == seen);
+  CHECK(game.OpponentWarnings(Team::Blue, &fog).empty());
+
+  game.ResetSightingMemory();  // New game.
+  CHECK(game.DeadMarks(Team::Blue, &fog).empty());
+  GameLogic::SetBodyLocator(nullptr);
+}
+
+// Own-squad trackers carry their squad card's number (unit-id order, dead
+// figures keep their slot); enemy trackers carry none.
+void TestSquadNumbersOnTrackers() {
+  GameLogic game(ThreeBlueScene());
+  game.FindUnit(1)->alive = false;
+  gfx::OrbitCamera camera;
+  const ui::PaneRect rect{0, 960};
+  BeginFrame(960.0f, 540.0f);
+  ui::DrawFigureTrackers(game, Team::Blue, true, rect, 540, camera, 0.0);
+  const ImDrawList* dl = ImGui::GetBackgroundDrawList();
+  for (const int id : {0, 1, 2, 3}) {
+    Unit unit = *game.FindUnit(id);
+    if (!unit.alive) unit = Fallen(unit);
+    glm::vec2 mn, mx;
+    CHECK(ui::FigureTrackerRect(*game.FindUnit(id), camera, rect, 540, &mn, &mx));
+    for (int digit = 1; digit <= 4; ++digit) {
+      CHECK(HasNumberAt(dl, digit, mn) == (id < 3 && digit == id + 1));
+    }
+  }
+  ImGui::EndFrame();
+}
+
 // The shared match HUD leaves ImGui's style stack as it found it, thermal
 // style on or off (the playable preview asserted "missing PopStyleColor").
 void TestMatchHudBalancesStyleStack() {
@@ -455,6 +570,9 @@ int main(int argc, char** argv) {
       TBG_TEST(TestDeadMarkLockAndUpdate),
       TBG_TEST(TestDeadTeammateTrackerIsCrossed),
       TBG_TEST(TestMatchHudBalancesStyleStack),
+      TBG_TEST(TestTrackerRectBoundsRagdollPose),
+      TBG_TEST(TestDeadMarkDrawnAfterLosingSight),
+      TBG_TEST(TestSquadNumbersOnTrackers),
   };
   const bool ok = RunSelectedTests(argc, argv, cases);
   ImGui::DestroyContext();

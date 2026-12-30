@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <limits>
 #include <optional>
 #include <string>
 #include <utility>
@@ -234,7 +235,7 @@ int main(int argc, char** argv) {
   city("city_terrain_elevated_seed_16", 16, terrainElevatedConfig, 180.0f, /*pitch=*/-0.4f,
        /*yaw=*/-1.0f);
   // Roads tunnelled through a raised level (issue #156): the artery (seed
-  // 72) and a local street (seed 31) hold their grade through the band as a
+  // 72) and a local street (seed 41) hold their grade through the band as a
   // two-portal bore under the restored terrain roof, which the streets above
   // cross. Framed low at the entrance portal, looking along the road.
   {
@@ -242,7 +243,7 @@ int main(int argc, char** argv) {
     tunnelConfig.maxZiplinesPerBlock = 0;
     const std::pair<const char*, uint32_t> kTunnels[] = {
         {"city_terrain_tunnel_artery_seed_72", 72},
-        {"city_terrain_tunnel_street_seed_31", 31},
+        {"city_terrain_tunnel_street_seed_41", 41},
     };
     for (const auto& [name, seed] : kTunnels) {
       MapCase tunnel{name, tactics::GenerateUrbanMap(seed, tunnelConfig), 25.0f,
@@ -443,12 +444,26 @@ int main(int argc, char** argv) {
   // Frontier of a unit standing on a stair flight at a terrain level edge
   // (issue #292): the boundary must follow the straight cliff line and the
   // stair's flanks instead of the grid rasterisation of the layer step.
+  // The unit stands a third of the way up the flight nearest the spot the
+  // golden was first framed on (the level edges bend per seed, #517).
   {
     MapCase cliffFrontier{"city_terrain_cliff_frontier_seed_58920953",
                           tactics::GenerateUrbanMap(58920953), 32.0f,
                           /*showNavMesh=*/false, /*pitchOffset=*/-0.55f, /*yawOffset=*/-0.4f};
-    cliffFrontier.cameraTarget = glm::vec3(-66.0f, 2.4f, -105.0f);
-    cliffFrontier.frontierFrom = glm::vec3(-66.0f, 2.4f, -105.0f);
+    glm::vec3 onFlight(-66.0f, 2.4f, -105.0f);
+    float nearest = std::numeric_limits<float>::infinity();
+    for (const tactics::TerrainWall& wall : cliffFrontier.scene.terrainWalls) {
+      for (const tactics::TerrainAccess& access : wall.accesses) {
+        const glm::vec3 p = glm::mix(access.bottom, access.top, 0.35f);
+        const float d = glm::distance(glm::vec2(p.x, p.z), glm::vec2(-66.0f, -105.0f));
+        if (d < nearest) {
+          nearest = d;
+          onFlight = glm::vec3(p.x, cliffFrontier.scene.ground.HeightAt(p.x, p.z), p.z);
+        }
+      }
+    }
+    cliffFrontier.cameraTarget = onFlight;
+    cliffFrontier.frontierFrom = onFlight;
     cliffFrontier.frontierBudget = 20.0f;
     cases.push_back(std::move(cliffFrontier));
   }

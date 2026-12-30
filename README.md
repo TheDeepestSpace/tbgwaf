@@ -542,8 +542,8 @@ empty-mag clip dumps the whole magazine at the weapon's own fire interval,
 each bullet leaving its own scattered tracer line (drag to orbit,
 scroll to zoom, play/pause and scrub the loop) — and a turntable for every
 street fixture model the urban map places (sedan, SUV, pickup, coach bus,
-bench, newsstand, planter, dumpster, trash bin, fire hydrant, parking meter),
-each at its in-game size, plus one
+bench, newsstand, planter, dumpster, trash bin, fire hydrant, parking meter,
+mailbox), each at its in-game size, plus one
 item per building kind (residential, mixed-use, office, commercial hall, civic tower,
 parking garage): a real generated building cut out of its city
 (`src/gallery/BuildingShowcase.*`) and drawn by the game's own renderer, the camera
@@ -600,6 +600,12 @@ cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DTBGWAF_BUILD_CLIENT=OFF
 cmake --build build
 ./build/tbgwaf_server --port 8080     # PORT env var also works; GET /health -> 200
 ```
+
+**Persistence:** `TBGWAF_DB_PATH=/path/games.db` (or `--db FILE`) stores two-player
+matches in SQLite so they survive reconnects and restarts; the menu gets
+**My games** (Resume / Replay). See [docs/persistence.md](docs/persistence.md).
+The `integration` scenario suite (`tests/integration/`, ctest `integration_tests`)
+exercises this against a real server.
 
 `-DTBGWAF_BUILD_CLIENT=OFF` skips the SDL2/GLES app and GL-based tests;
 `-DTBGWAF_BUILD_SERVER=OFF` skips the server. Both default to ON.
@@ -727,6 +733,7 @@ flowchart TD
     builder_edit -->|back_to_builder| builder
     gameplay -->|back_to_builder| builder
     room -->|create_room| gameplay
+    room -->|create_ai_room| gameplay
     room -->|join_room| gameplay
     room -->|back| game_mode
 ```

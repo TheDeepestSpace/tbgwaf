@@ -7,6 +7,7 @@
 #include "gfx/AimGizmo.h"
 #include "gfx/Camera.h"
 #include "gfx/RotationDome.h"
+#include "ui/SquadPreview.h"
 
 namespace {
 
@@ -133,9 +134,38 @@ void TestAimGizmo() {
   CHECK(!gfx::AimGizmoDrag(eye, glm::normalize(eye - center), center, normalYaw, &yaw, &pitch));
 }
 
+// The Squad preview reads left to right in the dropdowns' order (figure 1
+// leftmost), with every figure facing the viewer.
+void TestSquadPreviewMatchesListOrder() {
+  tactics::Squad squad;
+  squad.figures[0].weapon = tactics::WeaponType::SniperRifle;
+  squad.figures[1].weapon = tactics::WeaponType::AssaultRifle;
+  squad.figures[2].weapon = tactics::WeaponType::DesertEagle;
+  const tactics::Scene scene = tactics::ui::SquadPreviewScene(squad);
+  const gfx::OrbitCamera camera = tactics::ui::SquadPreviewCamera();
+  const float aspect = static_cast<float>(tactics::ui::kSquadPreviewWidth) /
+                       static_cast<float>(tactics::ui::kSquadPreviewHeight);
+  const glm::mat4 viewProjection = camera.ProjectionMatrix(aspect) * camera.ViewMatrix();
+  CHECK(scene.units.size() == static_cast<size_t>(tactics::kSquadSize));
+  float previousX = -1.0f;  // Left edge in NDC.
+  for (size_t i = 0; i < scene.units.size(); ++i) {
+    const tactics::Unit& unit = scene.units[i];
+    CHECK(unit.weapon == squad.figures[i].weapon);
+    const glm::vec4 clip = viewProjection * glm::vec4(unit.position, 1.0f);
+    const float x = clip.x / clip.w;
+    CHECK(x > previousX && x < 1.0f);
+    previousX = x;
+    const glm::vec3 toCamera = camera.Position() - unit.position;
+    const glm::vec3 facing(std::cos(unit.facingYaw), 0.0f, std::sin(unit.facingYaw));
+    CHECK(glm::dot(facing, toCamera) > 0.0f);
+    CHECK(unit.facingYaw == scene.units[0].facingYaw);
+  }
+}
+
 }  // namespace
 
 int main() {
+  TestSquadPreviewMatchesListOrder();
   TestDomeProjection();
   TestAimGizmo();
   TestFocusOnEasesToPointAndZoom();

@@ -56,6 +56,7 @@
 #include "ui/GameThumbnail.h"
 #include "ui/ThumbnailCache.h"
 #include "ui/Menu.h"
+#include "ui/SquadPreview.h"
 #ifndef __EMSCRIPTEN__
 #include "tools/HudTestDriver.h"
 #endif
@@ -689,34 +690,19 @@ void RenderBuilderThumbnail(gfx::SceneRenderer& renderer, const tactics::Builder
       });
 }
 
-// Squad menu preview: the squad's three figures (green, idle) on a flat
-// plane, turning slowly, each holding the gun picked for it. Re-rendered
+// Squad menu preview (layout and camera: ui/SquadPreview.h). Re-rendered
 // every frame the Squad screen is up.
-constexpr int kSquadPreviewWidth = 720;
-constexpr int kSquadPreviewHeight = 270;
+using tactics::ui::kSquadPreviewHeight;
+using tactics::ui::kSquadPreviewWidth;
 
-void RenderSquadPreview(gfx::SceneRenderer& renderer, const tactics::Squad& squad, float seconds,
-                        GLuint* texture, gfx::RenderDebugOptions options) {
+void RenderSquadPreview(gfx::SceneRenderer& renderer, const tactics::Squad& squad, GLuint* texture,
+                        gfx::RenderDebugOptions options) {
   RenderToTexture(
       texture, kSquadPreviewWidth, kSquadPreviewHeight,
       [&](GLuint fbo) {
-        tactics::BuilderScene bs;
-        bs.name = "squad";
-        for (int i = 0; i < tactics::kSquadSize; ++i) {
-          bs.figures.push_back({Team::Blue, squad.figures[i].weapon, 0.0f, (i - 1) * 3.0f});
-        }
-        tactics::Scene scene = tactics::BuildScene(bs);
-        for (tactics::Unit& unit : scene.units) {
-          unit.bodyColorOverride = glm::vec4(0.25f, 0.75f, 0.35f, 1.0f);
-          unit.facingYaw = seconds * 0.6f + unit.id * 0.5f;  // Slow turn, offset per figure.
-        }
-        GameLogic preview(std::move(scene));
+        GameLogic preview(tactics::ui::SquadPreviewScene(squad));
         preview.UpdateSightingMemory(0.0f);
-        gfx::OrbitCamera camera;
-        camera.target = glm::vec3(0.0f, 0.5f, 0.0f);
-        camera.Rotate(0.9f, -0.5f);  // Square on to the row, low enough to see the guns.
-        camera.FitToExtent(2.6f);
-        camera.Update(1.0e3f);
+        const gfx::OrbitCamera camera = tactics::ui::SquadPreviewCamera();
         options.disableFov = true;
         options.disableTrees = true;
         renderer.RenderPane(preview, Team::Blue, /*fogActive=*/false, TeamVisibility{}, camera, 0,
@@ -2278,8 +2264,7 @@ int main() {
         if (squadClient.loaded()) {
           gfx::RenderDebugOptions previewOptions = debugOptions;
           previewOptions.stats = nullptr;
-          RenderSquadPreview(renderer, squadClient.squad(), SDL_GetTicks() / 1000.0f,
-                             &squadPreviewTexture, previewOptions);
+          RenderSquadPreview(renderer, squadClient.squad(), &squadPreviewTexture, previewOptions);
         }
         squadMenu.previewTexture = squadPreviewTexture;
       }

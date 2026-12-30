@@ -7,8 +7,10 @@ in the codec without touching the flow.
 
 ## Player menu (Splash -> **Squad**, online only)
 
-Three green figures on a flat plane, idle, slowly turning (rendered offscreen
-each frame like the Builder thumbnails: `RenderSquadPreview` in `src/main.cpp`).
+Three green figures on a flat plane, standing still and facing the camera,
+figure 1 on the left like its selector (rendered offscreen each frame like the
+Builder thumbnails: `RenderSquadPreview` in `src/main.cpp`, layout and camera in
+`src/ui/SquadPreview.h`).
 One gun selector per figure over every gun (`kSelectableWeapons`); duplicates
 allowed, no limits. Switching shows the new model on that figure at once.
 Every change is **autosaved**: `net::SquadClient` sends `squad_put` with the
@@ -56,7 +58,8 @@ loaded it this session; Red keeps the default.
 
 ## Tests
 
-`tests/server_tests.cpp` (`TestSquad*`, `TestMatchUsesSavedSquads`,
+`tests/camera_tests.cpp` (`TestSquadPreviewMatchesListOrder`: on-screen order
+and facing of the preview); `tests/server_tests.cpp` (`TestSquad*`, `TestMatchUsesSavedSquads`,
 `TestJevPicksItsSquad`, `TestSessionSquadsAndRematch`);
 `tests/integration/squad_menu_autosave.yaml` (menu clicks: pick guns, reload,
 play, restart). Jev rooms need the adapter, so Jev's pick is covered in the

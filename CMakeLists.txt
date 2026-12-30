@@ -299,7 +299,7 @@ else()
 
   add_executable(tactics_camera_tests tests/camera_tests.cpp src/gfx/Camera.cpp)
   target_include_directories(tactics_camera_tests PRIVATE src)
-  target_link_libraries(tactics_camera_tests PRIVATE glm::glm)
+  target_link_libraries(tactics_camera_tests PRIVATE tactics_logic glm::glm)
   add_test(NAME camera_tests COMMAND tactics_camera_tests)
 
   add_executable(tactics_frontier_field_tests tests/frontier_field_tests.cpp

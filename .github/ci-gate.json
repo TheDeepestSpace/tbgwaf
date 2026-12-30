@@ -7,6 +7,7 @@
   "excluded": {
     "pr-preview.yml:preview": "Deploys the PR preview to GitHub Pages; not a test.",
     "pr-preview.yml:publish_scenarios": "Publishes scenario pages to GitHub Pages; not a test.",
+    "pr-preview.yml:publish_integration": "Publishes the integration review page to GitHub Pages; not a test.",
     "pr-preview.yml:publish_performance": "Publishes the performance report to GitHub Pages; not a test.",
     "pr-preview.yml:publish_integration": "Publishes the integration review page to GitHub Pages; not a test.",
     "pr-preview.yml:publish_hud": "Publishes the HUD review page to GitHub Pages; not a test.",

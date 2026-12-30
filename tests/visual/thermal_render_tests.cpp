@@ -130,9 +130,9 @@ void CheckRenderer() {
   Require(render(x, width, height) == blackHot, "White-hot sliders changed black-hot");
   options.thermalWhiteHotGray = 0.0f;
   options.thermalWhiteHotContrast = 1.0f;
-  // The debug panel's "Dark mode" profile: dark is the tuned white-hot
-  // look, darker and flatter than the plain white-hot defaults; light is
-  // exactly the earlier default black-hot render.
+  // The visual presets' profile half: dark is the tuned white-hot look,
+  // darker and flatter than the plain white-hot defaults; light is the
+  // black-hot render with its own contact AO (issue #515).
   gfx::ApplyThermalProfile(true, &options);
   Require(!options.thermalBlackHot, "Dark mode profile is not white-hot");
   {
@@ -142,7 +142,11 @@ void CheckRenderer() {
   }
   gfx::ApplyThermalProfile(false, &options);
   Require(options.thermalBlackHot, "Light profile is not black-hot");
-  Require(render(x, width, height) == blackHot, "Light profile changed the black-hot look");
+  Require(options.thermalAo.radius == 3.0f && options.thermalAo.strength == 0.9f &&
+              options.thermalAo.quality == 4 && options.thermalAo.softness == 1,
+          "Light profile contact AO is not the issue #515 tuning");
+  options.thermalAo = gfx::AmbientOcclusionSettings{};
+  Require(render(x, width, height) == blackHot, "Light profile changed the black-hot tones");
   options.thermalBlackHot = true;
   // The AO targets grow to the largest pane and are shared: a smaller pane
   // (the other half of an odd-width window) must render into their corner

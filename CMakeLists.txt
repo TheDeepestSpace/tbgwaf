@@ -142,6 +142,7 @@ set(APP_GFX_SOURCES
   src/gfx/FigureRig.cpp
   src/gfx/AmbientOcclusion.cpp
   src/gfx/VoxelAo.cpp
+  src/gfx/VisualPreset.cpp
   src/gfx/Ragdoll.cpp
   src/gfx/SceneRenderer.cpp
   src/gfx/BuildingExterior.cpp
@@ -508,6 +509,7 @@ else()
       src/gfx/FigureRig.cpp
       src/gfx/AmbientOcclusion.cpp
       src/gfx/VoxelAo.cpp
+      src/gfx/VisualPreset.cpp
       src/gfx/Ragdoll.cpp
       src/gfx/SceneRenderer.cpp
       src/gfx/BuildingExterior.cpp
@@ -521,6 +523,13 @@ else()
     add_executable(tactics_building_exterior_tests tests/building_exterior_tests.cpp)
     target_link_libraries(tactics_building_exterior_tests PRIVATE tactics_gfx)
     add_test(NAME building_exterior_tests COMMAND tactics_building_exterior_tests)
+
+    # Visual presets (issue #515): each preset's values and lossless
+    # Dark/Light round trips, GL-free.
+    add_executable(tactics_visual_preset_tests tests/visual_preset_tests.cpp)
+    target_include_directories(tactics_visual_preset_tests PRIVATE tests)
+    target_link_libraries(tactics_visual_preset_tests PRIVATE tactics_gfx)
+    add_test(NAME visual_preset_tests COMMAND tactics_visual_preset_tests)
 
     # Per-team HUD (Turn panel, action menu, team label), shared by the
     # interactive app and the visual scenario runner.

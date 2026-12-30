@@ -109,11 +109,11 @@ struct RenderDebugOptions {
   RenderFrameStats* stats = nullptr;
 };
 
-// The debug panel's "Dark mode" profile (PR #421 review). Dark is the app
-// default: the white-hot arrangement with the tones, contact shading and
-// outlines tuned in that review. Light restores the earlier default
-// black-hot look. Only the listed fields change; a slider moved afterwards
-// stays where it was put until the profile is switched again.
+// The polarity/tone/outline half of the visual presets (gfx/VisualPreset.h;
+// the debug panel's "Dark mode" checkbox). Dark is the app default: the
+// white-hot arrangement with the tones, contact shading and outlines tuned
+// in the PR #421 review. Light is the black-hot look of issue #515. Only the
+// listed fields change; ApplyVisualPreset sets the rest of a preset.
 inline void ApplyThermalProfile(bool dark, RenderDebugOptions* options) {
   const NprSettings npr = DefaultAppNprSettings();
   options->thermalBlackHot = !dark;
@@ -121,8 +121,10 @@ inline void ApplyThermalProfile(bool dark, RenderDebugOptions* options) {
   options->thermalWhiteHotGray = dark ? -0.15f : 0.0f;
   options->thermalWhiteHotContrast = dark ? 0.51f : 1.0f;
   options->thermalAo = AmbientOcclusionSettings{};
-  options->thermalAo.strength = dark ? 2.1f : 1.0f;
-  options->thermalAo.softness = dark ? 1 : 3;
+  options->thermalAo.radius = dark ? options->thermalAo.radius : 3.0f;
+  options->thermalAo.strength = dark ? 2.1f : 0.9f;
+  options->thermalAo.quality = 4;
+  options->thermalAo.softness = 1;
   options->nprSettings.outlineThickness = npr.outlineThickness;
   options->nprSettings.outlineStrength = dark ? 0.62f : npr.outlineStrength;
   options->nprSettings.detailSize = dark ? 0.06f : npr.detailSize;

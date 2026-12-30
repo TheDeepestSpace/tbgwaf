@@ -146,6 +146,7 @@ set(APP_GFX_SOURCES
   src/gfx/BuildingExterior.cpp
   src/gfx/StreetFixtureMesh.cpp
   src/gfx/BlockBevel.cpp
+  src/gfx/BlockGeometry.cpp
   src/gfx/Trees.cpp
 )
 
@@ -216,6 +217,7 @@ if(EMSCRIPTEN)
     src/gfx/BuildingExterior.cpp
     src/gfx/StreetFixtureMesh.cpp
     src/gfx/BlockBevel.cpp
+    src/gfx/BlockGeometry.cpp
     src/gfx/Trees.cpp
     src/gfx/FrontierField.cpp
     src/gfx/FigureRig.cpp
@@ -304,7 +306,9 @@ else()
   add_test(NAME camera_tests COMMAND tactics_camera_tests)
 
   # Soft-bevel edge classification (issue #507): GL-free.
-  add_executable(tactics_block_bevel_tests tests/block_bevel_tests.cpp src/gfx/BlockBevel.cpp)
+  add_executable(tactics_block_bevel_tests tests/block_bevel_tests.cpp src/gfx/BlockBevel.cpp
+                 src/gfx/BlockGeometry.cpp src/gfx/BuildingExterior.cpp
+                 src/gfx/StreetFixtureMesh.cpp)
   target_include_directories(tactics_block_bevel_tests PRIVATE src)
   target_link_libraries(tactics_block_bevel_tests PRIVATE tactics_logic glm::glm)
   add_test(NAME block_bevel_tests COMMAND tactics_block_bevel_tests)
@@ -516,6 +520,7 @@ else()
       src/gfx/BuildingExterior.cpp
       src/gfx/StreetFixtureMesh.cpp
       src/gfx/BlockBevel.cpp
+      src/gfx/BlockGeometry.cpp
       src/gfx/Trees.cpp
       src/gfx/FrontierField.cpp
     )

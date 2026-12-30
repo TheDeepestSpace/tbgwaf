@@ -17,6 +17,7 @@
 #include "game/Visibility.h"
 #include "gfx/AmbientOcclusion.h"
 #include "gfx/Camera.h"
+#include "gfx/BlockGeometry.h"
 #include "gfx/Mesh.h"
 #include "gfx/Shader.h"
 #include "gfx/Trees.h"
@@ -462,6 +463,11 @@ class SceneRenderer {
   BevelOccluders bevelOccluders_;
   std::vector<BevelBlock> obstacleBevel_;
   std::vector<BevelBlock> massingBevel_;  // Indexed like Scene::massing.
+  BevelBlock railBevel_;                  // The sloped deck rails together.
+  std::vector<BevelBlock> deckBevel_;     // Per walk-surface chain.
+  std::vector<int> deckChain_;            // Walk surface -> its deckBevel_.
+  FacadeBevelCache facadeBevelCache_;
+  BevelChanges facadeBevelChanges_;
   unsigned long long bevelKey_ = 0;       // Obstacle fingerprint of bevelOccluders_.
   // Occluder changes since obstacleBevel_ was last classified.
   BevelChanges obstacleBevelChanges_;
@@ -482,6 +488,7 @@ class SceneRenderer {
     std::vector<LitTriangleMesh::Vertex> vertices;
     std::vector<GLuint> indices;
     std::vector<uint8_t> materials;                     // Per vertex.
+    std::vector<LitTriangleMesh::BevelVertex> bevel;    // Per vertex, posed.
     std::vector<LitTriangleMesh::SurfaceFrame> frames;  // Per vertex, posed.
     glm::vec3 min{0.0f}, max{0.0f};
   };
@@ -498,12 +505,14 @@ class SceneRenderer {
   // own faces that were outer wall (AppendChunkWallMaterials); `frames`
   // hold every vertex's masonry frame at launch, prism then trim, so the
   // courses travel with the chunk instead of sliding over it.
+  // A chunk as it left its wall (prism, then its share of the facade),
+  // worked out once at launch.
   struct DebrisTrim {
     std::vector<LitTriangleMesh::Vertex> vertices;
     std::vector<GLuint> indices;
-    std::vector<uint8_t> materials;
-    std::vector<uint8_t> prismMaterials;
-    std::vector<LitTriangleMesh::SurfaceFrame> frames;
+    std::vector<uint8_t> materials;                     // Empty: all plain.
+    std::vector<LitTriangleMesh::SurfaceFrame> frames;  // Empty: none.
+    std::vector<LitTriangleMesh::BevelVertex> bevel;
   };
   std::unordered_map<unsigned long long, DebrisTrim> debrisTrim_;
   size_t debrisLogSeen_ = 0;

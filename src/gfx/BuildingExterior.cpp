@@ -105,6 +105,32 @@ struct Wall {
   // Parts that stand on the ground rather than the wall (an entrance's
   // steps). Drawn uncut with a live door, never on a chunk.
   bool grounded = true;
+  std::vector<tactics::Obstacle>* solids = nullptr;
+
+  // Records a part with volume: its XZ footprint over y0..y1, and for a
+  // (u, y) outline the profile along footprint edge 0 -> 1.
+  void Solid(std::vector<glm::vec2> footprint, float y0, float y1, Poly profile = {}) const {
+    if (!solids) return;
+    tactics::Obstacle o;
+    o.footprint = std::move(footprint);
+    o.bounds.min = glm::vec3(1e9f, y0, 1e9f);
+    o.bounds.max = glm::vec3(-1e9f, y1, -1e9f);
+    for (const auto& p : o.footprint) {
+      o.bounds.min.x = std::min(o.bounds.min.x, p.x);
+      o.bounds.min.z = std::min(o.bounds.min.z, p.y);
+      o.bounds.max.x = std::max(o.bounds.max.x, p.x);
+      o.bounds.max.z = std::max(o.bounds.max.z, p.y);
+    }
+    o.profile = std::move(profile);
+    solids->push_back(std::move(o));
+  }
+  std::vector<glm::vec2> Rect(float a, float b, float back, float front) const {
+    std::vector<glm::vec2> out_;
+    for (const glm::vec3& p : {Point(a, 0, back), Point(b, 0, back), Point(b, 0, front),
+                               Point(a, 0, front)})
+      out_.emplace_back(p.x, p.z);
+    return out_;
+  }
 
   glm::vec3 Point(float u, float y, float d) const {
     return origin + along * u + glm::vec3(0, y, 0) + out * d;
@@ -169,6 +195,18 @@ struct Wall {
 
   // The (u, y) outline `p` (counter-clockwise) extruded from back to front.
   void Prism(const Poly& p, float back, float front, Finish finish) const {
+    if (solids && front > back) {
+      float lo = 1e9f, hi = -1e9f, u0 = 1e9f, u1 = -1e9f;
+      for (const auto& q : p) {
+        u0 = std::min(u0, q.x);
+        u1 = std::max(u1, q.x);
+        lo = std::min(lo, q.y);
+        hi = std::max(hi, q.y);
+      }
+      Poly profile;
+      for (const auto& q : p) profile.emplace_back(q.x - u0, q.y);
+      Solid(Rect(u0, u1, back, front), lo, hi, std::move(profile));
+    }
     std::vector<glm::vec3> face;
     for (const auto& q : p) face.push_back(Point(q.x, q.y, front));
     Polygon(face, out, finish);
@@ -208,6 +246,7 @@ struct Wall {
       }
       return Uncut().Box(a, b, y, h, back, front, finish);
     }
+    Solid(Rect(a, b, back, front), y, y + h);
     const glm::vec3 u = along * (b - a), v(0, h, 0), d = out * (front - back);
     const glm::vec3 p = Point(a, y, back);
     Quad(p + d, u, v, finish);
@@ -235,6 +274,7 @@ void CornerCap(const Wall& w, const Corner& c, float y, float h, float t, Finish
   const glm::vec3 p0 = corner + w.out * t, p1 = corner + m, p2 = corner + c.nextOut * t;
   const auto cap = [&](float y0, float y1) {
     if (y1 - y0 < 1e-3f) return;
+    w.Solid({{corner.x, corner.z}, {p0.x, p0.z}, {p1.x, p1.z}, {p2.x, p2.z}}, y0, y1);
     const glm::vec3 lo(0, y0, 0), hi(0, y1, 0);
     w.Polygon({corner + hi, p2 + hi, p1 + hi, p0 + hi}, {0, 1, 0}, finish);
     w.Polygon({corner + lo, p0 + lo, p1 + lo, p2 + lo}, {0, -1, 0}, finish);
@@ -252,15 +292,18 @@ void CornerCap(const Wall& w, const Corner& c, float y, float h, float t, Finish
 void Landing(const Wall& w, float a, float b, float y, bool escape) {
   const float d = escape ? 0.82f : 0.95f;
   w.Box(a, b, y - 0.13f, 0.13f, 0, d, escape ? Finish::Iron : Finish::Stone);
+  // Rails and balusters are thin bars, so they have edges to bevel.
+  constexpr float kBar = 0.035f;
   for (float rail : {0.36f, 0.86f}) {
-    w.Strip(a, b, y + rail, 0.055f, d);
-    for (float u : {a, b})
-      w.Quad(w.Point(u, y + rail, 0), w.out * d, {0, 0.055f, 0}, Finish::Iron);
+    w.Box(a, b, y + rail, 0.055f, d - kBar, d, Finish::Iron);
+    for (float u : {a, b - kBar})
+      w.Box(u, u + kBar, y + rail, 0.055f, 0, d - kBar, Finish::Iron);
   }
   const int count = static_cast<int>(std::ceil((b - a) / 0.48f));
   for (int i = 0; i <= count; ++i) {
     const float u = a + (b - a - 0.05f) * i / count;
-    w.Strip(u, u + 0.05f, y, 0.9f, d);
+    // Set back a touch: the slab's lip stays one unbroken edge.
+    w.Box(u, u + 0.05f, y, 0.9f, d - kBar - 0.01f, d - 0.01f, Finish::Iron);
   }
 }
 
@@ -768,9 +811,9 @@ void DressWall(const tactics::Scene& scene, const Building& b, int edge, const E
                const std::vector<const Opening*>& openings, const Corner& corner,
                const Patches* patches, bool grounded,
                std::vector<LitTriangleMesh::Vertex>* vertices, std::vector<GLuint>* indices,
-               std::vector<uint8_t>* materials) {
+               std::vector<uint8_t>* materials, std::vector<tactics::Obstacle>* solids = nullptr) {
   const Wall w{{e.a.x, 0, e.a.y}, {e.dir.x, 0, e.dir.y}, {e.dir.y, 0, -e.dir.x}, e.length,
-               *vertices, *indices, *materials, patches, grounded};
+               *vertices, *indices, *materials, patches, grounded, solids};
   const bool front = edge == b.frontageEdge;
   const bool rear = edge == b.courtyardEdge;
   uint32_t seed = b.exteriorSeed ^ static_cast<uint32_t>(edge);
@@ -828,13 +871,15 @@ void AppendWallMaterials(const tactics::Scene& scene, size_t obstacleIndex,
 void AppendBuildingExteriors(const tactics::Scene& scene,
                              std::vector<LitTriangleMesh::Vertex>* vertices,
                              std::vector<GLuint>* indices, std::vector<int>* groups,
-                             std::vector<uint8_t>* materials) {
+                             std::vector<uint8_t>* materials,
+                             std::vector<std::vector<tactics::Obstacle>>* solids) {
   struct Exterior {
     EdgeOpenings walls;
     std::vector<const tactics::MassingDetail*> fixtures;
     std::vector<const tactics::Obstacle*> pieces;
   };
   const int count = static_cast<int>(scene.buildings.size());
+  if (solids) solids->resize(count);
   std::vector<Exterior> exteriors(count);
   for (const auto& o : scene.facadeOpenings) {
     if (o.building >= 0 && o.building < count && o.kind != Opening::Kind::Breach)
@@ -926,7 +971,7 @@ void AppendBuildingExteriors(const tactics::Scene& scene,
       }
       if (!patches.faces.empty())
         DressWall(scene, b, edge, e, openings, CornerOf(b, edges, edge), intact ? nullptr : &patches,
-                  true, vertices, indices, materials);
+                  true, vertices, indices, materials, solids ? &(*solids)[i] : nullptr);
       if (edge != b.frontageEdge || base.dead) continue;
       if (b.upperObstacle >= static_cast<int>(scene.obstacles.size())) continue;
       const auto& roof = b.upperObstacle >= 0 ? scene.obstacles[b.upperObstacle] : base;
@@ -940,7 +985,8 @@ void AppendBuildingExteriors(const tactics::Scene& scene,
       }
       for (const auto* fixture : exterior.fixtures) clear &= !fixture->dead;
       const Wall w{{e.a.x, 0, e.a.y}, {e.dir.x, 0, e.dir.y}, {e.dir.y, 0, -e.dir.x}, e.length,
-                   *vertices, *indices, *materials};
+                   *vertices, *indices, *materials, nullptr, true,
+                   solids ? &(*solids)[i] : nullptr};
       if (clear) Roof(w, b, roof, exterior.fixtures);
     }
     groups->resize(indices->size() / 3, count + i);

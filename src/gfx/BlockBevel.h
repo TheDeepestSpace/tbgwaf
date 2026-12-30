@@ -21,6 +21,8 @@
 //    shares the edge (mitered roof wraps and facade corners), the merged
 //    surface turns onto the neighbour's face: the edge bevels toward that
 //    face if the turn is convex, and stays hard if it is coplanar (a seam).
+//  * BevelBlockFromTriangles does the same for geometry that is not one
+//    solid per piece, from its drawn triangles.
 //  * StampBevel writes, per vertex, the signed in-face distance to (up to)
 //    the four exposed edges nearest its triangle plus each edge's adjacent
 //    face normal and radius cap. Distances are affine over a face, so they
@@ -70,6 +72,10 @@ struct BevelEdge {
   float halfWidth = 0.0f;  // Half the face's width measured from the edge.
   float cap = 0.0f;        // Largest radius the edge takes (thin faces cap it).
   bool exposed = true;
+  // The edge covers only part of its face (mesh-derived and niche edges):
+  // only triangles alongside it take it, so its line never bevels on past
+  // its ends.
+  bool segment = false;
 };
 
 struct BevelFace {
@@ -93,6 +99,39 @@ BevelBlock BevelBlockFor(const tactics::Obstacle& obstacle);
 BevelBlock BevelBlockFor(const tactics::MassingDetail& detail);
 
 class BevelOccluders;
+
+// A recessed door / factory-window niche cut into a wall prism
+// (AppendWallFaceWithHoles): u0..u1 along the wall edge from `a` in
+// direction `dir`, heights y0..y1, `depth` into the wall (against the
+// outward normal (dir.y, 0, -dir.x)).
+struct BevelNiche {
+  int obstacle = -1;  // Index into Scene::obstacles.
+  glm::vec2 a{0.0f}, dir{1.0f, 0.0f};
+  float u0 = 0.0f, u1 = 0.0f, y0 = 0.0f, y1 = 0.0f, depth = 0.0f;
+};
+
+// The rims of `obstacle`'s niches on its block: the wall turns into the
+// reveal there, a true edge. Added after Classify, to the drawn (holed)
+// wall only.
+void AddNicheEdges(BevelBlock* block, const std::vector<BevelNiche>& niches, int obstacle);
+
+// One flat triangle of a mesh, for BevelBlockFromTriangles.
+struct BevelTriangle {
+  glm::vec3 a{0.0f}, b{0.0f}, c{0.0f};
+  glm::vec3 normal{0.0f};  // Outward unit normal.
+};
+
+// The true edges of a surface given as triangles, for geometry that is not
+// one convex solid per piece (facade trim, frames, balconies, decks,
+// stairs, beams, terrain levels). Coplanar triangles that touch are one
+// surface, so flush joints (T-junctions included) vanish; where two faces
+// turn a convex corner about a shared line there is an edge, kept unless
+// `world` or `local` (either may be null) covers the space just outside one
+// of its faces. Concave corners and open borders get none. `context`
+// triangles take part in the edge finding but no edge is reported on them.
+BevelBlock BevelBlockFromTriangles(const std::vector<BevelTriangle>& triangles,
+                                   const BevelOccluders* world, const BevelOccluders* local,
+                                   const std::vector<BevelTriangle>& context = {});
 
 // Where two occluder sets differ, for re-classifying only the blocks near a
 // world change (a blast rebuilds the meshes; probing every edge of a dense
@@ -125,7 +164,12 @@ class BevelOccluders {
   static int MassingId(size_t massingIndex) { return -2 - static_cast<int>(massingIndex); }
 
   BevelOccluders() = default;
-  explicit BevelOccluders(const tactics::Scene& scene);
+  // `niches` carves the recessed openings out of their wall prisms.
+  explicit BevelOccluders(const tactics::Scene& scene,
+                          const std::vector<BevelNiche>& niches = {});
+  // Plain solids only (no ground), for a mesh's own pieces: each one a
+  // footprint prism, with an optional wall-plane profile.
+  static BevelOccluders Of(const std::vector<tactics::Obstacle>& solids);
   // True when `p` lies inside an occluder other than solid `self` and the
   // pieces of building `excludeBuilding` (-1: none), or underground.
   bool Covered(const glm::vec3& p, int self = -1, int excludeBuilding = -1) const;
@@ -145,6 +189,10 @@ class BevelOccluders {
     // Fractured wall piece: the (u, y) silhouette along `origin` + u * `dir`.
     std::vector<glm::vec2> profile;
     glm::vec2 origin{0.0f}, dir{0.0f};
+    // Sloped slab (deck rails): y in [plane(x, z) - depth, plane(x, z)].
+    glm::vec3 plane{0.0f};  // y = plane.x * x + plane.y * z + plane.z.
+    float depth = 0.0f;
+    std::vector<BevelNiche> niches;
   };
   friend struct BevelChanges;
   static constexpr uint32_t kObstacleSource = 0u << 28, kMassingSource = 1u << 28,
@@ -185,7 +233,9 @@ class BevelOccluders {
   int gridX_ = 0, gridZ_ = 0;
   float cell_ = 4.0f;
   std::unordered_map<uint32_t, Source> sources_;  // By scene item, for BevelChanges.
+  void Index();  // The broad-phase grid, once every prism is in.
   bool built_ = false;
+  bool underground_ = true;  // Whether points below the ground are covered.
   tactics::HeightField ground_;
   bool flatGround_ = true;  // No heightfield: ground is y = 0, but only under the map.
 };
@@ -208,54 +258,49 @@ BevelVertex BevelVertexFor(const BevelBlock& block, const BevelSelection& select
                            const glm::vec3& pos);
 
 // Fills `out` (grown, zero-filled, to the vertex count) for the triangles
-// indices[firstIndex..] belonging to `block`. A vertex shared by triangles
-// that need different edges is duplicated (appended to `vertices`, its
-// indices rewritten), so call this before anything else derives per-vertex
-// arrays from the new vertices. `Vertex` needs `pos` and `normal`.
+// starting at `triangles` (offsets into `indices`) belonging to `block`. A
+// vertex shared by triangles that need different edges is duplicated
+// (appended to `vertices`, its indices rewritten), so call this before
+// anything else derives per-vertex arrays from the new vertices; `copied`
+// (optional) receives each duplicate's source vertex, in order, to extend
+// the arrays derived already. `Vertex` needs `pos` and `normal`.
 template <class Vertex, class Index>
-void StampBevel(const BevelBlock& block, size_t firstIndex, std::vector<Vertex>* vertices,
-                std::vector<Index>* indices, std::vector<BevelVertex>* out) {
+void StampBevelTriangles(const BevelBlock& block, const std::vector<size_t>& triangles,
+                         std::vector<Vertex>* vertices, std::vector<Index>* indices,
+                         std::vector<BevelVertex>* out, std::vector<Index>* copied = nullptr) {
   out->resize(vertices->size());
-  if (block.Empty() || firstIndex >= indices->size()) return;
-  // The block's vertices are one contiguous run: track them by offset.
-  Index base = (*indices)[firstIndex];
-  for (size_t t = firstIndex; t < indices->size(); ++t) base = std::min(base, (*indices)[t]);
-  std::vector<BevelSelection> assigned;
-  std::vector<char> seen;
-  const auto slot = [&](Index index) -> size_t {
-    const size_t k = static_cast<size_t>(index - base);
-    if (k >= seen.size()) {
-      seen.resize(k + 1, 0);
-      assigned.resize(k + 1);
-    }
-    return k;
-  };
-  for (size_t t = firstIndex; t + 2 < indices->size(); t += 3) {
+  if (block.Empty() || triangles.empty()) return;
+  std::unordered_map<Index, BevelSelection> assigned;
+  for (const size_t t : triangles) {
     const Vertex& v0 = (*vertices)[(*indices)[t]];
     const Vertex& v1 = (*vertices)[(*indices)[t + 1]];
     const Vertex& v2 = (*vertices)[(*indices)[t + 2]];
     const BevelSelection sel = SelectBevelEdges(block, v0.pos, v1.pos, v2.pos, v0.normal);
     for (size_t k = 0; k < 3; ++k) {
       Index index = (*indices)[t + k];
-      size_t s = slot(index);
-      if (!seen[s]) {
-        seen[s] = 1;
-        assigned[s] = sel;
-      } else if (!(assigned[s] == sel)) {
+      const auto found = assigned.find(index);
+      if (found != assigned.end()) {
+        if (found->second == sel) continue;
         const Vertex copy = (*vertices)[index];
+        if (copied) copied->push_back(index);
         index = static_cast<Index>(vertices->size());
         vertices->push_back(copy);
         out->emplace_back();
         (*indices)[t + k] = index;
-        s = slot(index);
-        seen[s] = 1;
-        assigned[s] = sel;
-      } else {
-        continue;
       }
+      assigned.emplace(index, sel);
       (*out)[index] = BevelVertexFor(block, sel, (*vertices)[index].pos);
     }
   }
+}
+
+// StampBevelTriangles for every triangle of indices[firstIndex..].
+template <class Vertex, class Index>
+void StampBevel(const BevelBlock& block, size_t firstIndex, std::vector<Vertex>* vertices,
+                std::vector<Index>* indices, std::vector<BevelVertex>* out) {
+  std::vector<size_t> triangles;
+  for (size_t t = firstIndex; t + 2 < indices->size(); t += 3) triangles.push_back(t);
+  StampBevelTriangles(block, triangles, vertices, indices, out);
 }
 
 }  // namespace gfx

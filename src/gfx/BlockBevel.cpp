@@ -231,7 +231,8 @@ BevelBlock BevelBlockFor(const tactics::MassingDetail& detail) {
   return BevelBlockFor(prism);
 }
 
-BevelOccluders::BevelOccluders(const tactics::Scene& scene) : ground_(scene.ground) {
+BevelOccluders::BevelOccluders(const tactics::Scene& scene, const std::vector<BevelNiche>& niches)
+    : ground_(scene.ground) {
   built_ = true;
   flatGround_ = ground_.Empty();
   for (size_t i = 0; i < scene.obstacles.size(); ++i) {
@@ -254,6 +255,9 @@ BevelOccluders::BevelOccluders(const tactics::Scene& scene) : ground_(scene.grou
         prism.dir = (o.footprint[1] - o.footprint[0]) / len;
       }
     }
+    for (const BevelNiche& n : niches) {
+      if (n.obstacle == static_cast<int>(i)) prism.niches.push_back(n);
+    }
     const size_t before = prisms_.size();
     Add(std::move(prism), kObstacleSource | static_cast<uint32_t>(i));
     if (prisms_.size() > before) solidPrism_[prisms_.back().id] = prisms_.size() - 1;
@@ -263,12 +267,22 @@ BevelOccluders::BevelOccluders(const tactics::Scene& scene) : ground_(scene.grou
     if (d.dead || d.footprint.size() < 3 || d.y1 <= d.y0) continue;
     Prism prism;
     if (d.top.size() == d.footprint.size() && d.top.size() >= 3 && d.depth > 0.0f) {
-      // A sloped deck rail: its sight prism is conservative, so it only
-      // covers, never bevels.
+      // A sloped deck rail covers exactly its drawn slab (the sight prism
+      // is taller). It has no id: its edges come from its mesh.
       prism.polygon = d.footprint;
-      prism.y0 = d.y0;
-      prism.y1 = d.y1;
       prism.building = d.building;
+      prism.y0 = std::numeric_limits<float>::max();
+      prism.y1 = -prism.y0;
+      for (const glm::vec3& v : d.top) {
+        prism.y0 = std::min(prism.y0, v.y - d.depth);
+        prism.y1 = std::max(prism.y1, v.y);
+      }
+      glm::vec3 n = glm::cross(d.top[1] - d.top[0], d.top[2] - d.top[0]);
+      if (std::fabs(n.y) > 1e-6f) {
+        prism.plane = glm::vec3(-n.x / n.y, -n.z / n.y,
+                                glm::dot(n, d.top[0]) / n.y);
+        prism.depth = d.depth;
+      }
       Add(std::move(prism), kMassingSource | static_cast<uint32_t>(i));
       continue;
     }
@@ -308,6 +322,34 @@ BevelOccluders::BevelOccluders(const tactics::Scene& scene) : ground_(scene.grou
     prism.y1 = slab.max.y;
     Add(std::move(prism), kSidewalkSource | static_cast<uint32_t>(i));
   }
+  Index();
+}
+
+BevelOccluders BevelOccluders::Of(const std::vector<tactics::Obstacle>& solids) {
+  BevelOccluders out;
+  out.built_ = true;
+  out.underground_ = false;
+  for (size_t i = 0; i < solids.size(); ++i) {
+    const tactics::Obstacle& o = solids[i];
+    Prism prism;
+    prism.polygon = tactics::ObstacleFootprint(o);
+    prism.y0 = o.bounds.min.y;
+    prism.y1 = o.bounds.max.y;
+    if (o.profile.size() >= 3 && o.footprint.size() == 4) {
+      const float len = glm::length(o.footprint[1] - o.footprint[0]);
+      if (len > 1e-5f) {
+        prism.profile = o.profile;
+        prism.origin = o.footprint[0];
+        prism.dir = (o.footprint[1] - o.footprint[0]) / len;
+      }
+    }
+    out.Add(std::move(prism), kObstacleSource | static_cast<uint32_t>(i));
+  }
+  out.Index();
+  return out;
+}
+
+void BevelOccluders::Index() {
   blocks_.resize(prisms_.size());
   blockBuilt_.assign(prisms_.size(), 0);
   // Uniform XZ grid over the prisms (at most ~1024 cells per axis).
@@ -375,6 +417,13 @@ void BevelOccluders::Add(Prism prism, uint32_t source) {
   mix(prism.profile.data(), prism.profile.size() * sizeof(glm::vec2));
   const float ys[2] = {prism.y0, prism.y1};
   mix(ys, sizeof(ys));
+  mix(&prism.plane, sizeof(prism.plane));
+  mix(&prism.depth, sizeof(prism.depth));
+  for (const BevelNiche& n : prism.niches) {
+    const float niche[5] = {n.u0, n.u1, n.y0, n.y1, n.depth};
+    mix(niche, sizeof(niche));
+    mix(&n.a, sizeof(n.a));
+  }
   const int ids[2] = {prism.id, prism.building};
   mix(ids, sizeof(ids));
   sources_[source] = Source{hash, glm::vec3(prism.lo.x, prism.y0, prism.lo.y),
@@ -435,6 +484,15 @@ bool BevelOccluders::Inside(const Prism& prism, const glm::vec3& p) const {
       !InPolygon(prism.profile, glm::vec2(glm::dot(xz - prism.origin, prism.dir), p.y))) {
     return false;
   }
+  if (prism.depth > 0.0f) {
+    const float top = prism.plane.x * p.x + prism.plane.y * p.z + prism.plane.z;
+    if (p.y >= top || p.y <= top - prism.depth) return false;
+  }
+  for (const BevelNiche& n : prism.niches) {
+    const float u = glm::dot(xz - n.a, n.dir);
+    const float depth = -glm::dot(xz - n.a, glm::vec2(n.dir.y, -n.dir.x));
+    if (u > n.u0 && u < n.u1 && p.y > n.y0 && p.y < n.y1 && depth < n.depth) return false;
+  }
   return true;
 }
 
@@ -479,7 +537,7 @@ void BevelOccluders::Gather(const glm::vec3& lo, const glm::vec3& hi, int self,
 
 bool BevelOccluders::CoveredBy(const glm::vec3& p, const std::vector<int>& candidates) const {
   const float groundY = flatGround_ ? 0.0f : ground_.HeightAt(p.x, p.z);
-  if (p.y < groundY) return true;
+  if (underground_ && p.y < groundY) return true;
   for (const int i : candidates) {
     if (Inside(prisms_[i], p)) return true;
   }
@@ -488,7 +546,7 @@ bool BevelOccluders::CoveredBy(const glm::vec3& p, const std::vector<int>& candi
 
 bool BevelOccluders::Covered(const glm::vec3& p, int self, int excludeBuilding) const {
   const float groundY = flatGround_ ? 0.0f : ground_.HeightAt(p.x, p.z);
-  if (p.y < groundY) return true;
+  if (underground_ && p.y < groundY) return true;
   const auto [begin, end] = Cell(p);
   for (const Entry* e = begin; e != end; ++e) {
     if (p.y <= e->y0 || p.y >= e->y1 || p.x <= e->x0 || p.x >= e->x1 || p.z <= e->z0 ||
@@ -632,12 +690,14 @@ BevelSelection SelectBevelEdges(const BevelBlock& block, const glm::vec3& a, con
                                 const glm::vec3& c, const glm::vec3& normal) {
   BevelSelection sel;
   const glm::vec3 centroid = (a + b + c) / 3.0f;
-  float best = 0.99f;
+  // The nearest plane facing the same way: trim stands proud of trim by as
+  // little as a centimetre.
+  float best = 0.02f;
   for (size_t f = 0; f < block.faces.size(); ++f) {
     const BevelFace& face = block.faces[f];
-    const float align = glm::dot(face.normal, normal);
-    if (align > best && std::fabs(glm::dot(face.normal, centroid) - face.offset) < 0.02f) {
-      best = align;
+    const float off = std::fabs(glm::dot(face.normal, centroid) - face.offset);
+    if (off < best && glm::dot(face.normal, normal) > 0.99f) {
+      best = off;
       sel.face = static_cast<int>(f);
     }
   }
@@ -649,6 +709,28 @@ BevelSelection SelectBevelEdges(const BevelBlock& block, const glm::vec3& a, con
   for (size_t k = 0; k < face.edges.size(); ++k) {
     const BevelEdge& e = face.edges[k];
     if (!e.exposed || Snorm8(e.cap / kBevelMaxRadius) <= 0) continue;
+    // Broad phase: a face can hold many short edges.
+    const glm::vec3 lo = glm::min(glm::min(a, b), c) - glm::vec3(kBevelMaxRadius);
+    const glm::vec3 hi = glm::max(glm::max(a, b), c) + glm::vec3(kBevelMaxRadius);
+    if (glm::any(glm::greaterThan(glm::min(e.a, e.b), hi)) ||
+        glm::any(glm::lessThan(glm::max(e.a, e.b), lo))) {
+      continue;
+    }
+    if (e.segment) {
+      // Only surface on the edge's own side: past the line the shader would
+      // read a negative distance as the edge itself.
+      if (std::min({glm::dot(a - e.a, e.inward), glm::dot(b - e.a, e.inward),
+                    glm::dot(c - e.a, e.inward)}) < -3e-3f) {
+        continue;
+      }
+      const glm::vec3 along = e.b - e.a;
+      const float len = glm::length(along);
+      const float ta = glm::dot(a - e.a, along) / len, tb = glm::dot(b - e.a, along) / len,
+                  tc = glm::dot(c - e.a, along) / len;
+      if (std::min(std::max({ta, tb, tc}), len) - std::max(std::min({ta, tb, tc}), 0.0f) < 2e-3f) {
+        continue;
+      }
+    }
     const float d = std::min({SegmentDistance(a, b, e.a, e.b), SegmentDistance(b, c, e.a, e.b),
                               SegmentDistance(c, a, e.a, e.b)});
     if (d >= kBevelMaxRadius + 1e-3f) continue;
@@ -686,6 +768,295 @@ BevelVertex BevelVertexFor(const BevelBlock& block, const BevelSelection& select
     v.edge[i][3] = Snorm8(e.cap / kBevelMaxRadius);
   }
   return v;
+}
+
+void AddNicheEdges(BevelBlock* block, const std::vector<BevelNiche>& niches, int obstacle) {
+  for (const BevelNiche& n : niches) {
+    if (n.obstacle != obstacle) continue;
+    const glm::vec3 right(n.dir.x, 0.0f, n.dir.y), up(0.0f, 1.0f, 0.0f);
+    const glm::vec3 out(n.dir.y, 0.0f, -n.dir.x);
+    const glm::vec3 origin(n.a.x, 0.0f, n.a.y);
+    const auto at = [&](float u, float y) { return origin + right * u + up * y; };
+    for (BevelFace& face : block->faces) {
+      if (glm::dot(face.normal, out) < 0.999f ||
+          std::fabs(glm::dot(face.normal, at(n.u0, n.y0)) - face.offset) > 0.01f) {
+        continue;
+      }
+      const auto add = [&](glm::vec3 a, glm::vec3 b, glm::vec3 inward, glm::vec3 reveal,
+                           float room) {
+        BevelEdge e;
+        e.a = a;
+        e.b = b;
+        e.inward = inward;
+        e.adjacent = reveal;
+        e.halfWidth = std::min(0.5f * n.depth, room);
+        e.cap = 0.95f * e.halfWidth;
+        e.segment = true;
+        face.edges.push_back(e);
+      };
+      const float w = 0.5f * (n.u1 - n.u0), h = 0.5f * (n.y1 - n.y0);
+      add(at(n.u0, n.y0), at(n.u0, n.y1), -right, right, w);
+      add(at(n.u1, n.y0), at(n.u1, n.y1), right, -right, w);
+      add(at(n.u0, n.y1), at(n.u1, n.y1), up, -up, h);
+      add(at(n.u0, n.y0), at(n.u1, n.y0), -up, up, h);
+      break;
+    }
+  }
+}
+
+namespace {
+
+// A triangle edge: the half plane of surface leaving a line.
+struct Wing {
+  glm::vec3 p, q;
+  glm::vec3 normal, inward;
+  float width = 0.0f;  // The triangle's reach from the line.
+  bool context = false;
+};
+
+struct Span {
+  float t0, t1;
+  int wing;
+};
+
+struct Line {
+  glm::vec3 origin, dir;
+  std::vector<Span> spans;
+};
+
+uint64_t CellKey(int x, int y, int z) {
+  return (static_cast<uint64_t>(x & 0x1fffff) << 42) | (static_cast<uint64_t>(y & 0x1fffff) << 21) |
+         static_cast<uint64_t>(z & 0x1fffff);
+}
+
+// Every wing grouped by the line it lies on (within a few millimetres).
+std::vector<Line> Lines(const std::vector<Wing>& wings) {
+  constexpr float kCell = 2.0f, kOff = 3e-3f;
+  std::vector<int> order(wings.size());
+  std::vector<float> lengths(wings.size());
+  for (size_t i = 0; i < wings.size(); ++i) {
+    order[i] = static_cast<int>(i);
+    lengths[i] = glm::distance(wings[i].p, wings[i].q);
+  }
+  // Longest first, so each line's direction comes from its best edge.
+  std::stable_sort(order.begin(), order.end(),
+                   [&](int a, int b) { return lengths[a] > lengths[b]; });
+  std::vector<Line> lines;
+  std::unordered_map<uint64_t, std::vector<int>> cells;
+  std::vector<uint64_t> keys;
+  std::vector<int> parent, member(wings.size());
+  const auto find = [&](int l) {
+    while (parent[l] != l) l = parent[l] = parent[parent[l]];
+    return l;
+  };
+  for (const int i : order) {
+    const Wing& w = wings[i];
+    const float len = lengths[i];
+    const glm::vec3 dir = (w.q - w.p) / len;
+    keys.clear();
+    const int steps = static_cast<int>(len / (0.5f * kCell)) + 1;
+    for (int s = 0; s <= steps; ++s) {
+      const glm::vec3 c = glm::floor((w.p + (w.q - w.p) * (static_cast<float>(s) / steps)) / kCell);
+      const uint64_t key =
+          CellKey(static_cast<int>(c.x), static_cast<int>(c.y), static_cast<int>(c.z));
+      if (keys.empty() || keys.back() != key) keys.push_back(key);
+    }
+    const auto on = [&](const Line& l) {
+      return glm::length(glm::cross(dir, l.dir)) < 0.02f &&
+             glm::length(glm::cross(w.p - l.origin, l.dir)) < kOff &&
+             glm::length(glm::cross(w.q - l.origin, l.dir)) < kOff;
+    };
+    // Every group this edge lies on is one line: join them (two edges met
+    // before anything connected them start separate groups).
+    int found = -1;
+    for (const uint64_t key : keys) {
+      const auto cell = cells.find(key);
+      if (cell == cells.end()) continue;
+      for (const int l : cell->second) {
+        if (!on(lines[l])) continue;
+        const int r = find(l);
+        if (found < 0 || found == r) {
+          found = r;
+          continue;
+        }
+        // The older group keeps its line: it came from a longer edge.
+        parent[std::max(found, r)] = std::min(found, r);
+        found = std::min(found, r);
+      }
+    }
+    if (found < 0) {
+      found = static_cast<int>(lines.size());
+      lines.push_back({w.p, dir, {}});
+      parent.push_back(found);
+    }
+    member[i] = found;
+    for (const uint64_t key : keys) {
+      std::vector<int>& in = cells[key];
+      if (std::find(in.begin(), in.end(), found) == in.end()) in.push_back(found);
+    }
+  }
+  for (size_t i = 0; i < wings.size(); ++i) {
+    const Wing& w = wings[i];
+    Line& line = lines[find(member[i])];
+    const float a = glm::dot(w.p - line.origin, line.dir), b = glm::dot(w.q - line.origin, line.dir);
+    line.spans.push_back({std::min(a, b), std::max(a, b), static_cast<int>(i)});
+  }
+  lines.erase(std::remove_if(lines.begin(), lines.end(),
+                             [](const Line& l) { return l.spans.empty(); }),
+              lines.end());
+  return lines;
+}
+
+}  // namespace
+
+BevelBlock BevelBlockFromTriangles(const std::vector<BevelTriangle>& triangles,
+                                   const BevelOccluders* world, const BevelOccluders* local,
+                                   const std::vector<BevelTriangle>& context) {
+  std::vector<Wing> wings;
+  wings.reserve(3 * (triangles.size() + context.size()));
+  const auto addWings = [&](const std::vector<BevelTriangle>& list, bool isContext) {
+    for (const BevelTriangle& t : list) {
+      if (glm::length(glm::cross(t.b - t.a, t.c - t.a)) < 1e-6f) continue;
+      const glm::vec3 v[3] = {t.a, t.b, t.c};
+      for (int k = 0; k < 3; ++k) {
+        const glm::vec3 p = v[k], q = v[(k + 1) % 3], r = v[(k + 2) % 3];
+        const float len = glm::distance(p, q);
+        if (len < 2e-3f) continue;
+        const glm::vec3 dir = (q - p) / len;
+        const glm::vec3 off = (r - p) - dir * glm::dot(r - p, dir);
+        const float width = glm::length(off);
+        if (width < 1e-4f) continue;
+        wings.push_back({p, q, t.normal, off / width, width, isContext});
+      }
+    }
+  };
+  addWings(triangles, false);
+  addWings(context, true);
+
+  BevelBlock block;
+  const auto faceFor = [&](const glm::vec3& normal, const glm::vec3& point) -> int {
+    const float offset = glm::dot(normal, point);
+    for (size_t f = 0; f < block.faces.size(); ++f) {
+      if (glm::dot(block.faces[f].normal, normal) > 0.9999f &&
+          std::fabs(block.faces[f].offset - offset) < 0.005f) {
+        return static_cast<int>(f);
+      }
+    }
+    BevelFace face;
+    face.normal = normal;
+    face.offset = offset;
+    block.faces.push_back(std::move(face));
+    return static_cast<int>(block.faces.size() - 1);
+  };
+  const auto covered = [&](const glm::vec3& p) {
+    return (world && world->Covered(p)) || (local && local->Covered(p));
+  };
+
+  struct Found {
+    float t0, t1;
+    BevelEdge edge;
+    glm::vec3 normal;
+  };
+  std::vector<float> cuts;
+  std::vector<Wing> here;
+  std::vector<Found> found;
+  for (const Line& line : Lines(wings)) {
+    cuts.clear();
+    for (const Span& s : line.spans) {
+      cuts.push_back(s.t0);
+      cuts.push_back(s.t1);
+    }
+    std::sort(cuts.begin(), cuts.end());
+    found.clear();
+    float previous = cuts.front();
+    for (const float cut : cuts) {
+      if (cut - previous < 2e-3f) continue;
+      const float t0 = previous, t1 = cut, mid = 0.5f * (t0 + t1);
+      previous = cut;
+      here.clear();
+      for (const Span& s : line.spans) {
+        if (s.t0 > mid || s.t1 < mid) continue;
+        const Wing& w = wings[s.wing];
+        bool merged = false;
+        for (Wing& h : here) {
+          if (glm::dot(h.normal, w.normal) > 0.999f && glm::dot(h.inward, w.inward) > 0.999f) {
+            h.width = std::max(h.width, w.width);
+            h.context = h.context && w.context;
+            merged = true;
+            break;
+          }
+        }
+        if (!merged) here.push_back(w);
+      }
+      if (here.size() < 2) continue;
+      // Surface on both sides of the line in one plane: a flush joint.
+      std::vector<char> flat(here.size(), 0);
+      for (size_t i = 0; i < here.size(); ++i) {
+        for (size_t j = i + 1; j < here.size(); ++j) {
+          if (glm::dot(here[i].normal, here[j].normal) > 0.999f &&
+              glm::dot(here[i].inward, here[j].inward) < -0.999f) {
+            flat[i] = flat[j] = 1;
+          }
+        }
+      }
+      const glm::vec3 a = line.origin + line.dir * t0, b = line.origin + line.dir * t1;
+      for (size_t i = 0; i < here.size(); ++i) {
+        const Wing& w = here[i];
+        if (flat[i] || w.context) continue;
+        for (size_t j = 0; j < here.size(); ++j) {
+          const Wing& v = here[j];
+          // A convex corner: each face falls away behind the other.
+          if (j == i || glm::dot(v.normal, w.inward) > -0.01f ||
+              glm::dot(w.normal, v.inward) > -0.01f) {
+            continue;
+          }
+          const float halfW = 0.5f * w.width, halfV = 0.5f * v.width;
+          const glm::vec3 offW = kProbeOut * w.normal + std::min(kProbeIn, halfW) * w.inward;
+          const glm::vec3 offV = kProbeOut * v.normal + std::min(kProbeIn, halfV) * v.inward;
+          int buried = 0;
+          constexpr int kProbes = static_cast<int>(sizeof(kProbeAlong) / sizeof(kProbeAlong[0]));
+          for (const float t : kProbeAlong) {
+            const glm::vec3 p = a + (b - a) * t;
+            if (covered(p + offW) || covered(p + offV)) ++buried;
+            if (2 * buried >= kProbes) break;
+          }
+          if (2 * buried >= kProbes) continue;
+          BevelEdge e;
+          e.a = a;
+          e.b = b;
+          e.inward = w.inward;
+          e.adjacent = v.normal;
+          e.halfWidth = halfW;
+          e.cap = 0.95f * std::min(halfW, halfV);
+          e.segment = true;
+          found.push_back({t0, t1, e, w.normal});
+          break;
+        }
+      }
+    }
+    // Rejoin the pieces other faces' corners split an edge into.
+    for (size_t i = 0; i < found.size(); ++i) {
+      Found& e = found[i];
+      if (e.t1 < e.t0) continue;  // Merged already.
+      for (size_t j = i + 1; j < found.size(); ++j) {
+        Found& n = found[j];
+        if (n.t1 < n.t0 || std::fabs(n.t0 - e.t1) > 3e-3f ||
+            glm::dot(n.normal, e.normal) < 0.999f ||
+            glm::dot(n.edge.inward, e.edge.inward) < 0.999f ||
+            glm::dot(n.edge.adjacent, e.edge.adjacent) < 0.999f) {
+          continue;
+        }
+        e.t1 = n.t1;
+        e.edge.b = n.edge.b;
+        e.edge.halfWidth = std::max(e.edge.halfWidth, n.edge.halfWidth);
+        e.edge.cap = std::max(e.edge.cap, n.edge.cap);
+        n.t1 = n.t0 - 1.0f;
+      }
+      const int f = faceFor(e.normal, e.edge.a);
+      block.faces[f].edges.push_back(e.edge);
+    }
+  }
+  return block;
 }
 
 }  // namespace gfx

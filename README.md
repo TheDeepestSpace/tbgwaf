@@ -286,10 +286,16 @@ parapet), covers a face (the ground, a block resting on it) or forms an
 inside corner stays hard. Where a face is buried against a neighbour that
 shares the edge -- the mitered joints of a wraparound parapet or facade
 corner -- the edge bevels toward the neighbour's face instead, so the
-merged outline's corner is rounded. The shader gets per-vertex distances
+merged outline's corner is rounded. The same rules cover the meshes that are
+not single prisms -- facade trim and storefronts, balconies and rails, window
+frames and reveals, door openings, decks, ramps, stairs and beams, terrain,
+street props and debris -- whose edges are found from their triangles.
+Triangles are cut where an edge ends so it never shades on into a covered
+stretch. Pavement kerbs (they alias into dotted lines), distant scenery,
+flat decals, figures and trees stay hard. The shader gets per-vertex distances
 to the (up to four) nearest exposed edges, see `gfx/BlockBevel.h`; a world
 change re-probes only the blocks near what changed. It applies in both the
-normal and the AO view; figures, spheres and debris chunks are untouched.
+normal and the AO view; figures and spheres are untouched.
 The debug panel's **Edge bevel** checkbox (on by default via the AO
 quality presets) carries a radius slider (default 0.06 m, up to 0.25 m)
 and a strength slider; off restores the legacy hard-edge output

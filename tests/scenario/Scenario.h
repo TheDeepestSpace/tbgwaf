@@ -104,6 +104,7 @@ struct ScenarioAction {
                                  // shooter's team FOV) and not record a plan.
   int timelineTick = 0;         // TimelineSeek only.
   float playSeconds = 0.0f;     // TimelinePlay/Wait: time to advance.
+  std::optional<float> playSpeed;  // TimelinePlay: 1 or 0.5 (sets half-speed toggle).
   // Shoot/Aim free-aim forms (issue #129), mutually exclusive with `target`:
   // either the already-resolved world aim point (`at`, the protocol form --
   // deliberate blind fire at any point), or a camera-style ray

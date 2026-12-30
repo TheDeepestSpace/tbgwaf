@@ -216,45 +216,44 @@ bool Runner::CommitApp(App& a) {
 
 void Runner::PlanAllLocally(App& a) {
   const Team team = *a.remote->team();
-  const bool filming = hooks_ != &noHooks_;
   for (const Unit& u : a.game.GetScene().units) {
     if (u.team != team || !u.alive || u.plan.type != PlannedActionType::None) continue;
-    // Try destinations 5 m out around the figure until one is accepted. A
-    // filmed run finds it on a scratch copy first, so the video shows only
-    // the clicks that take (figure, Move, ground point).
-    std::optional<GameLogic> probe;
-    if (filming) probe.emplace(a.game);
-    GameLogic& g = probe ? *probe : a.game;
+    // Try destinations 5 m out around the figure until one is accepted. Each
+    // is tried on a scratch copy, so a.game (and a filmed run's video) only
+    // sees the clicks that take (figure, Move, ground point).
     bool done = false;
     glm::vec3 dest{0.0f};
     for (int i = 0; i < 16 && !done; ++i) {
       const float ang = static_cast<float>(i) * 0.3927f;
       dest = u.position + glm::vec3(std::cos(ang) * 5.0f, 0.0f, std::sin(ang) * 5.0f);
+      GameLogic g = a.game;
       g.ClickUnit(u.id, team);
       g.ChooseMove();
       g.ClickGround(dest, team);
       g.FinishMovePlan();
-      done = g.Mode() == InputMode::AwaitingSelection;
-      if (!done) {
-        g.CancelAction();
-        g.CancelAction();
+      if (g.Mode() != InputMode::AwaitingSelection) continue;
+      // The overlap check skips teammates with no plan yet, but one that ends
+      // up passing stands there and blocks the commit: check with them passed.
+      for (const Unit& mate : a.game.GetScene().units) {
+        if (mate.id == u.id || mate.team != team || !mate.alive ||
+            mate.plan.type != PlannedActionType::None) {
+          continue;
+        }
+        g.ClickUnit(mate.id, team);
+        g.ChoosePass();
       }
+      done = !g.HasPlanOverlap();
     }
-    if (filming) {
-      hooks_->OnUnitClick(a, u.id);
-      a.game.ClickUnit(u.id, team);
-      if (done) {
-        hooks_->OnHudClick(a, "Move");
-        a.game.ChooseMove();
-        hooks_->OnGroundClick(a, dest);
-        a.game.ClickGround(dest, team);
-        a.game.FinishMovePlan();
-      } else {
-        hooks_->OnHudClick(a, "Pass");
-        a.game.ChoosePass();
-      }
-    } else if (!done) {
-      a.game.ClickUnit(u.id, team);
+    hooks_->OnUnitClick(a, u.id);
+    a.game.ClickUnit(u.id, team);
+    if (done) {
+      hooks_->OnHudClick(a, "Move");
+      a.game.ChooseMove();
+      hooks_->OnGroundClick(a, dest);
+      a.game.ClickGround(dest, team);
+      a.game.FinishMovePlan();
+    } else {
+      hooks_->OnHudClick(a, "Pass");
       a.game.ChoosePass();
     }
   }

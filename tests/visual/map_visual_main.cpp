@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <limits>
 #include <optional>
 #include <string>
 #include <utility>
@@ -234,7 +235,7 @@ int main(int argc, char** argv) {
   city("city_terrain_elevated_seed_16", 16, terrainElevatedConfig, 180.0f, /*pitch=*/-0.4f,
        /*yaw=*/-1.0f);
   // Roads tunnelled through a raised level (issue #156): the artery (seed
-  // 72) and a local street (seed 31) hold their grade through the band as a
+  // 72) and a local street (seed 41) hold their grade through the band as a
   // two-portal bore under the restored terrain roof, which the streets above
   // cross. Framed low at the entrance portal, looking along the road.
   {
@@ -242,7 +243,7 @@ int main(int argc, char** argv) {
     tunnelConfig.maxZiplinesPerBlock = 0;
     const std::pair<const char*, uint32_t> kTunnels[] = {
         {"city_terrain_tunnel_artery_seed_72", 72},
-        {"city_terrain_tunnel_street_seed_31", 31},
+        {"city_terrain_tunnel_street_seed_41", 41},
     };
     for (const auto& [name, seed] : kTunnels) {
       MapCase tunnel{name, tactics::GenerateUrbanMap(seed, tunnelConfig), 25.0f,
@@ -304,27 +305,35 @@ int main(int argc, char** argv) {
     closeup.cameraTarget = item->bounds.Center();
     cases.push_back(std::move(closeup));
   }
-  // Stand on the sidewalk facing the meter dial. Leave room for the 3 m
-  // camera orbit between the meter and the buildings in these close-ups.
-  auto meterConfig = furnitureConfig;
-  meterConfig.sidewalkWidth = 3.5f;
+  // Stand on the sidewalk facing the dial or mail slot. Leave room for the
+  // 3 m camera orbit between the fixture and the buildings in these close-ups.
+  auto sidewalkConfig = furnitureConfig;
+  sidewalkConfig.sidewalkWidth = 3.5f;
   for (uint32_t seed : {1u, 42u}) {
-    const bool outlines = seed == 1;  // Against a parked SUV.
-    MapCase closeup{"city_parking_meter_seed_" + std::to_string(seed),
-                    tactics::GenerateUrbanMap(seed, meterConfig), -15.0f,
-                    /*showNavMesh=*/false, /*pitchOffset=*/outlines ? -0.71f : -0.40f};
-    const auto& obstacles = closeup.scene.obstacles;
-    const auto item = std::find_if(obstacles.begin(), obstacles.end(), [](const auto& o) {
-      return o.fixtureModel == tactics::StreetFixtureModel::ParkingMeter;
-    });
-    if (item == obstacles.end()) {
-      std::fprintf(stderr, "Missing parking meter in seed %u\n", seed);
-      return 1;
+    const auto street = tactics::GenerateUrbanMap(seed, sidewalkConfig);
+    const bool outlines = seed == 1;
+    using Model = tactics::StreetFixtureModel;
+    for (const auto& [model, name] : {std::pair{Model::ParkingMeter, "parking_meter"},
+                                      std::pair{Model::Mailbox, "mailbox"}}) {
+      const auto item = std::find_if(street.obstacles.begin(), street.obstacles.end(),
+                                     [&](const auto& o) { return o.fixtureModel == model; });
+      if (item == street.obstacles.end()) {
+        std::fprintf(stderr, "Missing %s in seed %u\n", name, seed);
+        return 1;
+      }
+      MapCase closeup{std::string("city_") + name + "_seed_" + std::to_string(seed),
+                      street, -15.0f, /*showNavMesh=*/false,
+                      /*pitchOffset=*/outlines ? -0.71f : -0.40f,
+                      /*yawOffset=*/item->fixtureYaw + (outlines ? 2.8f : 1.94f)};
+      if (model == Model::Mailbox && outlines) {
+        // Face the door more directly to see both folds of the envelope.
+        closeup.pitchOffset = -0.57f;
+        closeup.yawOffset = item->fixtureYaw + 2.62f;
+      }
+      closeup.npr = closeup.thermal = outlines;
+      closeup.cameraTarget = item->bounds.Center();
+      cases.push_back(std::move(closeup));
     }
-    closeup.npr = closeup.thermal = outlines;
-    closeup.yawOffset = item->fixtureYaw + (outlines ? 2.8f : 1.94f);
-    closeup.cameraTarget = item->bounds.Center();
-    cases.push_back(std::move(closeup));
   }
   // A coach bus stopped mid-street (seed 1 draws one): pins that it stands
   // square in the lane with parked vehicles kept clear of it.
@@ -443,12 +452,26 @@ int main(int argc, char** argv) {
   // Frontier of a unit standing on a stair flight at a terrain level edge
   // (issue #292): the boundary must follow the straight cliff line and the
   // stair's flanks instead of the grid rasterisation of the layer step.
+  // The unit stands a third of the way up the flight nearest the spot the
+  // golden was first framed on (the level edges bend per seed, #517).
   {
     MapCase cliffFrontier{"city_terrain_cliff_frontier_seed_58920953",
                           tactics::GenerateUrbanMap(58920953), 32.0f,
                           /*showNavMesh=*/false, /*pitchOffset=*/-0.55f, /*yawOffset=*/-0.4f};
-    cliffFrontier.cameraTarget = glm::vec3(-66.0f, 2.4f, -105.0f);
-    cliffFrontier.frontierFrom = glm::vec3(-66.0f, 2.4f, -105.0f);
+    glm::vec3 onFlight(-66.0f, 2.4f, -105.0f);
+    float nearest = std::numeric_limits<float>::infinity();
+    for (const tactics::TerrainWall& wall : cliffFrontier.scene.terrainWalls) {
+      for (const tactics::TerrainAccess& access : wall.accesses) {
+        const glm::vec3 p = glm::mix(access.bottom, access.top, 0.35f);
+        const float d = glm::distance(glm::vec2(p.x, p.z), glm::vec2(-66.0f, -105.0f));
+        if (d < nearest) {
+          nearest = d;
+          onFlight = glm::vec3(p.x, cliffFrontier.scene.ground.HeightAt(p.x, p.z), p.z);
+        }
+      }
+    }
+    cliffFrontier.cameraTarget = onFlight;
+    cliffFrontier.frontierFrom = onFlight;
     cliffFrontier.frontierBudget = 20.0f;
     cases.push_back(std::move(cliffFrontier));
   }

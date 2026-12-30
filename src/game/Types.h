@@ -58,7 +58,7 @@ inline bool IsStreetFixture(ObstacleKind kind) {
 // standing eye.
 enum class StreetFixtureModel {
   None, ParkedCar, Suv, Pickup, CoachBus, Bench, Newsstand, Planter, Dumpster, TrashBin, FireHydrant,
-  ParkingMeter
+  ParkingMeter, Mailbox
 };
 
 // Gameplay box of each fixture model: extent along its heading (local +X),
@@ -78,6 +78,7 @@ inline glm::vec3 StreetFixtureExtent(StreetFixtureModel model) {
     case StreetFixtureModel::TrashBin:  return {0.36f, 0.95f, 0.36f};
     case StreetFixtureModel::FireHydrant: return {0.26f, 0.70f, 0.26f};
     case StreetFixtureModel::ParkingMeter: return {0.22f, 1.35f, 0.22f};
+    case StreetFixtureModel::Mailbox:    return {0.34f, 1.05f, 0.26f};
     case StreetFixtureModel::None:      break;
   }
   return glm::vec3(0.0f);

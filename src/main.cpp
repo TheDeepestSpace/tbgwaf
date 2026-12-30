@@ -922,6 +922,7 @@ int main() {
   // can review the match while the other keeps planning (view-only; never
   // posts to the bus).
   std::array<tactics::TimelinePlayback, kMaxPanes> timelinePlayback;
+  bool halfSpeedToggleRequested = false;
 
   // Builder: the player-built scenes (in memory for the session; the first
   // card is a sample), each card's thumbnail texture and whether it needs a
@@ -1980,6 +1981,9 @@ int main() {
       } else if (event.type == SDL_KEYDOWN && (event.key.keysym.sym == SDLK_RETURN ||
                                                event.key.keysym.sym == SDLK_KP_ENTER)) {
         enterPending = true;
+      } else if (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_h &&
+                 !event.key.repeat && !ImGui::GetIO().WantCaptureKeyboard) {
+        halfSpeedToggleRequested = true;  // Replay half-speed shortcut.
       } else if (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_n &&
                  !ImGui::GetIO().WantCaptureKeyboard) {
         showNavMeshDebug = !showNavMeshDebug;
@@ -1995,6 +1999,13 @@ int main() {
     ImGui_ImplOpenGL3_NewFrame();
     ImGui_ImplSDL2_NewFrame();
     ImGui::NewFrame();
+    // Half-speed replay toggle (HUD button or H): one session-wide setting,
+    // applied to every pane's playback.
+    if (halfSpeedToggleRequested) {
+      const bool half = !timelinePlayback[0].HalfSpeed();
+      for (auto& playback : timelinePlayback) playback.SetHalfSpeed(half);
+      halfSpeedToggleRequested = false;
+    }
 
     // Resume / Replay: until the server's state is in, the local game still
     // holds whatever map was there before, so none of the scene is drawn.
@@ -2782,6 +2793,7 @@ int main() {
       if (timelineUi.seekTick) playback.SeekTick(timeline, game, *timelineUi.seekTick);
       if (timelineUi.seekFrame) playback.SeekFrame(timeline, game, *timelineUi.seekFrame);
       if (timelineUi.togglePlay) playback.TogglePlay(timeline, game);
+      if (timelineUi.toggleSpeed) halfSpeedToggleRequested = true;
       if (timelineUi.live) playback.Deactivate();
     }
 

@@ -154,12 +154,12 @@ void TimelinePlayback::Update(const TurnTimeline& timeline, float dtSeconds) {
   if (!Playing()) {
     // Reached the live end: let the remaining ghosts/bullets fade out.
     if (active_ && settling_) {
-      replay_->UpdateSightingMemory(dtSeconds * kReplaySpeed);
+      replay_->UpdateSightingMemory(dtSeconds * Speed());
       settling_ = replay_->HasReplayGhosts();
     }
     return;
   }
-  time_ += dtSeconds * kReplaySpeed;
+  time_ += dtSeconds * Speed();
   size_t target = frame_;
   while (target + 1 < timeline.FrameCount() && timeline.FrameTime(target + 1) <= time_) {
     ++target;
@@ -171,7 +171,7 @@ void TimelinePlayback::Update(const TurnTimeline& timeline, float dtSeconds) {
   }
   // Rebuild ghost trails as the replay advances (a follower does the same
   // with its imported frames).
-  replay_->UpdateSightingMemory(dtSeconds * kReplaySpeed);
+  replay_->UpdateSightingMemory(dtSeconds * Speed());
   if (frame_ + 1 >= timeline.FrameCount()) {
     // Live end reached: pause there (stay on the replay view; the player
     // returns to live explicitly).

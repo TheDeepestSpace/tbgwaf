@@ -104,7 +104,15 @@ same log to the same seeded map, so drawn == simulated geometry.
   during execution a solid chunk whose body overlaps a figure -- falling
   onto it, sliding into it, or walked into after it landed that same round
   -- knocks it down (`CrushFiguresUnderDebris`: the body silhouette clipped
-  to the figure's column, padded by its radius). From landing on it blocks
+  to the figure's column, padded by its radius). A mover that *sees* it
+  coming does not walk in (issue #527, `StopForVisibleDebris`): each tick,
+  before advancing, it projects the next `kDebrisStopLookahead` (1 s) of its
+  walk against every solid chunk thrown or landed this round; if one would
+  cross its column (padded by `kDebrisStopClearance`) and the chunk's centre
+  or a corner is in its walking FOV cone with clear line of sight, it stops
+  where it stands and the rest of its plan (queued legs, later chain
+  actions) is dropped, like a take-cover hold. Unseen chunks (behind it,
+  occluded) and litter never stop it. From landing on it blocks
   like any settled rubble. Movement is blocked more narrowly: the navmesh clips the
   true body to the walk band -- 0.35 m (step-over) to 1.8 m (head) above the
   ground -- and blocks only that silhouette (`RubbleBandFootprint`), so a

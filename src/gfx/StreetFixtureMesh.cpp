@@ -74,6 +74,9 @@ void AppendStreetFixture(const tactics::Obstacle& obstacle, LitVertices* vertice
                      obstacle.bounds.max.y - obstacle.fixtureBaseY,
                      alongX ? extent.z : extent.x);
   }
+  // The mailbox keeps its original world-aligned rectangular collision box.
+  // Fit its rotating model in the inscribed circle at every curb angle.
+  if (obstacle.fixtureModel == Model::Mailbox) size.x = size.z = glm::min(size.x, size.z);
   const glm::vec3 center = obstacle.bounds.Center();
   // Roll about the body's own centre, then lift so the lowest point rests on
   // the road: upright and overturned keep the body height, a side-lying body
@@ -330,6 +333,38 @@ void AppendStreetFixture(const tactics::Obstacle& obstacle, LitVertices* vertice
         box(c - glm::vec3(.025f, .31f, .025f), c + glm::vec3(.025f, .31f, .025f));
       }
       break;
+    case Model::Mailbox: {
+      // Flanged post and a tall cabinet with a shallow crowned cap.
+      cylinder({0, .025f, 0}, {.29f, .025f, .29f}, true);
+      cylinder({0, .285f, 0}, {.14f, .235f, .14f}, true);
+      box({-.41f, .52f, -.27f}, {.41f, .55f, .27f});
+      box({-.39f, .55f, -.24f}, {.39f, .97f, .06f});
+      prism({{-.41f, .97f}, {.41f, .97f}, {.41f, .985f}, {.33f, 1.0f},
+             {-.33f, 1.0f}, {-.41f, .985f}}, -.27f, .27f);
+
+      // Leave the slot recessed between the two cheeks, under a projecting
+      // rain hood. Local +Z faces pedestrians on the sidewalk.
+      box({-.39f, .55f, .06f}, {.39f, .865f, .23f});
+      box({-.39f, .90f, .06f}, {.39f, .97f, .23f});
+      for (float x : {-.355f, .355f}) {
+        box({x - .035f, .865f, .06f}, {x + .035f, .90f, .23f});
+      }
+      box({-.35f, .90f, .23f}, {.35f, .918f, .35f});
+
+      // Hinged collection door, schedule plate and lock.
+      box({-.33f, .57f, .23f}, {.33f, .82f, .26f});
+      box({-.17f, .59f, .26f}, {.17f, .685f, .32f});
+      // An embossed envelope above the plate, readable without lettering.
+      box({-.24f, .71f, .26f}, {.24f, .75f, .35f});
+      prism({{-.24f, .75f}, {0, .75f}, {-.24f, .80f}}, .26f, .35f);
+      prism({{0, .75f}, {.24f, .75f}, {.24f, .80f}}, .26f, .35f);
+      prism({{-.24f, .80f}, {0, .75f}, {.24f, .80f}}, .26f, .29f);
+      for (float y : {.59f, .75f}) {
+        box({.30f, y, .23f}, {.36f, y + .05f, .30f});
+      }
+      cylinder({-.25f, .66f, .295f}, {.05f, .05f * size.x / size.y, .035f}, false);
+      break;
+    }
     case Model::ParkingMeter: {
       // Post, collar and tapered coin vault. Keep the head within a half-unit
       // radius in XZ so even a diagonal curb fits the axis-aligned box.

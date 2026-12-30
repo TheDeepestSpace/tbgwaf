@@ -103,7 +103,7 @@ changed &mdash; solid is the 3D game scene (left scale), dashed the GUI
 (right scale); memory is the RSS of the filming process (all actors) and of
 the server; network is each actor's WebSocket payload per second of video.
 Step times in the sidebar are video time.</p>
-<ul class="toc"><li><a href="#commit_survives_restart">commit_survives_restart <span class="pill existing">existing</span> <span class="status pass">pass</span> <span style="color:#8a919c">2 actors</span></a></li><li><a href="#delete_game_drops_own_seat">delete_game_drops_own_seat <span class="pill existing">existing</span> <span class="status fail">fail</span> <span style="color:#8a919c">2 actors</span></a></li><li><a href="#my_games_delete_and_resume">my_games_delete_and_resume <span class="pill existing">existing</span> <span class="status pass">pass</span> <span style="color:#8a919c">2 actors</span></a></li><li><a href="#my_games_lists_only_own">my_games_lists_only_own <span class="pill existing">existing</span> <span class="status fail">fail</span> <span style="color:#8a919c">5 actors</span></a></li><li><a href="#replay_matches_live">replay_matches_live <span class="pill existing">existing</span> <span class="status fail">fail</span> <span style="color:#8a919c">2 actors</span></a></li><li><a href="#restart_rejoin_same_state">restart_rejoin_same_state <span class="pill existing">existing</span> <span class="status pass">pass</span> <span style="color:#8a919c">2 actors</span></a></li></ul>
+<ul class="toc"><li><a href="#commit_survives_restart">commit_survives_restart <span class="pill existing">existing</span> <span class="status pass">pass</span> <span style="color:#8a919c">2 actors</span></a></li><li><a href="#delete_game_drops_own_seat">delete_game_drops_own_seat <span class="pill existing">existing</span> <span class="status pass">pass</span> <span style="color:#8a919c">2 actors</span></a></li><li><a href="#my_games_delete_and_resume">my_games_delete_and_resume <span class="pill existing">existing</span> <span class="status pass">pass</span> <span style="color:#8a919c">2 actors</span></a></li><li><a href="#my_games_lists_only_own">my_games_lists_only_own <span class="pill existing">existing</span> <span class="status pass">pass</span> <span style="color:#8a919c">5 actors</span></a></li><li><a href="#replay_matches_live">replay_matches_live <span class="pill existing">existing</span> <span class="status pass">pass</span> <span style="color:#8a919c">2 actors</span></a></li><li><a href="#restart_rejoin_same_state">restart_rejoin_same_state <span class="pill existing">existing</span> <span class="status pass">pass</span> <span style="color:#8a919c">2 actors</span></a></li></ul>
 <section class="scenario" id="commit_survives_restart" data-stem="commit_survives_restart">
 <h2>commit_survives_restart <span class="status pass">pass</span> <span class="pill existing">existing</span></h2>
 <div class="path">tests/integration/commit_survives_restart.yaml · 2 actors</div>
@@ -129,11 +129,11 @@ Step times in the sidebar are video time.</p>
 <details class="table"><summary>Per-step table</summary><table></table></details>
 </section>
 <section class="scenario" id="delete_game_drops_own_seat" data-stem="delete_game_drops_own_seat">
-<h2>delete_game_drops_own_seat <span class="status fail">fail</span> <span class="pill existing">existing</span></h2>
+<h2>delete_game_drops_own_seat <span class="status pass">pass</span> <span class="pill existing">existing</span></h2>
 <div class="path">tests/integration/delete_game_drops_own_seat.yaml · 2 actors</div>
 <p class="description">Delete on a My games card removes the game from that device&#x27;s list only: alice deletes the match she played with bob, bob still sees (and can resume) it. Once bob deletes it too it is gone from the server.
 </p>
-<div class="failures">step 23: screenshot still_listed_for_bob: 714 px (0.1377%) differ from golden, budget 0.0200%</div>
+
 <div class="layout">
   <aside class="steps" aria-label="Scenario steps"></aside>
   <div class="stage">
@@ -177,11 +177,11 @@ Step times in the sidebar are video time.</p>
 <details class="table"><summary>Per-step table</summary><table></table></details>
 </section>
 <section class="scenario" id="my_games_lists_only_own" data-stem="my_games_lists_only_own">
-<h2>my_games_lists_only_own <span class="status fail">fail</span> <span class="pill existing">existing</span></h2>
+<h2>my_games_lists_only_own <span class="status pass">pass</span> <span class="pill existing">existing</span></h2>
 <div class="path">tests/integration/my_games_lists_only_own.yaml · 5 actors</div>
 <p class="description">My games shows the device&#x27;s own matches only: alice and bob play one, carol and dave another; each sees exactly their game (by token), never the other pair&#x27;s. A device that never played sees none. Opening a row resumes it.
 </p>
-<div class="failures">step 31: screenshot my_games_active: 716 px (0.1381%) differ from golden, budget 0.0200%</div>
+
 <div class="layout">
   <aside class="steps" aria-label="Scenario steps"></aside>
   <div class="stage">
@@ -201,11 +201,11 @@ Step times in the sidebar are video time.</p>
 <details class="table"><summary>Per-step table</summary><table></table></details>
 </section>
 <section class="scenario" id="replay_matches_live" data-stem="replay_matches_live">
-<h2>replay_matches_live <span class="status fail">fail</span> <span class="pill existing">existing</span></h2>
+<h2>replay_matches_live <span class="status pass">pass</span> <span class="pill existing">existing</span></h2>
 <div class="path">tests/integration/replay_matches_live.yaml · 2 actors</div>
 <p class="description">A match (round limit 3, so it ends as a draw) is played to the end. After a server restart, My games lists it as finished for both players, and Replay delivers the same final state and the same full-information timeline (reveal) the players received live.
 </p>
-<div class="failures">step 25: screenshot my_games_complete: 709 px (0.1368%) differ from golden, budget 0.0200%</div>
+
 <div class="layout">
   <aside class="steps" aria-label="Scenario steps"></aside>
   <div class="stage">

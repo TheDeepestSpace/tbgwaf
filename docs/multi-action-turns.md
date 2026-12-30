@@ -110,5 +110,7 @@ one, so they behave as before.
 ## Tests
 
 `tests/action_chain_tests.cpp` and `tests/scenarios/turn_*.yaml`.
+`grenade_chain_move_throw_move.yaml` throws mid-chain (move → throw → move)
+and `grenade_chain_next_turn.yaml` throws late enough to blast next turn.
 The zipline-queue scenarios now show a rider frozen mid-walk at 5 s that
 finishes next round.

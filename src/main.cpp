@@ -103,6 +103,9 @@ EM_JS(void, tbgwaf_bind_canvas, (), {
   // Capture phase + stopImmediatePropagation keeps SDL's own wheel handler
   // from also acting on events we consume.
   c.addEventListener("wheel", (e) => {
+    // Aiming a throw: every plain scroll goes to SDL, where it slides the
+    // blast point along the arc (airburst, issue #513).
+    if (g.aimWheel && !e.ctrlKey) return;
     const trackpadScroll = e.deltaMode === 0 && !e.ctrlKey &&
         (e.deltaX !== 0 || !Number.isInteger(e.deltaY) || Math.abs(e.deltaY) < 50);
     if (!e.ctrlKey && !trackpadScroll) return;  // Mouse wheel: SDL zooms as before.
@@ -140,6 +143,12 @@ EM_JS(void, tbgwaf_bind_canvas, (), {
   c.addEventListener("pointercancel", end, {capture: true});
   for (const t of ["touchstart", "touchmove"])
     c.addEventListener(t, (e) => e.preventDefault(), {passive: false});
+});
+
+// While a throw is being aimed, plain wheel/trackpad scrolls reach SDL
+// (airburst fuse) instead of rotating the camera.
+EM_JS(void, tbgwaf_set_aim_wheel, (int on), {
+  if (Module.tbgwafGesture) Module.tbgwafGesture.aimWheel = !!on;
 });
 
 // Two-finger touch rotation is only active while the rotation dome is off.
@@ -921,6 +930,8 @@ int main() {
   // can review the match while the other keeps planning (view-only; never
   // posts to the bus).
   std::array<tactics::TimelinePlayback, kMaxPanes> timelinePlayback;
+  // Mouse-wheel airburst input not yet worth a whole fuse step (issue #513).
+  float throwFuseWheel = 0.0f;
   bool halfSpeedToggleRequested = false;
 
   // Builder: the player-built scenes (in memory for the session; the first
@@ -1762,6 +1773,7 @@ int main() {
 
 #ifdef __EMSCRIPTEN__
     tbgwaf_set_legacy_rotate(showRotationDome ? 0 : 1);
+    tbgwaf_set_aim_wheel(game.Mode() == InputMode::AwaitingThrowTarget ? 1 : 0);
     {
       // Touch pinch/drag and trackpad scroll/pinch gestures (see
       // tbgwaf_bind_canvas). Scroll/two-finger drag rotates; pinch zooms.
@@ -1911,8 +1923,26 @@ int main() {
 #else
           const float wheelY = static_cast<float>(event.wheel.y);
 #endif
-          gfx::OrbitCamera& camera = cameraForPane(PaneForX(mouseX, paneCount, windowWidth));
-          camera.Zoom(-wheelY * kZoomSpeed * camera.TargetDistance());
+          const int wheelPane = PaneForX(mouseX, paneCount, windowWidth);
+          const tactics::Unit* aimer = game.FindUnit(game.SelectedUnitId().value_or(-1));
+          if (game.Mode() == InputMode::AwaitingThrowTarget && aimer &&
+              aimer->team == paneTeam(wheelPane) && !timelinePlayback[wheelPane].Active()) {
+            // Aiming a throw (issue #513): the wheel slides the blast point
+            // along the arc -- back toward the hand scrolling down (an
+            // airburst), forward up to the full fuse. Whole sim steps only,
+            // so fractional trackpad deltas accumulate.
+            constexpr float kFuseSecondsPerTick = 0.1f;
+            const float step = tactics::constants::kSimStepSeconds;
+            throwFuseWheel += wheelY * kFuseSecondsPerTick;
+            const float steps = std::trunc(throwFuseWheel / step);
+            if (steps != 0.0f) {
+              throwFuseWheel -= steps * step;
+              game.SetThrowFuse(game.ThrowAimFuse() + steps * step, paneTeam(wheelPane));
+            }
+          } else {
+            gfx::OrbitCamera& camera = cameraForPane(wheelPane);
+            camera.Zoom(-wheelY * kZoomSpeed * camera.TargetDistance());
+          }
         }
       } else if (event.type == SDL_MOUSEBUTTONUP && event.button.button == SDL_BUTTON_LEFT) {
         // A drag that panned the camera must not also fire a click.
@@ -2668,6 +2698,7 @@ int main() {
             }
           }
           if (hud.shots) game.SetPlannedShotCount(*hud.shots, paneTeam(pane));
+          if (hud.throwFuse) game.SetThrowFuse(*hud.throwFuse, paneTeam(pane));
         }
       }
 

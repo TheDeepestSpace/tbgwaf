@@ -443,6 +443,20 @@ RemoteClient::Playback RemoteClient::ParseRound(const Json& m) const {
     if (const auto team = ParseTeamName(xj["team"].AsString())) x.team = *team;
     pb.explosions.push_back(x);
   }
+  // A grenade already away from its thrower's hand in the very first frame
+  // left in an earlier round (issue #513); a fresh t = 0 throw starts there.
+  if (!pb.frames.empty()) {
+    const Frame& first = pb.frames.front();
+    for (const GameSnapshot::Grenade& g : first.grenades) {
+      bool fresh = false;
+      for (const Sample& u : first.units) {
+        if (u.id != g.thrower) continue;
+        const glm::vec3 hand = u.pos + glm::vec3(0.0f, constants::kThrowReleaseHeight, 0.0f);
+        fresh = glm::distance(hand, g.position) < 0.5f;
+      }
+      if (!fresh) pb.carriedThrowers.push_back(g.thrower);
+    }
+  }
   return pb;
 }
 
@@ -469,6 +483,13 @@ void RemoteClient::AdvancePlayback(float dt) {
   ApplyWorldUpTo(&pb, pb.clock);
   if (pb.clock >= pb.frames.back().t) {
     ApplyWorldUpTo(&pb, std::numeric_limits<float>::infinity());
+    // Grenades still in flight at the 5 s mark hang there through planning
+    // and fly on next round (issue #513): hold them at the last frame.
+    {
+      GameSnapshot held = game_->ExportState();
+      held.grenades = pb.frames.back().grenades;
+      game_->ImportState(held);
+    }
     const Json finalState = pb.finalState;
     playback_.reset();
     ApplyState(finalState, /*roundEnded=*/true);
@@ -595,8 +616,10 @@ void RemoteClient::PosePlayback(GameSnapshot* snapOut, const Playback& pb, float
     // Throw beat: a visible grenade of ours early in the round means a throw.
     u.throwElapsed = -1.0f;
     if (pb.clock < constants::kThrowAnimDuration) {
+      const bool carried = std::find(pb.carriedThrowers.begin(), pb.carriedThrowers.end(),
+                                     u.id) != pb.carriedThrowers.end();
       for (const GameSnapshot::Grenade& g : a.grenades) {
-        if (g.thrower == u.id) u.throwElapsed = pb.clock;
+        if (g.thrower == u.id && !carried) u.throwElapsed = pb.clock;
       }
     }
     for (const Shot& shot : pb.shots) {

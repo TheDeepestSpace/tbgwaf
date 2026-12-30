@@ -4,6 +4,7 @@
 #include <cmath>
 #include <istream>
 #include <ostream>
+#include <string>
 
 #include "game/Cover.h"
 
@@ -160,7 +161,11 @@ glm::vec3 ChainPositionAt(const Unit& unit, const std::vector<const PlannedActio
 }
 
 void WriteActionList(std::ostream& out, const std::vector<PlannedAction>& actions) {
-  out << ' ' << actions.size();
+  // A list holding an airburst throw (issue #513) tags its count "F<n>" and
+  // ends every action with its fuse; any other list keeps the historical text.
+  bool fuses = false;
+  for (const PlannedAction& a : actions) fuses |= a.throwFuse != 0.0f;
+  out << ' ' << (fuses ? "F" : "") << actions.size();
   for (const PlannedAction& a : actions) {
     out << ' ' << static_cast<int>(a.type) << ' ' << a.shootTargetId << ' '
         << (a.hasAimPoint ? 1 : 0) << ' ' << a.aimPoint.x << ' ' << a.aimPoint.y << ' '
@@ -170,14 +175,23 @@ void WriteActionList(std::ostream& out, const std::vector<PlannedAction>& action
     for (const glm::vec3& p : a.movePath) out << ' ' << p.x << ' ' << p.y << ' ' << p.z;
     out << ' ' << a.moveRides.size();
     for (const PathRide& r : a.moveRides) out << ' ' << r.segment << ' ' << r.zipline;
+    if (fuses) out << ' ' << a.throwFuse;
   }
 }
 
 bool ReadActionList(std::istream& in, std::vector<PlannedAction>* actions) {
   constexpr size_t kMaxActions = 64;
   constexpr size_t kMaxPoints = 1024;
-  size_t count = 0;
-  if (!(in >> count) || count > kMaxActions) return false;
+  std::string countText;
+  if (!(in >> countText) || countText.empty()) return false;
+  const bool fuses = countText[0] == 'F';
+  if (fuses) countText.erase(0, 1);
+  if (countText.empty() || countText.size() > 4 ||
+      countText.find_first_not_of("0123456789") != std::string::npos) {
+    return false;
+  }
+  const size_t count = static_cast<size_t>(std::stoul(countText));
+  if (count > kMaxActions) return false;
   std::vector<PlannedAction> list(count);
   for (PlannedAction& a : list) {
     int type = 0, hasAim = 0;
@@ -202,6 +216,9 @@ bool ReadActionList(std::istream& in, std::vector<PlannedAction>* actions) {
     a.moveRides.resize(rides);
     for (PathRide& r : a.moveRides) {
       if (!(in >> r.segment >> r.zipline)) return false;
+    }
+    if (fuses) {
+      if (!(in >> a.throwFuse) || !std::isfinite(a.throwFuse) || a.throwFuse < 0.0f) return false;
     }
   }
   *actions = std::move(list);

@@ -744,12 +744,17 @@ flowchart TD
     cone with a clear line of sight -- including mid-round, if the target
     only walks into view while the round plays out. If that never happens
     before everything stops moving, the shot expires as a miss.
-  - Throw: click a surface point within 25 units to place the landing
-    mark; the predicted flight (arc, bounces off geometry) and blast radius
-    preview, then confirm with **Throw**. Needs a grenade in the figure's
-    supply (2 each; committing the throw spends one). When the round
-    executes the grenade flies the previewed arc and detonates on a fixed
-    2 s fuse: every figure whose torso is inside the 4-unit blast radius
+  - Throw: click a surface point to place the landing mark (past 25 units
+    the aim stops at the farthest reachable point that way, e.g. on a
+    rooftop); the predicted flight (arc, bounces off geometry), a small ball
+    at the blast point and the blast radius preview, then confirm with
+    **Throw**. Scroll (or drag the **Blast** slider) to slide the blast
+    point back along the arc for an airburst. Needs a grenade in the
+    figure's supply (2 each; committing the throw spends one). When the
+    round executes the grenade flies the previewed arc and detonates on its
+    fuse (2 s unless shortened). A throw chained late in the turn may go
+    off after the 5 s mark: that part of the preview is dotted, and the
+    grenade hangs in the air through planning and blasts next round. Every figure whose torso is inside the 4-unit blast radius
     dies unless cover blocks the line from the blast centre (the friendly
     fire setting applies). Walls and terrain are untouched. Enemy grenades
     are fogged like figures: visible only while inside your squad's FOV;

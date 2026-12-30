@@ -107,6 +107,8 @@ const FixtureEntry kFixtures[] = {
      {0.78f, 0.14f, 0.09f, 1.0f}},
     {tactics::StreetFixtureModel::ParkingMeter, "parking_meter", "Parking meter",
      {0.38f, 0.44f, 0.45f, 1.0f}},
+    {tactics::StreetFixtureModel::Mailbox, "mailbox", "Mailbox",
+     {0.70f, 0.12f, 0.14f, 1.0f}},
 };
 
 glm::vec4 FixtureColor(tactics::StreetFixtureModel model) {

@@ -1,4 +1,5 @@
 #include "gfx/SceneRenderer.h"
+#include "gfx/MoveMarkerGeometry.h"
 #include "gfx/BuildingExterior.h"
 #include "gfx/StreetFixtureMesh.h"
 
@@ -2571,25 +2572,6 @@ class SidewalkPatchIndex {
   std::vector<std::vector<int>> buckets_;
 };
 
-bool PatchContainsXZ(const tactics::RoadSurface& patch, float x, float z) {
-  if (patch.vertices.size() < 3) return false;
-  float area = 0.0f;
-  for (size_t i = 0; i < patch.vertices.size(); ++i) {
-    const glm::vec3& a = patch.vertices[i];
-    const glm::vec3& b = patch.vertices[(i + 1) % patch.vertices.size()];
-    area += a.x * b.z - a.z * b.x;
-  }
-  const float sign = area >= 0.0f ? 1.0f : -1.0f;
-  for (size_t i = 0; i < patch.vertices.size(); ++i) {
-    const glm::vec3& a = patch.vertices[i];
-    const glm::vec3& b = patch.vertices[(i + 1) % patch.vertices.size()];
-    if (sign * ((b.x - a.x) * (z - a.z) - (b.z - a.z) * (x - a.x)) < -1e-4f) {
-      return false;
-    }
-  }
-  return true;
-}
-
 void DrawUnit(const Shader& shader, const CubeMesh& cube, const SphereMesh& sphere,
               const glm::mat4& viewProj, const glm::mat4& lightSpaceMatrix, const Unit& unit) {
   for (const FigurePart& part : BuildFigure(unit)) {
@@ -4156,100 +4138,18 @@ void DrawAimMarker(const Shader& colorShader, ColorTriangleMesh& mesh,
   mesh.Draw();
 }
 
-// Height of the surface a marker drapes over at (x, z), for a marker whose
-// centre stands at refY: the highest walkable surface drawn there within
-// kMarkerDrape of refY (curbs, ramps, stair treads), so the other floors of a
-// building and the ground under a deck are ignored. refY where there is none,
-// e.g. past the edge of a deck.
-float MarkerSurfaceHeight(const tactics::Scene& scene, float x, float z, float refY) {
-  constexpr float kMarkerDrape = 0.45f;
-  float best = -std::numeric_limits<float>::infinity();
-  const auto consider = [&](float y) {
-    if (std::fabs(y - refY) <= kMarkerDrape) best = std::max(best, y);
-  };
-  consider(scene.ground.MeshHeightAt(x, z));
-  for (const AABB& slab : scene.sidewalks) {
-    if (x >= slab.min.x && x <= slab.max.x && z >= slab.min.z && z <= slab.max.z) {
-      consider(slab.max.y);
-    }
-  }
-  for (const tactics::RoadSurface& sidewalk : scene.sidewalkSurfaces) {
-    if (PatchContainsXZ(sidewalk, x, z)) {
-      consider(scene.ground.Empty() ? sidewalk.vertices.front().y
-                                    : scene.ground.MeshHeightAt(x, z) + 0.12f);
-    }
-  }
-  for (const tactics::WalkSurface& surface : scene.walkSurfaces) {
-    if (surface.dead || surface.climbProxy || surface.vertices.size() < 3 ||
-        !tactics::SurfaceContainsXZ(surface, x, z)) {
-      continue;
-    }
-    float y = tactics::SurfaceHeightAt(surface, x, z);
-    if (surface.stair) {
-      // Sit on the drawn treads (AppendStairSteps), not the slope under them.
-      float lo = surface.vertices.front().y, hi = lo;
-      for (const glm::vec3& v : surface.vertices) {
-        lo = std::min(lo, v.y);
-        hi = std::max(hi, v.y);
-      }
-      if (hi - lo >= 0.1f) {
-        const float riser = (hi - lo) / std::max(1.0f, std::round((hi - lo) / 0.19f));
-        y = std::min(hi, lo + std::ceil((y - lo) / riser - 1e-3f) * riser);
-      }
-    }
-    consider(y);
-  }
-  return std::isfinite(best) ? best : refY;
-}
-
-// Half the strike mark's arm length: the old next-position ring's radius.
-constexpr float kStrikeMarkArm = 0.5f;
-
 // The move-destination marker: a military-map strike mark, a flat X of fixed
 // world size. The arms sit diagonally to the camera so it reads as an X (never
-// a "+") from any yaw. Each arm is subdivided and draped over the surface
-// under it, and the parts something still hides show through faintly.
+// a "+") from any yaw, draped over the surface under them
+// (BuildStrikeMarkGeometry), and the parts something still hides show through
+// faintly.
 void DrawStrikeMark(const Shader& colorShader, ColorTriangleMesh& mesh,
-                    const tactics::Scene& scene, const glm::mat4& viewProj,
-                    const glm::mat4& view, const glm::vec3& position, const glm::vec4& color) {
-  constexpr float kHalfWidth = kStrikeMarkArm * 0.16f;
-  constexpr int kAlong = 24, kAcross = 4;
-  constexpr float kLift = 0.025f;
-  // How far around a vertex the surface is probed, so the quad reaching a
-  // curb is already on top of it instead of cutting through its corner.
-  constexpr float kProbe = 0.04f;
+                    const std::vector<glm::vec3>& triangles, const glm::mat4& viewProj,
+                    const glm::vec4& color) {
   constexpr float kHiddenAlpha = 0.3f;
-  const glm::vec3 screenRight(view[0][0], view[1][0], view[2][0]);
-  const glm::vec3 right = glm::normalize(glm::vec3(screenRight.x, 0.0f, screenRight.z));
-  const glm::vec3 forward = glm::cross(glm::vec3(0.0f, 1.0f, 0.0f), right);
-  const auto drape = [&](glm::vec3 p) {
-    float y = MarkerSurfaceHeight(scene, p.x, p.z, position.y);
-    for (const glm::vec2& o : {glm::vec2(kProbe, 0.0f), glm::vec2(-kProbe, 0.0f),
-                               glm::vec2(0.0f, kProbe), glm::vec2(0.0f, -kProbe)}) {
-      y = std::max(y, MarkerSurfaceHeight(scene, p.x + o.x, p.z + o.y, position.y));
-    }
-    return glm::vec3(p.x, y + kLift, p.z);
-  };
   std::vector<ColorTriangleMesh::Vertex> vertices;
-  for (const glm::vec3& dir :
-       {glm::normalize(right + forward), glm::normalize(right - forward)}) {
-    const glm::vec3 side = glm::cross(glm::vec3(0.0f, 1.0f, 0.0f), dir) * kHalfWidth;
-    std::vector<glm::vec3> grid;
-    for (int i = 0; i <= kAlong; ++i) {
-      const float s = kStrikeMarkArm * (2.0f * i / kAlong - 1.0f);
-      for (int j = 0; j <= kAcross; ++j) {
-        grid.push_back(drape(position + dir * s + side * (2.0f * j / kAcross - 1.0f)));
-      }
-    }
-    for (int i = 0; i < kAlong; ++i) {
-      for (int j = 0; j < kAcross; ++j) {
-        const int k = i * (kAcross + 1) + j;
-        for (const int v : {k, k + kAcross + 1, k + kAcross + 2, k, k + kAcross + 2, k + 1}) {
-          vertices.push_back({grid[v], color});
-        }
-      }
-    }
-  }
+  vertices.reserve(triangles.size());
+  for (const glm::vec3& p : triangles) vertices.push_back({p, color});
   colorShader.Use();
   mesh.SetVertices(vertices);
   colorShader.SetMat4("uMVP", viewProj);
@@ -4270,51 +4170,19 @@ void DrawStrikeMark(const Shader& colorShader, ColorTriangleMesh& mesh,
   if (!blending) glDisable(GL_BLEND);
 }
 
-// 3x5 digit glyphs, one row per entry, MSB = leftmost column.
-constexpr unsigned char kDigitGlyphs[10][5] = {
-    {7, 5, 5, 5, 7}, {2, 6, 2, 2, 7}, {7, 1, 7, 4, 7}, {7, 1, 7, 1, 7}, {5, 5, 7, 1, 1},
-    {7, 4, 7, 1, 7}, {7, 4, 7, 5, 7}, {7, 1, 1, 1, 1}, {7, 5, 7, 5, 7}, {7, 5, 7, 1, 7}};
-
-// Snaps a ground-plane direction to the nearest world axis.
-glm::vec3 SnapToAxis(const glm::vec3& v) {
-  if (std::abs(v.x) >= std::abs(v.z)) return glm::vec3(v.x < 0.0f ? -1.0f : 1.0f, 0.0f, 0.0f);
-  return glm::vec3(0.0f, 0.0f, v.z < 0.0f ? -1.0f : 1.0f);
-}
-
-// The leg number `n` (1-99) of a strike mark, as flat yellow digits in the
-// wedge between the X's two far arms so neither hides the other. Digits are
-// built from axis-aligned cells and oriented to read upright for `view`'s
-// camera (snapped to the nearest world axis).
-void DrawLegNumber(const Shader& shader, const CubeMesh& cube, const tactics::Scene& scene,
-                   const glm::mat4& viewProj, const glm::mat4& view, const glm::vec3& position,
-                   const glm::vec4& color, int n) {
-  n = std::clamp(n, 0, 99);
-  const int digitCount = n >= 10 ? 2 : 1;
-  const float cell = 0.07f;
-  const float textWidth = (digitCount * 3 + (digitCount - 1)) * cell;
-  const glm::vec3 screenUp =
-      glm::normalize(glm::vec3(-view[0][2], 0.0f, -view[2][2]));
-  const glm::vec3 right = SnapToAxis(glm::vec3(view[0][0], 0.0f, view[2][0]));
-  const glm::vec3 up = SnapToAxis(screenUp);
-  const glm::vec3 center = position + screenUp * (kStrikeMarkArm * 0.95f);
-  for (int d = 0; d < digitCount; ++d) {
-    const int digit = digitCount == 2 ? (d == 0 ? n / 10 : n % 10) : n;
-    for (int row = 0; row < 5; ++row) {
-      for (int col = 0; col < 3; ++col) {
-        if (!(kDigitGlyphs[digit][row] & (4 >> col))) continue;
-        const float u0 = -textWidth / 2 + (d * 4 + col) * cell;
-        const float v0 = 2.5f * cell - (row + 1) * cell;
-        const glm::vec3 a = center + right * u0 + up * v0;
-        const glm::vec3 b = center + right * (u0 + cell) + up * (v0 + cell);
-        const glm::vec3 lo = glm::min(a, b);
-        const glm::vec3 hi = glm::max(a, b);
-        const float y = MarkerSurfaceHeight(scene, 0.5f * (lo.x + hi.x), 0.5f * (lo.z + hi.z),
-                                            position.y);
-        DrawBox(shader, cube, viewProj, glm::vec3(lo.x, y + 0.01f, lo.z),
-                glm::vec3(hi.x - lo.x, 0.04f, hi.z - lo.z), color);
-      }
-    }
-  }
+// The leg number of a strike mark, as flat yellow digits in the wedge between
+// the X's two far arms so neither hides the other (BuildLegNumberGeometry).
+// Blending is left as the caller set it.
+void DrawLegNumber(const Shader& colorShader, ColorTriangleMesh& mesh,
+                   const std::vector<glm::vec3>& triangles, const glm::mat4& viewProj,
+                   const glm::vec4& color) {
+  std::vector<ColorTriangleMesh::Vertex> vertices;
+  vertices.reserve(triangles.size());
+  for (const glm::vec3& p : triangles) vertices.push_back({p, color});
+  colorShader.Use();
+  mesh.SetVertices(vertices);
+  colorShader.SetMat4("uMVP", viewProj);
+  mesh.Draw();
 }
 
 // Issue #136: everything `team`'s pane must keep visible this frame -- the
@@ -5118,6 +4986,22 @@ void SceneRenderer::UpdateDebris(const tactics::GameLogic& game) {
   ++fovMapGeneration_;
   debrisMoving_ = moving;
   debrisKey_ = key;
+}
+
+const std::vector<glm::vec3>& SceneRenderer::MarkerGeometry(
+    const MarkerKey& key, const std::function<std::vector<glm::vec3>()>& build) {
+  for (const MarkerCache& entry : markerCache_) {
+    if (entry.key == key) return entry.triangles;
+  }
+  // Room for both panes' marks and a long chain of leg ends; a dragged marker
+  // just cycles the oldest entries out.
+  constexpr size_t kEntries = 32;
+  if (markerCache_.size() < kEntries) markerCache_.resize(markerCache_.size() + 1);
+  else markerCacheNext_ %= kEntries;
+  MarkerCache& entry = markerCache_[markerCacheNext_++];
+  entry.key = key;
+  entry.triangles = build();
+  return entry.triangles;
 }
 
 void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
@@ -7274,14 +7158,27 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
                   SurfaceNormal(position));
   };
   const auto DrawStrikeMarkOnSurface = [&](const glm::vec3& position, const glm::vec4& color) {
-    DrawStrikeMark(colorShader_, aimOverlayMesh_, game.GetScene(), viewProj, view,
-                   OnSurface(position), color);
+    const glm::vec3 at = OnSurface(position);
+    const glm::vec3 screenRight(view[0][0], view[1][0], view[2][0]);
+    const glm::vec3 right = glm::normalize(glm::vec3(screenRight.x, 0.0f, screenRight.z));
+    DrawStrikeMark(colorShader_, aimOverlayMesh_,
+                   MarkerGeometry({game.SightRevision(), at, right, 0}, [&] {
+                     return BuildStrikeMarkGeometry(game.GetScene(), at, right);
+                   }),
+                   viewProj, color);
     unlitShader_.Use();
   };
   const auto DrawLegEnd = [&](const glm::vec3& position, const glm::vec4& color, int leg) {
     DrawStrikeMarkOnSurface(position, color);
-    DrawLegNumber(unlitShader_, cubeMesh_, game.GetScene(), viewProj, view, OnSurface(position),
-                  color, leg);
+    const glm::vec3 at = OnSurface(position);
+    // The digits depend on the camera's ground-plane right and up axes.
+    const glm::vec3 up(-view[0][2], 0.0f, -view[2][2]);
+    DrawLegNumber(colorShader_, aimOverlayMesh_,
+                  MarkerGeometry({game.SightRevision(), at, glm::normalize(up), leg}, [&] {
+                    return BuildLegNumberGeometry(game.GetScene(), at, view, leg);
+                  }),
+                  viewProj, color);
+    unlitShader_.Use();
   };
   // Each pane shows only its own team's FOV cones -- your own vision,
   // not intel about what the enemy can see. Translucent overlay: blend

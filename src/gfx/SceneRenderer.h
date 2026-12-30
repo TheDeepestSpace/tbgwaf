@@ -267,6 +267,28 @@ class SceneRenderer {
   ColorTriangleMesh fovConeMesh_;
   ColorTriangleMesh shotConeMesh_;
   ColorTriangleMesh aimOverlayMesh_;  // "+" aim selector / free-aim markers.
+  // Strike mark and leg number geometry, reused until the mark moves, the
+  // camera turns or the map changes. `leg` is 0 for the mark itself.
+  struct MarkerKey {
+    unsigned long long sightRevision = 0;
+    glm::vec3 position{0.0f};
+    glm::vec3 axis{0.0f};  // Camera ground-plane right (mark) or up (number).
+    int leg = 0;
+    bool operator==(const MarkerKey& o) const {
+      return sightRevision == o.sightRevision && position == o.position && axis == o.axis &&
+             leg == o.leg;
+    }
+  };
+  struct MarkerCache {
+    MarkerKey key;
+    std::vector<glm::vec3> triangles;
+  };
+  // The cached geometry for `key`, built with `build` on a miss. The returned
+  // reference holds only until the next call.
+  const std::vector<glm::vec3>& MarkerGeometry(
+      const MarkerKey& key, const std::function<std::vector<glm::vec3>()>& build);
+  std::vector<MarkerCache> markerCache_;
+  size_t markerCacheNext_ = 0;
   // Reuse FOV cone geometry until the unit or map changes.
   struct FovConeCache {
     int unitId = -1;

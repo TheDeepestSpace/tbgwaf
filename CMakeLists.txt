@@ -144,6 +144,7 @@ set(APP_GFX_SOURCES
   src/gfx/VisualPreset.cpp
   src/gfx/Ragdoll.cpp
   src/gfx/SceneRenderer.cpp
+  src/gfx/MoveMarkerGeometry.cpp
   src/gfx/BuildingExterior.cpp
   src/gfx/StreetFixtureMesh.cpp
   src/gfx/Trees.cpp
@@ -213,6 +214,7 @@ if(EMSCRIPTEN)
     src/gfx/AmbientOcclusion.cpp
     src/gfx/VoxelAo.cpp
     src/gfx/SceneRenderer.cpp
+    src/gfx/MoveMarkerGeometry.cpp
     src/gfx/BuildingExterior.cpp
     src/gfx/StreetFixtureMesh.cpp
     src/gfx/Trees.cpp
@@ -307,6 +309,12 @@ else()
   target_include_directories(tactics_frontier_field_tests PRIVATE src)
   target_link_libraries(tactics_frontier_field_tests PRIVATE tactics_logic)
   add_test(NAME frontier_field_tests COMMAND tactics_frontier_field_tests)
+
+  add_executable(tactics_move_marker_tests tests/move_marker_tests.cpp
+                 src/gfx/MoveMarkerGeometry.cpp)
+  target_include_directories(tactics_move_marker_tests PRIVATE src)
+  target_link_libraries(tactics_move_marker_tests PRIVATE tactics_logic)
+  add_test(NAME move_marker_tests COMMAND tactics_move_marker_tests)
 
   add_executable(tactics_ragdoll_tests tests/ragdoll_tests.cpp src/gfx/Ragdoll.cpp
                  src/gfx/FigureRig.cpp)
@@ -507,6 +515,7 @@ else()
       src/gfx/VisualPreset.cpp
       src/gfx/Ragdoll.cpp
       src/gfx/SceneRenderer.cpp
+      src/gfx/MoveMarkerGeometry.cpp
       src/gfx/BuildingExterior.cpp
       src/gfx/StreetFixtureMesh.cpp
       src/gfx/Trees.cpp

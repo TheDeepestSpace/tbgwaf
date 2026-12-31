@@ -85,10 +85,16 @@
            font-variant-numeric: tabular-nums; }
   th:first-child, td:first-child, th:nth-child(2), td:nth-child(2) { text-align: left; }
   .empty { color: var(--muted); font-style: italic; }
+  .stamp { color: var(--soft); font-size: 0.9rem; }
+  .summary.fail { color: #ffb3b3; font-weight: 600; }
+  .summary.pass { color: #9fe0ae; font-weight: 600; }
+  .stale { background: #4a3a10; border: 1px solid #8a6a1a; color: #ffe2a0;
+           padding: 0.5rem 0.8rem; border-radius: 4px; }
 </style>
 </head>
-<body>
+<body data-repo="TheDeepestSpace/tbgwaf" data-pr="520" data-head="54f092fa9b144a1ec5e85e716d89a239ddfc2620">
 <h1>Integration scenario review</h1>
+<p class="stamp">Results for <code>54f092f</code> · <a href="https://github.com/TheDeepestSpace/tbgwaf/actions/runs/53001881147">workflow run</a> · <span class="summary pass">all 6 scenarios passed</span></p>
 <p class="nav"><a href="../scenarios/">Gameplay scenario review &rarr;</a> ·
 <a href="../gallery/">Asset gallery &rarr;</a></p>
 <p>Every scenario under <code>tests/integration</code> at this PR's head, filmed by
@@ -614,6 +620,26 @@ for (const sec of document.querySelectorAll(".scenario[data-stem]")) {
       sec.querySelector(".layout").replaceWith(el("p", "empty", "No recording: " + err));
     });
 }
+})();
+
+
+// The page stays up while a newer push is still being filmed: say so instead
+// of letting old verdicts pass for the PR's current state.
+(function () {
+const b = document.body.dataset;
+if (!b.repo || !b.pr || !b.head) return;
+fetch("https://api.github.com/repos/" + b.repo + "/pulls/" + b.pr)
+  .then(r => r.ok ? r.json() : null)
+  .then(pr => {
+    if (!pr || !pr.head || pr.head.sha === b.head) return;
+    const p = document.createElement("p");
+    p.className = "stale";
+    p.textContent = "Stale: these results are for " + b.head.slice(0, 7) + ", but the PR head is now " +
+      pr.head.sha.slice(0, 7) + ". Its integration run has not published yet; CI (ci-gate) " +
+      "is the source of truth for the new head.";
+    document.querySelector(".stamp").after(p);
+  })
+  .catch(() => {});
 })();
 
 </script>

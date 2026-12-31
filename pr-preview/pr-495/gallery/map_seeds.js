@@ -96,6 +96,8 @@ window.MAP_SEED_GOLDENS = [
   "city_terrain_tunnel_artery_seed_72.png",
   "city_terrain_tunnel_street_seed_41.png",
   "city_trash_bin_seed_1.png",
+  "city_water_tank_seed_1.png",
+  "city_water_tank_seed_7.png",
   "hilly_seed_2024.png",
   "hilly_seed_7.png",
   "oil_rig_cabins_seed_7.png",

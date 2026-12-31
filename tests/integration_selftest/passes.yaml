@@ -1,0 +1,6 @@
+name: passes
+description: Control case for integration_gate_selftest; must pass everywhere.
+steps:
+  - server: start
+  - app: [alice]
+  - assert: {app: alice, screen: splash}

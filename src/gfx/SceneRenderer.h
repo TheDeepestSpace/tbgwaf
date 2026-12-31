@@ -18,6 +18,7 @@
 #include "gfx/AmbientOcclusion.h"
 #include "gfx/Camera.h"
 #include "gfx/Mesh.h"
+#include "gfx/FigureMesh.h"
 #include "gfx/Shader.h"
 #include "gfx/Trees.h"
 
@@ -37,7 +38,7 @@ bool IsUnitVisibleForRender(const tactics::Unit& unit, tactics::Team viewingTeam
                             const tactics::Scene& scene);
 
 // Local-only rendering toggles for the interactive app's debug panel. Not
-// game state: never synced. Defaults render normally (visual runner never sets it).
+// game state: never synced. Visual scenarios opt in to individual settings.
 struct RenderDebugOptions {
   // Existing golden suites pin the undecorated map; live rendering defaults on.
   bool disableTrees = false;
@@ -96,6 +97,9 @@ struct RenderDebugOptions {
   // `thermal` (the AO view) on, only the outlines are layered on top of it.
   bool npr = false;
   NprSettings nprSettings;
+  // Tilt-shift and vignette on the full 3D pane. Figures and aim selectors stay sharp.
+  bool diorama = false;
+  DioramaSettings dioramaSettings;
   // Simplified urban continuation (issues #397/#398): the scene's
   // distantCity prisms (the real street grid, blocks, parcels and overpass
   // continuing past the playable square; see BuildDistantCity) drawn through
@@ -108,11 +112,11 @@ struct RenderDebugOptions {
   RenderFrameStats* stats = nullptr;
 };
 
-// The debug panel's "Dark mode" profile (PR #421 review). Dark is the app
-// default: the white-hot arrangement with the tones, contact shading and
-// outlines tuned in that review. Light restores the earlier default
-// black-hot look. Only the listed fields change; a slider moved afterwards
-// stays where it was put until the profile is switched again.
+// The polarity/tone/outline half of the visual presets (gfx/VisualPreset.h;
+// the debug panel's "Dark mode" checkbox). Dark is the app default: the
+// white-hot arrangement with the tones, contact shading and outlines tuned
+// in the PR #421 review. Light is the black-hot look of issue #515. Only the
+// listed fields change; ApplyVisualPreset sets the rest of a preset.
 inline void ApplyThermalProfile(bool dark, RenderDebugOptions* options) {
   const NprSettings npr = DefaultAppNprSettings();
   options->thermalBlackHot = !dark;
@@ -120,8 +124,10 @@ inline void ApplyThermalProfile(bool dark, RenderDebugOptions* options) {
   options->thermalWhiteHotGray = dark ? -0.15f : 0.0f;
   options->thermalWhiteHotContrast = dark ? 0.51f : 1.0f;
   options->thermalAo = AmbientOcclusionSettings{};
-  options->thermalAo.strength = dark ? 2.1f : 1.0f;
-  options->thermalAo.softness = dark ? 1 : 3;
+  options->thermalAo.radius = dark ? options->thermalAo.radius : 3.0f;
+  options->thermalAo.strength = dark ? 2.1f : 0.9f;
+  options->thermalAo.quality = 4;
+  options->thermalAo.softness = 1;
   options->nprSettings.outlineThickness = npr.outlineThickness;
   options->nprSettings.outlineStrength = dark ? 0.62f : npr.outlineStrength;
   options->nprSettings.detailSize = dark ? 0.06f : npr.detailSize;
@@ -244,9 +250,11 @@ class SceneRenderer {
  private:
   Shader unlitShader_;
   Shader litShader_;
+  Shader figureLitShader_;
   Shader colorShader_;
   Shader coneSurfaceShader_;
   Shader depthShader_;
+  Shader figureDepthShader_;
   Shader thermalSensorShader_;
   AmbientOcclusion thermalOcclusion_;
   // Voxel AO occupancy grids (issue #447), one per pane team: during
@@ -261,6 +269,7 @@ class SceneRenderer {
   void ApplyThermalSensor(int x, int y, int width, int height);
   CubeMesh cubeMesh_;
   SphereMesh sphereMesh_;
+  FigureMesh figureMesh_;
   LineMesh pathLine_;
   ColorTriangleMesh fovConeMesh_;
   ColorTriangleMesh aimOverlayMesh_;  // "+" aim selector / free-aim markers.
@@ -485,6 +494,7 @@ class SceneRenderer {
   // batched into one static mesh for the shadow and lit passes; the
   // per-surface path remains only for the camera-fade re-draw.
   LitTriangleMesh deckMesh_;
+  LitTriangleMesh deckCasterMesh_;  // Facade-drawn balcony slabs: shadow pass only.
   std::array<LitTriangleMesh, static_cast<size_t>(tactics::Beam::Paint::Count)> beamMeshes_;
   std::vector<tactics::Beam> beamKey_;
   unsigned long long beamOwnersKey_ = 0;

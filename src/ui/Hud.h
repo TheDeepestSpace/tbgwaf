@@ -18,9 +18,12 @@
 #include "game/GameLogic.h"
 #include "game/TurnTimeline.h"
 #include "game/Types.h"
-#include "gfx/AmbientOcclusion.h"
 #include "gfx/Camera.h"
 #include "gfx/Mesh.h"
+
+namespace gfx {
+struct RenderDebugOptions;
+}
 
 namespace ui {
 
@@ -75,6 +78,9 @@ struct HudActions {
   // Set when the pane's Playbook view edited its team's squad-wide reaction
   // table; a config edit, not a turn action.
   std::optional<tactics::SquadPlaybook> playbook;
+  // Visual preset picked in the Round panel's Visual popup (issue #515):
+  // false = Dark, true = Light. Set only on the frame the choice changes.
+  std::optional<bool> lightPreset;
 };
 
 // Window-space centers of the HUD buttons actually drawn this frame, keyed
@@ -109,10 +115,19 @@ struct NetHudInfo {
 // (follows collapse); untouched if the panel isn't drawn (game over).
 // `net` (server mode only) greys the Commit button once this side committed
 // and shows the waiting/ready line under it.
+// `lightPreset` (issue #515; null = no button, as in the visual goldens):
+// the active visual preset. A "Visual" button on the Commit row opens a
+// small popup offering only Dark / Light; a pick is reported through
+// HudActions::lightPreset (the caller applies it).
 HudActions DrawHud(const tactics::GameLogic& game, tactics::Team team, bool planning,
                    const PaneRect& rect, int windowHeight, const gfx::OrbitCamera& camera,
                    HudLayout* layout = nullptr, float* roundPanelBottom = nullptr,
-                   const NetHudInfo* net = nullptr);
+                   const NetHudInfo* net = nullptr, const bool* lightPreset = nullptr);
+
+// The Visual popup's body: touch-sized Dark / Light buttons, the active one
+// highlighted. Returns true (and updates `lightPreset`) when a different
+// preset was pressed. Their centers go into `layout` when non-null.
+bool DrawVisualPresetButtons(bool& lightPreset, HudLayout* layout = nullptr);
 
 // Figure state symbology (replaces the old 3D ground rings): a 2D
 // drone-tracker box over each own figure, sized from its projected
@@ -231,6 +246,7 @@ struct TimelineActions {
   std::optional<int> seekTick;  // Unused by the HUD (scenarios seek by tick).
   std::optional<size_t> seekFrame;  // Handle dragged here: show that frame.
   bool togglePlay = false;      // Play/Pause pressed.
+  bool toggleSpeed = false;     // Half-speed (0.5x) toggle pressed.
   bool live = false;            // Back to live (Live pressed / handle at right end).
 };
 
@@ -301,13 +317,8 @@ struct BombPanelState {
 // the AO controls. `lightingReset` is set for one frame when "Reset to
 // preset" is pressed; the caller restores the active preset's whole look
 // (lighting, voxel AO, contact AO, shadow sliders).
-void DrawDebugPanel(bool& disableFov, bool& coverView, bool& disableShadows, bool& thermal, bool& thermalBlackHot,
-                    bool& darkMode, float& thermalFovAlpha, float& whiteHotGray, float& whiteHotContrast,
-                    float& aoRadius, float& aoStrength, int& aoQuality, int& aoSoftness,
-                    int& aoQualityPreset, gfx::VoxelAoSettings& voxelAo,
-                    gfx::LightingSettings& lighting, bool& lightingReset,
-                    float& shadowVisibility, float& shadowDarkness,
-                    bool& disableOcclusionFade, bool& npr, gfx::NprSettings& nprSettings,
+void DrawDebugPanel(gfx::RenderDebugOptions& debug, int& aoQualityPreset, bool& lightingReset,
+                    bool& darkMode,
                     bool& showFps, bool& showRotationDome, bool& showServerMemory,
                     float fps, float frameMs,
                     float fovMs, const gfx::RenderFrameStats& stats, BombPanelState* bomb,

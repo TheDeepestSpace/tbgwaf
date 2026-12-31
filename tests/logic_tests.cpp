@@ -3235,6 +3235,50 @@ void TestTurnTimelineRecordsTicksAndReplays() {
   CHECK(!playback.Active());
 }
 
+void TestTurnTimelineHalfSpeed() {
+  GameLogic game(TwoUnitTimelineScene());
+  MakePassive(game);
+  TurnTimeline timeline;
+  timeline.Reset(game);
+  PlayTimelineRound(game, timeline, glm::vec3(0.0f, 0.0f, 0.0f));
+
+  TimelinePlayback full;
+  TimelinePlayback half;
+  CHECK(!half.HalfSpeed());  // Default off.
+  CHECK(half.Speed() == 1.0f);
+  half.SetHalfSpeed(true);
+  CHECK(half.Speed() == 0.5f);
+
+  CHECK(full.SeekTick(timeline, game, 0));
+  CHECK(half.SeekTick(timeline, game, 0));
+  full.Play(timeline, game);
+  half.Play(timeline, game);
+  // Half speed at 2 s shows what 1x shows at 1 s.
+  full.Update(timeline, 1.0f);
+  half.Update(timeline, 2.0f);
+  CHECK(full.FrameIndex() == half.FrameIndex());
+  CHECK(glm::distance(full.Game().FindUnit(0)->position, half.Game().FindUnit(0)->position) <
+        1e-4f);
+  // Same pace in small steps (the app's frame loop).
+  TimelinePlayback stepped;
+  stepped.SetHalfSpeed(true);
+  CHECK(stepped.SeekTick(timeline, game, 0));
+  stepped.Play(timeline, game);
+  for (int i = 0; i < 120; ++i) stepped.Update(timeline, 1.0f / 60.0f);
+  CHECK(stepped.FrameIndex() == half.FrameIndex());
+
+  // Toggling persists across seeks and Reset(), and reaches the same final state.
+  half.Reset();
+  CHECK(half.HalfSpeed());
+  CHECK(half.SeekTick(timeline, game, 0));
+  half.Play(timeline, game);
+  half.Update(timeline, 100.0f);
+  CHECK(half.AtLiveEnd(timeline));
+  CHECK(glm::distance(half.Game().FindUnit(0)->position, glm::vec3(0.0f)) < 1e-3f);
+  half.ToggleHalfSpeed();
+  CHECK(!half.HalfSpeed());
+}
+
 void TestTurnTimelineReplayGhostLifetimes() {
   GameLogic game(TwoUnitTimelineScene());
   MakePassive(game);
@@ -3953,6 +3997,17 @@ void TestSecondHitOnFallingBodyIsRecorded() {
   CHECK(found);
 }
 
+void TestKnockdownFreezesCoverPose() {
+  GameLogic game(LegacyScene());
+  Unit* target = game.FindUnit(4);
+  target->coverKind = 2;
+  target->coverBlend = 0.85f;
+  target->alive = false;
+  target->knockdownElapsed = 0.0f;
+  game.Update(0.2f);
+  CHECK(target->coverBlend == 0.85f);
+}
+
 // Killed on a zipline: leaves the ride and remembers the drop to the ground.
 void TestKnockdownOnZiplineRecordsDrop() {
   GameLogic game(LegacyScene());
@@ -3967,6 +4022,7 @@ void TestKnockdownOnZiplineRecordsDrop() {
   CHECK(game.ResolveShot(*shooter, *target));
   CHECK(target->rideTravel < 0.0f);
   CHECK(target->knockdownDrop > 2.9f);
+  CHECK(target->knockdownRideTravel == 2.0f);
   GameSnapshot round;
   CHECK(DeserializeSnapshot(SerializeSnapshot(game.ExportState()), &round));
   bool found = false;
@@ -3974,6 +4030,10 @@ void TestKnockdownOnZiplineRecordsDrop() {
     if (u.id == target->id) found = u.knockdownDrop > 2.9f;
   }
   CHECK(found);
+  GameLogic replay(LegacyScene());
+  CHECK(replay.ImportState(round));
+  CHECK(replay.FindUnit(4)->rideTravel < 0.0f);
+  CHECK(replay.FindUnit(4)->knockdownRideTravel == 2.0f);
 }
 
 // A collapsed figure no longer fills its standing box: shots pass above it.
@@ -5158,6 +5218,37 @@ void TestBombFloorHoleDropsFigure() {
   CHECK(bystander && bystander->alive);
 }
 
+// A bomb one storey below figures (#446): the slab shields them from the kill,
+// but when it breaks their floor from below they are thrown like blast victims
+// (the knockdown axis carries 1 + push, so the ragdoll launches away + up),
+// and the slab's own chunks fly up instead of being punched down.
+void TestBombBelowFloorThrowsFigureAndLiftsChunks() {
+  GameLogic game(BombFloorScene());
+  game.DebugPlaceBomb(glm::vec3(0.0f, 1.0f, 0.0f), 4.0f);
+  CHECK(game.DebugDetonateBomb());
+  const Unit* fallen = game.FindUnit(0);
+  CHECK(fallen && !fallen->alive);
+  CHECK(fallen && fallen->knockdownElapsed >= 0.0f);
+  CHECK(fallen && glm::length(fallen->knockdownAxis) > 1.1f);  // Blast throw, not a topple.
+  CHECK(fallen && std::fabs(fallen->knockdownDrop - 3.0f) < 0.2f);
+  // Some slab chunk gains height off its launch (the blast is under it).
+  bool rose = false;
+  for (const WorldChange& c : game.WorldLog()) {
+    if (c.kind != WorldChangeKind::Debris) continue;
+    for (const DebrisFlight& f : c.flights) {
+      if (f.keys.size() < 3) continue;
+      const float y0 = f.keys[0].position.y;
+      if (y0 < 2.0f) continue;  // Only the slab's own cells.
+      for (size_t k = 1; k < std::min<size_t>(f.keys.size(), 8); ++k) {
+        rose |= f.keys[k].position.y > y0 + 0.15f;
+      }
+    }
+  }
+  CHECK(rose);
+  const Unit* bystander = game.FindUnit(1);
+  CHECK(bystander && bystander->alive);
+}
+
 // A WallHole carrying a fracture outline cuts angled pieces: the leftover
 // obstacles carry wall-plane profiles, and LOS honours the slanted torn
 // edges exactly (clear inside the outline, blocked outside it, including
@@ -6259,6 +6350,107 @@ void TestFallingChunkCrushesFigureInItsPath() {
   CHECK(game.GetScene().units[1].alive);
 }
 
+// A hand-authored chunk like FallingSlabChange's, but thrown along a straight
+// line from `from` to `to` (its centre) over `duration` seconds.
+WorldChange ThrownSlabChange(const glm::vec3& from, const glm::vec3& to, float at,
+                             float duration) {
+  WorldChange c = FallingSlabChange(glm::vec3(from.x, 0.0f, from.z), at, duration);
+  Obstacle& piece = c.pieces[0];
+  piece.footprint = {{from.x - 0.6f, from.z - 0.6f},
+                     {from.x + 0.6f, from.z - 0.6f},
+                     {from.x + 0.6f, from.z + 0.6f},
+                     {from.x - 0.6f, from.z + 0.6f}};
+  piece.bounds = AABB{glm::vec3(from.x - 0.6f, from.y - 0.3f, from.z - 0.6f),
+                      glm::vec3(from.x + 0.6f, from.y + 0.3f, from.z + 0.6f)};
+  DebrisFlight& flight = c.flights[0];
+  const int segments = std::max(1, static_cast<int>(std::lround(duration / kDebrisKeyDt)));
+  flight.keys.clear();
+  for (int k = 0; k <= segments; ++k) {
+    DebrisKey key;
+    key.position = glm::mix(from, to, static_cast<float>(k) / static_cast<float>(segments));
+    flight.keys.push_back(key);
+  }
+  return c;
+}
+
+// Issue #527: Blue walks north along x = -4 from z = -4 to z = 6 (4 m/s).
+// Red passes behind the wall. Returns the game after the round, with
+// `zAtBlast` the figure's z when the round clock reached `blastAt`.
+GameLogic RunDebrisWalk(const WorldChange& change, float blastAt, float* zAtBlast) {
+  Scene scene = BombWallScene();
+  scene.units[0].position = glm::vec3(-4.0f, 0.0f, -4.0f);
+  scene.units[0].facingYaw = 0.5f * kPi;  // Already facing up the path.
+  GameLogic game(scene);
+  CHECK(game.AcceptWorldChange(change));
+  game.ClickUnit(0, Team::Blue);
+  game.ChooseMove();
+  game.ClickGround(glm::vec3(-4.0f, 0.0f, 6.0f), Team::Blue);
+  CHECK(glm::distance(game.MoveChainEnd(), glm::vec3(-4.0f, 0.0f, 6.0f)) < 0.2f);
+  game.FinishMovePlan();
+  game.ClickUnit(1, Team::Red);
+  game.ChoosePass();
+  CHECK(game.CanCommitRound());
+  game.CommitRound();
+  int guard = 0;
+  *zAtBlast = 1e9f;
+  while (game.Mode() == InputMode::Executing && ++guard < 1000) {
+    game.Update(0.05f);
+    if (*zAtBlast > 1e8f && game.ExecutionElapsed() >= blastAt) {
+      *zAtBlast = game.GetScene().units[0].position.z;
+    }
+  }
+  return game;
+}
+
+// A chunk that falls in plain view onto the stretch of path the figure is
+// about to cross: unchecked, the figure would be under it as it comes down
+// (centre at z = 3, below head height from 1.44 s on, when the walk puts the
+// figure at z = 1.8..3.9 over 1.45..1.98 s). It stops short instead,
+// survives, and the rest of the move is dropped.
+void TestMoverStopsBeforeVisibleFallingChunk() {
+  float zAtBlast = 0.0f;
+  GameLogic game = RunDebrisWalk(FallingSlabChange(glm::vec3(-4.0f, 0.0f, 3.0f), 1.0f, 0.8f),
+                                 1.0f, &zAtBlast);
+  const Unit& blue = game.GetScene().units[0];
+  CHECK(zAtBlast > -0.5f && zAtBlast < 0.5f);  // Still walking when it was thrown.
+  CHECK(blue.alive);
+  CHECK(blue.position.z < 1.6f);  // Short of the chunk's near face (z = 2.4).
+  CHECK(blue.position.z > -1.0f);
+  CHECK(std::abs(blue.position.x + 4.0f) < 0.05f);
+  CHECK(game.GetScene().units[1].alive);
+}
+
+// The same walk with a chunk the figure cannot see: thrown along the path
+// from behind it, faster than it walks. Nothing changes -- it keeps walking
+// and the chunk runs it down.
+void TestMoverIgnoresDebrisOutOfSight() {
+  float zAtBlast = 0.0f;
+  GameLogic game = RunDebrisWalk(ThrownSlabChange(glm::vec3(-4.0f, 0.9f, -7.0f),
+                                                  glm::vec3(-4.0f, 0.9f, 7.0f), 1.0f, 1.4f),
+                                 1.0f, &zAtBlast);
+  CHECK(zAtBlast > -0.5f && zAtBlast < 0.5f);
+  const Unit& blue = game.GetScene().units[0];
+  CHECK(!blue.alive);
+  CHECK(blue.position.z > 3.0f);  // Kept walking until the chunk caught it.
+}
+
+// Cosmetic litter is no obstacle: the same visible fall, demoted to litter
+// too small to hurt, does not stop the walk.
+void TestMoverIgnoresVisibleLitter() {
+  WorldChange change = FallingSlabChange(glm::vec3(-4.0f, 0.0f, 3.0f), 1.0f, 0.8f);
+  change.flights[0].solid = false;
+  change.pieces[0].footprint = {{-4.14f, 2.86f}, {-3.86f, 2.86f}, {-3.86f, 3.14f}, {-4.14f, 3.14f}};
+  change.pieces[0].bounds.min.x = -4.14f;
+  change.pieces[0].bounds.max.x = -3.86f;
+  change.pieces[0].bounds.min.z = 2.86f;
+  change.pieces[0].bounds.max.z = 3.14f;
+  float zAtBlast = 0.0f;
+  GameLogic game = RunDebrisWalk(change, 1.0f, &zAtBlast);
+  const Unit& blue = game.GetScene().units[0];
+  CHECK(blue.alive);
+  CHECK(blue.position.z > 5.8f);  // Walked the whole way.
+}
+
 // A figure leaning on a thin wall (rail, deck edge) has its gun tip 0.3 aside
 // poked through it; the shot must still leave from the body side.
 void TestShotLeavesFromBodyWhenMuzzlePokesThroughLeanedWall() {
@@ -6663,7 +6855,9 @@ void TestCollapseChainDamagesNeighbour() {
   BombSpec bomb;
   bomb.position = glm::vec3(0.0f, 1.2f, 0.0f);
   bomb.radius = 5.0f;
-  bomb.seed = ExplosionSeed(5u, 1, 0);
+  // Whether a chunk reaches the shed is seed-dependent; this seed does (most
+  // do -- 5, the old pick, stopped once slabs above the bomb launch upward).
+  bomb.seed = ExplosionSeed(9u, 1, 0);
   const std::vector<WorldChange> plan = PlanDestruction(scene, bomb);
   CHECK(!plan.empty());
   const std::vector<WorldChange> replay = PlanDestruction(scene, bomb);
@@ -6703,7 +6897,7 @@ void TestDestructionPlanRunsForwardInTime() {
   BombSpec bomb;
   bomb.position = glm::vec3(0.0f, 1.2f, 0.0f);
   bomb.radius = 5.0f;
-  bomb.seed = ExplosionSeed(5u, 1, 0);
+  bomb.seed = ExplosionSeed(9u, 1, 0);
   const std::vector<WorldChange> plan = PlanDestruction(scene, bomb);
   CHECK(!plan.empty());
   float last = 0.0f, firstHit = -1.0f, firstMound = -1.0f;
@@ -6724,7 +6918,7 @@ void TestDestructionPlanRunsForwardInTime() {
   // Inside a round the stamps stay ordered after GameLogic makes them
   // absolute (and clamps them to the turn's end).
   GameLogic game(scene);
-  game.SetMatchSeed(5u);
+  game.SetMatchSeed(9u);
   game.DebugPlaceBomb(bomb.position, bomb.radius);
   CHECK(game.DebugDetonateBomb());
   for (size_t i = 1; i < game.WorldLog().size(); ++i) {
@@ -6748,7 +6942,7 @@ void TestDestructionNeverPicksUpDebrisInFlight() {
   BombSpec bomb;
   bomb.position = glm::vec3(0.0f, 1.2f, 0.0f);
   bomb.radius = 5.0f;
-  bomb.seed = ExplosionSeed(5u, 1, 0);
+  bomb.seed = ExplosionSeed(9u, 1, 0);
   const std::vector<WorldChange> plan = PlanDestruction(scene, bomb);
   CHECK(!plan.empty());
   Scene s = scene;
@@ -6806,7 +7000,7 @@ void TestCollapseFollowOnsWaitForRoundClock() {
     return true;
   };
   GameLogic game(scene);
-  game.SetMatchSeed(5u);
+  game.SetMatchSeed(9u);
   game.ClickUnit(0, Team::Blue);
   game.ChoosePass();
   game.ClickUnit(1, Team::Red);
@@ -6869,7 +7063,7 @@ void TestCollapseFollowOnsWaitForRoundClock() {
   // A second blast never plans against a scene with changes still pending:
   // they are applied first, so its indices hold.
   GameLogic early(scene);
-  early.SetMatchSeed(5u);
+  early.SetMatchSeed(9u);
   early.ClickUnit(0, Team::Blue);
   early.ChoosePass();
   early.ClickUnit(1, Team::Red);
@@ -7207,6 +7401,9 @@ int main() {
   TestDebrisFollowsRoundClock();
   TestAirborneDebrisNeitherBlocksNorPreviews();
   TestFallingChunkCrushesFigureInItsPath();
+  TestMoverStopsBeforeVisibleFallingChunk();
+  TestMoverIgnoresDebrisOutOfSight();
+  TestMoverIgnoresVisibleLitter();
   TestDeadFiguresSeeThroughProbes();
   TestBuildingsContainingPoints();
   TestNavMeshRoutesAroundObstacle();
@@ -7291,6 +7488,7 @@ int main() {
   TestImportStateOfNewGameClearsFollowerSightings();
   TestFollowerBuildsSightingsWithoutPhysicsUpdate();
   TestTurnTimelineRecordsTicksAndReplays();
+  TestTurnTimelineHalfSpeed();
   TestTurnTimelineReplayGhostLifetimes();
   TestTurnTimelineResetsOnNewMatch();
   TestZiplineExtendsReachBeyondWalking();
@@ -7324,6 +7522,7 @@ int main() {
   TestBulletsFlyToMapEdgeNotWeaponRange();
   TestKnockdownFreezesBetweenRounds();
   TestSecondHitOnFallingBodyIsRecorded();
+  TestKnockdownFreezesCoverPose();
   TestKnockdownOnZiplineRecordsDrop();
   TestFallenBoundsCollapse();
   TestBurstPlanSurvivesSnapshotAndClampsOnImport();
@@ -7349,6 +7548,7 @@ int main() {
   TestMassingCutBreaksParapet();
   TestFloorHolePiecesAndLinks();
   TestBombFloorHoleDropsFigure();
+  TestBombBelowFloorThrowsFigureAndLiftsChunks();
   TestArmedBombDetonatesMidRound();
   TestExplosionAccountsForEveryChunk();
   TestExplosionOnBuildingKeepsFarWindowFrames();

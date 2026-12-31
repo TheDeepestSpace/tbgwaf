@@ -324,6 +324,73 @@ bool UsablePiece(const std::vector<glm::vec2>& polygon) {
 
 }  // namespace
 
+std::vector<glm::vec2> TerrainWallPolyline(const TerrainWall& wall) {
+  if (wall.points.size() >= 2) return wall.points;
+  constexpr float kFar = 1.0e4f;
+  return {wall.lineOrigin - wall.dir * kFar, wall.lineOrigin + wall.dir * kFar};
+}
+
+float LevelEdgeOffset(const std::vector<glm::vec2>& points, glm::vec2 dir, glm::vec2 up,
+                      glm::vec2 p) {
+  if (points.size() < 2) return glm::dot(up, p - (points.empty() ? glm::vec2(0.0f) : points[0]));
+  const float u = glm::dot(dir, p);
+  // Last vertex at or before u (the first segment's ray covers anything
+  // before the first vertex, the last one's anything past the end).
+  size_t lo = 0, hi = points.size() - 1;
+  while (hi - lo > 1) {
+    const size_t mid = (lo + hi) / 2;
+    if (glm::dot(dir, points[mid]) <= u) lo = mid;
+    else hi = mid;
+  }
+  const glm::vec2 a = points[lo], b = points[hi];
+  const float ua = glm::dot(dir, a), ub = glm::dot(dir, b);
+  const float t = ub - ua > 1e-6f ? (u - ua) / (ub - ua) : 0.0f;
+  return glm::dot(up, p - (a + (b - a) * t));
+}
+
+float TerrainWallOffset(const TerrainWall& wall, glm::vec2 p) {
+  if (wall.points.size() >= 2) return LevelEdgeOffset(wall.points, wall.dir, wall.raisedNormal, p);
+  return glm::dot(wall.raisedNormal, p - wall.lineOrigin);
+}
+
+std::vector<std::vector<glm::vec2>> ClipToLevelEdgeSide(const std::vector<glm::vec2>& polygon,
+                                                        const std::vector<glm::vec2>& points,
+                                                        glm::vec2 dir, glm::vec2 up) {
+  std::vector<std::vector<glm::vec2>> out;
+  if (polygon.size() < 3 || points.size() < 2) return out;
+  const size_t n = points.size();
+  // Slope of each segment along `up` per unit along `dir`.
+  std::vector<float> slope(n - 1);
+  for (size_t k = 0; k + 1 < n; ++k) {
+    const glm::vec2 e = points[k + 1] - points[k];
+    slope[k] = glm::dot(up, e) / std::max(1e-6f, glm::dot(dir, e));
+  }
+  // The side is convex wherever the edge bends toward it; split at every
+  // vertex where it bends away (a reflex corner of the region).
+  std::vector<size_t> splits;
+  for (size_t k = 1; k + 1 < n; ++k) {
+    if (slope[k] < slope[k - 1] - 1e-6f) splits.push_back(k);
+  }
+  // Pieces between consecutive splits: clipped to their stretch along
+  // `dir`, then to the `up` side of each segment line in it.
+  size_t first = 0;
+  for (size_t i = 0; i <= splits.size(); ++i) {
+    const size_t last = i < splits.size() ? splits[i] : n - 1;  // Vertex range [first, last].
+    std::vector<glm::vec2> piece = polygon;
+    if (first > 0) piece = ClipHalfPlane(piece, dir, glm::dot(dir, points[first]), 1.0f);
+    if (last < n - 1 && piece.size() >= 3) {
+      piece = ClipHalfPlane(piece, dir, glm::dot(dir, points[last]), -1.0f);
+    }
+    for (size_t k = first; k < last && piece.size() >= 3; ++k) {
+      const glm::vec2 normal = up - dir * slope[k];
+      piece = ClipHalfPlane(piece, normal, glm::dot(normal, points[k]), 1.0f);
+    }
+    if (UsablePiece(piece)) out.push_back(std::move(piece));
+    first = last;
+  }
+  return out;
+}
+
 std::vector<TerrainTier> TerrainTiers(const std::vector<TerrainWall>& walls,
                                       const std::vector<std::vector<glm::vec2>>& cutouts,
                                       const std::vector<glm::vec2>& square) {
@@ -331,12 +398,13 @@ std::vector<TerrainTier> TerrainTiers(const std::vector<TerrainWall>& walls,
   // convex pieces outside it).
   std::vector<std::vector<glm::vec2>> tiers = {square};
   for (const TerrainWall& wall : walls) {
-    const float d = glm::dot(wall.raisedNormal, wall.lineOrigin);
+    const std::vector<glm::vec2> line = TerrainWallPolyline(wall);
     std::vector<std::vector<glm::vec2>> split;
     for (const auto& polygon : tiers) {
-      for (const float side : {-1.0f, 1.0f}) {
-        auto piece = ClipHalfPlane(polygon, wall.raisedNormal, d, side);
-        if (UsablePiece(piece)) split.push_back(std::move(piece));
+      for (const glm::vec2 up : {-wall.raisedNormal, wall.raisedNormal}) {
+        for (auto& piece : ClipToLevelEdgeSide(polygon, line, wall.dir, up)) {
+          split.push_back(std::move(piece));
+        }
       }
     }
     tiers = std::move(split);
@@ -372,7 +440,7 @@ std::vector<TerrainTier> TerrainTiers(const std::vector<TerrainWall>& walls,
     center /= static_cast<float>(polygon.size());
     float height = 0.0f;
     for (const TerrainWall& wall : walls) {
-      if (glm::dot(wall.raisedNormal, center - wall.lineOrigin) >= 0.0f) height += wall.rise;
+      if (TerrainWallOffset(wall, center) >= 0.0f) height += wall.rise;
     }
     out.push_back({std::move(polygon), height});
   }

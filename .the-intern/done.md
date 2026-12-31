@@ -5,3 +5,5 @@ One line per change made by the nightly `urban-generator` job:
 
 2026-12-26 | improvement | prop | Curbside fire hydrants | #475
 2026-12-28 | new | prop | Single-space parking meters | #489
+2026-12-29 | improvement | prop | Post-mounted curbside mailboxes | #509
+2026-12-30 | improvement | infrastructure | Banded rooftop water tanks | #526

@@ -23,6 +23,12 @@ class T(unittest.TestCase):
     def test_repo_workflows_pass(self):
         self.assertEqual(c.check_dir(ROOT / ".github" / "workflows"), [])
 
+    def test_missing_cancel_group_rejected(self):
+        e = errs("on:\n  pull_request:\njobs:\n  a:\n    runs-on: x\n    steps: []\n")
+        self.assertTrue(any("no workflow-level concurrency" in x for x in e))
+        ok = errs("on: push\nconcurrency:\n  group: g\n  cancel-in-progress: true\njobs: {}\n")
+        self.assertEqual(ok, [])
+
     def test_workflow_level_rejected(self):
         e = errs("on: push\n" + LOCK + "jobs:\n  a:\n    runs-on: x\n    steps: []\n")
         self.assertTrue(any("workflow level" in x for x in e))
@@ -37,7 +43,7 @@ class T(unittest.TestCase):
         self.assertTrue(any("timeout" in x for x in e))
 
     def test_light_job_ok(self):
-        e = errs("on: push\njobs:\n  a:\n    timeout-minutes: 20\n    concurrency:\n      group: gh-pages-deploy\n    steps:\n      - run: scripts/publish_to_preview.sh a b\n")
+        e = errs("on: push\nconcurrency:\n  group: g\n  cancel-in-progress: false\njobs:\n  a:\n    timeout-minutes: 20\n    concurrency:\n      group: gh-pages-deploy\n    steps:\n      - run: scripts/publish_to_preview.sh a b\n")
         self.assertEqual(e, [])
 
 

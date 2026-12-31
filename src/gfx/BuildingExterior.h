@@ -10,7 +10,10 @@ namespace gfx {
 
 // One byte per vertex of the two static city meshes. Keep in sync with
 // FacadeColor in the lit shader. Unmarked meshes use the draw's base color.
-enum class Finish : uint8_t { Plain, Brick, Render, Concrete, Stone, Iron, Glass, Sign, Copper };
+enum class Finish : uint8_t {
+  Plain, Brick, Render, Concrete, Stone, Iron, Glass, Sign, Copper,
+  Slate, Clay, Zinc, Sage, Ochre, Blue, Foliage
+};
 
 // Tag the exterior faces in the vertices just appended for this obstacle.
 void AppendWallMaterials(const tactics::Scene& scene, size_t obstacleIndex,

@@ -130,8 +130,9 @@ cover seeds 7, 42 and 2024 at grade and `city_terrain_elevated_seed_16` a
 deck over the levels; the flat-city goldens pin terrain off.
 
 Urban buildings have an **archetype** (`Scene::buildings`, one `Building` per
-parcel beside its obstacle): residential, mixed-use, office, commercial hall,
-garage, or civic for the two landmark towers. Each parcel's kind is drawn
+parcel beside its obstacle). The city mixes apartment buildings, detached homes,
+shops with flats above, offices, commercial halls, parking garages and two
+civic towers. Each parcel's kind is drawn
 from a table weighted by the street it fronts (artery frontage leans
 office/mixed-use, back streets residential/warehouse), biased by its block's
 neighbourhood character (downtown, residential, industrial or mixed; drawn per
@@ -143,6 +144,15 @@ per-block skyline field (up to `skylineMaxHeight`, 24; landmark towers reach
 massing -- parapets, roof furniture, awnings over shopfronts, set-back office
 top floors. Massing blocks sight lines and FOV (`SightObstacles`) but not
 movement; the set-back top floor is full obstacle geometry.
+
+**Detached houses** share residential and mixed blocks with apartments.
+The generator fits them inside existing lots with a paved street in front
+of the gate. A separate seed stream varies the setback, garden walls,
+garage, porch and room layouts. Stairs run along a side or rear wall
+and a hall connects the rooms on each of the two or three floors.
+The pitched roof is solid
+and has no hatch or zipline anchor. The `city_houses_street_*` and
+`city_houses_mixed_*` goldens show both streets at two camera distances.
 
 Buildings carry **facade openings** (issue #152, `Scene::facadeOpenings`).
 Each window or door records its wall edge, span, height and floor. The
@@ -567,10 +577,10 @@ scroll to zoom, play/pause and scrub the loop) — and a turntable for every
 street fixture model the urban map places (sedan, SUV, pickup, coach bus,
 bench, newsstand, planter, dumpster, trash bin, fire hydrant, parking meter,
 mailbox), each at its in-game size, plus one
-item per building kind (residential, mixed-use, office, commercial hall, civic tower,
-parking garage): a real generated building cut out of its city
-(`src/gallery/BuildingShowcase.*`) and drawn by the game's own renderer, the camera
-circling it once per loop. The catalog, framing, and
+item per building kind (apartment, detached house, mixed-use, office,
+commercial hall, civic tower, parking garage). The game's renderer draws
+each building in isolation (`src/gallery/BuildingShowcase.*`) as the camera
+circles it once per loop. The catalog, framing, and
 renderer live in `src/gallery/GalleryScene.*`, shared verbatim between the
 web viewer (`src/gallery/gallery_main.cpp` + `web/gallery.html`) and a
 native interactive build, `build/tactics_gallery_app` (left/right switch item, space pauses).

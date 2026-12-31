@@ -83,6 +83,7 @@ const char* BuildingShowcaseLabel(BuildingKind kind) {
     case BuildingKind::Commercial: return "Commercial hall";
     case BuildingKind::Civic: return "Civic tower";
     case BuildingKind::Garage: return "Parking garage";
+    case BuildingKind::House: return "Detached house";
   }
   return "Building";
 }
@@ -95,6 +96,7 @@ const char* BuildingShowcaseSlug(BuildingKind kind) {
     case BuildingKind::Commercial: return "commercial";
     case BuildingKind::Civic: return "civic";
     case BuildingKind::Garage: return "garage";
+    case BuildingKind::House: return "house";
   }
   return "building";
 }

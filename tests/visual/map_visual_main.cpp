@@ -176,7 +176,7 @@ int main(int argc, char** argv) {
   exterior("city_escape_white_hot_seed_7", {-42.4f, 15, -13.6f}, -6, -0.45f, 2.1f, true, true);
   // Look across the first water tank's ladder so the hoop spacing, drum
   // proportions and slope of the lid read in both daylight and thermal.
-  for (uint32_t seed : {1u, 7u}) {
+  for (uint32_t seed : {2u, 7u}) {
     MapCase shot{"city_water_tank_seed_" + std::to_string(seed),
                  tactics::GenerateUrbanMap(seed, gradeConfig), -13.2f, false, -0.56f};
     const auto& details = shot.scene.massing;
@@ -191,7 +191,7 @@ int main(int argc, char** argv) {
     const glm::vec2 face = (ring[0] + ring[1]) * 0.5f - center;
     shot.cameraTarget = {center.x, 0.5f * (tank->y0 + tank->y1 + tank->tankRoofRise), center.y};
     shot.yawOffset = std::atan2(face.y, face.x) - gfx::OrbitCamera{}.Yaw() +
-                     (seed == 1 ? -0.6f : 0.6f);
+                     (seed == 2 ? -0.6f : 0.6f);
     shot.thermal = shot.npr = seed == 7;
     cases.push_back(std::move(shot));
   }
@@ -206,6 +206,19 @@ int main(int argc, char** argv) {
   tactics::MapGeneratorConfig terrainAutoConfig = tactics::OldSizeConfig();
   city("city_terrain_auto_seed_7", 7, terrainAutoConfig, 180.0f, /*pitch=*/-0.4f,
        /*yaw=*/-1.0f);
+  // Detached houses in real city blocks. On the default terrain seed,
+  // three houses share one raised street. The flat seed has a pair of
+  // houses and an open garage between apartment buildings.
+  const auto houses = [&](const char* name, const tactics::MapGeneratorConfig& config,
+                          glm::vec3 target, float zoom, float pitch, float yaw) {
+    MapCase shot{name, tactics::GenerateUrbanMap(7, config), zoom, false, pitch, yaw};
+    shot.cameraTarget = target;
+    cases.push_back(std::move(shot));
+  };
+  houses("city_houses_street_seed_7", terrainAutoConfig, {-6.4f, 5.3f, -57.5f}, 13, -0.4f, -0.72f);
+  houses("city_houses_street_close_seed_7", terrainAutoConfig, {-6.4f, 5.3f, -57.5f}, -5, -0.64f, -0.68f);
+  houses("city_houses_mixed_seed_7", gradeConfig, {31, 4, 44}, 18, -0.15f, 0.66f);
+  houses("city_houses_mixed_close_seed_7", gradeConfig, {32.4f, 4.1f, 48}, -2.5f, -0.60f, 1.47f);
   // Distant-city continuation (issues #397/#398): the same seed-7 city with
   // its off-map backdrop drawn, pulled back so the golden pins the seam --
   // streets, blocks, terrain tiers and the overpass must read as one city

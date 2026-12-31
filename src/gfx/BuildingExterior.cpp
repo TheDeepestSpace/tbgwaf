@@ -299,7 +299,40 @@ void Letter(const Wall& w, float x, float y, float d, float size, int mask) {
 
 void Entrance(const Wall& w, const Building& b, const Opening& door, bool front) {
   const float a = door.u0, z = door.u1, y = door.y1;
-  if (front && b.kind == Kind::Commercial) {
+  if (front && b.kind == Kind::House) {
+    const float d = std::min(b.setback + 0.12f, 1.45f);
+    const Finish paint = (b.exteriorSeed & 16) ? Finish::Sign : Finish::Copper;
+    // Lintel, deep reveals and an optional porch with paired columns.
+    w.Box(a - 0.17f, z + 0.17f, y, 0.16f, 0, 0.16f, paint);
+    for (float u : {a - 0.15f, z})
+      w.Box(u, u + 0.15f, door.y0, y - door.y0, 0, 0.14f, paint);
+    if (b.exteriorSeed % 4 != 1) {
+      w.Box(a - 0.42f, z + 0.42f, y + 0.09f, 0.14f, 0, d, Finish::Slate);
+      if (w.grounded && !door.dead) {
+        for (float u : {a - 0.29f, z + 0.15f}) {
+          w.Box(u, u + 0.14f, door.y0, y + 0.09f - door.y0, d - 0.22f, d - 0.08f, Finish::Stone);
+          w.Box(u - 0.04f, u + 0.18f, door.y0, 0.38f, d - 0.26f, d - 0.04f, paint);
+        }
+      }
+    }
+    if (w.grounded && !door.dead) {
+      // Lawn and a low planting bed beside the path, clear of the gate.
+      for (bool left : {true, false}) {
+        const float lo = left ? 0 : z + 0.45f, hi = left ? a - 0.45f : w.length;
+        w.Uncut().Box(lo, hi, door.y0, 0.025f, 0, b.setback, Finish::Foliage);
+        if (b.setback > 0.92f && (b.exteriorSeed >> (left ? 6 : 7)) % 2) {
+          w.Uncut().Box(lo, hi, door.y0, 0.2f, 0.1f, 0.55f, Finish::Copper);
+          for (float u = lo + 0.06f; u + 0.30f < hi; u += 0.38f)
+            w.Uncut().Box(u, u + 0.30f, door.y0 + 0.2f, 0.18f, 0.15f, 0.5f, Finish::Foliage);
+        }
+      }
+      // Pavers stop at the sidewalk. No raised lip across the entrance.
+      const int count = static_cast<int>(std::ceil(b.setback / 0.45f));
+      for (int i = 0; i < count; ++i)
+        w.Uncut().Box(a, z, door.y0, 0.04f, i * b.setback / count,
+                      (i + 1) * b.setback / count - 0.025f, Finish::Stone);
+    }
+  } else if (front && b.kind == Kind::Commercial) {
     // Roll-up door and slats. Never fill a playable loading bay.
     w.Box(a - 0.12f, z + 0.12f, y, 0.24f, 0, 0.27f, Finish::Iron);
     const float bottom = b.enterable ? y : door.y0;
@@ -340,7 +373,23 @@ void Window(const Wall& w, const Building& b, const Opening& o, bool front, uint
   const bool shop = b.kind == Kind::MixedUse && o.floor == 0;
   // A dark backing for solid prisms only. Hollow windows are real holes.
   if (!b.enterable) w.Strip(a, z, y, h, 0.012f, Finish::Glass);
-  if (b.kind == Kind::Garage) {
+  if (b.kind == Kind::House) {
+    w.Box(a - 0.12f, z + 0.12f, o.y1, 0.10f, 0, 0.15f, Finish::Stone);
+    w.Box(a - 0.13f, z + 0.13f, y - 0.14f, 0.08f, 0, 0.21f, Finish::Stone);
+    if (b.exteriorSeed % 3 != 0) {
+      const Finish paint = b.exteriorSeed % 3 == 1 ? Finish::Iron : Finish::Sign;
+      for (float u : {a - 0.32f, z + 0.07f}) {
+        w.Box(u, u + 0.25f, y, h, 0, 0.065f, paint);
+        for (float dy : {0.12f, h - 0.18f})
+          w.Box(u, u + 0.25f, y + dy, 0.06f, 0.065f, 0.084f, Finish::Copper);
+      }
+    }
+    if (front && seed % 3 == 0) {
+      w.Box(a, z, y - 0.34f, 0.19f, 0, 0.32f, Finish::Copper);
+      for (float u : {a + 0.06f, x - 0.09f, z - 0.24f})
+        w.Box(u, u + 0.18f, y - 0.15f, 0.13f, 0.15f, 0.30f, Finish::Foliage);
+    }
+  } else if (b.kind == Kind::Garage) {
     w.Box(a, z, y + 0.14f, 0.085f, 0, 0.13f, Finish::Iron);
     w.Strip(x - 0.045f, x + 0.045f, y, 0.24f, 0.13f);
   } else if (b.kind == Kind::Office || shop) {
@@ -453,7 +502,7 @@ void Courses(const Wall& w, const Building& b, float top, bool front, bool rear,
     }
   }
   if (apartment && rear) FireEscape(w, b);
-  if (apartment && front && end > 4.0f) {
+  if ((apartment || b.kind == Kind::House) && front && end > 4.0f) {
     // Stack balconies on the same bay. Leave room for the shop awning.
     const int column = b.exteriorSeed % 2;
     int lastFloor = -1;
@@ -611,6 +660,10 @@ void Roof(const Wall& w, const Building& b, const tactics::Obstacle& roof,
 
 Finish WallFinish(const Building& b) {
   if (b.simplified || b.frontageEdge < 0) return Finish::Plain;
+  if (b.kind == Kind::House) {
+    constexpr Finish paint[] = {Finish::Brick, Finish::Render, Finish::Sage, Finish::Ochre, Finish::Blue};
+    return paint[(b.exteriorSeed >> 8) % 5];
+  }
   if (b.kind == Kind::Residential || b.kind == Kind::MixedUse)
     return b.style % 2 ? Finish::Brick : Finish::Render;
   return b.kind == Kind::Civic ? Finish::Stone : Finish::Concrete;
@@ -816,6 +869,13 @@ void AppendWallMaterials(const tactics::Scene& scene, size_t obstacleIndex,
   const auto& footprint = upper ? obstacle.footprint : scene.obstacles[b.obstacle].footprint;
   for (size_t j = first; j < vertices.size(); ++j) {
     const auto& v = vertices[j];
+    if (b.kind == Kind::House && !obstacle.profile.empty() &&
+        obstacle.kind == tactics::ObstacleKind::Generic && obstacle.bounds.min.y > b.baseY + 2.0f) {
+      constexpr Finish tiles[] = {Finish::Slate, Finish::Clay, Finish::Zinc};
+      (*materials)[j] = static_cast<uint8_t>(v.normal.y > 0.01f
+          ? tiles[b.style % 3] : finish);
+      continue;
+    }
     if (std::abs(v.normal.y) > 0.01f) continue;
     const glm::vec2 n(v.normal.x, v.normal.z), p(v.pos.x, v.pos.z);
     for (size_t k = 0; k < footprint.size(); ++k) {
@@ -931,7 +991,7 @@ void AppendBuildingExteriors(const tactics::Scene& scene,
       if (!patches.faces.empty())
         DressWall(scene, b, edge, e, openings, CornerOf(b, edges, edge), intact ? nullptr : &patches,
                   true, vertices, indices, materials);
-      if (edge != b.frontageEdge || base.dead) continue;
+      if (edge != b.frontageEdge || base.dead || b.kind == Kind::House) continue;
       if (b.upperObstacle >= static_cast<int>(scene.obstacles.size())) continue;
       const auto& roof = b.upperObstacle >= 0 ? scene.obstacles[b.upperObstacle] : base;
       if (roof.dead || roof.footprint.empty()) continue;

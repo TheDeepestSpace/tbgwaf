@@ -17,6 +17,7 @@ const char* BuildingKindName(BuildingKind kind) {
     case BuildingKind::Commercial: return "commercial";
     case BuildingKind::Civic: return "civic";
     case BuildingKind::Garage: return "garage";
+    case BuildingKind::House: return "house";
   }
   return "unknown";
 }

@@ -16,6 +16,7 @@
 #include "game/NavMesh.h"
 #include "game/Raycast.h"
 #include "game/Scene.h"
+#include "game/Support.h"
 #include "game/Visibility.h"
 #include "game/WorldChange.h"
 
@@ -324,7 +325,11 @@ void TestBuildingKindsFloorsAndHeights() {
       }
     }
     CHECK(perKind[static_cast<int>(BuildingKind::Civic)] == c.towerCount);
-    for (int k = 0; k < kBuildingKindCount; ++k) CHECK(perKind[k] > 0);
+    // FlatConfig deliberately requests solid prisms. Detached houses
+    // are a specialization of enterable lots only (TestDetachedHouses).
+    for (int k = 0; k < kBuildingKindCount; ++k) {
+      CHECK(static_cast<BuildingKind>(k) == BuildingKind::House ? perKind[k] == 0 : perKind[k] > 0);
+    }
     (void)setbacks;  // Seed-dependent; asserted on the forced-downtown city below.
     // Every obstacle with a footprint is a building or a pier column/footing.
     for (const Obstacle& o : scene.obstacles) {
@@ -338,10 +343,11 @@ void TestBuildingKindsFloorsAndHeights() {
     for (size_t i = 0; i < scene.buildings.size(); ++i) {
       const BuildingKind kind = scene.buildings[i].kind;
       if (kind == BuildingKind::Civic) continue;
-      if (parcels[i].street == UrbanStreetClass::Highway) {
+      const auto street = parcels[scene.buildings[i].parcel].street;
+      if (street == UrbanStreetClass::Highway) {
         ++highwayTotal;
         highwayDowntown += kind == BuildingKind::Office || kind == BuildingKind::MixedUse;
-      } else if (parcels[i].street == UrbanStreetClass::Cross) {
+      } else if (street == UrbanStreetClass::Cross) {
         ++crossTotal;
         crossResidential += kind == BuildingKind::Residential || kind == BuildingKind::Commercial ||
                             kind == BuildingKind::Garage;
@@ -3366,7 +3372,7 @@ void TestArteryWrecks() {
 // alters item or prop placement shows up here first.
 void TestPinnedFurnitureFingerprints() {
   struct Expected { uint32_t seed; size_t furniture; size_t props; };
-  const Expected expected[] = {{1u, 177, 71}, {42u, 169, 77}, {2024u, 212, 94}};
+  const Expected expected[] = {{1u, 174, 71}, {42u, 169, 77}, {2024u, 211, 94}};
   const MapGeneratorConfig on = FurnitureConfig(FeatureMode::On);
   const MapGeneratorConfig off = FurnitureConfig(FeatureMode::Off);
   for (const auto& e : expected) {
@@ -3682,10 +3688,10 @@ void TestAllBuildingsEnterableAcrossSeeds() {
       CHECK(b.doorWidth >= 0.9f && b.doorHeight >= constants::kUnitHeight);
       CHECK(b.parcel >= 0 && b.parcel < static_cast<int>(parcels.size()));
       if (!b.enterable || b.parcel < 0 || b.parcel >= static_cast<int>(parcels.size())) continue;
-      const UrbanParcel& p = parcels[b.parcel];
-      const size_t n = p.footprint.size();
-      const glm::vec2 a = p.footprint[p.frontageEdge % n], e = p.footprint[(p.frontageEdge + 1) % n];
-      const glm::vec2 d = glm::normalize(e - a), in(-d.y, d.x), mid = 0.5f * (a + e);
+      const auto& fp = b.footprint;
+      const glm::vec2 a = fp[b.frontageEdge], e = fp[(b.frontageEdge + 1) % fp.size()];
+      const glm::vec2 d = glm::normalize(e - a), in(-d.y, d.x);
+      const glm::vec2 mid = 0.5f * (a + e) + d * b.doorOffset;
       // Some walkable point just outside the doorway joins some walkable
       // point inside the walls through the nav mesh (stair flights near the
       // door can make a single probe point unreachable, so try a grid).
@@ -3712,6 +3718,118 @@ void TestAllBuildingsEnterableAcrossSeeds() {
     }
   }
   CHECK(checked > 0);
+}
+
+// House lots keep their street and block. Follow the real gate and door
+// from the pavement to each landing and back, including on raised tiers.
+void TestDetachedHouses() {
+  std::set<int> storeys, stairEdges, partitionCounts;
+  bool mixed = false, row = false, wing = false, elevated = false, balcony = false;
+  for (uint32_t seed : {1u, 5u, 7u, 15u, 42u, 2024u}) {
+    MapGeneratorConfig c = OldSizeConfig();
+    if (seed == 1) {
+      c.features.terrain.mode = FeatureMode::Off;
+      c.elevatedHighway = OverpassMode::Off;
+    }
+    const Scene scene = GenerateUrbanMap(seed, c);
+    const auto lots = UrbanParcels(seed, c);
+    const auto streets = UrbanStreets(seed, c);
+    int homes = 0, flats = 0;
+    for (size_t i = 0; i < scene.buildings.size(); ++i) {
+      const Building& b = scene.buildings[i];
+      if (b.simplified) continue;
+      flats += b.kind == BuildingKind::Residential;
+      if (b.kind != BuildingKind::House) continue;
+      ++homes;
+      const auto& lot = lots[b.parcel];
+      CHECK(!lot.offMap && lot.street != UrbanStreetClass::Highway);
+      CHECK(b.enterable && (b.floorCount == 2 || b.floorCount == 3));
+      CHECK(b.stairSurfaces.size() + 1 == b.floors.size());
+      CHECK(b.roofStair < 0 && b.roofSurfaces.empty());
+      CHECK(b.setback > 0 && b.frontageEdge == 0);
+      storeys.insert(b.floorCount);
+      stairEdges.insert(b.stairEdge);
+      wing |= b.annexEdge >= 0;
+      elevated |= b.baseY > 0.5f;
+      const auto& fp = b.footprint;
+      CHECK(PolygonArea(fp) < PolygonArea(lot.footprint));
+      for (glm::vec2 p : fp) CHECK(PointInConvexPolygon(p, lot.footprint));
+      const glm::vec2 d = glm::normalize(fp[1] - fp[0]), out(d.y, -d.x);
+      int neighbors = 0;
+      for (const Building& other : scene.buildings) {
+        if (other.block != b.block || other.simplified) continue;
+        mixed |= other.kind == BuildingKind::Residential;
+        if (other.kind != BuildingKind::House) continue;
+        const auto& q = other.footprint;
+        if (glm::dot(glm::normalize(q[1] - q[0]), d) > 0.99f) ++neighbors;
+        if (&other != &b) CHECK(b.exteriorSeed != other.exteriorSeed);
+      }
+      row |= neighbors >= 3;
+
+      bool pitched = false;
+      std::vector<int> rooms(b.floorCount);
+      for (const Obstacle& o : scene.obstacles) {
+        if (o.building != static_cast<int>(i)) continue;
+        pitched |= o.profile.size() >= 3 && o.bounds.min.y >= b.baseY + b.Height() - kEps;
+        if (o.kind != ObstacleKind::Interior) continue;
+        for (int f = 0; f < b.floorCount; ++f) {
+          if (std::abs(b.floors[f].y0 - o.bounds.min.y) < kEps) ++rooms[f];
+        }
+      }
+      CHECK(pitched);
+      CHECK(SolveSupport(scene, {static_cast<int>(i)}).empty());
+      for (int count : rooms) {
+        CHECK(count > 0);
+        partitionCounts.insert(count);
+      }
+      std::set<int> glazed;
+      const FacadeOpening* door = nullptr;
+      for (const auto& opening : scene.facadeOpenings) {
+        if (opening.building != static_cast<int>(i)) continue;
+        if (opening.kind == FacadeOpening::Kind::Window) glazed.insert(opening.floor);
+        if (opening.kind == FacadeOpening::Kind::Door && !opening.floor &&
+            opening.wallEdge == b.frontageEdge) door = &opening;
+      }
+      CHECK(glazed.size() == b.floors.size());
+      CHECK(door != nullptr);
+      if (!door) continue;
+      const glm::vec2 gate = fp[0] + d * (0.5f * (door->u0 + door->u1));
+      const glm::vec2 road = gate + out * (b.setback + c.sidewalkWidth + 0.6f);
+      bool paved = false;
+      for (const UrbanStreet& street : streets) {
+        const glm::vec2 a(street.a.x, street.a.z), q(street.b.x, street.b.z);
+        paved |= street.cls != UrbanStreetClass::Highway &&
+                 DistanceToSegment(road, a, q) <= 0.5f * street.width;
+      }
+      CHECK(paved);
+      NavMesh mesh;
+      mesh.Build(scene.obstacles, {gate.x - 12, gate.x + 12, gate.y - 12, gate.y + 12},
+                 constants::kAgentRadius, &scene.ground, &scene.walkSurfaces, &scene.terrainTunnels);
+      const glm::vec3 start(road.x, b.baseY, road.y);
+      const glm::vec2 inside = gate - out * 0.95f;
+      std::vector<glm::vec3> path;
+      CHECK(mesh.FindPath(start, {inside.x, b.baseY, inside.y}, &path));
+      const auto roundTrip = [&](const WalkSurface& floor) {
+        const glm::vec3 goal = SurfaceCenter(floor);
+        CHECK(mesh.FindPath(start, goal, &path));
+        CHECK(!path.empty() && glm::distance(path.back(), goal) < kEps);
+        CHECK(mesh.FindPath(goal, start, &path));
+      };
+      CHECK(!b.floorSurfaces.empty());
+      for (int si : b.floorSurfaces) {
+        CHECK(scene.walkSurfaces[si].furnished);
+        roundTrip(scene.walkSurfaces[si]);
+      }
+      for (const WalkSurface& surface : scene.walkSurfaces) {
+        if (surface.building != static_cast<int>(i) || !surface.facadeDrawn) continue;
+        roundTrip(surface);
+        balcony = true;
+      }
+    }
+    CHECK(homes > 0 && flats > 0);
+  }
+  CHECK(mixed && row && wing && elevated && balcony);
+  CHECK(storeys.size() == 2 && stairEdges.size() == 3 && partitionCounts.size() >= 2);
 }
 
 // Roadmap 5.3: windows on enterable buildings are real holes in the walls.
@@ -3780,7 +3898,6 @@ void TestEnterableFloorsReachableByStairs() {
   int floorsTested = 0, buildingsTested = 0;
   for (uint32_t seed : kSeeds) {
     const Scene scene = GenerateUrbanMap(seed, c);
-    const std::vector<UrbanParcel> parcels = UrbanParcels(seed, c);
     NavMesh mesh;
     mesh.Build(scene.obstacles, scene.mapHalfExtent, constants::kAgentRadius, &scene.ground,
                &scene.walkSurfaces);
@@ -3790,13 +3907,13 @@ void TestEnterableFloorsReachableByStairs() {
       if (!b.enterable || b.floorSurfaces.empty()) continue;
       const auto& fp = b.footprint;
       const size_t n = fp.size();
-      const size_t door = static_cast<size_t>(parcels[b.parcel].frontageEdge) % n;
+      const size_t door = static_cast<size_t>(b.frontageEdge) % n;
       CHECK(b.stairEdge != static_cast<int>(door));
       // Just inside the doorway, on the ground floor.
       const glm::vec2 a = fp[door], q = fp[(door + 1) % n];
       const glm::vec2 d = glm::normalize(q - a);
       const glm::vec2 in(-d.y, d.x);
-      const glm::vec2 inside = a + d * (0.5f * glm::distance(a, q)) + in * 0.9f;
+      const glm::vec2 inside = a + d * (0.5f * glm::distance(a, q) + b.doorOffset) + in * 0.9f;
       const glm::vec3 start(inside.x, b.baseY, inside.y);
       if (!mesh.IsWalkable(start.x, start.z)) continue;  // Cramped interior; skip.
       // Every seventh such building (full-city path searches are slow).
@@ -3879,6 +3996,10 @@ void TestRoofReachableByStairs() {
     int sampled = 0, sealed = 0;
     for (size_t bi = 0; bi < scene.buildings.size(); ++bi) {
       const Building& b = scene.buildings[bi];
+      if (b.kind == BuildingKind::House) {
+        CHECK(b.roofSurfaces.empty() && b.roofStair < 0);  // Pitched roof.
+        continue;
+      }
       if (b.roofSurfaces.empty() && b.roofStair < 0) {
         // No roof access only for solid or single-storey shells, or (rarely)
         // where the hatch finds no room to step off and the roof stays sealed.
@@ -4294,6 +4415,7 @@ int main(int argc, char** argv) {
       TBG_TEST(TestNavMeshIgnoresOverheadObstacles),
       TBG_TEST(TestEnterableBuildingsHaveDoorways),
       TBG_TEST(TestAllBuildingsEnterableAcrossSeeds),
+      TBG_TEST(TestDetachedHouses),
       TBG_TEST(TestWindowsAreWallCutouts),
       TBG_TEST(TestEnterableFloorsReachableByStairs),
       TBG_TEST(TestRoofReachableByStairs),

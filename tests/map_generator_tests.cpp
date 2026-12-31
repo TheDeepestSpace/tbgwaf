@@ -17,6 +17,7 @@
 #include "game/Raycast.h"
 #include "game/Scene.h"
 #include "game/Visibility.h"
+#include "game/WorldChange.h"
 
 namespace {
 
@@ -448,6 +449,44 @@ void TestRoofMassingBlocksWalking() {
   CHECK(blockers > 0 && crossings > 0);
 }
 
+void TestRooftopWaterTanks() {
+  const Scene scene = GenerateUrbanMap(7, FlatConfig());
+  const Scene again = GenerateUrbanMap(7, FlatConfig());
+  CHECK(scene.massing.size() == again.massing.size());
+  std::set<int> radii, pitches;
+  for (size_t i = 0; i < scene.massing.size(); ++i) {
+    const auto& tank = scene.massing[i];
+    if (tank.tankRoofRise == 0) continue;
+    CHECK(tank.kind == MassingDetail::Kind::RoofFixture);
+    CHECK(i < again.massing.size() && tank.footprint == again.massing[i].footprint &&
+          tank.y1 == again.massing[i].y1 && tank.tankRoofRise == again.massing[i].tankRoofRise);
+    const auto& ring = tank.footprint;
+    CHECK(ring.size() == 12);
+    if (ring.size() != 12) continue;
+    const glm::vec2 center = (ring[0] + ring[6]) * 0.5f;
+    const float radius = glm::distance(center, ring[0]);
+    for (const auto& p : ring) CHECK(std::fabs(glm::distance(center, p) - radius) < kEps);
+    CHECK(radius > 0.59f && radius < 0.85f);
+    const auto& roof = scene.obstacles[scene.buildings[tank.building].obstacle].footprint;
+    for (size_t e = 0; e < roof.size(); ++e) {
+      CHECK(DistanceToSegment(center, roof[e], roof[(e + 1) % roof.size()]) >= radius + 0.65f - kEps);
+    }
+    radii.insert(std::lround(radius * 100));
+    pitches.insert(std::lround(tank.tankRoofRise / radius * 100));
+    // A broken drum must not grow a complete lid and ladder on each shard.
+    Scene cut;
+    cut.massing.push_back(tank);
+    WorldChange change;
+    change.kind = WorldChangeKind::MassingCut;
+    change.target = 0;
+    change.rect = {center.x, center.y - 1, center.x + 1, center.y + 1};
+    CHECK(ApplyWorldChange(&cut, change));
+    CHECK(cut.massing[0].dead && cut.massing.size() > 1);
+    for (const auto& part : cut.massing) CHECK(part.dead || part.tankRoofRise == 0);
+  }
+  CHECK(radii.size() > 1 && pitches.size() > 1);
+}
+
 // Issue #151: massing. Most roofs (zipline roofs included) get a parapet ring,
 // roof furniture stays inside the roof and clear of zipline landings, and
 // awnings hang over the sidewalk from shopfronts only.
@@ -472,7 +511,7 @@ void TestMassingStaysOnItsBuilding() {
         case MassingDetail::Kind::Parapet:
         case MassingDetail::Kind::RoofFixture: {
           CHECK(std::fabs(d.y0 - roof.bounds.max.y) < kEps);
-          CHECK(d.y1 - d.y0 <= 1.6f);
+          CHECK(d.y1 - d.y0 <= 1.6f + kEps);
           const std::vector<glm::vec2> tolerant = ExpandConvexPolygon(roof.footprint, 1e-3f);
           for (const glm::vec2& v : d.footprint) CHECK(PointInConvexPolygon(v, tolerant));
           if (d.kind == MassingDetail::Kind::Parapet) {
@@ -4341,6 +4380,7 @@ int main(int argc, char** argv) {
       TBG_TEST(TestExtraArteries),
       TBG_TEST(TestFacadeOpeningsDoorsStoopsAndPlatforms),
       TBG_TEST(TestMassingStaysOnItsBuilding),
+      TBG_TEST(TestRooftopWaterTanks),
       TBG_TEST(TestRoofMassingBlocksWalking),
       TBG_TEST(TestMassingBlocksSight),
       TBG_TEST(TestTreesBlockSight),

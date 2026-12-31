@@ -1,0 +1,49 @@
+{
+  "head": "9e39a28b67612efe11eefeb2f55622c1d387b54f",
+  "counts": {
+    "passed": 5
+  },
+  "problems": [],
+  "entries": [
+    {
+      "key": "browser-desktop-figure-card-tap-alternation-keeps-selection-in-sync-and-never-fr",
+      "suite": "browser",
+      "test": "figure/card tap alternation keeps selection in sync and never freezes",
+      "label": "Browser \u00b7 desktop",
+      "status": "passed",
+      "duration": 17.001
+    },
+    {
+      "key": "browser-mobile-figure-card-tap-alternation-keeps-selection-in-sync-and-never-fre",
+      "suite": "browser",
+      "test": "figure/card tap alternation keeps selection in sync and never freezes",
+      "label": "Browser \u00b7 mobile",
+      "status": "passed",
+      "duration": 11.042
+    },
+    {
+      "key": "native-hud_tests",
+      "suite": "native",
+      "test": "hud_tests",
+      "label": "Native \u00b7 unit",
+      "status": "passed",
+      "duration": 0.370556
+    },
+    {
+      "key": "native-hud_input_mouse",
+      "suite": "native",
+      "test": "hud_input_mouse",
+      "label": "Native \u00b7 mouse",
+      "status": "passed",
+      "duration": 8.87533
+    },
+    {
+      "key": "native-hud_input_touch",
+      "suite": "native",
+      "test": "hud_input_touch",
+      "label": "Native \u00b7 touch",
+      "status": "passed",
+      "duration": 8.77678
+    }
+  ]
+}

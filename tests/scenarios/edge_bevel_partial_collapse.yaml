@@ -1,5 +1,5 @@
 name: edge_bevel_partial_collapse
-tags: [rendering, bomb, destruction]
+tags: [other, rendering, bomb, destruction]
 description: >
   Issue #531: an untouched block edge keeps its look after a collapse elsewhere on the block.
   A bomb at the north face of a lone box knocks a hole out of it; the close-up shows the

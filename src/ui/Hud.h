@@ -19,9 +19,12 @@
 #include "game/GameLogic.h"
 #include "game/TurnTimeline.h"
 #include "game/Types.h"
-#include "gfx/AmbientOcclusion.h"
 #include "gfx/Camera.h"
 #include "gfx/Mesh.h"
+
+namespace gfx {
+struct RenderDebugOptions;
+}
 
 namespace ui {
 
@@ -419,13 +422,8 @@ struct BombPanelState {
 // the AO controls. `lightingReset` is set for one frame when "Reset to
 // preset" is pressed; the caller restores the active preset's whole look
 // (lighting, voxel AO, contact AO, shadow sliders).
-void DrawDebugPanel(bool& disableFov, bool& coverView, bool& disableShadows, bool& thermal, bool& thermalBlackHot,
-                    bool& darkMode, float& thermalFovAlpha, float& whiteHotGray, float& whiteHotContrast,
-                    float& aoRadius, float& aoStrength, int& aoQuality, int& aoSoftness,
-                    int& aoQualityPreset, gfx::VoxelAoSettings& voxelAo,
-                    gfx::LightingSettings& lighting, bool& lightingReset,
-                    float& shadowVisibility, float& shadowDarkness,
-                    bool& disableOcclusionFade, bool& npr, gfx::NprSettings& nprSettings,
+void DrawDebugPanel(gfx::RenderDebugOptions& debug, int& aoQualityPreset, bool& lightingReset,
+                    bool& darkMode,
                     bool& showFps, bool& showRotationDome, bool& showServerMemory,
                     float fps, float frameMs,
                     float fovMs, const gfx::RenderFrameStats& stats, BombPanelState* bomb,

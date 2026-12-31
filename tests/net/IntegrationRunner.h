@@ -123,6 +123,13 @@ struct RunnerHooks {
   virtual void OnUnitClick(App& /*a*/, int /*unitId*/) {}
   virtual void OnGroundClick(App& /*a*/, const glm::vec3& /*point*/) {}
   virtual void OnHudClick(App& /*a*/, const char* /*label*/) {}
+  // A `squad` step: the gun about to be picked for `figure` (0-based), then,
+  // once the change is queued and before the server's ack, the change itself.
+  virtual void OnSquadPick(App& /*a*/, int /*figure*/, WeaponType /*weapon*/) {}
+  virtual void OnSquadChanged(App& /*a*/) {}
+  // Before a `squad` step, or an assert / screenshot of an app on the Squad
+  // screen: false + `why` when the screen is not drawn loaded (still "Loading...").
+  virtual bool CheckSquadShown(App& /*a*/, std::string* /*why*/) { return true; }
   // After every round-playback tick (all apps that were playing back advanced).
   virtual void OnPlaybackTick() {}
   // A `screenshot` step: the filming driver compares the app's picture with
@@ -182,6 +189,7 @@ class Runner {
   void PlanAllLocally(App& a);
   bool PlayRound(const std::vector<App*>& who);
   bool Click(App& a, const std::string& button, int row);
+  bool SquadShown(App& a);
   bool StartMatchClient(App& a, std::unique_ptr<net::RemoteClient> client, bool waitForMatch);
   bool Reload(App& a);
   Snapshot Take(App& a);

@@ -1,6 +1,7 @@
 #include "ui/Menu.h"
 
 #include <imgui.h>
+#include <imgui_internal.h>
 
 #include "ui/MenuButtons.h"
 
@@ -228,11 +229,26 @@ std::optional<Event> DrawMenu(State state, int windowWidth, int windowHeight,
         ImGui::Text("Figure %d", i + 1);
         ImGui::SetNextItemWidth(columnWidth - 16.0f);
         const WeaponType current = squad->squad.figures[i].weapon;
+        if (layout) {
+          const ImVec2 lo = ImGui::GetCursorScreenPos();
+          const std::string label = "Figure " + std::to_string(i + 1);
+          layout->buttons.push_back(
+              {label, lo.x + (columnWidth - 16.0f) * 0.5f, lo.y + ImGui::GetFrameHeight() * 0.5f});
+        }
+        if (squad->openFigure == i) {
+          // The popup id BeginCombo uses for "##gun".
+          const ImGuiID popup = ImHashStr("##ComboPopup", 0, ImGui::GetID("##gun"));
+          if (!ImGui::IsPopupOpen(popup, ImGuiPopupFlags_None)) ImGui::OpenPopupEx(popup);
+        }
         if (ImGui::BeginCombo("##gun", WeaponLabel(current))) {
           for (WeaponType type : kSelectableWeapons) {
             if (ImGui::Selectable(WeaponLabel(type), type == current) && type != current) {
               squad->changedFigure = i;
               squad->changedWeapon = type;
+            }
+            if (layout) {
+              const ImVec2 lo = ImGui::GetItemRectMin(), hi = ImGui::GetItemRectMax();
+              layout->buttons.push_back({WeaponLabel(type), (lo.x + hi.x) * 0.5f, (lo.y + hi.y) * 0.5f});
             }
           }
           ImGui::EndCombo();

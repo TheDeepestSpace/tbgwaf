@@ -61,6 +61,8 @@ struct SquadMenu {
   bool saved = true;           // Every change reached the server.
   std::string status;          // Load/save error.
   unsigned int previewTexture = 0;
+  // Test drivers: draw this figure's gun dropdown open (-1 = none), as if clicked.
+  int openFigure = -1;
   // Output, reset every frame: figure whose gun was switched (-1 = none).
   int changedFigure = -1;
   WeaponType changedWeapon = WeaponType::AssaultRifle;
@@ -78,6 +80,8 @@ struct RoomForm {
 
 // Window-space centers of the menu buttons drawn this frame, keyed by label.
 // Lets the integration recorder aim its click marker at the real button.
+// The Squad screen adds its gun dropdowns ("Figure 1".."Figure 3", only once
+// the squad is loaded) and, while one is open, its entries (gun labels).
 struct MenuLayout {
   struct Entry {
     std::string label;

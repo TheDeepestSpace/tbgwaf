@@ -455,10 +455,19 @@ Snapshot Runner::Take(App& a) {
   return s;
 }
 
+// The Squad screen must show the squad (its guns), not "Loading...".
+bool Runner::SquadShown(App& a) {
+  if (!a.squad.loaded()) return Fail(a.name + ": the Squad screen still shows \"Loading...\"");
+  std::string why;
+  if (!hooks_->CheckSquadShown(a, &why)) return Fail(a.name + ": " + why);
+  return true;
+}
+
 bool Runner::Assert(const YAML::Node& node) {
   App* a = Get(node);
   if (!a) return false;
   Settle();
+  if (a->screen == flow::State::Squad && !SquadShown(*a)) return false;
   bool ok = true;
   auto check = [&](bool cond, const std::string& what) {
     if (!cond) ok = Fail(a->name + ": expected " + what);
@@ -612,10 +621,15 @@ bool Runner::Step(const YAML::Node& step) {
     App* a = Get(arg);
     if (!a) return false;
     if (a->screen != flow::State::Squad) return Fail(a->name + ": not on the Squad screen");
+    if (!SquadShown(*a)) return false;
     const auto weapon = ParseWeaponId(arg["weapon"].as<std::string>());
     if (!weapon) return Fail("unknown weapon '" + arg["weapon"].as<std::string>() + "'");
-    if (!a->squad.SetWeapon(arg["figure"].as<int>() - 1, *weapon)) return Fail("no such figure");
+    const int figure = arg["figure"].as<int>() - 1;
+    if (figure < 0 || figure >= kSquadSize) return Fail("no such figure");
+    hooks_->OnSquadPick(*a, figure, *weapon);
+    if (!a->squad.SetWeapon(figure, *weapon)) return Fail("no such figure");
     SendOutgoing(*a);  // Autosave on every change.
+    hooks_->OnSquadChanged(*a);
     if (!PumpUntil([&] { return a->squad.saved(); })) return Fail(a->name + ": squad never saved");
     return true;
   }
@@ -657,6 +671,7 @@ bool Runner::Step(const YAML::Node& step) {
     if (!a) return false;
     if (!arg["name"]) return Fail("screenshot needs a name");
     Settle();
+    if (a->screen == flow::State::Squad && !SquadShown(*a)) return false;
     std::string why;
     if (!hooks_->OnScreenshot(*a, arg["name"].as<std::string>(), &why)) return Fail(why);
     return true;
@@ -776,6 +791,13 @@ StepText DescribeStep(const YAML::Node& step) {
   } else if (verb == "settle") {
     t.kind = "when";
     t.text = "Wait for the network to settle";
+  } else if (verb == "squad") {
+    t.kind = "when";
+    appOf();
+    const std::string id = arg["weapon"] ? arg["weapon"].as<std::string>() : "";
+    const auto weapon = ParseWeaponId(id);
+    t.text = "Pick " + std::string(weapon ? WeaponLabel(*weapon) : id.c_str()) + " for figure " +
+             (arg["figure"] ? arg["figure"].as<std::string>() : "?") + " (autosaved)";
   } else if (verb == "snapshot") {
     t.kind = "then";
     appOf();

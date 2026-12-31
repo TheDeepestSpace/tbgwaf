@@ -720,14 +720,7 @@ void RenderSquadPreview(gfx::SceneRenderer& renderer, const tactics::Squad& squa
   RenderToTexture(
       texture, kSquadPreviewWidth, kSquadPreviewHeight,
       [&](GLuint fbo) {
-        GameLogic preview(tactics::ui::SquadPreviewScene(squad));
-        preview.UpdateSightingMemory(0.0f);
-        const gfx::OrbitCamera camera = tactics::ui::SquadPreviewCamera();
-        options.disableFov = true;
-        options.disableTrees = true;
-        renderer.RenderPane(preview, Team::Blue, /*fogActive=*/false, TeamVisibility{}, camera, 0,
-                            0, kSquadPreviewWidth, kSquadPreviewHeight, gfx::PaneOverlays{}, fbo,
-                            options);
+        tactics::ui::DrawSquadPreview(renderer, squad, fbo, options);
       },
       [&](GLuint fbo) {
 #ifndef __EMSCRIPTEN__

@@ -3506,6 +3506,28 @@ void TestEnterableBuildingsHaveDoorways() {
                                     b.floorSurfaces.end();
             if (balcony) {
               CHECK(std::fabs(other.vertices.front().y - s.vertices.front().y) < kEps);
+              // The facade Landing draws the slab; the deck batch must skip
+              // it or the two coplanar tops z-fight across the balcony.
+              CHECK(other.facadeDrawn);
+              // The slab stops at the floor piece's edge: no coplanar overlap
+              // (z-fighting) in the doorway. Its centroid lies off the floor.
+              glm::vec2 c(0.0f);
+              std::vector<glm::vec2> floorXz;
+              for (const glm::vec3& v : other.vertices) c += glm::vec2(v.x, v.z) / static_cast<float>(other.vertices.size());
+              for (const glm::vec3& v : s.vertices) floorXz.emplace_back(v.x, v.z);
+              CHECK(!PointInConvexPolygon(c, floorXz, -1e-3f));
+              // The slab's inner edge midpoint lies on the floor piece's boundary.
+              const glm::vec3 m3 = 0.5f * (other.vertices[2] + other.vertices[3]);
+              const glm::vec2 m(m3.x, m3.z);
+              bool onEdge = false;
+              for (size_t k = 0; k < floorXz.size(); ++k) {
+                const glm::vec2 p0 = floorXz[k], p1 = floorXz[(k + 1) % floorXz.size()];
+                const glm::vec2 d = p1 - p0, w = m - p0;
+                const float t = glm::dot(w, d) / glm::dot(d, d);
+                onEdge |= t >= -1e-3f && t <= 1.001f &&
+                          std::fabs(d.x * w.y - d.y * w.x) / glm::length(d) < 2e-3f;
+              }
+              CHECK(onEdge);
               continue;
             }
             int shared = 0;

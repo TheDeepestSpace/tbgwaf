@@ -1,5 +1,7 @@
 #pragma once
 
+#include <array>
+#include <cstdint>
 #include <vector>
 
 #include <glm/glm.hpp>
@@ -24,7 +26,7 @@ enum class FigurePrimitive { Rounded, Box };
 inline constexpr float kCoverCrouchLoopSeconds = 2.933f;
 inline constexpr float kCoverLeanLoopSeconds = 2.5f;
 
-// One drawable piece of a posed figure or weapon: a world (or caller-frame)
+// One rigid attachment or prop: a world (or caller-frame)
 // model matrix over either the shared unit sphere (Rounded) or the shared
 // unit cube spanning [0,1]^3 (Box).
 struct FigurePart {
@@ -35,31 +37,41 @@ struct FigurePart {
 
 using FigureParts = std::vector<FigurePart>;
 
-// Poses the whole figure (body + carried weapon) for the unit's current
-// animation state and returns each part's world model matrix with its color.
-// The carry/aim pose follows ClassOf(unit.weapon): rifles are held
-// two-handed (arms solved onto the weapon, no run swing), the handgun
-// one-handed at low ready with both arms swinging while running.
-FigureParts BuildFigure(const tactics::Unit& unit);
+// Parent-before-child order. A bone's origin is its joint, with +X forward,
+// +Y up and +Z right at bind. Limbs extend along local -Y.
+enum Bone {
+  Pelvis, Spine, Chest, Neck, Head,
+  ClavicleL, UpperArmL, ForearmL, HandL,
+  ClavicleR, UpperArmR, ForearmR, HandR,
+  ThighL, ShinL, FootL, ThighR, ShinR, FootR,
+  Weapon, Back,
+  ElbowL, ElbowR, KneeL, KneeR,  // Half-angle helpers for the round joints.
+  BoneCount
+};
+using BoneMatrices = std::array<glm::mat4, BoneCount>;
 
 // The shapes BuildFigure draws, for screen-space framing (HUD tracker
 // rectangles). A weapon dropped by a downed figure is left out.
 std::vector<tactics::BodyShape> FigureShapes(const tactics::Unit& unit);
 
-// Joint positions (world space) of the figure as animated for the unit's
-// current state, ignoring its downed status: the ragdoll's starting pose.
+struct FigurePose {
+  BoneMatrices local;  // Relative to the parent, pelvis in world space.
+  BoneMatrices World() const;
+};
+
+const FigurePose& FigureBindPose();
+RagdollPose JointPositions(const BoneMatrices& world);
+FigurePose AnimatedFigurePose(const tactics::Unit& unit);
 RagdollPose AnimatedPose(const tactics::Unit& unit);
+FigurePose BuildFigurePose(const tactics::Unit& unit);  // Includes physics.
+FigurePose BuildFigureRestPose(const tactics::Unit& unit);  // Unarmed portrait.
 
-// Like BuildFigure, but with the carried weapon collapsed to its single
-// bounding box. Wireframe ghosts (plan previews, sighting memory) draw
-// every part as thin line work, and a dozen per-weapon boxes there is
-// sub-pixel detail that only adds driver-dependent rasterization noise to
-// the golden screenshots -- one box reads just as well at ghost fidelity.
-FigureParts BuildFigureWireframe(const tactics::Unit& unit);
-
-// The unit's figure (team color, rig proportions) standing at idle, unarmed,
-// arms hanging at its sides: body parts only. The squad cards' portrait.
-FigureParts BuildFigureRestPose(const tactics::Unit& unit);
+struct Figure {
+  BoneMatrices world;
+  glm::vec4 color;
+  FigureParts attachments;
+};
+Figure BuildFigure(const tactics::Unit& unit);
 
 // The neutral flag planted at `base` (feet-level point on the ground), pole
 // up, cloth trailing toward -X. `dropElapsed` (seconds since a carrier let it

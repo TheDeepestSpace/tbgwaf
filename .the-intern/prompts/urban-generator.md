@@ -1,7 +1,8 @@
 # Nightly urban map improvement
 
-Each night, make ONE change to the urban map: a new building, prop or piece
-of infrastructure, or an improvement to something that already exists. The
+Each night, make ONE larger-scale change to the urban map: a new building
+type, a piece of infrastructure, or a substantial improvement to something
+large that already exists. Think city scale, not street-furniture scale. The
 generator lives in `src/game/MapGenerator.cpp` (and related code).
 
 ## 0. Skip check
@@ -9,12 +10,21 @@ If your previous `urban-generator` PR is still open, stop and do nothing tonight
 
 ## 1. Pick the change
 Read `.the-intern/done.md` first. Then pick one of:
-- A new building type (office skyscraper, school, parking garage, hospital, ...).
-- A new street prop (trash can, bench, street lamp, hydrant, ...).
-- New infrastructure or street-block features (a new road type, plaza, rail
-  line, canal, ...).
-- An improvement to something that already exists (e.g. better overpass
-  architecture, more varied street blocks, more realistic intersections).
+- A new building type (office skyscraper, school, parking garage, hospital,
+  warehouse, apartment block, ...).
+- New infrastructure or large structures (power line pylons and transmission
+  lines, electrical substations, water towers, elevated rail or rail yards,
+  bridges, canals, highway interchanges, plazas, ...).
+- New street-block or city-layout features (new road types, block shapes,
+  districts, parks, ...).
+- A substantial improvement to something large that already exists (e.g.
+  better overpass architecture, more varied street blocks, more realistic
+  intersections, richer building massing).
+
+Do NOT pick small street props or street furniture (mailboxes, hydrants,
+parking meters, bollards, trash cans, benches, signs, ...), whether new or
+improved. They're out of scope for this job. Prefer changes a player would
+notice from a zoomed-out view of the map.
 
 Don't repeat anything in `done.md` unless you're clearly improving it.
 
@@ -39,8 +49,9 @@ and details on them.
 ## 3. Build it, with randomization where it matters
 Add generation code that fits the existing generator. Decide based on what the
 thing is:
-- Simple, standard props (trash can, bench, street lamp, hydrant): one fixed
-  model is fine, no randomization needed.
+- Standardised structures (a power pylon design, a substation, a water
+  tower): one fixed model is fine, but placement and routing must follow the
+  map layout.
 - Generic, repeated structures (office skyscraper, apartment block, warehouse,
   overpass, block layouts): MUST have seed-driven variation so instances don't
   look identical, e.g. height/floor count, footprint, facade and materials,
@@ -59,5 +70,5 @@ render the map, attach screenshots (ideally a few seeds side by side).
 
 ## 5. Record and open the PR
 Append a line to `.the-intern/done.md` in the format at the top of that file.
-Open ONE small, focused PR describing the change, its category, the references
+Open ONE focused PR (one feature, but not a tiny one) describing the change, its category, the references
 (with licenses) and how it was tested.

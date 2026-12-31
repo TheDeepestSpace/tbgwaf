@@ -52,7 +52,7 @@ bool IsUnitVisibleForRender(const tactics::Unit& unit, tactics::Team viewingTeam
                             const tactics::Scene& scene);
 
 // Local-only rendering toggles for the interactive app's debug panel. Not
-// game state: never synced. Defaults render normally (visual runner never sets it).
+// game state: never synced. Visual scenarios opt in to individual settings.
 struct RenderDebugOptions {
   // Existing golden suites pin the undecorated map; live rendering defaults on.
   bool disableTrees = false;
@@ -111,6 +111,9 @@ struct RenderDebugOptions {
   // `thermal` (the AO view) on, only the outlines are layered on top of it.
   bool npr = false;
   NprSettings nprSettings;
+  // Tilt-shift and vignette on the full 3D pane. Figures and aim selectors stay sharp.
+  bool diorama = false;
+  DioramaSettings dioramaSettings;
   // Simplified urban continuation (issues #397/#398): the scene's
   // distantCity prisms (the real street grid, blocks, parcels and overpass
   // continuing past the playable square; see BuildDistantCity) drawn through
@@ -468,6 +471,7 @@ class SceneRenderer {
   // batched into one static mesh for the shadow and lit passes; the
   // per-surface path remains only for the camera-fade re-draw.
   LitTriangleMesh deckMesh_;
+  LitTriangleMesh deckCasterMesh_;  // Facade-drawn balcony slabs: shadow pass only.
   std::array<LitTriangleMesh, static_cast<size_t>(tactics::Beam::Paint::Count)> beamMeshes_;
   std::vector<tactics::Beam> beamKey_;
   unsigned long long beamOwnersKey_ = 0;

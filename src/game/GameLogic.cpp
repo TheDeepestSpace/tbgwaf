@@ -1119,7 +1119,7 @@ void GameLogic::ClearAllPlans() {
 
 bool GameLogic::ImportState(const GameSnapshot& snap) {
   InputEvent e{InputEvent::Op::ImportState};
-  if (recorder_.ptr) e.text = SerializeSnapshot(snap);
+  if (recorder_.ptr && recorder_.ptr->WantsSnapshots()) e.text = SerializeSnapshot(snap);
   RecordScope record(this, std::move(e));
   if (!SnapshotMatchesUnits(snap, scene_.units)) return false;
   if (!SyncWorld(snap.world)) return false;
@@ -1244,7 +1244,7 @@ bool GameLogic::ImportState(const GameSnapshot& snap) {
 bool GameLogic::ImportTeamPlans(const GameSnapshot& snap, Team team) {
   InputEvent e{InputEvent::Op::ImportTeamPlans};
   e.team = team;
-  if (recorder_.ptr) e.text = SerializeSnapshot(snap);
+  if (recorder_.ptr && recorder_.ptr->WantsSnapshots()) e.text = SerializeSnapshot(snap);
   RecordScope record(this, std::move(e));
   if (!SnapshotMatchesUnits(snap, scene_.units)) return false;
   bool changed = false;

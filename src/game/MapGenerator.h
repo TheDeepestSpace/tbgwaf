@@ -389,6 +389,10 @@ Scene GenerateOilRigMap(uint32_t seed);
 // else (including "" and "urban-x4") the default 8x8 city. Server and clients
 // both build matches through this so they agree on the map.
 Scene GenerateMapByKind(uint32_t seed, const std::string& kind);
+// Recorded in debug bundles (net/DebugBundle.h) next to the build: bump it
+// whenever a change makes the same (seed, kind) generate a different map, so
+// a bundle shows at a glance whether client and server could even agree.
+constexpr int kMapGeneratorVersion = 1;
 // Render-only backdrop for a GenerateMapByKind scene (the server skips it;
 // online clients attach it after Reset so it survives the match start).
 std::vector<DistantPrism> BuildDistantCityByKind(uint32_t seed, const std::string& kind,

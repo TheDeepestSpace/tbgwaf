@@ -46,6 +46,7 @@
 #include "gfx/Camera.h"
 #include "gfx/SceneRenderer.h"
 #include "gfx/VisualPreset.h"
+#include "net/DebugBundle.h"
 #include "net/GamesClient.h"
 #include "net/Protocol.h"
 #include "net/RemoteClient.h"
@@ -443,6 +444,18 @@ EM_JS(void, tbgwaf_download_text, (const char* filename, const char* text), {
   document.body.removeChild(a);
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 });
+// Debug bundle download (issue #532): same as above, as a JSON file.
+EM_JS(void, tbgwaf_download_json, (const char* filename, const char* text), {
+  const blob = new Blob([UTF8ToString(text)], {type: "application/json"});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = UTF8ToString(filename);
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+});
 #endif
 
 // Finds the alive unit whose bounding box the ray hits nearest, or -1.
@@ -763,6 +776,30 @@ std::string DownloadReproLog(tactics::ReproRecorder& recorder, const std::string
     return "";
   }
   std::fprintf(stderr, "repro log written to %s\n", path.c_str());
+  return path;
+#endif
+}
+
+// Hands a finished debug bundle to the user: a browser download on the web,
+// a file (TBGWAF_REPRO_DIR, else the working directory) natively. Returns
+// where it went.
+std::string SaveDebugBundle(const tactics::net::DebugBundleRequest& request) {
+  const std::string filename =
+      tactics::net::DebugBundleFilename(request.gameId(), UtcTimestamp(true));
+  const std::string text = request.Text(UtcTimestamp(false));
+#ifdef __EMSCRIPTEN__
+  tbgwaf_download_json(filename.c_str(), text.c_str());
+  return filename;
+#else
+  std::string path = filename;
+  if (const char* dir = std::getenv("TBGWAF_REPRO_DIR")) path = std::string(dir) + "/" + filename;
+  std::ofstream out(path, std::ios::binary);
+  out << text;
+  if (!out) {
+    tactics::net::ClientLogLine("ERROR", "could not write debug log " + path);
+    return "";
+  }
+  std::fprintf(stderr, "debug log written to %s\n", path.c_str());
   return path;
 #endif
 }
@@ -1495,6 +1532,74 @@ int main() {
   // App-level screen (Splash -> Map Select -> gameplay), generated from
   // flow/app_flow.yaml.
   tbgwaf_flow::State screen = tbgwaf_flow::kInitialState;
+  // "Download log" (issue #532): a debug bundle of whatever the client has
+  // right now, plus the server's record when it answers within a few seconds
+  // over whichever socket is open (the match's or My games'). Never blocks:
+  // without a server the client half is saved alone, saying why.
+  enum class BundleSocket { None, Games, Remote };
+  std::unique_ptr<tactics::net::DebugBundleRequest> debugBundle;
+  BundleSocket debugBundleSocket = BundleSocket::None;
+  tactics::ui::LogButton menuLog;   // The menus' button and its status line.
+  std::string matchLogStatus;       // The match panel's.
+  auto startDebugBundle = [&](int row) {
+    if (debugBundle) return;  // One at a time.
+    tactics::net::Json context;
+    context.Set("screen", static_cast<int>(screen));
+    context.Set("in_match", tactics::net::Json(screen == tbgwaf_flow::State::Gameplay));
+    context.Set("online_menu", tactics::net::Json(!onlineServerUrl.empty()));
+    context.Set("round", game.RoundNumber());
+    std::string gameId;
+    const tactics::net::RemoteClient* match = remoteMode ? remote.get() : nullptr;
+    const auto& entries = gamesClient.entries();
+    if (row >= 0 && row < static_cast<int>(entries.size())) {
+      const auto& e = entries[row];
+      gameId = e.id;
+      context.Set("row", tactics::net::Json(tactics::net::Json::Object{
+                             {"id", tactics::net::Json(e.id)},
+                             {"room", tactics::net::Json(e.room)},
+                             {"team", tactics::net::Json(e.team)},
+                             {"seed", tactics::net::Json(static_cast<double>(e.seed))},
+                             {"map", tactics::net::Json(e.map)},
+                             {"ctf", tactics::net::Json(e.ctf)},
+                             {"finished", tactics::net::Json(e.finished)},
+                             {"round", tactics::net::Json(e.round)}}));
+      match = nullptr;
+    } else if (match) {
+      gameId = match->game_id();
+    }
+    debugBundle = std::make_unique<tactics::net::DebugBundleRequest>(
+        tactics::net::DebugClientHalf(match, std::move(context)), gameId, SDL_GetTicks());
+    debugBundleSocket = BundleSocket::None;
+#ifdef __EMSCRIPTEN__
+    const bool remoteSocket =
+        remoteMode && (remote->status() == tactics::net::RemoteClient::Status::Playing ||
+                       remote->status() == tactics::net::RemoteClient::Status::Waiting ||
+                       remote->status() == tactics::net::RemoteClient::Status::OpponentLeft);
+    if (match && remoteSocket) {
+      tbgwaf_ws_send(debugBundle->RequestFrame(deviceToken).c_str());
+      debugBundleSocket = BundleSocket::Remote;
+    } else if (!gameId.empty() && gamesSocketOpen && gamesMenu.loaded) {
+      tbgwaf_ws_send(debugBundle->RequestFrame(deviceToken).c_str());
+      debugBundleSocket = BundleSocket::Games;
+    } else if (gameId.empty() && !match) {
+      debugBundle->ServerUnavailable("no game selected (a menu)");
+    } else {
+      debugBundle->ServerUnavailable("not connected to the server");
+    }
+#else
+    debugBundle->ServerUnavailable("native build: no server connection");
+#endif
+  };
+  // Saves the bundle once it is complete (answer, refusal, closed socket or timeout).
+  auto pollDebugBundle = [&]() {
+    if (!debugBundle || !debugBundle->Poll(SDL_GetTicks())) return;
+    const std::string where = SaveDebugBundle(*debugBundle);
+    std::string status = where.empty() ? "Download failed" : "Saved " + where;
+    if (!where.empty() && !debugBundle->hasServer()) status += " (client only)";
+    menuLog.status = matchLogStatus = status;
+    debugBundle.reset();
+    debugBundleSocket = BundleSocket::None;
+  };
 #ifndef __EMSCRIPTEN__
   // TBGWAF_REPRO_LOG=<file>: replay a recorded session (a Builder log, or a
   // registry demo-scene log) into the live game (the turn timeline records
@@ -1674,6 +1779,7 @@ int main() {
           gamesClient.OnOpen();
           for (const std::string& frame : gamesClient.TakeOutgoing()) tbgwaf_ws_send(frame.c_str());
         } else if (event == "C") {
+          if (debugBundle && debugBundleSocket == BundleSocket::Games) debugBundle->OnClose();
           if (gamesClient.OnClose()) {
             syncGameRows();
             gamesMenu.status = "Disconnected: reopen My games to check the delete.";
@@ -1681,6 +1787,7 @@ int main() {
           gamesSocketOpen = false;
           if (!gamesMenu.loaded) gamesMenu.status = "Could not reach the server.";
         } else if (event.size() > 1 && event[0] == 'M') {
+          if (debugBundle && debugBundle->OnMessage(event.substr(1))) continue;
           if (gamesClient.OnMessage(event.substr(1))) {
             gamesMenu.loaded = gamesClient.loaded();
             gamesMenu.confirmDeleteId.clear();
@@ -1705,15 +1812,22 @@ int main() {
         tbgwaf_ws_close();
         gamesClient.OnClose();
         gamesSocketOpen = false;
+        if (debugBundle && debugBundleSocket == BundleSocket::Games) debugBundle->OnClose();
       }
     }
     if (remoteMode) {
       while (char* raw = tbgwaf_ws_next()) {
         const std::string event(raw);
         std::free(raw);
-        if (event == "O") remote->OnOpen();
-        else if (event == "C") remote->OnClose();
-        else if (event.size() > 1 && event[0] == 'M') remote->OnMessage(event.substr(1));
+        if (event == "O") {
+          remote->OnOpen();
+        } else if (event == "C") {
+          if (debugBundle && debugBundleSocket == BundleSocket::Remote) debugBundle->OnClose();
+          remote->OnClose();
+        } else if (event.size() > 1 && event[0] == 'M') {
+          if (debugBundle && debugBundle->OnMessage(event.substr(1))) continue;
+          remote->OnMessage(event.substr(1));
+        }
       }
       if (remote->team()) fixedTeam = remote->team();
       if (remote->ConsumeMatchStarted()) {
@@ -2196,7 +2310,11 @@ int main() {
       }
       std::optional<tbgwaf_flow::Event> flowEvent =
           tactics::ui::DrawMenu(screen, windowWidth, windowHeight, &mapSeed,
-                                !onlineServerUrl.empty(), &roomForm, &builderMenu, &gamesMenu);
+                                !onlineServerUrl.empty(), &roomForm, &builderMenu, &gamesMenu,
+                                nullptr, onlineServerUrl.empty() ? nullptr : &menuLog);
+      if (menuLog.pressed) startDebugBundle(-1);
+      if (gamesMenu.downloadLogIndex >= 0) startDebugBundle(gamesMenu.downloadLogIndex);
+      pollDebugBundle();  // Menu frames return before the gameplay update below.
       if (builderMenu.downloadLastLog) {
         const std::string where = DownloadReproLog(reproRecorder, builderLogSceneId);
         builderStatus = where.empty() ? "Download failed" : "Saved " + where;
@@ -2422,6 +2540,7 @@ int main() {
     // Sighting memory is per-page derived state: tick it unconditionally so
     // a follower (which skips Update() while Executing) still builds it.
     if (remoteMode) remote->Update(dt);
+    pollDebugBundle();
     game.UpdateSightingMemory(dt);
     for (auto& camera : cameras) {
       camera.Update(dt);
@@ -2829,6 +2948,32 @@ int main() {
 #endif
     }
     if (remoteMode) {
+      // Debug bundle (issue #532): always available in an online match, and
+      // offered loudly once something went wrong (the map out of sync with
+      // the server, a refused action, a lost connection).
+      using RStatus = tactics::net::RemoteClient::Status;
+      const bool trouble = remote->worldOutOfSync() || !remote->lastError().empty() ||
+                           remote->status() == RStatus::Disconnected ||
+                           remote->status() == RStatus::Rejected;
+      // Right edge, above the rotation dome (ui::DrawRotationDome holds the corner).
+      ImGui::SetNextWindowPos(ImVec2(windowWidth - 10.0f, windowHeight - 170.0f), ImGuiCond_Always,
+                              ImVec2(1.0f, 1.0f));
+      ImGui::SetNextWindowBgAlpha(trouble ? 0.85f : 0.5f);
+      ImGui::Begin("##matchlog", nullptr,
+                   ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+                       ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove);
+      if (trouble) {
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.75f, 0.45f, 1.0f));
+        ImGui::TextUnformatted("Something went wrong? Download the log and send it to us.");
+        ImGui::PopStyleColor();
+      }
+      if (!matchLogStatus.empty()) ImGui::TextUnformatted(matchLogStatus.c_str());
+      if (debugBundle) {
+        ImGui::TextUnformatted("Preparing log...");
+      } else if (ImGui::Button("Download log")) {
+        startDebugBundle(-1);
+      }
+      ImGui::End();
       const std::string statusText = remote->StatusText();
       if (!statusText.empty()) {
         ImGui::SetNextWindowPos(

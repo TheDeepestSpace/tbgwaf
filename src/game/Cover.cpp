@@ -392,4 +392,25 @@ CoverMap ComputeCoverMap(const std::vector<Obstacle>& obstacles, const ReachFiel
   return map;
 }
 
+ArrivalCue ClassifyArrivalCue(const std::vector<Obstacle>& obstacles, const glm::vec3& feet) {
+  ArrivalCue cue;
+  if (ClassifyAttackPosition(obstacles, feet)) {
+    cue.kind = ArrivalCueKind::Window;
+    return cue;
+  }
+  if (ClassifyCover(obstacles, feet).kind == CoverKind::None) return cue;
+  bool left = false, right = false;
+  for (const PeekOption& option : PeekOptions(obstacles, feet)) {
+    if (option.side == 0) left = true;
+    if (option.side == 1) right = true;
+  }
+  if (left || right) {
+    cue.kind = ArrivalCueKind::Peek;
+    cue.peekSide = left && right ? -1 : (left ? 0 : 1);
+  } else {
+    cue.kind = ArrivalCueKind::Lean;
+  }
+  return cue;
+}
+
 }  // namespace tactics

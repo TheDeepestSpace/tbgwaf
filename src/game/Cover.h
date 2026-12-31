@@ -137,6 +137,30 @@ struct PeekOption {
 std::vector<PeekOption> PeekOptions(const std::vector<Obstacle>& obstacles,
                                     const glm::vec3& feet);
 
+// Arrival cue (issue #539): what a figure can do once it stands at `feet`,
+// shown as an icon beside the planned move marker. It is derived from the
+// exact classifiers the figure acts on when it arrives (GameLogic's cover
+// pose and EndFacing, the action menu's peek buttons), at the same feet
+// position (the planned path's last point), so it never promises an action
+// that is not there. One icon per spot, first match wins:
+//  1. Window: ClassifyAttackPosition -- the figure leans on a sill/railing
+//     and fires over it. It wins over cover because the sim gives the attack
+//     pose precedence on the same tile (UpdateCoverPoses, EndFacing).
+//  2. Peek: cover (ClassifyCover != None) with a corner peek offered
+//     (PeekOptions side 0/1 -- what the action menu enables). A tactical tile
+//     whose lean is blocked shows Lean instead, since no peek is offered.
+//  3. Lean: any other cover tile (flat cover: along a wall, nothing to peek
+//     around).
+//  4. None: open ground.
+enum class ArrivalCueKind : uint8_t { None = 0, Peek = 1, Lean = 2, Window = 3 };
+struct ArrivalCue {
+  ArrivalCueKind kind = ArrivalCueKind::None;
+  // Peek only: the one open corner side (0 = left, 1 = right, as in
+  // PeekOption::side), or -1 when both sides are open.
+  int peekSide = -1;
+};
+ArrivalCue ClassifyArrivalCue(const std::vector<Obstacle>& obstacles, const glm::vec3& feet);
+
 // Per-node cover for every node of `field` (same grid and indexing). Nodes
 // the field does not reach stay None.
 struct CoverMap {

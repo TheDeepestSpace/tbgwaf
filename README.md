@@ -373,6 +373,27 @@ way). Free-aim area fire does not trigger it. Scenarios: `cover_peek_left`, `cov
 `cover_take_cover_on_fire`; playbook YAML keys `take_cover_on_fire`,
 protocol playbook list element 6.
 
+### Arrival cue while planning a move
+
+Issue #539. While a figure awaits a move destination, a small glyph tile
+sits up-right of the planned move marker (the hovered spot, and every
+placed/tapped leg end) saying what the figure can do once it stands
+there (`tactics::ClassifyArrivalCue`, at the path's last point -- the
+same feet position and classifiers the figure acts on when it arrives).
+One icon per spot, first match wins:
+
+1. **Shoot from sill** (window frame + reticle): an attack position
+   (`ClassifyAttackPosition`). Wins over cover, as the arrival pose does.
+2. **Peek** (the action menu's Peek L / Peek R glyph, or the plain eye
+   when both corner sides are open): cover with a corner peek offered
+   (`PeekOptions` side L/R).
+3. **Lean on wall** (figure leaning on a wall bar): any other cover tile.
+4. Nothing on open ground.
+
+Scenarios: `arrival_cue_corner_peek`, `arrival_cue_wall_lean`,
+`arrival_cue_window_sill`, `arrival_cue_open_none` (hover and placed).
+Hand-authored map obstacles accept `leanable: true` to make a sill.
+
 ### Builder
 
 Game Mode → **Builder** shows one card per scene you have built (a rendered

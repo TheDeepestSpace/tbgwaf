@@ -15,6 +15,7 @@
 
 #include <imgui.h>
 
+#include "game/Cover.h"
 #include "game/GameLogic.h"
 #include "game/Types.h"
 #include "game/Unit.h"
@@ -218,6 +219,118 @@ void TestVisualPresetPopup() {
   frame(&dark);
 }
 
+// Issue #539: the arrival cue promised at a planned spot (hover and placed)
+// is what the figure actually does once the move executes there.
+Scene ArrivalCueScene() {
+  Scene scene;
+  scene.mapHalfExtent = 20.0f;
+  // Tall wall x -6..0, z 3.6..4.4 (open corner at x = 0), as in
+  // cover_peek_left.yaml.
+  tactics::Obstacle wall;
+  wall.bounds = tactics::AABB{glm::vec3(-6.0f, 0.0f, 3.6f), glm::vec3(0.0f, 2.0f, 4.4f)};
+  scene.obstacles.push_back(wall);
+  // A window-sill height leanable ledge x 4..6, z -4.4..-4.0.
+  tactics::Obstacle sill;
+  sill.bounds = tactics::AABB{glm::vec3(4.0f, 0.0f, -4.4f), glm::vec3(6.0f, 1.0f, -4.0f)};
+  sill.leanable = true;
+  scene.obstacles.push_back(sill);
+  Unit blue;
+  blue.id = 0;
+  blue.team = Team::Blue;
+  blue.position = glm::vec3(0.0f);
+  scene.units.push_back(blue);
+  Unit red;
+  red.id = 1;
+  red.team = Team::Red;
+  red.position = glm::vec3(15.0f, 0.0f, 15.0f);
+  scene.units.push_back(red);
+  return scene;
+}
+
+void TestArrivalCueMatchesArrival() {
+  using tactics::ArrivalCueKind;
+  struct Case {
+    glm::vec3 dest;
+    ArrivalCueKind expected;
+  };
+  const Case cases[] = {
+      {glm::vec3(-0.5f, 0.0f, 3.1f), ArrivalCueKind::Peek},    // At the wall's open corner.
+      {glm::vec3(-3.0f, 0.0f, 3.1f), ArrivalCueKind::Lean},    // Mid-wall.
+      {glm::vec3(5.0f, 0.0f, -3.4f), ArrivalCueKind::Window},  // At the sill.
+      {glm::vec3(3.0f, 0.0f, 1.0f), ArrivalCueKind::None},     // Open ground.
+  };
+  for (const Case& c : cases) {
+    GameLogic game(ArrivalCueScene());
+    game.ClickUnit(0, Team::Blue);
+    game.ChooseMove();
+    CHECK(ui::ArrivalCueMarks(game, Team::Blue).empty());  // Nothing hovered or placed yet.
+
+    // Hover: the cue sits on the preview's end, classified there.
+    game.HoverGround(c.dest, Team::Blue);
+    CHECK(game.MovePreviewValid());
+    if (!game.MovePreviewValid()) continue;
+    const glm::vec3 previewEnd = game.MovePreviewPath().back();
+    const std::vector<ui::ArrivalCueMark> hover = ui::ArrivalCueMarks(game, Team::Blue);
+    CHECK(hover.size() == (c.expected == ArrivalCueKind::None ? 0u : 1u));
+    if (!hover.empty()) {
+      CHECK(hover[0].hover);
+      CHECK(hover[0].cue.kind == c.expected);
+      CHECK(glm::distance(hover[0].feet, previewEnd) < 1e-5f);
+    }
+    // The other pane never shows this figure's cue.
+    CHECK(ui::ArrivalCueMarks(game, Team::Red).empty());
+
+    // Tap-to-place: the placed leg end keeps the same cue.
+    game.ClickGround(c.dest, Team::Blue);
+    const Unit* mover = game.FindUnit(0);
+    CHECK(mover->plan.type == tactics::PlannedActionType::Move);
+    if (mover->plan.movePath.empty()) continue;
+    const glm::vec3 placedEnd = mover->plan.movePath.back();
+    CHECK(glm::distance(placedEnd, previewEnd) < 1e-5f);
+    bool placedSeen = false;
+    for (const ui::ArrivalCueMark& m : ui::ArrivalCueMarks(game, Team::Blue)) {
+      if (m.hover || glm::distance(m.feet, placedEnd) > 1e-5f) continue;
+      placedSeen = true;
+      CHECK(m.cue.kind == c.expected);
+    }
+    CHECK(placedSeen == (c.expected != ArrivalCueKind::None));
+
+    // Execute, then compare with what the figure does on arrival.
+    game.FinishMovePlan();
+    CHECK(ui::ArrivalCueMarks(game, Team::Blue).empty());  // Only while placing.
+    game.ClickUnit(1, Team::Red);
+    game.ChoosePass();
+    game.CommitRound();
+    for (int i = 0; i < 400 && game.Mode() == tactics::InputMode::Executing; ++i) {
+      game.Update(0.05f);
+    }
+    CHECK(game.Mode() == tactics::InputMode::AwaitingSelection);
+    game.Update(0.5f);  // Settle the cover pose classification.
+    const Unit* arrived = game.FindUnit(0);
+    CHECK(glm::distance(arrived->position, placedEnd) < 1e-3f);
+    game.ClickUnit(0, Team::Blue);
+    bool cornerPeek = false;
+    for (const tactics::PeekOption& o : game.PeekOptionsForSelected()) {
+      if (o.side == 0 || o.side == 1) cornerPeek = true;
+    }
+    switch (c.expected) {
+      case ArrivalCueKind::Window: CHECK(arrived->coverTileKind == 3); break;
+      case ArrivalCueKind::Peek:
+        CHECK(arrived->coverTileKind == 1 || arrived->coverTileKind == 2);
+        CHECK(cornerPeek);
+        break;
+      case ArrivalCueKind::Lean:
+        CHECK(arrived->coverTileKind == 1 || arrived->coverTileKind == 2);
+        CHECK(!cornerPeek);
+        break;
+      case ArrivalCueKind::None:
+        CHECK(arrived->coverTileKind == 0);
+        CHECK(!cornerPeek);
+        break;
+    }
+  }
+}
+
 int main(int argc, char** argv) {
   IMGUI_CHECKVERSION();
   ImGui::CreateContext();
@@ -228,6 +341,7 @@ int main(int argc, char** argv) {
       TBG_TEST(TestSquadPanelCollapsedLayout),
       TBG_TEST(TestTrackerRectHitTesting),
       TBG_TEST(TestVisualPresetPopup),
+      TBG_TEST(TestArrivalCueMatchesArrival),
   };
   const bool ok = RunSelectedTests(argc, argv, cases);
   ImGui::DestroyContext();

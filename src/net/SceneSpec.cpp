@@ -171,6 +171,9 @@ bool SceneFromSpec(const Json& spec, tactics::Scene* out, std::string* error) {
     const float base = o["base"].IsNumber() ? static_cast<float>(o["base"].AsNumber()) : 0.0f;
     obstacle.bounds = AABB{glm::vec3(center.x - half.x, base, center.y - half.y),
                            glm::vec3(center.x + half.x, o["height"].AsNumber(), center.y + half.y)};
+    // Optional `leanable: true`: a window sill / railing a figure can lean
+    // on and fire over (attack position, issue #369), as the generator flags.
+    obstacle.leanable = o["leanable"].AsBool();
     scene.obstacles.push_back(obstacle);
     // `ramp: "-x"|"+x"|"-z"|"+z"`: a climbable crate (issue #40): a walkable
     // top plus a ramp leaning on that side of the box.

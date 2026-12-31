@@ -1,0 +1,41 @@
+name: arrival_cue_window_sill
+tags: [window-attack, arrival-cue]
+description: >
+  Issue #539 arrival cue. A wall with a window opening: a leanable sill
+  (elbow height) under a lintel. Blue plans a move to the sill: an attack
+  position, so the shoot-from-sill glyph shows. The sill is also tall
+  enough to count as cover there, but the attack position wins, as it does
+  for the pose the figure takes on arrival. The tile sits up-right of the
+  planned move marker. turn_01 is the mouse hover (live preview); turn_03 is
+  the same spot tapped to place (touch flow, Done not pressed yet).
+
+playbook:
+  blue: {stationary_seen: do_nothing, stationary_unseen: do_nothing}
+  red: {stationary_seen: do_nothing, stationary_unseen: do_nothing}
+
+map:
+  obstacles:
+    - {center: [-3.5, 4], half_extent: [1.5, 0.2], height: 3.0}
+    - {center: [3.5, 4], half_extent: [1.5, 0.2], height: 3.0}
+    - {center: [0, 4], half_extent: [2, 0.2], height: 1.0, leanable: true}
+    - {center: [0, 4], half_extent: [2, 0.2], base: 2.2, height: 3.0}
+
+units:
+  - {id: 0, team: blue, position: [3, 0, -2.5], facing_degrees: 180}
+  - {id: 1, team: red, position: [10, 0, -10], facing_degrees: 90}
+
+camera:
+  target: [-1, 2]
+  zoom: 4
+
+script:
+  - action: begin_move
+    actor: 0
+    hover: [0, 0, 3.3]
+    comment: Hover the spot at the sill.
+  - action: cancel
+    actor: 0
+  - action: begin_move
+    actor: 0
+    place: [0, 0, 3.3]
+    comment: Tap the spot to place the leg.

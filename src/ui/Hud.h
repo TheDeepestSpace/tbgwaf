@@ -142,8 +142,9 @@ enum class FigureTrackerState { Pending, Selected, Confirmed };
 
 // One figure's tracker into the background draw list (over the 3D scene,
 // under HUD windows), clipped to the pane. `animate` drives the pulse and
-// the marching dashes from `time` (seconds); off, both hold still.
-void DrawFigureTracker(const tactics::Unit& unit, FigureTrackerState state, bool animate,
+// the marching dashes from `time` (seconds); off, both hold still. False
+// when nothing was drawn (figure off the pane / behind the camera).
+bool DrawFigureTracker(const tactics::Unit& unit, FigureTrackerState state, bool animate,
                        double time, const PaneRect& rect, int windowHeight,
                        const gfx::OrbitCamera& camera);
 
@@ -167,10 +168,10 @@ int PickFigureByTracker(const std::vector<tactics::Unit>& units, const gfx::Orbi
 // fog-of-war set; null means fog is off and every enemy is seen). The
 // Selected/Confirmed symbology only shows while `planning`; otherwise
 // (round executing / replay showing) every box -- own and enemy -- is the
-// static Pending style.
-void DrawFigureTrackers(const tactics::GameLogic& game, tactics::Team team, bool planning,
-                        const PaneRect& rect, int windowHeight, const gfx::OrbitCamera& camera,
-                        double time, const tactics::TeamVisibility* visibility = nullptr);
+// static Pending style. Returns how many trackers were drawn.
+int DrawFigureTrackers(const tactics::GameLogic& game, tactics::Team team, bool planning,
+                       const PaneRect& rect, int windowHeight, const gfx::OrbitCamera& camera,
+                       double time, const tactics::TeamVisibility* visibility = nullptr);
 
 // Squad profile cards panel (issue #425): one press on a card this frame,
 // reported back for the caller to apply (like HudActions). `Focus` is a

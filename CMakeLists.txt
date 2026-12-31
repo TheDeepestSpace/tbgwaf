@@ -140,6 +140,7 @@ target_link_libraries(tactics_figure PUBLIC tactics_logic glm::glm)
 set(APP_GFX_SOURCES
   src/main.cpp
   src/ui/Hud.cpp
+  src/ui/PaneHud.cpp
   src/ui/Menu.cpp
   src/ui/BuilderPanel.cpp
   src/gfx/Shader.cpp
@@ -533,7 +534,7 @@ else()
 
     # Per-team HUD (Turn panel, action menu, team label), shared by the
     # interactive app and the visual scenario runner.
-    add_library(tactics_ui STATIC src/ui/Hud.cpp src/ui/Menu.cpp src/ui/BuilderPanel.cpp)
+    add_library(tactics_ui STATIC src/ui/Hud.cpp src/ui/PaneHud.cpp src/ui/Menu.cpp src/ui/BuilderPanel.cpp)
     target_include_directories(tactics_ui PUBLIC src ${FLOW_GEN_DIR})
     add_dependencies(tactics_ui app_flow_gen)
     target_link_libraries(tactics_ui PUBLIC tactics_logic tactics_gfx imgui glm::glm)

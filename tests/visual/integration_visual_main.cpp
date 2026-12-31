@@ -2,7 +2,8 @@
 // tactics_integration_tests does (same Runner, same server), but renders
 // every app ("actor": alice, bob, ...) the way the browser client would draw
 // it -- the menu screens through ui::DrawMenu, the match through the
-// SceneRenderer pane + HUD -- and records one WebM per actor. All actors'
+// SceneRenderer pane + the app's whole pane HUD (ui::DrawPaneHud: trackers,
+// Round panel, squad cards, turn timeline) -- and records one WebM per actor. All actors'
 // videos share one clock (a frame is emitted for every actor at once), so
 // the review page can play them in sync whatever the cast size.
 //
@@ -53,11 +54,13 @@
 #include <vector>
 
 #include "IntegrationRunner.h"
+#include "game/TurnTimeline.h"
 #include "gfx/Camera.h"
 #include "gfx/SceneRenderer.h"
 #include "net/GamesClient.h"
 #include "ui/GameThumbnail.h"
 #include "ui/Hud.h"
+#include "ui/PaneHud.h"
 #include "ui/Menu.h"
 #include "visual/ImageUtil.h"
 
@@ -258,7 +261,15 @@ struct Actor {
   // when the row's id / round / finished flag changes.
   tactics::ui::ThumbnailCache thumbs;
   ui::HudLayout hud;
+  ui::SquadPanelLayout squad;
   tactics::ui::MenuLayout menu;
+  // The turn-timeline strip's history, recorded from the app's game like the
+  // app's own (src/main.cpp); never played back (view only).
+  tactics::TurnTimeline timeline;
+  tactics::TimelinePlayback playback;
+  std::string timelineKey;  // Game id the timeline records.
+  // First in-match frame whose HUD lacked a panel the app draws (issue #540).
+  std::string missingPanel;
   // Per-frame samples (index = global frame).
   // -1: frame reused (picture unchanged), or no 3D scene on screen (gameMs).
   std::vector<double> guiMs;   // ImGui menus/HUD draw time.
@@ -377,7 +388,11 @@ class Recorder : public RunnerHooks {
     if (!actor) return;
     actor->dirty = true;
     Emit(1);
-    if (const glm::vec2* p = actor->hud.FindButton(label)) Click(*actor, p->x, p->y);
+    if (const glm::vec2* p = actor->hud.FindButton(label)) {
+      Click(*actor, p->x, p->y);
+    } else if (const auto p = SquadOrderButton(*actor, label)) {
+      Click(*actor, p->x, p->y);  // The selected figure's squad card.
+    }
     actor->dirty = true;
   }
 
@@ -388,9 +403,14 @@ class Recorder : public RunnerHooks {
       return false;
     }
     actor->dirty = true;
+    ObserveTimeline(*actor, 0.0f);
     std::swap(actor->camera, actor->shotCamera);
     std::swap(actor->cameraKey, actor->shotCameraKey);
+    // Trackers / card frames on a pinned clock: goldens must not depend on
+    // how many frames were filmed before (video vs --no-video).
+    pinnedClock_ = true;
     Render(*actor);
+    pinnedClock_ = false;
     std::swap(actor->camera, actor->shotCamera);
     std::swap(actor->cameraKey, actor->shotCameraKey);
     const Image actual = visual::CaptureFramebuffer(options_.width, options_.height);
@@ -445,6 +465,7 @@ class Recorder : public RunnerHooks {
               std::vector<std::string>* failures_out) {
     for (auto& actor : actors_) {
       if (!actor->encoder.Close()) ok_ = false;
+      if (!actor->missingPanel.empty()) failures_out->push_back(actor->missingPanel);
     }
     if (!ok_) failures_out->push_back("recording error: a video could not be encoded");
     const std::vector<std::string>& failures = *failures_out;
@@ -518,6 +539,39 @@ class Recorder : public RunnerHooks {
     for (auto& actor : actors_) actor->dirty = true;
   }
 
+  // Records the app's turn history for the timeline strip, as the app does
+  // every frame (TurnTimeline::Observe); restarts it for a different game.
+  void ObserveTimeline(Actor& actor, float dt) {
+    App& a = *actor.app;
+    if (!a.remote || a.screen != flow::State::Gameplay || a.game.GetScene().units.empty()) return;
+    if (a.remote->game_id() != actor.timelineKey) {
+      actor.timelineKey = a.remote->game_id();
+      actor.timeline.Reset(a.game);
+      actor.playback.Reset();
+      return;
+    }
+    if (actor.timeline.Observe(a.game, dt)) actor.playback.Reset();
+  }
+
+  // Center of `label`'s order button on the selected figure's squad card.
+  std::optional<glm::vec2> SquadOrderButton(const Actor& actor, const std::string& label) {
+    using Kind = ui::SquadCardAction::Kind;
+    std::optional<Kind> kind;
+    if (label == "Move") kind = Kind::Move;
+    else if (label == "Shoot") kind = Kind::Shoot;
+    else if (label == "Throw") kind = Kind::Throw;
+    else if (label == "Pass") kind = Kind::Pass;
+    const auto selected = actor.app->game.SelectedUnitId();
+    if (!kind || !selected) return std::nullopt;
+    for (const auto& card : actor.squad.cards) {
+      if (card.unitId != *selected) continue;
+      for (const auto& order : card.orders) {
+        if (order.kind == *kind) return (order.min + order.max) * 0.5f;
+      }
+    }
+    return std::nullopt;
+  }
+
   void ClickWorld(Actor& actor, const glm::vec3& world) {
     actor.dirty = true;
     Emit(1);
@@ -539,6 +593,7 @@ class Recorder : public RunnerHooks {
   void Emit(int count, Actor* marked = nullptr, float x = 0, float y = 0, float progress = 0) {
     for (int n = 0; n < count; ++n) {
       for (auto& actor : actors_) {
+        ObserveTimeline(*actor, 1.0f / kFps);
         double guiMs = -1.0, gameMs = -1.0;
         // Without video nothing but `screenshot` steps reads a frame: skip the (slow) render.
         if (options_.video && (actor->dirty || actor->cached.rgb.empty())) {
@@ -635,8 +690,13 @@ class Recorder : public RunnerHooks {
     ImGuiIO& io = ImGui::GetIO();
     io.DisplaySize = ImVec2(static_cast<float>(w), static_cast<float>(h));
     io.DeltaTime = 1.0f / kFps;
+    // Filled by the in-match draw for the panel check after the frame.
+    std::optional<ui::PaneHudInput> hudIn;
+    ui::PaneHudPanels drawn;
+    TeamVisibility hudVisibility;
     auto draw = [&] {
       actor.hud = ui::HudLayout{};
+      actor.squad = ui::SquadPanelLayout{};
       if (actor.notOpen) {
         Banner("The app is not open yet", true);
       } else if (inMatch) {
@@ -648,10 +708,34 @@ class Recorder : public RunnerHooks {
         ui::NetHudInfo net;
         net.committed = a.remote->CommitLocked();
         net.peerReady = a.remote->peerReady();
+        // The app's pane HUD, through the app's own draw path (src/main.cpp):
+        // a human, non-spectating remote client, so squad cards on.
+        const Team team = *a.remote->team();
+        const bool matchOver = a.game.Mode() == InputMode::GameOver;
+        if (!matchOver) hudVisibility = a.game.ComputeVisibility(team);
+        static const bool kLightPreset = false;  // Dark, as debug_ renders.
+        ui::PaneHudInput in;
+        in.game = &a.game;
+        in.team = team;
+        in.planning = planning;
+        in.rect = ui::PaneRect{0, w};
+        in.windowHeight = h;
+        in.camera = &actor.camera;
+        in.time = pinnedClock_ ? 0.0 : static_cast<double>(frames_) / kFps;
+        in.visibility = matchOver ? nullptr : &hudVisibility;
+        in.net = &net;
+        in.lightPreset = &kLightPreset;
+        in.squadPanel = !a.remote->spectating();
+        in.squadForceCollapsed = false;  // No real mouse; ImGui state is shared by actors.
+        in.timeline = &actor.timeline;
+        in.playback = &actor.playback;
         ui::PushThermalHudStyle();
-        ui::DrawHud(a.game, *a.remote->team(), planning, ui::PaneRect{0, w}, h, actor.camera,
-                    &actor.hud, nullptr, &net);
+        ui::PaneHudResult result = ui::DrawPaneHud(in);
         ui::PopThermalHudStyle();
+        actor.hud = std::move(result.layout);
+        actor.squad = std::move(result.squadLayout);
+        hudIn = in;
+        drawn = result.drawn;
         if (!playing || a.remote->peerAway()) {
           Banner(a.remote->peerAway() && playing ? "Opponent is away" : a.remote->StatusText());
         }
@@ -706,6 +790,15 @@ class Recorder : public RunnerHooks {
     ImGui_ImplOpenGL3_NewFrame();
     ImGui::NewFrame();
     draw();
+    // Issue #540: an in-match frame must show every panel the app draws.
+    if (hudIn && actor.missingPanel.empty()) {
+      const char* missing = ui::MissingPaneHudPanel(*hudIn, drawn);
+      if (*missing) {
+        actor.missingPanel = "frame " + std::to_string(frames_) + ": " + actor.name +
+                             "'s HUD is missing the " + missing;
+        std::fprintf(stderr, "%s\n", actor.missingPanel.c_str());
+      }
+    }
     ImGui::Render();
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
     glFinish();
@@ -751,6 +844,7 @@ class Recorder : public RunnerHooks {
   int64_t stepBegan_ = 0;
   int frames_ = 0;
   bool ok_ = true;
+  bool pinnedClock_ = false;  // Screenshot renders: HUD animation clock at 0.
 };
 
 bool ParseArgs(int argc, char** argv, Options* o) {

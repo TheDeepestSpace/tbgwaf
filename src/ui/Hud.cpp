@@ -944,10 +944,10 @@ int PickFigureByTracker(const std::vector<Unit>& units, const gfx::OrbitCamera& 
   return bestId;
 }
 
-void DrawFigureTracker(const Unit& unit, FigureTrackerState state, bool animate, double time,
+bool DrawFigureTracker(const Unit& unit, FigureTrackerState state, bool animate, double time,
                        const PaneRect& rect, int windowHeight, const gfx::OrbitCamera& camera) {
   glm::vec2 boxMin, boxMax;
-  if (!FigureTrackerRect(unit, camera, rect, windowHeight, &boxMin, &boxMax)) return;
+  if (!FigureTrackerRect(unit, camera, rect, windowHeight, &boxMin, &boxMax)) return false;
   const ImVec2 mn(boxMin.x, boxMin.y), mx(boxMax.x, boxMax.y);
   const ImVec2 clipMin(static_cast<float>(rect.x), 0.0f);
   const ImVec2 clipMax(static_cast<float>(rect.x + rect.width), static_cast<float>(windowHeight));
@@ -987,11 +987,13 @@ void DrawFigureTracker(const Unit& unit, FigureTrackerState state, bool animate,
     }
   }
   dl->PopClipRect();
+  return true;
 }
 
-void DrawFigureTrackers(const GameLogic& game, Team team, bool planning, const PaneRect& rect,
-                        int windowHeight, const gfx::OrbitCamera& camera, double time,
-                        const tactics::TeamVisibility* visibility) {
+int DrawFigureTrackers(const GameLogic& game, Team team, bool planning, const PaneRect& rect,
+                       int windowHeight, const gfx::OrbitCamera& camera, double time,
+                       const tactics::TeamVisibility* visibility) {
+  int drawn = 0;
   // Own living figures (never fogged from their own team) carry the full
   // state symbology; a seen living enemy figure gets the plain Pending box
   // (its plan/state is never shown). Pulse/marching only while planning is
@@ -1001,13 +1003,14 @@ void DrawFigureTrackers(const GameLogic& game, Team team, bool planning, const P
     if (!unit.alive) continue;
     if (unit.team != team) {
       if (visibility && !visibility->UnitVisible(unit.id)) continue;
-      DrawFigureTracker(unit, FigureTrackerState::Pending, planning, time, rect, windowHeight,
-                        camera);
+      drawn += DrawFigureTracker(unit, FigureTrackerState::Pending, planning, time, rect,
+                                 windowHeight, camera);
       continue;
     }
-    DrawFigureTracker(unit, TrackerStateFor(game, unit, planning), planning, time, rect,
-                      windowHeight, camera);
+    drawn += DrawFigureTracker(unit, TrackerStateFor(game, unit, planning), planning, time, rect,
+                               windowHeight, camera);
   }
+  return drawn;
 }
 
 SquadPanelActions DrawSquadPanel(const GameLogic& game, Team team, bool planning,

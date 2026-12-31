@@ -9,6 +9,7 @@
 #include <cfloat>
 #include <cmath>
 #include <optional>
+#include <string>
 #include <utility>
 #include <cstdio>
 #include <vector>
@@ -16,12 +17,14 @@
 #include <imgui.h>
 
 #include "game/GameLogic.h"
+#include "game/TurnTimeline.h"
 #include "game/Types.h"
 #include "game/Unit.h"
 #include "gfx/Camera.h"
 #include "test_shard.h"
 #include "test_util.h"
 #include "ui/Hud.h"
+#include "ui/PaneHud.h"
 
 using tactics::GameLogic;
 using tactics::Scene;
@@ -218,6 +221,58 @@ void TestVisualPresetPopup() {
   frame(&dark);
 }
 
+// Issue #540: the shared pane HUD (app + integration films) draws every
+// panel -- trackers, Round panel, squad cards, timeline -- and the panel
+// check names whichever one a frame is missing.
+void TestPaneHudDrawsEveryPanel() {
+  GameLogic game(ThreeBlueScene());
+  gfx::OrbitCamera camera;
+  tactics::TurnTimeline timeline;
+  timeline.Reset(game);  // The Start tick.
+  tactics::TimelinePlayback playback;
+  const bool lightPreset = false;
+  ui::PaneHudInput in;
+  in.game = &game;
+  in.team = Team::Blue;
+  in.planning = true;
+  in.rect = ui::PaneRect{0, 960};
+  in.windowHeight = 540;
+  in.camera = &camera;
+  in.lightPreset = &lightPreset;
+  in.squadPanel = true;
+  in.squadForceCollapsed = false;
+  in.timeline = &timeline;
+  in.playback = &playback;
+  ui::PaneHudResult result;
+  for (int i = 0; i < 3; ++i) {  // Auto-resize windows settle over a couple of frames.
+    BeginFrame(960.0f, 540.0f);
+    result = ui::DrawPaneHud(in);
+    ImGui::EndFrame();
+  }
+  CHECK(result.drawn.trackers == 4);  // Three own figures + the (unfogged) enemy.
+  CHECK(result.drawn.roundPanel);
+  CHECK(result.drawn.squadPanel);
+  CHECK(result.drawn.timeline);
+  CHECK(result.squadLayout.cards.size() == 3);
+  CHECK(result.layout.FindButton("Commit Round") != nullptr);
+  CHECK(result.layout.FindButton("Live") != nullptr);  // Timeline buttons join the layout.
+  CHECK(result.roundPanelBottom > 2.0f);
+  CHECK(std::string(ui::MissingPaneHudPanel(in, result.drawn)).empty());
+
+  ui::PaneHudPanels missing = result.drawn;
+  missing.roundPanel = false;
+  CHECK(std::string(ui::MissingPaneHudPanel(in, missing)) == "round panel");
+  missing = result.drawn;
+  missing.trackers = 3;
+  CHECK(std::string(ui::MissingPaneHudPanel(in, missing)) == "figure trackers");
+  missing = result.drawn;
+  missing.squadPanel = false;
+  CHECK(std::string(ui::MissingPaneHudPanel(in, missing)) == "squad panel");
+  missing = result.drawn;
+  missing.timeline = false;
+  CHECK(std::string(ui::MissingPaneHudPanel(in, missing)) == "turn timeline");
+}
+
 int main(int argc, char** argv) {
   IMGUI_CHECKVERSION();
   ImGui::CreateContext();
@@ -228,6 +283,7 @@ int main(int argc, char** argv) {
       TBG_TEST(TestSquadPanelCollapsedLayout),
       TBG_TEST(TestTrackerRectHitTesting),
       TBG_TEST(TestVisualPresetPopup),
+      TBG_TEST(TestPaneHudDrawsEveryPanel),
   };
   const bool ok = RunSelectedTests(argc, argv, cases);
   ImGui::DestroyContext();

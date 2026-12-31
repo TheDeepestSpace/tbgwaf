@@ -54,6 +54,7 @@
 #include "net/BuilderSceneSync.h"
 #include "ui/BuilderPanel.h"
 #include "ui/Hud.h"
+#include "ui/PaneHud.h"
 #include "ui/GameThumbnail.h"
 #include "ui/ThumbnailCache.h"
 #include "ui/Menu.h"
@@ -2656,17 +2657,37 @@ int main() {
         netInfo.peerReady = remote->peerReady();
         netInfoPtr = &netInfo;
       }
-      // Figure state trackers (2D boxes over the pane team's own figures and
-      // every seen enemy figure; these replaced the 3D ground rings).
-      ui::DrawFigureTrackers(*paneGame[pane], paneTeam(pane),
-                             hudHumanPlanning && !replayActive[pane], paneRects[pane],
-                             windowHeight, cameras[pane], ImGui::GetTime(),
-                             fogActive ? &paneVisibility[pane] : nullptr);
-      const ui::HudActions hud = ui::DrawHud(*paneGame[pane], paneTeam(pane), hudHumanPlanning && !replayActive[pane],
-                                             paneRects[pane], windowHeight, cameras[pane],
-                                             pane == 0 ? &hudLayout0 : nullptr,
-                                             pane == 0 ? &roundPanelBottom : nullptr,
-                                             netInfoPtr, &lightPresetActive);
+      // The pane's whole HUD -- trackers, Round panel + action menu, squad
+      // cards, timeline strip -- through the one draw path the integration
+      // films use too (ui::DrawPaneHud, issue #540). Presses are applied below.
+      ui::PaneHudInput hudIn;
+      hudIn.game = paneGame[pane];
+      hudIn.team = paneTeam(pane);
+      hudIn.planning = hudHumanPlanning && !replayActive[pane];
+      hudIn.rect = paneRects[pane];
+      hudIn.windowHeight = windowHeight;
+      hudIn.camera = &cameras[pane];
+      hudIn.time = ImGui::GetTime();
+      hudIn.visibility = fogActive ? &paneVisibility[pane] : nullptr;
+      hudIn.net = netInfoPtr;
+      hudIn.lightPreset = &lightPresetActive;
+      // Squad profile cards panel (issue #425): not drawn where there is no
+      // human squad owner -- Jev's instance, the Jev-vs-Jev spectator, a
+      // spectating remote client, or the builder hotseat (one screen plays
+      // both teams; its scenes also carry arbitrary casts the panel isn't
+      // sized for).
+      hudIn.squadPanel = squadPanelAllowed;
+      // Turn timeline strip (issue #143). Each pane drives its own playback:
+      // one player can replay while the other plans.
+      hudIn.timeline = &timeline;
+      hudIn.playback = &timelinePlayback[pane];
+      const ui::PaneHudResult paneHud = ui::DrawPaneHud(hudIn);
+      if (pane == 0) {
+        hudLayout0 = paneHud.layout;
+        squadPanelLayout = paneHud.squadLayout;
+        roundPanelBottom = paneHud.roundPanelBottom;
+      }
+      const ui::HudActions& hud = paneHud.hud;
       // A look setting, not a match action: honoured during replay too.
       if (hud.lightPreset) {
         nextVisualPreset = *hud.lightPreset ? gfx::VisualPreset::Light : gfx::VisualPreset::Dark;
@@ -2738,16 +2759,9 @@ int main() {
         }
       }
 
-      // Squad profile cards panel (issue #425): the pane player's own squad,
-      // bottom-left. Not drawn where there is no human squad owner -- Jev's
-      // instance, the Jev-vs-Jev spectator, a spectating remote client, or
-      // the builder hotseat (one screen plays both teams; its scenes also
-      // carry arbitrary casts the panel isn't sized for).
-      if (squadPanelAllowed) {
-        const ui::SquadPanelActions squadUi = ui::DrawSquadPanel(
-            *paneGame[pane], paneTeam(pane), hudHumanPlanning && !replayActive[pane],
-            paneRects[pane], windowHeight, cameras[pane], std::nullopt, std::nullopt,
-            ImGui::GetTime(), pane == 0 ? &squadPanelLayout : nullptr);
+      // Squad card presses: the pane player's own squad.
+      {
+        const ui::SquadPanelActions& squadUi = paneHud.squad;
         if (squadUi.card) {
           const ui::SquadCardAction& card = *squadUi.card;
           using CardKind = ui::SquadCardAction::Kind;
@@ -2797,11 +2811,9 @@ int main() {
         }
       }
 
-      // Turn timeline strip (issue #143). Each pane drives its own playback:
-      // one player can replay while the other plans.
+      // Timeline strip presses drive this pane's own playback.
       auto& playback = timelinePlayback[pane];
-      const ui::TimelineActions timelineUi =
-          ui::DrawTimeline(timeline, playback, paneTeam(pane), paneRects[pane], windowHeight);
+      const ui::TimelineActions& timelineUi = paneHud.timeline;
       if (timelineUi.seekTick) playback.SeekTick(timeline, game, *timelineUi.seekTick);
       if (timelineUi.seekFrame) playback.SeekFrame(timeline, game, *timelineUi.seekFrame);
       if (timelineUi.togglePlay) playback.TogglePlay(timeline, game);

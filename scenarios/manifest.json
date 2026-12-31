@@ -1,5 +1,5 @@
 {
-  "commit": "a4ff2fd0e770d7b03a86e33a0ba4d0f1044f973a",
+  "commit": "1a912a49d979fba20df5197536946432ae76b8c1",
   "scenarios": {
     "tests/scenarios/bomb_building_collapse_kills_figure.yaml": {
       "stem": "bomb_building_collapse_kills_figure",
@@ -13,6 +13,11 @@
     },
     "tests/scenarios/bomb_debris_knocks_out_figure.yaml": {
       "stem": "bomb_debris_knocks_out_figure",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/bomb_debris_mover_stops.yaml": {
+      "stem": "bomb_debris_mover_stops",
       "ok": true,
       "have_video": true
     },
@@ -168,6 +173,11 @@
     },
     "tests/scenarios/demo_odd_ragdoll_repro.yaml": {
       "stem": "demo_odd_ragdoll_repro",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/diorama_urban.yaml": {
+      "stem": "diorama_urban",
       "ok": true,
       "have_video": true
     },

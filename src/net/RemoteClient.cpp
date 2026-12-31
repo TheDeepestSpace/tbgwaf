@@ -825,7 +825,9 @@ void RemoteClient::SendDetonateBomb(float at) {
 int RemoteClient::QueueAction(Action action) {
   action.seq = nextSeq_++;
   lastSentSeq_ = action.seq;
-  Queue(EncodeAction(action));
+  // Exact numbers: the server re-plans these waypoints, and a click at the
+  // edge of the move range must price the same there as it did here.
+  outgoing_.push_back(EncodeAction(action).Dump(/*exact=*/true));
   return action.seq;
 }
 

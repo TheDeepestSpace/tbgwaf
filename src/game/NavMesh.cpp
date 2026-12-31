@@ -745,6 +745,90 @@ const std::vector<int>& NavMesh::SurfaceCandidates(float x, float z) const {
   return surfaceGrid_[static_cast<size_t>(gz) * gridNx_ + gx];
 }
 
+bool ReachField::Admits(const glm::vec3& p, float layerTolerance) const {
+  if (nx <= 0 || nz <= 0 || step <= 0.0f) return false;
+  const float inf = std::numeric_limits<float>::infinity();
+  // Price of node (ix, iz) on p's layer: its reached sample there (grid or
+  // stacked), or none. *height is the sample's surface height.
+  const auto reachedPrice = [&](int ix, int iz, float* height) {
+    if (ix < 0 || iz < 0 || ix >= nx || iz >= nz) return inf;
+    const int node = iz * nx + ix;
+    float best = inf;
+    if (Reached(ix, iz) && std::fabs(p.y - surfaceY[node]) <= layerTolerance) {
+      best = dist[node];
+      *height = surfaceY[node];
+    }
+    auto it = std::lower_bound(stacked.begin(), stacked.end(), node,
+                               [](const StackedSample& s, int n) { return s.node < n; });
+    for (; it != stacked.end() && it->node == node; ++it) {
+      if (it->endpointBlocked || it->dist > budget || it->dist >= best) continue;
+      if (std::fabs(p.y - it->surfaceY) > layerTolerance) continue;
+      best = it->dist;
+      *height = it->surfaceY;
+    }
+    return best;
+  };
+  static const int kMoves[16][2] = {{1, 0},  {-1, 0}, {0, 1},  {0, -1}, {1, 1},  {1, -1},
+                                    {-1, 1}, {-1, -1}, {2, 1},  {2, -1}, {-2, 1}, {-2, -1},
+                                    {1, 2},  {1, -2}, {-1, 2}, {-1, -2}};
+  const float fx = (p.x - minX) / step, fz = (p.z - minZ) / step;
+  const int ix = static_cast<int>(std::floor(fx)), iz = static_cast<int>(std::floor(fz));
+  const float u = std::clamp(fx - ix, 0.0f, 1.0f), v = std::clamp(fz - iz, 0.0f, 1.0f);
+  float corner[4];
+  float fallback = inf;
+  bool priced = true;
+  for (int k = 0; k < 4; ++k) {
+    const int cx = ix + (k & 1), cz = iz + (k >> 1);
+    float height = p.y;
+    const float reached = reachedPrice(cx, cz, &height);
+    if (std::isfinite(reached)) {
+      corner[k] = reached;
+      continue;
+    }
+    // Unreached: priced from its reached neighbours (the frontier overlay's
+    // estimate), never below the budget. A wall node has no price.
+    const bool inGrid = cx >= 0 && cz >= 0 && cx < nx && cz < nz;
+    const int node = inGrid ? cz * nx + cx : -1;
+    const bool wall = !inGrid || (!walkable.empty() && walkable[node] == 0 &&
+                                  std::fabs(p.y - surfaceY[node]) <= layerTolerance);
+    float estimate = inf;
+    if (!wall) {
+      for (const auto& m : kMoves) {
+        float unused = 0.0f;
+        const float d = reachedPrice(cx + m[0], cz + m[1], &unused);
+        estimate = std::min(estimate, d + step * std::hypot(static_cast<float>(m[0]),
+                                                            static_cast<float>(m[1])));
+      }
+    }
+    corner[k] = std::isfinite(estimate) ? std::max(estimate, std::nextafter(budget, inf)) : inf;
+    priced &= std::isfinite(corner[k]);
+  }
+  // A reached node within a cell and a half, plus the straight hop: p on
+  // an obstacle's padded face (the walk's own edge) sits past the last
+  // walkable node, with only unwalkable corners around it.
+  for (int cz = iz - 1; cz <= iz + 2; ++cz) {
+    for (int cx = ix - 1; cx <= ix + 2; ++cx) {
+      const glm::vec2 at(minX + cx * step, minZ + cz * step);
+      if (glm::distance(at, glm::vec2(p.x, p.z)) > 1.5f * step) continue;
+      float height = p.y;
+      const float reached = reachedPrice(cx, cz, &height);
+      if (!std::isfinite(reached)) continue;
+      fallback = std::min(fallback, reached + glm::distance(glm::vec3(at.x, height, at.y), p));
+    }
+  }
+  for (const glm::vec4& seed : seeds) {
+    const glm::vec3 at(seed);
+    if (std::fabs(at.y - p.y) > layerTolerance) continue;
+    if (glm::length(glm::vec2(at.x - p.x, at.z - p.z)) > 1.5f * step) continue;
+    fallback = std::min(fallback, seed.w + glm::distance(at, p));
+  }
+  if (fallback <= budget) return true;
+  if (!priced) return false;
+  const float bottom = corner[0] + (corner[1] - corner[0]) * u;
+  const float top = corner[2] + (corner[3] - corner[2]) * u;
+  return bottom + (top - bottom) * v <= budget;
+}
+
 ReachField NavMesh::ComputeReachField(const glm::vec3& start, float budget, float step,
                                       const MovingBlockers* blockers) const {
   ReachField field;
@@ -778,9 +862,10 @@ ReachField NavMesh::ComputeReachField(const glm::vec3& start, float budget, floa
   // Pre-price each landing reached within the budget once.
   std::vector<Landing> groundLandings, surfaceLandings;
   float reach = budget;
-  if (start == routeOrigin_) {
+  if (TraversalsFrom(start)) {
     for (const Landing& landing : LandingsWithin(budget)) {
       (landing.surface < 0 ? groundLandings : surfaceLandings).push_back(landing);
+      field.seeds.emplace_back(landing.exit, landing.cost);
       const glm::vec3 d = glm::abs(landing.exit - start);
       reach = std::max(reach, std::max(d.x, d.z) + budget - landing.cost);
     }

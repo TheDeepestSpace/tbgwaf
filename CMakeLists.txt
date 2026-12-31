@@ -431,6 +431,10 @@ else()
     target_link_libraries(tactics_traversal_tests PRIVATE tactics_server_lib)
     add_test(NAME traversal_tests COMMAND tactics_traversal_tests)
 
+    add_executable(tactics_move_boundary_tests tests/move_boundary_tests.cpp)
+    target_link_libraries(tactics_move_boundary_tests PRIVATE tactics_server_lib)
+    add_test(NAME move_boundary_tests COMMAND tactics_move_boundary_tests)
+
     # "integration" suite: headless apps (menu flow + RemoteClient + GamesClient)
     # against a real test-control server with a temp SQLite DB, including
     # server restarts and killed clients. Scenarios: tests/integration/*.yaml.

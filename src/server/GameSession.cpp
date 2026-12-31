@@ -45,9 +45,12 @@ GameSession::GameSession(uint32_t seed, std::string mapKind, bool ctf, int round
       roundLimit_(roundLimit),
       game_(GenerateMatchScene(seed, mapKind_, ctf_, roundLimit_)) {
   game_.SetMatchSeed(seed_);  // Explosion seeds hash it (issue #350).
+  game_.SetMoveRangeGate(false);  // Orders are held to the exact budget.
 }
 
-GameSession::GameSession(const Scene& scene) : seed_(0), fixedScene_(scene), game_(scene) {}
+GameSession::GameSession(const Scene& scene) : seed_(0), fixedScene_(scene), game_(scene) {
+  game_.SetMoveRangeGate(false);
+}
 
 void GameSession::ConfigureForTest(bool friendlyFire, bool figureOverlapCheck,
                                    std::vector<float> shotRolls) {

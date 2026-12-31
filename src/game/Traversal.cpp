@@ -75,7 +75,9 @@ const PathRide* RideAtSegment(const std::vector<PathRide>& rides, size_t segment
 
 float SegmentCost(float length, const PathRide* ride, float speed) {
   if (!ride) return length;
-  if (ride->traversal.Active()) return speed * ride->traversal.Remaining();
+  if (ride->traversal.Active()) {
+    return TraversalCost(ride->traversal.link, speed, ride->traversal.phase);
+  }
   return length * constants::kZiplineCostFactor;
 }
 
@@ -626,7 +628,7 @@ void NavMesh::PrepareTraversals(const std::vector<Obstacle>& obstacles, glm::vec
     for (size_t i = 0; i < spans_.size(); ++i) {
       if (closed[i]) continue;
       const TraversalSpan& span = spans_[i];
-      const float price = span.At(0.0f).Seconds() * speed;
+      const float price = TraversalCost(span.At(0.0f), speed);
       std::vector<glm::vec3> walk;
       // The nearest take-off; if no straight hop reaches it, try others.
       for (const float u : {span.Closest(from), 0.5f, 0.0f, 1.0f}) {
@@ -734,7 +736,7 @@ NavMesh::SlidRoute NavMesh::Slide(const LinkRoute& route, glm::vec3 goal) const 
   }
   for (size_t i = 0; i < n; ++i) {
     const TraversalLink link = slid.spans[i]->At(slid.u[i]);
-    slid.bound += glm::distance(before(i), link.from) + link.Seconds() * routeSpeed_;
+    slid.bound += glm::distance(before(i), link.from) + TraversalCost(link, routeSpeed_);
   }
   slid.bound += glm::distance(slid.spans.back()->At(slid.u.back()).to, goal);
   return slid;
@@ -820,14 +822,17 @@ std::vector<NavMesh::Landing> NavMesh::LandingsWithin(float budget) const {
     if (length < 0.05f) continue;
     const glm::vec3 from = route.prev < 0 ? routeOrigin_ : linkRoutes_[route.prev].path.back();
     const float walked = route.prev < 0 ? 0.0f : linkRoutes_[route.prev].cost;
-    const float price = span.At(0.0f).Seconds() * routeSpeed_;
+    const float price = TraversalCost(span.At(0.0f), routeSpeed_);
     const int steps = static_cast<int>(std::ceil(length));
     for (int k = 0; k <= steps; ++k) {
       const TraversalLink link = span.At(static_cast<float>(k) / steps);
       if (walked + glm::distance(from, link.from) + price > budget) continue;
       std::vector<glm::vec3> walk;
       if (!LinkApproach(from, link.from, &walk) || walk.empty()) continue;
-      const float cost = walked + MovePathCost(walk, {}, routeSpeed_) + price;
+      // Priced as the planner prices the same leg: the walk plus the ride.
+      walk.push_back(link.to);
+      const PathRide ride{static_cast<int>(walk.size()) - 2, -1, {link}};
+      const float cost = walked + MovePathCost(walk, {ride}, routeSpeed_);
       if (cost > budget) continue;
       landings.push_back({link.to, FindWalkSurfaceContaining(link.to.x, link.to.z, link.to.y), cost});
     }
@@ -845,7 +850,7 @@ bool NavMesh::FindMovePath(glm::vec3 start, glm::vec3 goal, float budget,
     const float cost = MovePathCost(*path, {}, routeSpeed_);
     if (cost <= budget) best = cost;
   }
-  if (start == routeOrigin_) {
+  if (TraversalsFrom(start)) {
     std::vector<SlidRoute> slid;
     for (const auto& route : linkRoutes_) {
       // Skip routes that cannot win wherever their crossings are taken: the
@@ -854,7 +859,7 @@ bool NavMesh::FindMovePath(glm::vec3 start, glm::vec3 goal, float budget,
       float least = ToSegment(goal, last.toA, last.toB);
       const LinkRoute* first = &route;
       for (;; first = &linkRoutes_[first->prev]) {
-        least += spans_[first->span].At(0.0f).Seconds() * routeSpeed_;
+        least += TraversalCost(spans_[first->span].At(0.0f), routeSpeed_);
         if (first->prev < 0) break;
       }
       least += ToSegment(routeOrigin_, spans_[first->span].fromA, spans_[first->span].fromB);

@@ -2982,9 +2982,9 @@ std::optional<glm::vec3> GameLogic::ResolveMoveRay(const glm::vec3& origin,
   constexpr float kLayerTolerance = 1.0f;
   if (const ReachField* frontier = MoveFrontier()) {
     for (const WalkableHit& hit : hits) {
-      if (frontier->CoversPoint(hit.point, kLayerTolerance)) return hit.point;
+      if (frontier->Admits(hit.point, kLayerTolerance)) return hit.point;
       for (const ZiplineFrontier& zipline : ziplineFrontiers_) {
-        if (zipline.field.CoversPoint(hit.point, kLayerTolerance)) return hit.point;
+        if (zipline.field.Admits(hit.point, kLayerTolerance)) return hit.point;
       }
     }
   }
@@ -3008,6 +3008,7 @@ void GameLogic::ClearQueuedLegs(std::optional<int> unitId) {
 // later rounds, see the others at that round's planned legs, issue #431).
 void GameLogic::RefreshMoveFrontier() {
   moveFrontier_ = ReachField();
+  frontierUnitId_ = -1;
   moveCover_ = CoverMap();
   ziplineFrontiers_.clear();
   ziplineMeshes_.clear();
@@ -3023,6 +3024,9 @@ void GameLogic::RefreshMoveFrontier() {
     const float budget = LegBudget(*mover, roundsAhead);
     moveFrontier_ = navMesh_.ComputeReachField(
         origin, budget, 0.25f, !blockers.trajectories.empty() ? &blockers : nullptr);
+    frontierUnitId_ = mover->id;
+    frontierOrigin_ = origin;
+    frontierRoundsAhead_ = roundsAhead;
     FillLevelEdgeDistances(scene_, &moveFrontier_);
     moveFrontier_.revision = ++frontierRevision_;
     moveCover_ = ComputeCoverMap(sightObstacles_, moveFrontier_);
@@ -3178,6 +3182,21 @@ bool GameLogic::PlanLeg(const Unit& mover, const glm::vec3& from, const glm::vec
   return std::isfinite(bestCost);
 }
 
+bool GameLogic::InsideMoveFrontier(const Unit& mover, const glm::vec3& origin,
+                                   size_t roundsAhead, const glm::vec3& goal) const {
+  if (!moveRangeGate_ || frontierUnitId_ != mover.id || frontierOrigin_ != origin ||
+      frontierRoundsAhead_ != roundsAhead || moveFrontier_.nx == 0) {
+    return true;  // No frontier up for this leg (disabled, e.g. AI trials).
+  }
+  // Same layer tolerance as ResolveMoveRay's pick.
+  constexpr float kLayerTolerance = 1.0f;
+  if (moveFrontier_.Admits(goal, kLayerTolerance)) return true;
+  for (const ZiplineFrontier& zipline : ziplineFrontiers_) {
+    if (zipline.field.Admits(goal, kLayerTolerance)) return true;
+  }
+  return false;
+}
+
 size_t GameLogic::NextLegRoundsAhead() const {
   const Unit* mover = FindUnit(selectedUnitId_.value_or(-1));
   if (!mover || mover->plan.type != PlannedActionType::Move || mover->plan.movePath.empty() ||
@@ -3197,7 +3216,24 @@ GameLogic::LegFit GameLogic::FitLegAroundFigures(const Unit& mover, const glm::v
                                                  std::vector<PathRide>* rides) {
   // On Blocked `path` keeps the plain leg when one exists (callers tell
   // "blocked by a figure" from "unreachable" by it).
-  if (!PlanLeg(mover, MoveChainEnd(), goal, path, rides, LegBudget(mover, roundsAhead))) {
+  const glm::vec3 origin = MoveChainEnd();
+  if (!PlanLeg(mover, origin, goal, path, rides, LegBudget(mover, roundsAhead))) {
+    return LegFit::Blocked;
+  }
+  // The boundary the player sees is the move range: a spot just past it
+  // that the exact route would still squeeze into the budget is refused as
+  // well (unreachable, not blocked by a figure). Judged where the leg
+  // really ends: the click snapped onto its surface and off any padding.
+  // (Off on the server, SetMoveRangeGate.)
+  if (!InsideMoveFrontier(mover, origin, roundsAhead, path->back())) {
+    // Carved out of a frontier timed against the others' plans: still
+    // "blocked by a figure" when the plain leg meets one.
+    if (!moveFrontier_.endpointBlocked.empty() &&
+        LegOverlapsFigure(mover, *path, *rides, roundsAhead)) {
+      return LegFit::Blocked;
+    }
+    path->clear();
+    rides->clear();
     return LegFit::Blocked;
   }
   if (!LegOverlapsFigure(mover, *path, *rides, roundsAhead)) return LegFit::Clear;

@@ -25,6 +25,13 @@ struct TraversalLink {
   glm::vec3 Position(float phase) const;
 };
 
+// Move cost of a crossing (from `phase` on): the one price the planner,
+// the move boundary and the server's re-check all charge for it. It depends
+// on the kind only, so every crossing of a span costs the same.
+inline float TraversalCost(const TraversalLink& link, float speed, float phase = 0.0f) {
+  return speed * ((1.0f - phase) * link.Seconds());
+}
+
 // A contiguous stretch of roof edge over which one crossing stays valid.
 // Take-off and landing slide together: every u in [0, 1] is a crossing.
 // Window vaults are discrete (both ends coincide).
@@ -46,7 +53,7 @@ struct TraversalState {
   TraversalLink link;
   float phase = 0.0f;
   bool Active() const { return link.kind != TraversalKind::None; }
-  float Remaining() const { return Active() ? (1.0f - phase) * link.Seconds() : 0.0f; }
+  float Remaining() const { return Active() ? TraversalCost(link, 1.0f, phase) : 0.0f; }
   float Tuck() const;
 };
 

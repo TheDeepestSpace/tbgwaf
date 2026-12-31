@@ -187,6 +187,20 @@ struct ReachField {
     }
     return false;
   }
+  // Exact point prices the grid cannot hold: crossing landings within the
+  // budget, (x, y, z) and cost in w. Admits takes a short hop from them.
+  std::vector<glm::vec4> seeds;
+  // True when the move boundary drawn from this field contains `p`, i.e. a
+  // click there is a destination the planner must accept. Unlike
+  // CoversPoint (nearest node), this prices the point itself: the bilinear
+  // interpolation of the four surrounding nodes' prices on p's layer, an
+  // unreached node priced from its reached neighbours as the frontier
+  // overlay does (so the zero crossing on each cell edge is where the drawn
+  // budget line crosses it). It also admits p within the budget by a
+  // straight hop from a reached node or a seed less than a cell and a half
+  // away -- e.g. on an obstacle's padded face, past the last walkable node.
+  // A reached node is always admitted.
+  bool Admits(const glm::vec3& p, float layerTolerance) const;
   // Sheets only: true when some sample of the parent field (any sheet)
   // reaches `node` within kReachLayerStep of height `y` -- movement
   // continues there on a stacked sibling layer, so the spot is not a real
@@ -284,6 +298,11 @@ class NavMesh {
   // remains walk-only (e.g. for taking cover or approaching a zipline).
   void PrepareTraversals(const std::vector<Obstacle>& obstacles, glm::vec3 start,
                          float speed, float budget);
+  // Traversal routes exist for legs from the PrepareTraversals origin only.
+  // Every leg, chained and later-round ones included, gets them: GameLogic
+  // re-prepares at the leg's own start (EnsureNavMeshFor(MoveChainEnd()))
+  // before the frontier, the planner or the server's re-check use the mesh.
+  bool TraversalsFrom(glm::vec3 start) const { return start == routeOrigin_; }
   bool FindMovePath(glm::vec3 start, glm::vec3 goal, float budget,
                     std::vector<glm::vec3>* path, std::vector<PathRide>* rides) const;
   // One representative crossing (mid-span) per entry of TraversalSpans().

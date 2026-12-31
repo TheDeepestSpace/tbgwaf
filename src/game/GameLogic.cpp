@@ -1,4 +1,5 @@
 #include "game/GameLogic.h"
+#include "game/BlastModel.h"
 
 #include <algorithm>
 #include <cmath>
@@ -655,6 +656,13 @@ void GameLogic::OnWorldChanged() {
 }
 
 bool GameLogic::RubbleAtRestNow(const Obstacle& o) const {
+  // Game over leaves the round counter on the last round, which has played
+  // out: its chunks have landed. Without this a rebuilt cache (a snapshot
+  // import) sees through rubble the simulating side already blocks on.
+  if (mode_ == InputMode::GameOver && o.kind == ObstacleKind::Rubble &&
+      o.rubble.landRound <= roundNumber_) {
+    return true;
+  }
   return RubbleAtRest(o, roundNumber_, mode_ == InputMode::Executing, executionElapsed_);
 }
 
@@ -839,6 +847,7 @@ bool GameLogic::ApplyDestructionPlan(const BombSpec& spec) {
   // round clock (ApplyDueWorldChanges); outside one there is no clock to wait
   // on and the whole plan applies at once.
   const double now = ExecutionClock();
+  applyingBlast_ = spec;
   for (WorldChange& change : PlanDestruction(scene_, spec)) {
     const float delay = std::max(0.0f, change.at);
     if (executing && (delay > 0.0f || !pendingWorld_.empty())) {
@@ -849,6 +858,7 @@ bool GameLogic::ApplyDestructionPlan(const BombSpec& spec) {
     }
     any |= ApplyWorldChangeNow(std::move(change));
   }
+  applyingBlast_.reset();
   return any;
 }
 
@@ -954,11 +964,23 @@ void GameLogic::DropFiguresThroughHole(const WorldChange& c, const std::vector<i
       const float y = SurfaceHeightAt(s, p.x, p.z);
       if (y < p.y - 0.5f) support = std::max(support, y);
     }
-    glm::vec3 dir = hasRect ? p - glm::vec3(0.5f * (x0 + x1), p.y, 0.5f * (z0 + z1))
-                            : glm::vec3(0.0f);
+    // A blast that broke the floor from below throws the figure like any
+    // blast victim (away + up at the blast's push, BlastModel.h) -- the slab
+    // shielded it from the kill, not from the lift (#446). Anything else
+    // (collapse follow-ons, a blast above the floor) stays a plain topple.
+    float push = 0.0f;
+    glm::vec3 dir(0.0f);
+    if (applyingBlast_ && applyingBlast_->position.y < p.y - 0.25f) {
+      const glm::vec3 torso = p + glm::vec3(0.0f, constants::kTorsoAimHeight, 0.0f);
+      push = BlastPush(glm::distance(torso, applyingBlast_->position), applyingBlast_->radius);
+      dir = p - applyingBlast_->position;
+    }
+    if (push <= 0.0f) {
+      dir = hasRect ? p - glm::vec3(0.5f * (x0 + x1), p.y, 0.5f * (z0 + z1)) : glm::vec3(0.0f);
+    }
     dir.y = 0.0f;
     if (glm::length(dir) < 1e-4f) dir = unit.FacingDirection();
-    KnockDown(unit, glm::normalize(dir));
+    KnockDown(unit, glm::normalize(dir), push > 0.0f, push);
     unit.knockdownDrop = std::max(0.0f, p.y - support);
   }
 }
@@ -2215,6 +2237,10 @@ void GameLogic::AdvanceExecutingTick(float dtSeconds) {
       flagTouches.push_back({mover->id, from + distanceWalked / mover->runSpeed});
     };
     if (flagLoose && TouchesFlag(mover->position)) NoteTouch(0.0f);
+    // A visible chunk about to land in (or already sitting on) the path
+    // ahead ends the move here (issue #527): the loop below then has
+    // nothing left to walk and the figure holds where it stands.
+    StopForVisibleDebris(move, *mover);
     while (remaining > 0.0f && move.segment + 1 < move.path.size()) {
       const glm::vec3& segStart = move.path[move.segment];
       const glm::vec3& segEnd = move.path[move.segment + 1];
@@ -2541,6 +2567,155 @@ void GameLogic::CrushFiguresUnderDebris() {
       }
     }
   }
+}
+
+bool GameLogic::StopForVisibleDebris(ActiveMove& move, Unit& mover) {
+  if (worldLog_.empty() || move.segment + 1 >= move.path.size()) return false;
+  if (move.ridingZipline >= 0 || !(mover.runSpeed > 0.0f)) return false;
+  // Same body column as CrushFiguresUnderDebris, kept clear by a margin.
+  constexpr float kFigureRadius = 0.3f;
+  constexpr float kSampleDt = 0.1f;
+  const float pad = kFigureRadius + constants::kDebrisStopClearance;
+  const float horizon =
+      std::min(constants::kDebrisStopLookahead, constants::kRoundDuration - executionElapsed_);
+  if (!(horizon >= kSampleDt)) return false;
+
+  // Where the figure's feet will be over the lookahead if it keeps walking
+  // its path (stopping at a zipline leg: a rider is committed to the cable).
+  // Only points ahead count: a chunk beside where it stands now, or behind
+  // it, is not in its way.
+  struct Sample {
+    float tau;
+    glm::vec3 foot;
+  };
+  std::vector<Sample> samples;
+  {
+    glm::vec3 pos = mover.position;
+    size_t seg = move.segment;
+    const float stepDist = kSampleDt * mover.runSpeed;
+    for (float tau = kSampleDt; tau <= horizon + 1e-4f; tau += kSampleDt) {
+      float need = stepDist;
+      while (need > 0.0f && seg + 1 < move.path.size() && !RideAtSegment(move.rides, seg)) {
+        const glm::vec3& end = move.path[seg + 1];
+        const float d = glm::distance(pos, end);
+        if (d <= need) {
+          pos = end;
+          need -= d;
+          ++seg;
+        } else {
+          pos += (end - pos) * (need / d);
+          need = 0.0f;
+        }
+      }
+      if (need >= stepDist) break;  // Path (or its walked part) is done.
+      samples.push_back({tau, pos});
+      if (need > 0.0f) break;
+    }
+  }
+  if (samples.empty()) return false;
+
+  // What the figure looks along while walking: its current leg.
+  glm::vec3 heading = move.path[move.segment + 1] - mover.position;
+  heading.y = 0.0f;
+  if (glm::length(heading) < 1e-4f) heading = mover.FacingDirection();
+  heading = glm::normalize(heading);
+  Unit viewer = mover;
+  viewer.facingYaw = std::atan2(heading.z, heading.x);
+  const glm::vec3 eye = viewer.EyePosition();
+
+  for (const WorldChange& c : worldLog_) {
+    if (c.kind != WorldChangeKind::Debris || !(c.at > 0.0f)) continue;
+    if (c.pieces.size() != c.flights.size()) continue;
+    // Not thrown yet (DebrisRoundAge holds 0 until the blast): nothing to see.
+    if (c.round >= roundNumber_ && executionElapsed_ < c.at) continue;
+    const float age = DebrisRoundAge(c, roundNumber_, true, executionElapsed_);
+    if (age < 0.0f) continue;
+    // Chunks at rest since before this round are rubble the plan was
+    // already routed around (as in CrushFiguresUnderDebris).
+    const float roundStartAge = DebrisRoundAge(c, roundNumber_, true, 0.0f);
+    for (size_t i = 0; i < c.flights.size(); ++i) {
+      const DebrisFlight& flight = c.flights[i];
+      // Litter never becomes an obstacle: walk on through it.
+      if (!flight.solid || flight.keys.size() < 2) continue;
+      const float duration = flight.Duration();
+      if (duration <= roundStartAge) continue;
+      DebrisShape shape;
+      if (!DebrisPieceShape(c.pieces[i], &shape)) continue;
+      const glm::vec3 com = flight.keys.front().position;
+      float radius = 0.0f;
+      const float half = 0.5f * shape.thickness;
+      std::vector<glm::vec3> corners;
+      for (const glm::vec2& p : shape.outline) {
+        for (const float z : {-half, half}) {
+          const glm::vec3 corner(shape.pose * glm::vec4(p.x, p.y, z, 1.0f));
+          corners.push_back(corner);
+          radius = std::max(radius, glm::distance(corner, com));
+        }
+      }
+      // Does the chunk's body cross the figure's (padded) column at any
+      // point the figure would reach over the lookahead?
+      bool inPath = false;
+      for (const Sample& s : samples) {
+        const float future = DebrisRoundAge(c, roundNumber_, true, executionElapsed_ + s.tau);
+        const glm::mat4 track = DebrisPose(flight, std::min(future, duration));
+        const glm::vec3 centre(track * glm::vec4(com, 1.0f));
+        const glm::vec2 foot(s.foot.x, s.foot.z);
+        if (glm::distance(foot, glm::vec2(centre.x, centre.z)) > radius + pad) continue;
+        if (centre.y - radius > s.foot.y + constants::kUnitHeight) continue;
+        if (centre.y + radius < s.foot.y) continue;
+        Obstacle body;
+        body.kind = ObstacleKind::Rubble;
+        body.rubble.outline = shape.outline;
+        body.rubble.thickness = shape.thickness;
+        body.rubble.pose = track * shape.pose;
+        const std::vector<glm::vec2> band = RubbleBandFootprint(
+            body, s.foot.y + 0.05f, s.foot.y + constants::kUnitHeight);
+        if (band.size() < 3) continue;
+        const std::vector<glm::vec2> fat = ExpandConvexPolygon(band, pad);
+        if (fat.size() >= 3 && PointInConvexPolygon(foot, fat)) {
+          inPath = true;
+          break;
+        }
+      }
+      if (!inPath) continue;
+      // Can the figure see it where it is now? Its centre or any corner
+      // (nudged just off the body, so a landed chunk does not hide itself)
+      // inside the walking FOV cone with clear line of sight.
+      const glm::mat4 now = DebrisPose(flight, std::min(age, duration));
+      const glm::vec3 centre(now * glm::vec4(com, 1.0f));
+      bool seen = false;
+      const auto sees = [&](const glm::vec3& p) {
+        return InFovCone(eye, heading, p, constants::kShootHalfFovDegrees,
+                         constants::kSightRange) &&
+               LineOfSightClear(eye, p, sightObstacles_, scene_.walkSurfaces, scene_.ground);
+      };
+      seen = sees(centre);
+      for (size_t k = 0; !seen && k < corners.size(); ++k) {
+        const glm::vec3 p(now * glm::vec4(corners[k], 1.0f));
+        const glm::vec3 out = p - centre;
+        const float len = glm::length(out);
+        seen = sees(len > 1e-4f ? p + out * (0.1f / len) : p);
+      }
+      if (!seen) continue;
+
+      // Stop: the rest of the plan is dropped, as for a take-cover hold.
+      move.segment = move.path.size();
+      move.endFacingYaw = viewer.facingYaw;
+      move.endFacingPitch = 0.0f;
+      mover.plan.queuedLegs.clear();
+      mover.plan.queuedLegRides.clear();
+      TruncateChainAfterCurrent(mover.id);
+      if (recorder_.ptr) {
+        char buf[160];
+        std::snprintf(buf, sizeof buf,
+                      "debris stop unit=%d change=%d chunk=%zu exec=%.4f round=%d", mover.id,
+                      c.id, i, executionElapsed_, roundNumber_);
+        LogSim(buf);
+      }
+      return true;
+    }
+  }
+  return false;
 }
 
 bool GameLogic::DivertToNearestCover(Unit& unit, float budget) {
@@ -3368,7 +3543,8 @@ void GameLogic::DetonateGrenade(const ActiveGrenade& grenade) {
                     executionElapsed_, roundNumber_);
       LogSim(buf);
     }
-    KnockDown(unit, dir, true);
+    // Away from the blast centre, scaled by distance (closer = harder throw).
+    KnockDown(unit, dir, true, BlastPush(glm::distance(torso, explosion.position), explosion.radius));
   }
 
   // Destruction: the same fracture plan the debug bomb applies, after the
@@ -3648,7 +3824,7 @@ bool GameLogic::IsFalling(const Unit& unit) {
          unit.knockdownElapsed < constants::kKnockdownMaxSeconds;
 }
 
-void GameLogic::KnockDown(Unit& target, const glm::vec3& dir, bool blast) {
+void GameLogic::KnockDown(Unit& target, const glm::vec3& dir, bool blast, float push) {
   if (recorder_.ptr) {
     char buf[256];
     std::snprintf(buf, sizeof buf,
@@ -3658,9 +3834,9 @@ void GameLogic::KnockDown(Unit& target, const glm::vec3& dir, bool blast) {
     LogSim(buf);
   }
   // up x dir: tipping around this axis leans the figure toward dir.
-  // A blast scales the axis by constants::kBlastAxisLength (visual only: the ragdoll reads the
-  // length as a stronger shove; everything else normalises the axis).
-  const glm::vec3 axis = glm::vec3(dir.z, 0.0f, -dir.x) * (blast ? constants::kBlastAxisLength : 1.0f);
+  // A blast sets the axis length to 1 + push (BlastModel.h; the ragdoll reads it back as the
+  // blast strength; everything else normalises the axis).
+  const glm::vec3 axis = glm::vec3(dir.z, 0.0f, -dir.x) * (blast ? BlastAxisLength(push) : 1.0f);
   if (IsFalling(target)) {
     // Already going down: the new hit shoves the falling body.
     constexpr size_t kMaxImpacts = 8;

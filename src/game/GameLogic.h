@@ -1094,7 +1094,7 @@ class GameLogic {
   // Shoot beat start/re-trigger; `sinceShot` is how long ago the bullet left.
   static void PlayShootBeat(Unit& shooter, float aimYaw, float sinceShot = 0.0f);
   static bool IsFalling(const Unit& unit);  // Downed and still mid-fall.
-  void KnockDown(Unit& target, const glm::vec3& dir, bool blast = false);
+  void KnockDown(Unit& target, const glm::vec3& dir, bool blast = false, float push = 1.0f);
 
   float RollShot();
   // Applies a taken playbook-reaction shot: shooter animation, tracer, plus
@@ -1275,15 +1275,23 @@ class GameLogic {
   // After a world change mid-round: moves whose remaining path lost its
   // footing (a floor hole, a collapsed storey) are rerouted to their
   // destination within the round's remaining budget, or cut short where the
-  // footing ends. Fresh rubble is not a reason to stop (see
+  // footing ends. Fresh rubble is not a reason to reroute (see
   // CrushFiguresUnderDebris: crossing a landing spot is the player's own
-  // gamble).
+  // gamble) -- though a mover that sees a chunk coming into its path stops
+  // short of it (StopForVisibleDebris).
   void RecheckActiveMoves();
   bool worldChangedThisTick_ = false;
 
   // A solid chunk whose body overlaps a figure -- falling onto it, sliding
   // into it, or walked into after it landed this round -- knocks it down.
   void CrushFiguresUnderDebris();
+  // Issue #527: a mover that can see a solid chunk (flying, or landed this
+  // round) about to occupy its path within the next
+  // constants::kDebrisStopLookahead seconds stops where it stands; the rest
+  // of the move plan (queued legs, later chain actions) is dropped, as for
+  // a take-cover hold. Chunks it cannot see (behind it, occluded) and
+  // cosmetic litter never stop it. True when `move` was stopped.
+  bool StopForVisibleDebris(ActiveMove& move, Unit& mover);
   size_t rubbleAtRestCount_ = 0;  // Count RebuildSightObstacles() last saw.
   unsigned long long sightRevision_ = 0;
   // Bumped by every RebuildSightObstacles(), i.e. whenever the geometry a
@@ -1309,10 +1317,16 @@ class GameLogic {
   // Plans and applies a blast's full destruction (collapse, chains, rubble);
   // later-stamped changes wait for the round clock. Shared by bomb and grenade.
   bool ApplyDestructionPlan(const BombSpec& spec);
+  // The blast whose immediate changes ApplyDestructionPlan is applying right
+  // now (empty otherwise, including delayed follow-ons): a figure whose floor
+  // it breaks from below is thrown by it, not just dropped.
+  std::optional<BombSpec> applyingBlast_;
   uint32_t matchSeed_ = 0;
   // A figure left without footing by a floor hole or a removed surface (ids
   // `wasOn` stood on the target before the change) falls: knocked down
-  // (ragdoll) with a drop to whatever support remains below it.
+  // (ragdoll) with a drop to whatever support remains below it. When the hole
+  // came from `applyingBlast_` below the figure's floor, the blast throws the
+  // figure (away + up, BlastModel) instead of a plain topple.
   void DropFiguresThroughHole(const WorldChange& change, const std::vector<int>& wasOn);
 
   InputMode mode_ = InputMode::AwaitingSelection;

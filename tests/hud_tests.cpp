@@ -6,7 +6,10 @@
 
 #include <unistd.h>
 
+#include <cfloat>
 #include <cmath>
+#include <optional>
+#include <utility>
 #include <cstdio>
 #include <vector>
 
@@ -166,6 +169,55 @@ void TestTrackerRectHitTesting() {
   CHECK(ui::PickFigureByTracker({near, far}, camera, rect, 540, p) == 10);
 }
 
+// Visual presets (issue #515): the Round panel's Visual button opens a
+// popup with only Dark / Light, and a tap on the other preset reports it.
+// Without a preset pointer (the visual goldens) there is no button.
+void TestVisualPresetPopup() {
+  GameLogic game(ThreeBlueScene());
+  gfx::OrbitCamera camera;
+  const ui::PaneRect rect{0, 960};
+  ImGuiIO& io = ImGui::GetIO();
+  const auto frame = [&](const bool* light) {
+    BeginFrame(960.0f, 540.0f);
+    ui::HudLayout layout;
+    const ui::HudActions actions =
+        ui::DrawHud(game, Team::Blue, true, rect, 540, camera, &layout, nullptr, nullptr, light);
+    ImGui::EndFrame();
+    return std::make_pair(actions, layout);
+  };
+  CHECK(frame(nullptr).second.FindButton("Visual") == nullptr);
+  const bool dark = false;
+  // Tap at `at` (press and release on separate frames, like a touch).
+  const auto tap = [&](glm::vec2 at) {
+    std::optional<bool> picked;
+    io.AddMousePosEvent(at.x, at.y);
+    frame(&dark);
+    io.AddMouseButtonEvent(0, true);
+    frame(&dark);
+    io.AddMouseButtonEvent(0, false);
+    if (auto a = frame(&dark).first.lightPreset) picked = a;
+    if (auto a = frame(&dark).first.lightPreset) picked = a;
+    return picked;
+  };
+  auto [actions, layout] = frame(&dark);
+  const glm::vec2* visual = layout.FindButton("Visual");
+  CHECK(visual != nullptr);
+  CHECK(layout.FindButton("Light") == nullptr);  // Closed until tapped.
+  if (!visual) return;
+  CHECK(!tap(*visual).has_value());
+  auto open = frame(&dark).second;
+  const glm::vec2* light = open.FindButton("Light");
+  const glm::vec2* darkButton = open.FindButton("Dark");
+  CHECK(light != nullptr && darkButton != nullptr);
+  if (!light || !darkButton) return;
+  // The active preset is a no-op; the other one is reported.
+  CHECK(!tap(*darkButton).has_value());
+  const auto picked = tap(*light);
+  CHECK(picked.has_value() && *picked);
+  io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+  frame(&dark);
+}
+
 int main(int argc, char** argv) {
   IMGUI_CHECKVERSION();
   ImGui::CreateContext();
@@ -175,6 +227,7 @@ int main(int argc, char** argv) {
       TBG_TEST(TestSquadPanelReportsCardLayout),
       TBG_TEST(TestSquadPanelCollapsedLayout),
       TBG_TEST(TestTrackerRectHitTesting),
+      TBG_TEST(TestVisualPresetPopup),
   };
   const bool ok = RunSelectedTests(argc, argv, cases);
   ImGui::DestroyContext();

@@ -4809,6 +4809,9 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
           break;
         }
       }
+      // Empty the meshes too: a scene with no beams matches the cleared key,
+      // so the rebuild below would leave the old beams drawn.
+      for (auto& mesh : beamMeshes_) mesh.SetMesh({}, {});
       beamKey_.clear();
       massingKey_ = massingKey;
       obstacleKey_ = 0;

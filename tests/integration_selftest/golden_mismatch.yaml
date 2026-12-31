@@ -1,0 +1,9 @@
+name: golden_mismatch
+description: >
+  Screenshot against a deliberately wrong golden (solid magenta); integration_gate_selftest
+  expects integration_visual_tests' runner (--strict) and the review page to fail it.
+steps:
+  - server: start
+  - app: [alice]
+  - assert: {app: alice, screen: splash}
+  - screenshot: {app: alice, name: splash}

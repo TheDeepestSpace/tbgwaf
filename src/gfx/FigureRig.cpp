@@ -1,6 +1,7 @@
 #include "gfx/FigureRig.h"
 
 #include "game/Cover.h"
+#include "gfx/FigureDimensions.h"
 #include "gfx/Ragdoll.h"
 
 #include <algorithm>
@@ -19,34 +20,22 @@ using tactics::WeaponType;
 namespace gfx {
 namespace {
 
-// ---------------------------------------------------------------------------
-// Procedural humanoid figure. The visible skin is assembled from overlapping
-// ellipsoids over a small hierarchical biped rig. Upper/lower limbs have
-// separate shoulder/elbow and hip/knee transforms, so the same rig can be
-// sampled by idle, locomotion, aim, recoil, and knockdown animation layers.
-//
-// Figure-local frame: +X forward (FacingDirection), +Y up, +Z the figure's
-// right-hand side. A positive local-Z joint rotation moves a hanging bone
-// forward. The rounded segments overlap at every joint, hiding seams and
-// making the silhouette read as one soft body like the original sketch.
+using namespace figure;
 
-constexpr float kUpperLegLength = 0.22f;
-constexpr float kLowerLegLength = 0.22f;
-constexpr float kLegRadius = 0.14f;
-constexpr float kLegSideOffset = 0.16f;
-constexpr float kHipHeight = 0.42f;
-constexpr float kTorsoHeight = 0.57f;
-constexpr float kTorsoWidth = 0.62f;  // Side to side (Z).
-constexpr float kTorsoDepth = 0.46f;  // Front to back (X).
-// Keep the head centered where the old ellipsoid was, but use its smaller
-// front-to-back radius on every axis so the head is a true sphere.
-constexpr float kHeadCenterHeight = 1.375f;
-constexpr float kHeadRadius = 0.72f * 0.5f;
-constexpr float kShoulderHeight = 0.93f;
-constexpr float kUpperArmLength = 0.26f;
-constexpr float kLowerArmLength = 0.23f;
-constexpr float kArmRadius = 0.11f;
-constexpr float kArmSideOffset = kTorsoWidth * 0.48f;
+constexpr Bone kParent[BoneCount] = {
+    Pelvis, Pelvis, Spine, Chest, Neck,
+    Chest, ClavicleL, UpperArmL, ForearmL,
+    Chest, ClavicleR, UpperArmR, ForearmR,
+    Pelvis, ThighL, ShinL, Pelvis, ThighR, ShinR,
+    HandR, Chest, UpperArmL, UpperArmR, ThighL, ThighR};
+constexpr Bone kJointBone[kRagJointCount] = {
+    Head, Neck, Pelvis, UpperArmL, UpperArmR, ForearmL, ForearmR, HandL, HandR,
+    ThighL, ThighR, ShinL, ShinR, FootL, FootR};
+
+glm::mat4 Offset(float x, float y, float z) {
+  return glm::translate(glm::mat4(1.0f), glm::vec3(x, y, z));
+}
+
 constexpr float kArmSplay = glm::radians(28.0f);
 
 // Compact retarget of the Idle and Walking clips from RobotExpressive.glb
@@ -272,6 +261,11 @@ struct RidePose {
   float hip = 0.0f;       // Glide hip angle (before the mount/landing beats).
   float knee = 0.0f;
   float sway = 0.0f;      // Gentle leg swing, opposite on each leg.
+
+  float CableY() const { return tactics::constants::kZiplinePostHeight - lift; }
+  float HandleY() const {
+    return std::min(CableY() - 0.12f, kShoulderHeight + kUpperArmLength + kLowerArmLength - 0.1f);
+  }
 };
 
 float SmoothStep01(float t) {
@@ -298,19 +292,6 @@ RidePose SampleRidePose(const Unit& unit) {
   pose.knee = glm::radians(glm::mix(-14.0f, -30.0f, forward));
   pose.sway = glm::radians(4.0f) * std::sin(travel * 1.3f + unit.id * 0.73f);
   return pose;
-}
-
-// Tip-over transform pivoting at the feet (unit.position) around
-// knockdownAxis, ease-out from 0 to ~85 degrees. Identity for standing units.
-glm::mat4 KnockdownModel(const Unit& unit) {
-  if (unit.alive || unit.knockdownElapsed < 0.0f) return glm::mat4(1.0f);
-  constexpr float kMaxTilt = glm::radians(85.0f);
-  const float t = glm::clamp(unit.knockdownElapsed / tactics::constants::kKnockdownDuration, 0.0f,
-                             1.0f);
-  const float eased = 1.0f - (1.0f - t) * (1.0f - t);
-  return glm::translate(glm::mat4(1.0f), unit.position) *
-         glm::rotate(glm::mat4(1.0f), kMaxTilt * eased, unit.knockdownAxis) *
-         glm::translate(glm::mat4(1.0f), -unit.position);
 }
 
 // unit.position / unit.facingYaw as a frame. The rotation axis is (0,-1,0)
@@ -352,16 +333,6 @@ glm::mat4 LimbFrame(const glm::mat4& figure, const glm::vec3& pivot, float swing
 glm::mat4 ChildBoneFrame(const glm::mat4& parent, float parentLength, float bend) {
   return parent * glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, -parentLength, 0.0f)) *
          glm::rotate(glm::mat4(1.0f), bend, glm::vec3(0.0f, 0.0f, 1.0f));
-}
-
-glm::mat4 RoundedSegment(const glm::mat4& bone, float length, float radius) {
-  // A little extra length makes adjacent ellipsoids overlap at the joint.
-  return EllipsoidModel(bone, glm::vec3(0.0f, -length * 0.5f, 0.0f),
-                        glm::vec3(radius, length * 0.56f, radius));
-}
-
-glm::mat4 JointBall(const glm::mat4& joint, float radius) {
-  return EllipsoidModel(joint, glm::vec3(0.0f), glm::vec3(radius));
 }
 
 // ---------------------------------------------------------------------------
@@ -435,16 +406,7 @@ void AppendSniperRifle(FigureParts* parts, const glm::mat4& frame) {
   AddBox(parts, frame, {0.055f, -0.105f, -0.022f}, {0.090f, 0.085f, 0.044f}, kBlackMetal);  // Magazine.
 }
 
-void AppendWeapon(FigureParts* parts, const glm::mat4& frame, WeaponType type,
-                  bool compact) {
-  if (compact) {
-    // Single bounding box stand-in for wireframe ghosts (see
-    // BuildFigureWireframe).
-    glm::vec3 lo, hi;
-    WeaponLocalBounds(type, &lo, &hi);
-    parts->push_back({frame * BoxModel(lo, hi - lo), kGunMetal, FigurePrimitive::Box});
-    return;
-  }
+void AppendWeapon(FigureParts* parts, const glm::mat4& frame, WeaponType type) {
   switch (type) {
     case WeaponType::DesertEagle: AppendDesertEagle(parts, frame); break;
     case WeaponType::AssaultRifle: AppendAssaultRifle(parts, frame); break;
@@ -458,8 +420,8 @@ void AppendWeapon(FigureParts* parts, const glm::mat4& frame, WeaponType type,
 constexpr float kMuzzleFlashRecoilThreshold = 0.35f;  // ~0.09 s after the shot.
 
 void AppendMuzzleFlash(FigureParts* parts, const glm::mat4& frame, WeaponType type,
-                       float recoil, bool compact) {
-  if (compact || recoil < kMuzzleFlashRecoilThreshold) return;
+                       float recoil) {
+  if (recoil < kMuzzleFlashRecoilThreshold) return;
   glm::vec3 lo, hi;
   WeaponLocalBounds(type, &lo, &hi);
   const float size = type == WeaponType::DesertEagle ? 0.045f : 0.055f;
@@ -481,35 +443,34 @@ glm::vec3 WeaponLeftHandLocal(WeaponType type) {
 // so the arm is solved from the shoulder to the hand instead of being
 // forward-posed from swing angles.
 
-// Frame whose -Y axis runs from `origin` toward `toward` (the convention
-// RoundedSegment extends along). The roll about that axis is arbitrary --
-// the segments are rotationally symmetric.
-glm::mat4 BoneFrame(const glm::vec3& origin, const glm::vec3& toward) {
-  const glm::vec3 y = -glm::normalize(toward - origin);
-  glm::vec3 helper = std::abs(y.x) < 0.9f ? glm::vec3(1.0f, 0.0f, 0.0f)
-                                          : glm::vec3(0.0f, 0.0f, 1.0f);
-  const glm::vec3 x = glm::normalize(glm::cross(y, helper));
-  const glm::vec3 z = glm::cross(x, y);
-  glm::mat4 frame(1.0f);
-  frame[0] = glm::vec4(x, 0.0f);
-  frame[1] = glm::vec4(y, 0.0f);
-  frame[2] = glm::vec4(z, 0.0f);
-  frame[3] = glm::vec4(origin, 1.0f);
-  return frame;
+// Rotate the previous frame by the shortest swing. Transporting its roll
+// through the elbow avoids a twist seam when a hand crosses the vertical.
+glm::mat4 AimBone(const glm::mat4& frame, const glm::vec3& origin, glm::vec3 end) {
+  const glm::vec3 d = end - origin;
+  glm::mat4 result = frame;
+  if (glm::dot(d, d) > 1e-10f) {
+    const glm::vec3 from = -glm::vec3(frame[1]), to = glm::normalize(d);
+    const float cosine = glm::dot(from, to);
+    const glm::quat swing = cosine < -0.99999f
+        ? glm::angleAxis(glm::pi<float>(), glm::vec3(frame[0]))
+        : glm::normalize(glm::quat(1.0f + cosine, glm::cross(from, to)));
+    result = glm::mat4_cast(swing) * frame;
+  }
+  result[3] = glm::vec4(origin, 1.0f);
+  return result;
 }
 
-// Upper arm + elbow ball + forearm from `shoulder` to (as near as reachable)
-// `target`, all in the figure-local frame; the elbow bends toward `pole`.
-// Appends the three parts transformed into `figure`'s space.
-void AppendArmIK(FigureParts* parts, const glm::mat4& figure, const glm::vec3& shoulder,
-                 const glm::vec3& target, const glm::vec3& pole, const glm::vec4& color,
-                 glm::vec3* elbowOut = nullptr, glm::vec3* handOut = nullptr) {
+struct Arm {
+  glm::mat4 upper, fore;
+};
+
+Arm SolveArm(const glm::vec3& shoulder, const glm::vec3& target, const glm::vec3& pole) {
   const float a = kUpperArmLength;
   const float b = kLowerArmLength;
   glm::vec3 toTarget = target - shoulder;
   float length = glm::length(toTarget);
   if (length < 1e-5f) {
-    toTarget = glm::vec3(0.0f, -1.0f, 0.0f);
+    toTarget = glm::vec3(0.0f, -1e-5f, 0.0f);
     length = 1e-5f;
   }
   const glm::vec3 dir = toTarget / length;
@@ -525,14 +486,8 @@ void AppendArmIK(FigureParts* parts, const glm::mat4& figure, const glm::vec3& s
   const float sinA = std::sqrt(std::max(0.0f, 1.0f - cosA * cosA));
   const glm::vec3 elbow = shoulder + dir * (a * cosA) + bend * (a * sinA);
   const glm::vec3 hand = shoulder + dir * length;
-  if (elbowOut) *elbowOut = glm::vec3(figure * glm::vec4(elbow, 1.0f));
-  if (handOut) *handOut = glm::vec3(figure * glm::vec4(hand, 1.0f));
-
-  parts->push_back({RoundedSegment(figure * BoneFrame(shoulder, elbow), a, kArmRadius), color});
-  parts->push_back({JointBall(figure * glm::translate(glm::mat4(1.0f), elbow), kArmRadius),
-                    color});
-  parts->push_back({RoundedSegment(figure * BoneFrame(elbow, hand), b, kArmRadius * 0.92f),
-                    color});
+  const glm::mat4 upper = AimBone(glm::mat4(1.0f), shoulder, elbow);
+  return {upper, AimBone(upper, elbow, hand)};
 }
 
 // ---------------------------------------------------------------------------
@@ -581,7 +536,7 @@ FigureParts BuildPlantedFlag(const glm::vec3& base, float dropElapsed) {
 
 FigureParts BuildWeaponParts(WeaponType type) {
   FigureParts parts;
-  AppendWeapon(&parts, glm::mat4(1.0f), type, /*compact=*/false);
+  AppendWeapon(&parts, glm::mat4(1.0f), type);
   return parts;
 }
 
@@ -628,95 +583,66 @@ const float kTurnStepHip = glm::radians(35.0f);
 constexpr float kTurnBankMaxLag = 0.6f;       // Radians of lag that bank the body.
 constexpr float kTurnBank = 0.35f;            // Lean per radian of lag while moving.
 
-static glm::vec4 BodyColorOf(const Unit& unit) {
-  if (unit.bodyColorOverride.a > 0.0f) return unit.bodyColorOverride;
-  return unit.team == Team::Blue ? glm::vec4(0.2f, 0.45f, 0.95f, 1.0f)
-                                 : glm::vec4(0.9f, 0.25f, 0.22f, 1.0f);
+BoneMatrices FigurePose::World() const {
+  BoneMatrices world;
+  world[Pelvis] = local[Pelvis];
+  for (int i = 1; i < BoneCount; ++i) world[i] = world[kParent[i]] * local[i];
+  return world;
 }
 
-// Downed figure (issue #217): the same parts as the standing rig, but placed
-// by the render-side ragdoll's joint positions instead of the animation.
-FigureParts BuildRagdollFigure(const Unit& unit, bool compactWeapon) {
-  const glm::vec4 teamColor = BodyColorOf(unit);
-  const RagdollPose p = SampleRagdoll(unit);
-  FigureParts parts;
-  parts.reserve(32);
-
-  // Torso frame: origin at the pelvis, +Y toward the neck, +Z toward the
-  // right shoulder, same axes as the standing figure frame.
-  const glm::vec3 up = glm::normalize(p[kRagNeck] - p[kRagPelvis]);
-  glm::vec3 right = p[kRagShoulderR] - p[kRagShoulderL];
-  right = glm::normalize(right - up * glm::dot(right, up));
-  const glm::vec3 fwd = glm::cross(up, right);
-  glm::mat4 torso(1.0f);
-  torso[0] = glm::vec4(fwd, 0.0f);
-  torso[1] = glm::vec4(up, 0.0f);
-  torso[2] = glm::vec4(right, 0.0f);
-  torso[3] = glm::vec4(p[kRagPelvis], 1.0f);
-  parts.push_back({EllipsoidModel(torso, glm::vec3(0.0f, kTorsoHeight * 0.5f, 0.0f),
-                                  glm::vec3(kTorsoDepth * 0.5f, kTorsoHeight * 0.56f,
-                                            kTorsoWidth * 0.5f)),
-                   teamColor});
-  parts.push_back({EllipsoidModel(glm::translate(glm::mat4(1.0f), p[kRagHead]), glm::vec3(0.0f),
-                                  glm::vec3(kHeadRadius)),
-                   teamColor});
-
-  auto limb = [&](int from, int to, float radius) {
-    const float length = glm::length(p[to] - p[from]);
-    if (length < 1e-5f) return;
-    parts.push_back({RoundedSegment(BoneFrame(p[from], p[to]), length, radius), teamColor});
-  };
-  auto ball = [&](int at, float radius) {
-    parts.push_back({JointBall(glm::translate(glm::mat4(1.0f), p[at]), radius), teamColor});
-  };
-  limb(kRagHipL, kRagKneeL, kLegRadius);
-  ball(kRagKneeL, kLegRadius * 0.96f);
-  limb(kRagKneeL, kRagFootL, kLegRadius * 0.94f);
-  limb(kRagHipR, kRagKneeR, kLegRadius);
-  ball(kRagKneeR, kLegRadius * 0.96f);
-  limb(kRagKneeR, kRagFootR, kLegRadius * 0.94f);
-  limb(kRagShoulderL, kRagElbowL, kArmRadius);
-  ball(kRagElbowL, kArmRadius);
-  limb(kRagElbowL, kRagHandL, kArmRadius * 0.92f);
-  limb(kRagShoulderR, kRagElbowR, kArmRadius);
-  ball(kRagElbowR, kArmRadius);
-  limb(kRagElbowR, kRagHandR, kArmRadius * 0.92f);
-
-  // The weapon stays in the right hand, barrel along the forearm, unless the
-  // figure let go of it: then it is a free body from the ragdoll sim.
-  const RagdollGun gun = SampleRagdollGun(unit);
-  glm::vec3 x = p[kRagHandR] - p[kRagElbowR];
-  if (gun.dropped) {
-    glm::mat4 weapon = glm::mat4_cast(gun.rot);
-    weapon[3] = glm::vec4(gun.pos, 1.0f);
-    AppendWeapon(&parts, weapon, unit.weapon, compactWeapon);
-  } else if (glm::length(x) > 1e-5f) {
-    x = glm::normalize(x);
-    glm::vec3 z = glm::cross(x, glm::vec3(0.0f, 1.0f, 0.0f));
-    if (glm::length(z) < 1e-4f) z = glm::vec3(0.0f, 0.0f, 1.0f);
-    z = glm::normalize(z);
-    glm::mat4 weapon(1.0f);
-    weapon[0] = glm::vec4(x, 0.0f);
-    weapon[1] = glm::vec4(glm::cross(z, x), 0.0f);
-    weapon[2] = glm::vec4(z, 0.0f);
-    weapon[3] = glm::vec4(p[kRagHandR], 1.0f);
-    AppendWeapon(&parts, weapon, unit.weapon, compactWeapon);
-  }
-  if (unit.carryingFlag && !compactWeapon) {
-    AppendFlag(&parts,
-               torso * glm::translate(glm::mat4(1.0f), glm::vec3(-0.27f, -0.10f, 0.0f)) *
-                   glm::rotate(glm::mat4(1.0f), glm::radians(12.0f), glm::vec3(0.0f, 0.0f, 1.0f)),
-               0.6f, /*withFoot=*/false);
-  }
-  return parts;
+RagdollPose JointPositions(const BoneMatrices& world) {
+  RagdollPose joints;
+  for (int i = 0; i < kRagJointCount; ++i) joints[i] = world[kJointBone[i]][3];
+  return joints;
 }
 
-FigureParts BuildFigureBase(const Unit& unit, bool compactWeapon, RagdollPose* joints = nullptr,
-                            bool unarmed = false) {
-  if (!joints && RagdollActive(unit)) return BuildRagdollFigure(unit, compactWeapon);
-  // Every body part shares the one flat team color; only the weapon differs.
-  const glm::vec4 teamColor = BodyColorOf(unit);
+// Linear skinning alone flattens the round elbow and knee profiles in
+// deep bends. Give the middle ring the half-angle at the joint pivot.
+static void SetBends(FigurePose& pose) {
+  auto half = [&](Bone joint, Bone child) {
+    auto& m = pose.local;
+    m[joint] = glm::mat4_cast(glm::slerp(glm::quat(1, 0, 0, 0), glm::quat_cast(m[child]), 0.5f));
+    m[joint][3] = m[child][3];
+  };
+  half(ElbowL, ForearmL);
+  half(ElbowR, ForearmR);
+  half(KneeL, ShinL);
+  half(KneeR, ShinR);
+}
 
+const FigurePose& FigureBindPose() {
+  static const FigurePose bind = [] {
+    FigurePose pose;
+    auto& m = pose.local;
+    m.fill(glm::mat4(1.0f));
+    m[Pelvis] = Offset(0, kHipHeight, 0);
+    m[Spine] = Offset(0, kTorsoHeight * 0.5f, 0);
+    m[Chest] = Offset(0, kShoulderHeight - kHipHeight - kTorsoHeight * 0.5f, 0);
+    // Retain the original Verlet reference exactly. Its feet sit on the
+    // ground and the elbows are slightly outboard. The animation below
+    // has a little more reach and a lower neck.
+    m[Neck] = Offset(0, 1.0f - kShoulderHeight, 0);
+    m[Head] = Offset(0, kHeadCenterHeight - 1.0f, 0);
+    m[UpperArmL] = Offset(0, 0, -0.30f);
+    m[UpperArmR] = Offset(0, 0, 0.30f);
+    m[ForearmL] = Offset(0, -kUpperArmLength, -0.03f);
+    m[ForearmR] = Offset(0, -kUpperArmLength, 0.03f);
+    m[HandL] = m[HandR] = Offset(0, -kLowerArmLength, 0);
+    m[ThighL] = Offset(0, 0, -kLegSideOffset);
+    m[ThighR] = Offset(0, 0, kLegSideOffset);
+    m[ShinL] = m[ShinR] = Offset(0, -kUpperLegLength, 0);
+    m[FootL] = m[FootR] = Offset(0, kUpperLegLength - kHipHeight, 0);
+    m[Back] = Offset(-0.27f, 0.32f - kShoulderHeight, 0) *
+              glm::rotate(glm::mat4(1.0f), glm::radians(12.0f), glm::vec3(0, 0, 1));
+    SetBends(pose);
+    return pose;
+  }();
+  return bind;
+}
+
+namespace {
+
+FigurePose Animate(const Unit& unit, bool unarmed) {
   const float idlePhase = unit.idleElapsed * (kTwoPi / tactics::constants::kIdleAnimDuration) +
                           unit.id * 0.73f;
   const float walk = unit.walkBlend;
@@ -782,13 +708,10 @@ FigureParts BuildFigureBase(const Unit& unit, bool compactWeapon, RagdollPose* j
   }
 
   ShootPose shot = SampleShootPose(unit);
-  const glm::mat4 fall = KnockdownModel(unit);
   // Flag pickup beat: the figure dips forward to reach the pole and comes
-  // back up (a quick overlay; it never blocks walking or shooting).  Wireframe
-  // ghosts (plan previews, sighting memory) copy the live unit's state but
-  // are not performing the grab, so they skip it.
+  // back up (a quick overlay that never blocks walking or shooting).
   float grabLean = 0.0f;
-  if (unit.grabElapsed >= 0.0f && !compactWeapon) {
+  if (unit.grabElapsed >= 0.0f) {
     const float t = glm::clamp(unit.grabElapsed / tactics::constants::kGrabAnimDuration, 0.0f, 1.0f);
     grabLean = kGrabLean * std::sin(glm::pi<float>() * t);
   }
@@ -796,7 +719,7 @@ FigureParts BuildFigureBase(const Unit& unit, bool compactWeapon, RagdollPose* j
   // forward), a forward lean peaking at the release, and a blend weight.
   float throwSwing = 0.0f;
   float throwWeight = 0.0f;
-  if (unit.throwElapsed >= 0.0f && !compactWeapon &&
+  if (unit.throwElapsed >= 0.0f &&
       !(unit.rideTravel >= 0.0f && unit.rideLength > 0.0f)) {
     const float d = tactics::constants::kThrowAnimDuration;
     const float rel = tactics::constants::kThrowReleaseTime;
@@ -824,7 +747,7 @@ FigureParts BuildFigureBase(const Unit& unit, bool compactWeapon, RagdollPose* j
   // is the exception: its drawn swing rides the peek beat's own envelope
   // (below), not turnLag, so the sim's snap to the wall facing at the
   // beat's start must not fire the leg trail / pivot step either.
-  const bool peeking = !joints && unit.alive && unit.peekElapsed >= 0.0f && !ride.riding;
+  const bool peeking = unit.alive && unit.peekElapsed >= 0.0f && !ride.riding;
   const float lag = ride.riding || peeking ? 0.0f : unit.turnLag;
   const float legTwist = -glm::clamp(lag * kTurnLegTrail, -kTurnLegTwistMax, kTurnLegTwistMax);
   const float stepAmount = glm::clamp(std::fabs(lag) / kTurnStepFullAngle, 0.0f, 1.0f) *
@@ -851,7 +774,7 @@ FigureParts BuildFigureBase(const Unit& unit, bool compactWeapon, RagdollPose* j
   float attackPitch = 0.0f;
   glm::vec3 spineAxis(0.0f, 0.0f, 1.0f);
   glm::vec3 coverShift(0.0f);
-  if (!joints && unit.coverBlend > 0.0f && unit.coverKind != 0 && unit.alive &&
+  if (unit.coverBlend > 0.0f && unit.coverKind != 0 && unit.alive &&
       !ride.riding) {
     // Ease in as the walk cycle eases out (the sim starts the blend the
     // moment the figure stops), smoothstepped so the pose neither pops in
@@ -1045,9 +968,8 @@ FigureParts BuildFigureBase(const Unit& unit, bool compactWeapon, RagdollPose* j
   }
 
   const glm::mat4 hipFrame =
-      fall * YawFrame(unit.position + peekStep +
-                          glm::vec3(0.0f, bob + ride.lift - coverDrop, 0.0f),
-                      bodyYaw) *
+      YawFrame(unit.position + peekStep + glm::vec3(0.0f, bob + ride.lift - coverDrop, 0.0f),
+               bodyYaw) *
       glm::rotate(glm::mat4(1.0f), bank, glm::vec3(1.0f, 0.0f, 0.0f)) *
       glm::translate(glm::mat4(1.0f), glm::vec3(coverShift));
   // Everything above the hips (torso, head, arms, weapon) rides the spine.
@@ -1079,72 +1001,36 @@ FigureParts BuildFigureBase(const Unit& unit, bool compactWeapon, RagdollPose* j
     headCenter = glm::mix(headCenter, aimRot * kRifleAimHeadCenter, shot.raise);
   }
 
-  FigureParts parts;
-  parts.reserve(36);
-  // Riding: the trolley rides the cable (kZiplinePostHeight above the
-  // foot-to-foot line, so below that in the lifted figure frame), the
-  // handlebar hangs as far down its strap as the arms can reach.
-  const float cableY = tactics::constants::kZiplinePostHeight - ride.lift;
-  const float handleY = std::min(cableY - 0.12f, kShoulderHeight + kUpperArmLength + kLowerArmLength - 0.1f);
+  FigurePose pose = FigureBindPose();
+  auto& m = pose.local;
+  const glm::mat4 blade = YawFrame(glm::vec3(0), torsoYaw);
+  const glm::mat4 torso = figure * blade;
+  m[Pelvis] = hipFrame * Offset(0, kHipHeight, 0);
+  m[Spine] = glm::inverse(m[Pelvis]) * torso * Offset(0, kHipHeight + kTorsoHeight * 0.5f, 0);
+  m[Neck] = Offset(0, kHipHeight + kTorsoHeight - kShoulderHeight, 0);
+  m[FootL] = m[FootR] = Offset(0, -kLowerLegLength, 0);
+  m[Head] = glm::translate(glm::mat4(1), glm::transpose(glm::mat3(blade)) * headCenter -
+                                           glm::vec3(0, kHipHeight + kTorsoHeight, 0));
+  m[ThighL] = LimbFrame(glm::mat4(1), glm::vec3(0, 0, -kLegSideOffset) - peekStride,
+                        leftHip, legYaw);
+  m[ShinL] = ChildBoneFrame(glm::mat4(1), kUpperLegLength, leftKnee);
+  m[ThighR] = LimbFrame(glm::mat4(1), glm::vec3(0, 0, kLegSideOffset) + peekStride,
+                        rightHip, legYaw);
+  m[ShinR] = ChildBoneFrame(glm::mat4(1), kUpperLegLength, rightKnee);
+
+  // The trolley's handle hangs as far down its strap as the arms can reach.
+  const float handleY = ride.HandleY();
   const glm::vec3 handleRight(0.04f, handleY, 0.14f);
   const glm::vec3 handleLeft(0.04f, handleY, -0.14f);
-  if (ride.riding) AppendTrolley(&parts, figure, cableY, handleY);
-  parts.push_back({EllipsoidModel(
-                       figure * glm::rotate(glm::mat4(1.0f), torsoYaw,
-                                            glm::vec3(0.0f, -1.0f, 0.0f)),
-                       glm::vec3(0.0f, kHipHeight + kTorsoHeight * 0.5f, 0.0f),
-                       glm::vec3(kTorsoDepth * 0.5f, kTorsoHeight * 0.56f,
-                                 kTorsoWidth * 0.5f)),
-                   teamColor});
-  parts.push_back({EllipsoidModel(figure, headCenter, glm::vec3(kHeadRadius)), teamColor});
-
-  const glm::mat4 leftThigh = LimbFrame(
-      hipFrame, glm::vec3(0.0f, kHipHeight, -kLegSideOffset) - peekStride, leftHip, legYaw);
-  const glm::mat4 leftShin = ChildBoneFrame(leftThigh, kUpperLegLength, leftKnee);
-  const glm::mat4 rightThigh = LimbFrame(
-      hipFrame, glm::vec3(0.0f, kHipHeight, kLegSideOffset) + peekStride, rightHip, legYaw);
-  const glm::mat4 rightShin = ChildBoneFrame(rightThigh, kUpperLegLength, rightKnee);
-  // Where an IK-solved arm ends up, for the ragdoll's starting pose.
-  auto armOut = [&](int elbow, int hand, glm::vec3** e, glm::vec3** h) {
-    *e = joints ? &(*joints)[elbow] : nullptr;
-    *h = joints ? &(*joints)[hand] : nullptr;
-  };
-  if (joints) {
-    auto at = [&](const glm::mat4& m, float down) {
-      return glm::vec3(m * glm::vec4(0.0f, -down, 0.0f, 1.0f));
-    };
-    (*joints)[kRagHead] = glm::vec3(figure * glm::vec4(headCenter, 1.0f));
-    (*joints)[kRagNeck] = glm::vec3(figure * glm::vec4(0.0f, kHipHeight + kTorsoHeight, 0.0f, 1.0f));
-    (*joints)[kRagPelvis] = glm::vec3(figure * glm::vec4(0.0f, kHipHeight, 0.0f, 1.0f));
-    (*joints)[kRagHipL] = at(leftThigh, 0.0f);
-    (*joints)[kRagHipR] = at(rightThigh, 0.0f);
-    (*joints)[kRagKneeL] = at(leftShin, 0.0f);
-    (*joints)[kRagKneeR] = at(rightShin, 0.0f);
-    (*joints)[kRagFootL] = at(leftShin, kLowerLegLength);
-    (*joints)[kRagFootR] = at(rightShin, kLowerLegLength);
-  }
-  parts.push_back({RoundedSegment(leftThigh, kUpperLegLength, kLegRadius), teamColor});
-  parts.push_back({JointBall(leftShin, kLegRadius * 0.96f), teamColor});
-  parts.push_back({RoundedSegment(leftShin, kLowerLegLength, kLegRadius * 0.94f), teamColor});
-  parts.push_back({RoundedSegment(rightThigh, kUpperLegLength, kLegRadius), teamColor});
-  parts.push_back({JointBall(rightShin, kLegRadius * 0.96f), teamColor});
-  parts.push_back({RoundedSegment(rightShin, kLowerLegLength, kLegRadius * 0.94f), teamColor});
-
+  Arm left, right;
+  glm::mat4 gripFrame(1.0f);
   if (unarmed) {
-    // Portrait stance: no weapon, both arms hanging straight down at the
-    // sides -- straight, mirror-symmetric about the figure's median plane,
-    // like a starfish with the hands lowered.
-    constexpr float kRestSplay = glm::radians(25.0f);
-    constexpr float kRestElbow = 0.0f;
-    for (const float side : {-1.0f, 1.0f}) {
-      const glm::mat4 upper =
-          LimbFrame(figure, glm::vec3(0.0f, kShoulderHeight, side * kArmSideOffset), 0.0f, 0.0f,
-                    -side * kRestSplay);
-      const glm::mat4 fore = ChildBoneFrame(upper, kUpperArmLength, kRestElbow);
-      parts.push_back({RoundedSegment(upper, kUpperArmLength, kArmRadius), teamColor});
-      parts.push_back({JointBall(fore, kArmRadius), teamColor});
-      parts.push_back({RoundedSegment(fore, kLowerArmLength, kArmRadius * 0.92f), teamColor});
-    }
+    constexpr float splay = glm::radians(25.0f);
+    m[ForearmL] = m[ForearmR] = Offset(0, -kUpperArmLength, 0);
+    m[UpperArmL] = glm::rotate(Offset(0, 0, -kArmSideOffset), splay, glm::vec3(1, 0, 0));
+    m[UpperArmR] = glm::rotate(Offset(0, 0, kArmSideOffset), -splay, glm::vec3(1, 0, 0));
+    SetBends(pose);
+    return pose;
   } else if (ClassOf(unit.weapon) == WeaponClass::Handgun) {
     // One-handed carry (the original rig): the free left arm hangs/swings
     // with the gait, the gun arm swings too while running, snaps up to a
@@ -1194,24 +1080,8 @@ FigureParts BuildFigureBase(const Unit& unit, bool compactWeapon, RagdollPose* j
         LimbFrame(glm::mat4(1.0f), glm::vec3(0.0f, kShoulderHeight, kArmSideOffset),
                   gunArmSwing, shot.aimYawDelta + inward, -kArmSplay * (1.0f - shot.raise));
     const glm::mat4 gunForearm = ChildBoneFrame(gunUpperArm, kUpperArmLength, gunElbow);
-    if (joints) {
-      const glm::mat4 gunLocal = gunForearm;
-      (*joints)[kRagShoulderR] = glm::vec3(figure * glm::vec4(0.0f, kShoulderHeight, kArmSideOffset, 1.0f));
-      (*joints)[kRagShoulderL] = glm::vec3(figure * glm::vec4(leftShoulderPivot, 1.0f));
-      (*joints)[kRagElbowR] = glm::vec3(figure * gunLocal * glm::vec4(0, 0, 0, 1));
-      (*joints)[kRagHandR] =
-          glm::vec3(figure * gunLocal * glm::vec4(0.0f, -kLowerArmLength, 0.0f, 1.0f));
-      (*joints)[kRagElbowL] = glm::vec3(figure * leftForearm * glm::vec4(0, 0, 0, 1));
-      (*joints)[kRagHandL] =
-          glm::vec3(figure * leftForearm * glm::vec4(0.0f, -kLowerArmLength, 0.0f, 1.0f));
-    }
-    if (ride.armsUp <= 0.0f) {
-      parts.push_back({RoundedSegment(figure * gunUpperArm, kUpperArmLength, kArmRadius),
-                       teamColor});
-      parts.push_back({JointBall(figure * gunForearm, kArmRadius), teamColor});
-      parts.push_back({RoundedSegment(figure * gunForearm, kLowerArmLength, kArmRadius * 0.92f),
-                       teamColor});
-    }
+    left = {leftUpperArm, leftForearm};
+    right = {gunUpperArm, gunForearm};
 
     // Pistol gripped at the hand (end of the arm). The weapon-local +X
     // (barrel) must run along the pitched hand frame's -Y, which
@@ -1229,22 +1099,17 @@ FigureParts BuildFigureBase(const Unit& unit, bool compactWeapon, RagdollPose* j
                        glm::vec3(-kRecoilSlide * shot.recoil, kPistolGripDrop, 0.0f));
     // Riding: the pistol goes to the hip holster while both hands grip the handle.
     weaponFrame[3] = glm::mix(weaponFrame[3], glm::vec4(0.05f, 0.5f, 0.34f, 1.0f), ride.armsUp);
-    AppendWeapon(&parts, figure * weaponFrame, unit.weapon, compactWeapon);
-    AppendMuzzleFlash(&parts, figure * weaponFrame, unit.weapon, shot.recoil, compactWeapon);
+    gripFrame = weaponFrame;
 
     if (ride.armsUp > 0.0f) {
       const glm::vec3 gunHand =
           glm::vec3(gunForearm * glm::vec4(0.0f, -kLowerArmLength, 0.0f, 1.0f));
       const glm::vec3 swingHand =
           glm::vec3(leftForearm * glm::vec4(0.0f, -kLowerArmLength, 0.0f, 1.0f));
-      glm::vec3 *e, *h;
-      armOut(kRagElbowR, kRagHandR, &e, &h);
-      AppendArmIK(&parts, figure, glm::vec3(0.0f, kShoulderHeight, kArmSideOffset),
-                  glm::mix(gunHand, handleRight, ride.armsUp), glm::vec3(-0.3f, -0.6f, 0.8f),
-                  teamColor, e, h);
-      armOut(kRagElbowL, kRagHandL, &e, &h);
-      AppendArmIK(&parts, figure, leftShoulderPivot, glm::mix(swingHand, handleLeft, ride.armsUp),
-                  glm::vec3(-0.3f, -0.6f, -0.8f), teamColor, e, h);
+      right = SolveArm({0.0f, kShoulderHeight, kArmSideOffset},
+                       glm::mix(gunHand, handleRight, ride.armsUp), {-0.3f, -0.6f, 0.8f});
+      left = SolveArm(leftShoulderPivot, glm::mix(swingHand, handleLeft, ride.armsUp),
+                      {-0.3f, -0.6f, -0.8f});
     } else if (unit.shootElapsed >= 0.0f || holdUp > 0.0f) {
       // Two-handed firing stance: the support hand leaves its gait swing and
       // clasps the front of the grip as the gun comes up (and rides the
@@ -1253,18 +1118,8 @@ FigureParts BuildFigureBase(const Unit& unit, bool compactWeapon, RagdollPose* j
           glm::vec3(leftForearm * glm::vec4(0.0f, -kLowerArmLength, 0.0f, 1.0f));
       const glm::vec3 supportHand =
           glm::vec3(weaponFrame * glm::vec4(kPistolSupportHandLocal, 1.0f));
-      glm::vec3 *e, *h;
-      armOut(kRagElbowL, kRagHandL, &e, &h);
-      AppendArmIK(&parts, figure, leftShoulderPivot,
-                  glm::mix(swingHand, supportHand, holdUp),
-                  glm::vec3(-0.6f, -0.8f, -0.3f), teamColor, e, h);
-    } else {
-      parts.push_back({RoundedSegment(figure * leftUpperArm, kUpperArmLength, kArmRadius),
-                       teamColor});
-      parts.push_back({JointBall(figure * leftForearm, kArmRadius), teamColor});
-      parts.push_back({RoundedSegment(figure * leftForearm, kLowerArmLength,
-                                      kArmRadius * 0.92f),
-                       teamColor});
+      left = SolveArm(leftShoulderPivot, glm::mix(swingHand, supportHand, holdUp),
+                      {-0.6f, -0.8f, -0.3f});
     }
   } else {
     // Two-handed rifle carry: the weapon frame is posed from the torso
@@ -1303,8 +1158,7 @@ FigureParts BuildFigureBase(const Unit& unit, bool compactWeapon, RagdollPose* j
         glm::rotate(glm::mat4(1.0f), weaponPitch, glm::vec3(0.0f, 0.0f, 1.0f)) *
         glm::translate(glm::mat4(1.0f),
                        glm::vec3(-kRecoilSlide * kRifleRecoilScale * shot.recoil, 0.0f, 0.0f));
-    AppendWeapon(&parts, figure * weaponFig, unit.weapon, compactWeapon);
-    AppendMuzzleFlash(&parts, figure * weaponFig, unit.weapon, shot.recoil, compactWeapon);
+    gripFrame = weaponFig;
 
     glm::vec3 rightHand =
         glm::mix(glm::vec3(weaponFig * glm::vec4(0.0f, -0.03f, 0.0f, 1.0f)), handleRight,
@@ -1323,58 +1177,113 @@ FigureParts BuildFigureBase(const Unit& unit, bool compactWeapon, RagdollPose* j
                  handleLeft, ride.armsUp);
     // The IK shoulders ride the bladed torso (torsoYaw), which swings the
     // left shoulder forward toward the handguard while aiming.
-    const glm::mat3 shoulderRot = glm::mat3(
-        glm::rotate(glm::mat4(1.0f), torsoYaw, glm::vec3(0.0f, -1.0f, 0.0f)));
-    glm::vec3 *e, *h;
-    armOut(kRagElbowR, kRagHandR, &e, &h);
-    AppendArmIK(&parts, figure,
-                shoulderRot * glm::vec3(0.0f, kShoulderHeight, kArmSideOffset), rightHand,
-                glm::vec3(-0.2f, -1.0f, 0.5f), teamColor, e, h);
-    armOut(kRagElbowL, kRagHandL, &e, &h);
-    AppendArmIK(&parts, figure,
-                shoulderRot * glm::vec3(0.0f, kShoulderHeight, -kArmSideOffset), leftHand,
-                glm::vec3(-0.2f, -1.0f, -0.5f), teamColor, e, h);
-    if (joints) {
-      (*joints)[kRagShoulderR] =
-          glm::vec3(figure * glm::vec4(shoulderRot * glm::vec3(0.0f, kShoulderHeight, kArmSideOffset), 1.0f));
-      (*joints)[kRagShoulderL] =
-          glm::vec3(figure * glm::vec4(shoulderRot * glm::vec3(0.0f, kShoulderHeight, -kArmSideOffset), 1.0f));
-    }
+    right = SolveArm(glm::mat3(blade) * glm::vec3(0, kShoulderHeight, kArmSideOffset),
+                     rightHand, {-0.2f, -1.0f, 0.5f});
+    left = SolveArm(glm::mat3(blade) * glm::vec3(0, kShoulderHeight, -kArmSideOffset),
+                    leftHand, {-0.2f, -1.0f, -0.5f});
   }
-  if (unit.carryingFlag && !compactWeapon) {
-    // Stowed backpack-style: pole strapped behind the torso, leaning back
-    // slightly, cloth streaming; rides the figure frame so it turns with it.
-    AppendFlag(&parts,
-               figure * glm::translate(glm::mat4(1.0f), glm::vec3(-0.27f, 0.32f, 0.0f)) *
-                   glm::rotate(glm::mat4(1.0f), glm::radians(12.0f), glm::vec3(0.0f, 0.0f, 1.0f)),
-               0.6f, /*withFoot=*/false);
-  }
-  return parts;
-}
-
-RagdollPose AnimatedPose(const Unit& unit) {
-  Unit standing = unit;
-  standing.alive = true;
-  standing.knockdownElapsed = -1.0f;
-  RagdollPose pose{};
-  BuildFigureBase(standing, true, &pose);
+  // IK and weapon targets are figure-local. Store the solution in the
+  // shoulder, elbow and hand frames so the attachments inherit motion.
+  const glm::mat4 intoChest = Offset(0, -kShoulderHeight, 0) * glm::transpose(blade);
+  m[UpperArmL] = intoChest * left.upper;
+  m[ForearmL] = glm::inverse(left.upper) * left.fore;
+  m[UpperArmR] = intoChest * right.upper;
+  m[ForearmR] = glm::inverse(right.upper) * right.fore;
+  m[Weapon] = glm::inverse(right.fore * m[HandR]) * gripFrame;
+  SetBends(pose);
   return pose;
 }
 
-FigureParts BuildFigureImpl(const Unit& unit, bool compactWeapon) {
-  return BuildFigureBase(unit, compactWeapon);
+// Physics constrains points, but the skin also needs roll. Carry the
+// animated frames with the torso and swing each segment onto its two
+// simulated endpoints. At step zero all these swings are identity.
+FigurePose FromRagdoll(const Unit& unit, const FigurePose& start) {
+  const RagdollPose p = SampleRagdoll(unit);
+  const BoneMatrices initial = start.World();
+  const RagdollPose q = JointPositions(initial);
+  auto axes = [](const RagdollPose& j) {
+    const glm::vec3 up = glm::normalize(j[kRagNeck] - j[kRagPelvis]);
+    const glm::vec3 front = glm::normalize(glm::cross(up, j[kRagShoulderR] - j[kRagShoulderL]));
+    return glm::mat3(front, up, glm::cross(front, up));
+  };
+  const glm::mat4 transport = glm::translate(glm::mat4(1), p[kRagPelvis]) *
+      glm::mat4(axes(p) * glm::transpose(axes(q))) * glm::translate(glm::mat4(1), -q[kRagPelvis]);
+  BoneMatrices world;
+  for (int i = 0; i < BoneCount; ++i) world[i] = transport * initial[i];
+  for (int i = 0; i < kRagJointCount; ++i) world[kJointBone[i]][3] = glm::vec4(p[i], 1);
+  auto limb = [&](Bone upper, Bone lower, Bone tip) {
+    world[upper] = AimBone(world[upper], world[upper][3], world[lower][3]);
+    world[lower] = AimBone(world[lower], world[lower][3], world[tip][3]);
+    for (int i = 0; i < 3; ++i) world[tip][i] = world[lower][i];
+  };
+  limb(UpperArmL, ForearmL, HandL);
+  limb(UpperArmR, ForearmR, HandR);
+  limb(ThighL, ShinL, FootL);
+  limb(ThighR, ShinR, FootR);
+  const RagdollGun gun = SampleRagdollGun(unit);
+  if (gun.dropped) {
+    world[Weapon] = glm::mat4_cast(gun.rot);
+    world[Weapon][3] = glm::vec4(gun.pos, 1);
+  } else {
+    world[Weapon] = world[HandR] * start.local[Weapon];
+  }
+  FigurePose pose;
+  pose.local[Pelvis] = world[Pelvis];
+  for (int i = 1; i < BoneCount; ++i) pose.local[i] = glm::inverse(world[kParent[i]]) * world[i];
+  SetBends(pose);
+  return pose;
 }
 
-FigureParts BuildFigure(const Unit& unit) { return BuildFigureImpl(unit, false); }
+}  // namespace
 
-FigureParts BuildFigureWireframe(const Unit& unit) { return BuildFigureImpl(unit, true); }
+FigurePose AnimatedFigurePose(const Unit& unit) {
+  if (unit.alive) return Animate(unit, false);
+  Unit standing = unit;
+  standing.alive = true;
+  standing.knockdownElapsed = -1.0f;
+  if (unit.knockdownRideTravel >= 0) standing.rideTravel = unit.knockdownRideTravel;
+  return Animate(standing, false);
+}
 
-FigureParts BuildFigureRestPose(const Unit& unit) {
-  Unit idle;  // Default-constructed: standing idle, nothing in flight.
+RagdollPose AnimatedPose(const Unit& unit) {
+  return JointPositions(AnimatedFigurePose(unit).World());
+}
+
+FigurePose BuildFigurePose(const Unit& unit) {
+  const FigurePose pose = AnimatedFigurePose(unit);
+  return RagdollActive(unit) ? FromRagdoll(unit, pose) : pose;
+}
+
+static glm::vec4 BodyColorOf(const Unit& unit) {
+  if (unit.bodyColorOverride.a > 0.0f) return unit.bodyColorOverride;
+  return unit.team == Team::Blue ? glm::vec4(0.2f, 0.45f, 0.95f, 1.0f)
+                                 : glm::vec4(0.9f, 0.25f, 0.22f, 1.0f);
+}
+
+Figure BuildFigure(const Unit& unit) {
+  Figure result;
+  result.world = BuildFigurePose(unit).World();
+  result.color = BodyColorOf(unit);
+  auto& parts = result.attachments;
+  parts.reserve(18);
+  AppendWeapon(&parts, result.world[Weapon], unit.weapon);
+  if (unit.alive) {
+    AppendMuzzleFlash(&parts, result.world[Weapon], unit.weapon, SampleShootPose(unit).recoil);
+    const RidePose ride = SampleRidePose(unit);
+    if (ride.riding) {
+      AppendTrolley(&parts, result.world[Pelvis] * Offset(0, -kHipHeight, 0),
+                    ride.CableY(), ride.HandleY());
+    }
+  }
+  if (unit.carryingFlag) AppendFlag(&parts, result.world[Back], 0.6f, false);
+  return result;
+}
+
+FigurePose BuildFigureRestPose(const Unit& unit) {
+  Unit idle;
   idle.id = unit.id;
-  idle.team = unit.team;
   idle.weapon = unit.weapon;
-  return BuildFigureBase(idle, true, nullptr, /*unarmed=*/true);
+  return Animate(idle, true);
 }
 
 }  // namespace gfx

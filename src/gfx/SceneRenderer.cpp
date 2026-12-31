@@ -2072,6 +2072,67 @@ void BuildTreeMesh(const std::vector<tactics::TreeDecoration>& trees,
   mesh->SetChunkedMesh(vertices, indices, kCullGridCells);
 }
 
+// One static batch per finish. The edging and plaza inlay share edges with
+// the brickwork so the whole park can lie in one plane without z-fighting.
+void BuildParkMeshes(const std::vector<tactics::UrbanPark>& parks, LitTriangleMesh* lawns,
+                     LitTriangleMesh* paths, LitTriangleMesh* stone) {
+  struct Batch {
+    LitVertices vertices;
+    std::vector<GLuint> indices;
+    void Add(const std::vector<glm::vec2>& polygon, float y) {
+      const GLuint base = static_cast<GLuint>(vertices.size());
+      for (glm::vec2 p : polygon) vertices.push_back({{p.x, y, p.y}, {0, 1, 0}});
+      for (GLuint i = 2; i < polygon.size(); ++i) {
+        indices.insert(indices.end(), {base, base + i, base + i - 1});
+      }
+    }
+  } grass, brick, trim;
+  for (const auto& park : parks) {
+    // Just above the ground, below the movement overlays and the sidewalk.
+    const float y = park.center.y + 0.025f;
+    const auto band = [&](const auto& outer, const auto& inner, Batch& batch) {
+      for (size_t i = 0; i < outer.size(); ++i) {
+        const size_t j = (i + 1) % outer.size();
+        batch.Add({outer[i], outer[j], inner[j], inner[i]}, y);
+      }
+    };
+    for (const auto& lawn : park.lawns) grass.Add(lawn, y);
+    for (const auto& path : park.paths) {
+      // Scale about an interior point so even a path clipped to a tiny
+      // extra edge at a street corner has a continuous border. Long paths
+      // get broader stone landings at either end.
+      glm::vec2 middle(0.0f);
+      for (glm::vec2 p : path) middle += p;
+      middle /= static_cast<float>(path.size());
+      auto inset = path;
+      for (auto& p : inset) p = glm::mix(middle, p, 0.89f);
+      band(path, inset, trim);
+      brick.Add(inset, y);
+    }
+    // Subdivide the octagon's sides for a round inlay at the crossing.
+    const glm::vec2 center(park.center.x, park.center.z);
+    std::vector<glm::vec2> edge, rim, outer, inner;
+    for (size_t i = 0; i < park.plaza.size(); ++i) {
+      const glm::vec2 a = park.plaza[i], b = park.plaza[(i + 1) % park.plaza.size()];
+      for (int j = 0; j < 3; ++j) {
+        const glm::vec2 p = glm::mix(a, b, j / 3.0f);
+        const glm::vec2 radial = glm::normalize(p - center) * glm::distance(center, a);
+        edge.push_back(p);
+        rim.push_back(glm::mix(center, p, 0.94f));
+        outer.push_back(center + radial * 0.50f);
+        inner.push_back(center + radial * 0.42f);
+      }
+    }
+    band(edge, rim, trim);
+    band(rim, outer, brick);
+    band(outer, inner, trim);
+    brick.Add(inner, y);
+  }
+  lawns->SetChunkedMesh(grass.vertices, grass.indices, kCullGridCells);
+  paths->SetChunkedMesh(brick.vertices, brick.indices, kCullGridCells);
+  stone->SetChunkedMesh(trim.vertices, trim.indices, kCullGridCells);
+}
+
 // The distant-city prisms (issues #397/#398) baked into static lit meshes,
 // one per prism kind, so each kind draws through the regular lit pipeline
 // with the same color and thermal material as its on-map counterpart
@@ -4524,6 +4585,9 @@ bool SceneRenderer::Init() {
   fovSceneMesh_.Init();
   fovPavementMesh_.Init();
   treeMesh_.Init();
+  lawnMesh_.Init();
+  pathMesh_.Init();
+  parkStoneMesh_.Init();
   for (LitTriangleMesh& mesh : distantCityMeshes_) mesh.Init();
   massingMesh_.Init();
   facadeMesh_.Init();
@@ -4620,6 +4684,10 @@ void SceneRenderer::Destroy() {
   fovSceneMesh_.Destroy();
   fovPavementMesh_.Destroy();
   treeMesh_.Destroy();
+  lawnMesh_.Destroy();
+  pathMesh_.Destroy();
+  parkStoneMesh_.Destroy();
+  parkKey_.clear();
   for (LitTriangleMesh& mesh : distantCityMeshes_) mesh.Destroy();
   treeKey_.clear();
   fovSceneKey_ = 0;
@@ -4936,6 +5004,11 @@ void SceneRenderer::DrawFovMasks(const std::vector<FovMask>& masks, const glm::v
     // is in the depth maps, so self-occlusion works the regular way (only
     // when drawn -- tinting undrawn trees would paint mid-air ghosts).
     if (drawTrees && treeMesh_.HasGeometry()) drawReceiver(treeMesh_);
+    if (drawTrees && lawnMesh_.HasGeometry()) {
+      drawReceiver(lawnMesh_);
+      drawReceiver(pathMesh_);
+      drawReceiver(parkStoneMesh_);
+    }
   }
   glDepthFunc(GL_LESS);
 }
@@ -5142,6 +5215,10 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   if (game.GetScene().trees != treeKey_) {
     BuildTreeMesh(game.GetScene().trees, &treeMesh_);
     treeKey_ = game.GetScene().trees;
+  }
+  if (game.GetScene().parks != parkKey_) {
+    BuildParkMeshes(game.GetScene().parks, &lawnMesh_, &pathMesh_, &parkStoneMesh_);
+    parkKey_ = game.GetScene().parks;
   }
   const auto& obstacles = game.GetScene().obstacles;
   UpdateDebris(game);
@@ -6216,6 +6293,17 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     }
   }
 
+  if (!debug.disableTrees && lawnMesh_.HasGeometry()) {
+    thermalMaterial(ThermalMaterial::Ground);
+    DrawLitVisible(litShader_, lawnMesh_, viewProj, lightSpaceMatrix_,
+                   glm::vec4(0.34f, 0.45f, 0.28f, 1.0f), onScreen);
+    thermalMaterial(ThermalMaterial::Asphalt);
+    DrawLitVisible(litShader_, pathMesh_, viewProj, lightSpaceMatrix_,
+                   glm::vec4(0.64f, 0.41f, 0.30f, 1.0f), onScreen);
+    thermalMaterial(ThermalMaterial::Concrete);
+    DrawLitVisible(litShader_, parkStoneMesh_, viewProj, lightSpaceMatrix_,
+                   glm::vec4(0.82f, 0.76f, 0.61f, 1.0f), onScreen);
+  }
   // Trees, as a regular static mesh in the building color (issue #270).
   if (!debug.disableTrees && treeMesh_.HasGeometry()) {
     thermalMaterial(ThermalMaterial::Building);

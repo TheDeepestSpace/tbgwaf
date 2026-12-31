@@ -6,6 +6,7 @@
 
 #include "gfx/AimGizmo.h"
 #include "gfx/Camera.h"
+#include "gfx/Diorama.h"
 #include "gfx/RotationDome.h"
 
 namespace {
@@ -67,6 +68,31 @@ void TestRotateCancelsFocusGlide() {
   const glm::vec3 held = cam.target;
   Settle(cam);
   CHECK(glm::length(cam.target - held) < 1e-6f);
+}
+
+void TestDioramaBlur() {
+  gfx::DioramaSettings settings;
+  settings.focusOffset = 3.0f;
+  settings.bandWidth = 4.0f;
+  settings.maxBlurPx = 8.0f;
+  const auto blur = gfx::MakeDioramaBlur(18.0f, settings);
+  CHECK(blur.Radius(21.0f) == 0.0f);
+  CHECK(blur.Radius(19.0f) == 0.0f);
+  CHECK(blur.Radius(23.0f) == 0.0f);
+  CHECK(blur.Radius(18.0f) > 0.0f);
+  CHECK(blur.Radius(18.0f) == blur.Radius(24.0f));
+  CHECK(blur.Radius(25.0f) > blur.Radius(24.0f));
+  CHECK(blur.Radius(25.0f) < settings.maxBlurPx);
+  CHECK(blur.Radius(400.0f) == settings.maxBlurPx);
+  CHECK(gfx::MakeDioramaBlur(260.0f, settings).Radius(0.5f) == settings.maxBlurPx);
+  const float close = gfx::MakeDioramaBlur(3.0f, settings).Radius(400.0f);
+  CHECK(close > 0.0f && close < settings.maxBlurPx);
+
+  settings.screenBand = true;
+  const auto screen = gfx::MakeDioramaBlur(18.0f, settings);
+  CHECK(screen.Radius(0.5f) == 0.0f);
+  CHECK(screen.Radius(0.0f) == settings.maxBlurPx);
+  CHECK(screen.Radius(1.0f) == settings.maxBlurPx);
 }
 
 void TestDomeProjection() {
@@ -136,6 +162,7 @@ void TestAimGizmo() {
 }  // namespace
 
 int main() {
+  TestDioramaBlur();
   TestDomeProjection();
   TestAimGizmo();
   TestFocusOnEasesToPointAndZoom();

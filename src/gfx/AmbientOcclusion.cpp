@@ -164,17 +164,17 @@ float HazeClear(vec3 p) {
   return 1.0 - clamp((1.0 - exp(-3.0 * past / uHaze.y)) / 0.950213, 0.0, 1.0);
 }
 
-float OutlineEdge(vec3 p, vec3 n) {
+float OutlineEdge(vec3 p, vec3 n, vec2 center) {
   float edge = 0.0;
   if (uThickness > 0.0 && uOutline > 0.0) {
     vec2 texel = 1.0 / uPaneSize;
-    float viewDist = max(length(p - WorldPosition(vUV, 0.0)), 0.001);
+    float viewDist = max(length(p - WorldPosition(center, 0.0)), 0.001);
     float detail = uDetailSize > 0.0
         ? smoothstep(1.5, 3.0, uDetailSize / max(viewDist * uPixelScale, 1e-6))
         : 1.0;
     vec2 offsets[4] = vec2[4](vec2(1, 0), vec2(-1, 0), vec2(0, 1), vec2(0, -1));
     for (int i = 0; i < 4; ++i) {
-      vec2 uv = vUV + offsets[i] * uThickness * texel;
+      vec2 uv = center + offsets[i] * uThickness * texel;
       if (any(lessThan(uv, vec2(0.0))) || any(greaterThanEqual(uv, vec2(1.0)))) continue;
       float d = texture(uDepth, uv * uUvScale).r;
       if (d >= 1.0) { edge = 1.0; continue; }  // Silhouette against the void.
@@ -231,7 +231,9 @@ uniform float uOutline;    // NPR outline opacity.
 // The lit pass already faded the city past the circle into the haze; its
 // contact shading and outlines fade out with it.
 uniform vec2 uHaze;
-out vec4 FragColor;
+layout(location = 0) out vec4 FragColor;
+// Only the diorama target enables this attachment.
+layout(location = 1) out float BlurMask;
 
 vec3 WorldPosition(vec2 uv, float depth) {
   vec4 p = uInverseViewProjection * vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
@@ -243,10 +245,12 @@ void main() {
   float depth = texture(uDepth, vUV * uUvScale).r;
   vec4 sceneSample = texture(uScene, vUV * uUvScale);
   vec3 rgb = sceneSample.rgb;
+  BlurMask = 1.0;
   if (depth < 1.0) {
     vec3 p = WorldPosition(vUV, depth);
     vec4 normalSample = texture(uNormal, vUV * uUvScale);
     vec3 n = normalize(normalSample.xyz * 2.0 - 1.0);
+    BlurMask = normalSample.a == 1.0 ? 1.0 : 0.0;
     // Alpha 0 marks a surface drawn in its own color (team-colored figures).
     bool keepsColor = normalSample.a < 0.5;
     vec2 texel = 1.0 / uPaneSize;
@@ -323,7 +327,7 @@ void main() {
       }
     }
     // NPR outlines over the AO view (no-op unless enabled).
-    float amount = OutlineEdge(p, n) * uOutline * (keepsColor ? 0.5 : 1.0) * clear;
+    float amount = OutlineEdge(p, n, vUV) * uOutline * (keepsColor ? 0.5 : 1.0) * clear;
     rgb = mix(rgb, rgb * 0.12, clamp(amount, 0.0, 1.0));
   }
   // Exposure/contrast of the soft-lighting look, void background included.
@@ -361,7 +365,9 @@ uniform vec3 uBounceTint;
 uniform float uThickness;  // Pixels.
 uniform float uOutline;    // Opacity.
 uniform vec2 uHaze;        // As the thermal composite's.
-out vec4 FragColor;
+layout(location = 0) out vec4 FragColor;
+// Only the diorama target enables this attachment.
+layout(location = 1) out float BlurMask;
 
 vec3 WorldPosition(vec2 uv, float depth) {
   vec4 p = uInverseViewProjection * vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
@@ -370,19 +376,24 @@ vec3 WorldPosition(vec2 uv, float depth) {
 //EDGE_FUNCTION
 
 void main() {
-  float depth = texture(uDepth, vUV * uUvScale).r;
-  vec3 rgb = texture(uScene, vUV * uUvScale).rgb;
+  // Half-pixel outline offsets otherwise land on different sides of a
+  // texel boundary when we switch between the canvas and a pane target.
+  vec2 center = (floor(vUV * uPaneSize) + 0.5) / uPaneSize;
+  float depth = texture(uDepth, center * uUvScale).r;
+  vec3 rgb = texture(uScene, center * uUvScale).rgb;
+  BlurMask = 1.0;
   if (depth < 1.0) {
-    vec3 p = WorldPosition(vUV, depth);
-    vec4 normalSample = texture(uNormal, vUV * uUvScale);
+    vec3 p = WorldPosition(center, depth);
+    vec4 normalSample = texture(uNormal, center * uUvScale);
     vec3 n = normalize(normalSample.xyz * 2.0 - 1.0);
+    BlurMask = normalSample.a == 1.0 ? 1.0 : 0.0;
     bool keepsColor = normalSample.a < 0.5;
     vec2 texel = 1.0 / uPaneSize;
     vec2 total = vec2(0.0);
     float weightSum = 0.0;
     for (int y = -uBlurRadius; y <= uBlurRadius; ++y) {
       for (int x = -uBlurRadius; x <= uBlurRadius; ++x) {
-        vec2 uv = clamp(vUV + vec2(x, y) * texel * 2.0, texel * 0.5, 1.0 - texel * 0.5);
+        vec2 uv = clamp(center + vec2(x, y) * texel * 2.0, texel * 0.5, 1.0 - texel * 0.5);
         float d = texture(uDepth, uv * uUvScale).r;
         if (d >= 1.0) continue;
         vec3 q = WorldPosition(uv, d);
@@ -402,11 +413,112 @@ void main() {
     rgb *= mix(vec3(1.0), uBounceTint, clamp(voxAo * uBounce, 0.0, 1.0) * clear);
 
     // Figures keep their saturated team color: a lighter outline.
-    float amount = OutlineEdge(p, n) * uOutline * (keepsColor ? 0.5 : 1.0) * clear;
+    float amount = OutlineEdge(p, n, center) * uOutline * (keepsColor ? 0.5 : 1.0) * clear;
     rgb = mix(rgb, rgb * 0.12, clamp(amount, 0.0, 1.0));
   }
   FragColor = vec4(rgb, 1.0);
   gl_FragDepth = depth;
+}
+)";
+
+// Both the disc size and the final mix use the same focus ramp. Recover
+// positive view depth from the camera projection, independent of clip planes.
+const char* kDioramaCommon = R"(#version 300 es
+precision highp float;
+precision highp sampler2D;
+in vec2 vUV;
+uniform sampler2D uDepth;
+uniform sampler2D uHalf;
+uniform vec2 uPaneSize;
+uniform vec2 uHalfSize;
+uniform vec2 uProjection;
+uniform bool uScreenBand;
+uniform vec4 uBlur;  // focus, half width, pixels per unit, cap
+out vec4 FragColor;
+
+float Radius(float depth) {
+  float z = uScreenBand ? vUV.y : uProjection.y / (depth * 2.0 - 1.0 + uProjection.x);
+  return clamp((abs(z - uBlur.x) - uBlur.y) * uBlur.z, 0.0, uBlur.w);
+}
+vec4 HalfColor(vec2 uv) {
+  // Clamp to this pane's texel centres, even after shrinking the viewport.
+  vec2 p = clamp(uv * uHalfSize, vec2(0.5), uHalfSize - 0.5);
+  return texture(uHalf, p / vec2(textureSize(uHalf, 0)));
+}
+)";
+
+// Carry only unprotected colour and its weight through both filters so
+// figure and aim marker colours cannot bleed into the surrounding blur.
+const char* kReduce = R"(
+uniform sampler2D uScene;
+uniform sampler2D uMask;
+void main() {
+  ivec2 base = 2 * ivec2(gl_FragCoord.xy);
+  vec4 sum = vec4(0.0);
+  for (int y = 0; y < 2; ++y) {
+    for (int x = 0; x < 2; ++x) {
+      ivec2 p = min(base + ivec2(x, y), ivec2(uPaneSize) - 1);
+      if (texelFetch(uMask, p, 0).r == 1.0) {
+        // Scene alpha may carry the ambient-light fraction for soft AO, and
+        // translucent world overlays also change destination alpha. The
+        // diorama reduction's alpha is only its own blur weight.
+        sum += vec4(texelFetch(uScene, p, 0).rgb, 1.0);
+      }
+    }
+  }
+  FragColor = sum * 0.25;
+}
+)";
+
+const char* kDiscBlur = R"(
+void main() {
+  // An even pane places half-res UVs exactly between full-res texels.
+  // Use fragment centres so interpolation error cannot flip the depth tap.
+  ivec2 pixel = ivec2(gl_FragCoord.xy * (uPaneSize / uHalfSize));
+  float depth = texelFetch(uDepth, pixel, 0).r;
+  vec2 stepUV = Radius(depth) / uPaneSize;
+  // Centre plus two staggered rings. Bilinear sampling of the downsampled
+  // image fills the gaps between taps at larger radii.
+  const vec2 disc[12] = vec2[12](
+    vec2(0.5, 0), vec2(0, 0.5), vec2(-0.5, 0), vec2(0, -0.5),
+    vec2(0.924, 0.383), vec2(0.383, 0.924), vec2(-0.383, 0.924), vec2(-0.924, 0.383),
+    vec2(-0.924, -0.383), vec2(-0.383, -0.924), vec2(0.383, -0.924), vec2(0.924, -0.383));
+  vec4 sum = HalfColor(vUV);
+  for (int i = 0; i < 12; ++i) sum += HalfColor(vUV + disc[i] * stepUV);
+  FragColor = sum / 13.0;
+}
+)";
+
+const char* kDiorama = R"(
+uniform sampler2D uScene;
+uniform sampler2D uReduced;
+uniform vec3 uVignette;  // strength, radius, softness
+// Four bilinear taps cover the 3x3 neighbourhood of the reduced pixel.
+// Leave a margin for the thermal sensor, which samples adjacent pixels
+// both on the figure and just outside its silhouette.
+bool KeepSharp(vec2 p) {
+  vec2 uv = clamp(p, vec2(0.5), uHalfSize - 0.5) / vec2(textureSize(uReduced, 0));
+  return texture(uReduced, uv).a < 1.0;
+}
+void main() {
+  ivec2 pixel = ivec2(vUV * uPaneSize);
+  float depth = texelFetch(uDepth, pixel, 0).r;
+  vec3 sharp = texelFetch(uScene, pixel, 0).rgb;
+  gl_FragDepth = depth;
+  vec2 p = vec2(pixel / 2);
+  if (KeepSharp(p) || KeepSharp(p + vec2(1, 0)) ||
+      KeepSharp(p + vec2(0, 1)) || KeepSharp(p + vec2(1, 1))) {
+    FragColor = vec4(sharp, 1.0);
+    return;
+  }
+  // Resolve the band at full resolution so in-focus detail survives at
+  // depth discontinuities and sub-texel radii fade smoothly to sharp.
+  vec4 blurred = HalfColor(vUV);
+  vec3 soft = blurred.a > 0.0 ? blurred.rgb / blurred.a : sharp;
+  vec3 color = mix(sharp, soft, smoothstep(0.0, 2.0, Radius(depth)));
+  float d = length(vUV * 2.0 - 1.0) * 0.70710678;
+  float edge = smoothstep(uVignette.y, uVignette.y + uVignette.z, d);
+  FragColor = vec4(color * (1.0 - edge * uVignette.x), 1.0);
 }
 )";
 
@@ -622,70 +734,127 @@ bool AmbientOcclusion::Init() {
   return occlusionShader_.Compile(kVertex, kOcclusion) &&
          compositeShader_.Compile(kVertex, WithEdgeFunction(kComposite).c_str()) &&
          nprShader_.Compile(kVertex, WithEdgeFunction(kNpr).c_str()) &&
-         fadedOutlineShader_.Compile(kVertex, kFadedOutline);
+         fadedOutlineShader_.Compile(kVertex, kFadedOutline) &&
+         reduceShader_.Compile(kVertex, std::string(kDioramaCommon) + kReduce) &&
+         discBlurShader_.Compile(kVertex, std::string(kDioramaCommon) + kDiscBlur) &&
+         dioramaShader_.Compile(kVertex, std::string(kDioramaCommon) + kDiorama);
+}
+
+bool AmbientOcclusion::Capture::Resize(int width, int height, bool normals) {
+  if (!fbo) glGenFramebuffers(1, &fbo);
+  glActiveTexture(GL_TEXTURE0);
+  // Alpha carries the ambient-light fraction used by the soft-lighting AO
+  // composite; it is neutral (1) for the legacy and lit-only paths.
+  Allocate(color, GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, width, height);
+  Allocate(attributes, normals ? GL_RGBA8 : GL_R8, normals ? GL_RGBA : GL_RED,
+           GL_UNSIGNED_BYTE, width, height);
+  // Both the see-through redraw and the FOV pass cap blending with stencil.
+  Allocate(depth, GL_DEPTH24_STENCIL8, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, width, height);
+  glBindTexture(GL_TEXTURE_2D, 0);
+  glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, color, 0);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, attributes, 0);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, depth, 0);
+  SetMaskWrites(true);
+  return glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+}
+
+void AmbientOcclusion::Capture::Destroy() {
+  const GLuint textures[] = {color, attributes, depth};
+  glDeleteTextures(3, textures);
+  glDeleteFramebuffers(1, &fbo);
+  *this = {};
 }
 
 void AmbientOcclusion::Destroy() {
-  const GLuint textures[] = {color_, normal_, depth_, occlusion_};
-  glDeleteTextures(4, textures);
-  if (sceneFbo_) glDeleteFramebuffers(1, &sceneFbo_);
-  if (occlusionFbo_) glDeleteFramebuffers(1, &occlusionFbo_);
+  scene_.Destroy();
+  shaded_.Destroy();
+  const GLuint textures[] = {occlusion_, reduced_, blur_};
+  glDeleteTextures(3, textures);
+  const GLuint fbos[] = {occlusionFbo_, reducedFbo_, blurFbo_};
+  glDeleteFramebuffers(3, fbos);
+  reduced_ = blur_ = reducedFbo_ = blurFbo_ = 0;
   if (vao_) glDeleteVertexArrays(1, &vao_);
-  color_ = normal_ = depth_ = occlusion_ = sceneFbo_ = occlusionFbo_ = vao_ = 0;
+  occlusion_ = occlusionFbo_ = vao_ = 0;
   width_ = height_ = allocatedWidth_ = allocatedHeight_ = 0;
 }
 
-bool AmbientOcclusion::Begin(int width, int height, float background) {
+void AmbientOcclusion::SetMaskWrites(bool enabled) {
+  const GLenum buffers[] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
+  glDrawBuffers(enabled ? 2 : 1, buffers);
+}
+
+bool AmbientOcclusion::Begin(int width, int height, const glm::vec3& background,
+                             bool diorama, bool shaded) {
   // Grow-only: the two panes of a split window can differ by a pixel, and
   // re-specifying four targets twice per frame would be the thermal view's
   // biggest cost. A smaller pane renders into the lower-left corner.
-  if (width > allocatedWidth_ || height > allocatedHeight_) {
-    const int allocWidth = std::max(width, allocatedWidth_);
-    const int allocHeight = std::max(height, allocatedHeight_);
-    if (!sceneFbo_) {
-      glGenFramebuffers(1, &sceneFbo_);
+  const auto incomplete = [&](const char* name) {
+    if (!warned_) {
+      std::fprintf(stderr, "%s framebuffer incomplete; skipping post-processing\n", name);
+      warned_ = true;
+    }
+    Destroy();
+    return false;
+  };
+  const bool grow = width > allocatedWidth_ || height > allocatedHeight_;
+  if (grow) {
+    allocatedWidth_ = std::max(width, allocatedWidth_);
+    allocatedHeight_ = std::max(height, allocatedHeight_);
+    if (!occlusionFbo_) {
       glGenFramebuffers(1, &occlusionFbo_);
       glGenVertexArrays(1, &vao_);
     }
     glActiveTexture(GL_TEXTURE0);
-    Allocate(color_, GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, allocWidth, allocHeight);
-    Allocate(normal_, GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, allocWidth, allocHeight);
-    // Depth with stencil: the see-through re-draw (BeginFaded) stencil-caps
-    // a faded building's interior over its shell, as the colour pass does.
-    Allocate(depth_, GL_DEPTH24_STENCIL8, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, allocWidth,
-             allocHeight);
     // .r combined occlusion, .g the voxel-only term for the bounce tint.
-    Allocate(occlusion_, GL_RG8, GL_RG, GL_UNSIGNED_BYTE, allocWidth, allocHeight);
+    Allocate(occlusion_, GL_RG8, GL_RG, GL_UNSIGNED_BYTE, allocatedWidth_, allocatedHeight_);
     glBindTexture(GL_TEXTURE_2D, 0);
     glBindFramebuffer(GL_FRAMEBUFFER, occlusionFbo_);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, occlusion_, 0);
-    bool complete = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
-    glBindFramebuffer(GL_FRAMEBUFFER, sceneFbo_);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, color_, 0);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, normal_, 0);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, depth_,
-                           0);
-    const GLenum buffers[] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
-    glDrawBuffers(2, buffers);
-    complete = complete && glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
-    if (!complete) {
-      if (!warned_) {
-        std::fprintf(stderr, "Thermal AO framebuffer incomplete; using unoccluded thermal view\n");
-        warned_ = true;
-      }
-      Destroy();
-      return false;
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE ||
+        !scene_.Resize(allocatedWidth_, allocatedHeight_, /*normals=*/true)) {
+      return incomplete("Scene");
     }
-    allocatedWidth_ = allocWidth;
-    allocatedHeight_ = allocHeight;
+  }
+  // First use can come after an AO pane has already sized the shared capture.
+  if (blurFbo_ ? grow : diorama) {
+    glActiveTexture(GL_TEXTURE0);
+    const auto halfTarget = [&](GLuint& fbo, GLuint& texture) {
+      if (!fbo) glGenFramebuffers(1, &fbo);
+      Allocate(texture, GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, (allocatedWidth_ + 1) / 2,
+               (allocatedHeight_ + 1) / 2);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+      glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+      glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+      return glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+    };
+    if (!halfTarget(reducedFbo_, reduced_) || !halfTarget(blurFbo_, blur_)) {
+      return incomplete("Diorama");
+    }
+    glBindTexture(GL_TEXTURE_2D, 0);
+  }
+  // Keep the shaded pane independent of the normals and depth overwritten
+  // by the see-through redraw in BeginFaded.
+  useShaded_ = diorama && shaded;
+  if (shaded_.fbo ? grow : useShaded_) {
+    if (!shaded_.Resize(allocatedWidth_, allocatedHeight_, /*normals=*/false)) {
+      return incomplete("Shaded");
+    }
   }
   width_ = width;
   height_ = height;
-  glBindFramebuffer(GL_FRAMEBUFFER, sceneFbo_);
   glViewport(0, 0, width, height);
   glScissor(0, 0, width, height);
-  const GLfloat color[] = {background, background, background, 1.0f};
-  const GLfloat normal[] = {0.5f, 1.0f, 0.5f, 1.0f};
+  if (useShaded_) {
+    glBindFramebuffer(GL_FRAMEBUFFER, shaded_.fbo);
+    SetMaskWrites(true);
+    glClear(GL_STENCIL_BUFFER_BIT);  // Composite writes all colour and depth.
+  }
+  glBindFramebuffer(GL_FRAMEBUFFER, scene_.fbo);
+  SetMaskWrites(true);
+  const GLfloat color[] = {background.r, background.g, background.b, 1.0f};
+  const GLfloat normal[] = {shaded ? 0.5f : 1.0f, 1.0f, 0.5f, 1.0f};
   glClearBufferfv(GL_COLOR, 0, color);
   glClearBufferfv(GL_COLOR, 1, normal);
   glClear(GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
@@ -713,8 +882,8 @@ void AmbientOcclusion::Composite(GLuint target, int x, int y, const glm::mat4& v
   glScissor(0, 0, aoW, aoH);
   glDisable(GL_DEPTH_TEST);
   glDepthMask(GL_FALSE);
-  BindTexture(depth_, 0);
-  BindTexture(normal_, 1);
+  BindTexture(scene_.depth, 0);
+  BindTexture(scene_.attributes, 1);
   occlusionShader_.Use();
   occlusionShader_.SetInt("uDepth", 0);
   occlusionShader_.SetInt("uNormal", 1);
@@ -743,7 +912,7 @@ void AmbientOcclusion::Composite(GLuint target, int x, int y, const glm::mat4& v
   glEnable(GL_DEPTH_TEST);
   glDepthMask(GL_TRUE);
   glDepthFunc(GL_ALWAYS);
-  BindTexture(color_, 2);
+  BindTexture(scene_.color, 2);
   BindTexture(occlusion_, 3);
   compositeShader_.Use();
   compositeShader_.SetInt("uDepth", 0);
@@ -796,8 +965,8 @@ void AmbientOcclusion::CompositeNpr(GLuint target, int x, int y, const glm::mat4
   glScissor(0, 0, halfW, halfH);
   glDisable(GL_DEPTH_TEST);
   glDepthMask(GL_FALSE);
-  BindTexture(depth_, 0);
-  BindTexture(normal_, 1);
+  BindTexture(scene_.depth, 0);
+  BindTexture(scene_.attributes, 1);
   occlusionShader_.Use();
   occlusionShader_.SetInt("uDepth", 0);
   occlusionShader_.SetInt("uNormal", 1);
@@ -826,7 +995,7 @@ void AmbientOcclusion::CompositeNpr(GLuint target, int x, int y, const glm::mat4
   glEnable(GL_DEPTH_TEST);
   glDepthMask(GL_TRUE);
   glDepthFunc(GL_ALWAYS);
-  BindTexture(color_, 2);
+  BindTexture(scene_.color, 2);
   BindTexture(occlusion_, 3);
   nprShader_.Use();
   nprShader_.SetInt("uDepth", 0);
@@ -855,8 +1024,65 @@ void AmbientOcclusion::CompositeNpr(GLuint target, int x, int y, const glm::mat4
   for (int unit = 3; unit >= 0; --unit) BindTexture(0, unit);
 }
 
+void AmbientOcclusion::CompositeDiorama(GLuint target, int x, int y, const glm::mat4& projection,
+                                        float orbitDistance, const DioramaSettings& settings) {
+  const Capture& pane = DioramaSource();
+  const int w = (width_ + 1) / 2, h = (height_ + 1) / 2;
+  const DioramaBlur blur = MakeDioramaBlur(orbitDistance, settings);
+  const auto configure = [&](const Shader& shader) {
+    shader.Use();
+    shader.SetInt("uDepth", 0);
+    shader.SetInt("uHalf", 1);
+    shader.SetVec2("uPaneSize", glm::vec2(width_, height_));
+    shader.SetVec2("uHalfSize", glm::vec2(w, h));
+    shader.SetVec2("uProjection", glm::vec2(projection[2][2], projection[3][2]));
+    shader.SetInt("uScreenBand", settings.screenBand);
+    shader.SetVec4("uBlur", glm::vec4(blur.focus, blur.halfWidth, blur.pixelsPerUnit, blur.cap));
+  };
+
+  glViewport(0, 0, w, h);
+  glScissor(0, 0, w, h);
+  glDisable(GL_DEPTH_TEST);
+  glBindVertexArray(vao_);
+  glBindFramebuffer(GL_FRAMEBUFFER, reducedFbo_);
+  BindTexture(pane.color, 2);
+  BindTexture(pane.attributes, 3);
+  reduceShader_.Use();
+  reduceShader_.SetInt("uScene", 2);
+  reduceShader_.SetInt("uMask", 3);
+  reduceShader_.SetVec2("uPaneSize", glm::vec2(width_, height_));
+  glDrawArrays(GL_TRIANGLES, 0, 3);
+  RecordDraw(3, 1);
+
+  glBindFramebuffer(GL_FRAMEBUFFER, blurFbo_);
+  BindTexture(pane.depth, 0);
+  BindTexture(reduced_, 1);
+  configure(discBlurShader_);
+  glDrawArrays(GL_TRIANGLES, 0, 3);
+  RecordDraw(3, 1);
+
+  glBindFramebuffer(GL_FRAMEBUFFER, target);
+  glViewport(x, y, width_, height_);
+  glScissor(x, y, width_, height_);
+  glEnable(GL_DEPTH_TEST);
+  glDepthFunc(GL_ALWAYS);
+  BindTexture(blur_, 1);
+  BindTexture(reduced_, 3);
+  configure(dioramaShader_);
+  dioramaShader_.SetInt("uReduced", 3);
+  dioramaShader_.SetInt("uScene", 2);
+  dioramaShader_.SetVec3("uVignette", glm::vec3(settings.vignetteStrength,
+                                                settings.vignetteRadius,
+                                                std::max(settings.vignetteSoftness, 0.001f)));
+  glDrawArrays(GL_TRIANGLES, 0, 3);
+  RecordDraw(3, 1);
+  glBindVertexArray(0);
+  glDepthFunc(GL_LESS);
+  for (int unit = 3; unit >= 0; --unit) BindTexture(0, unit);
+}
+
 void AmbientOcclusion::BeginFaded() {
-  glBindFramebuffer(GL_FRAMEBUFFER, sceneFbo_);
+  glBindFramebuffer(GL_FRAMEBUFFER, scene_.fbo);
   glViewport(0, 0, width_, height_);
   glScissor(0, 0, width_, height_);
   glDisable(GL_BLEND);
@@ -883,8 +1109,8 @@ void AmbientOcclusion::CompositeFadedOutlines(GLuint target, int x, int y,
   glDepthMask(GL_FALSE);
   glEnable(GL_BLEND);
   glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-  BindTexture(depth_, 0);
-  BindTexture(normal_, 1);
+  BindTexture(scene_.depth, 0);
+  BindTexture(scene_.attributes, 1);
   fadedOutlineShader_.Use();
   fadedOutlineShader_.SetInt("uDepth", 0);
   fadedOutlineShader_.SetInt("uNormal", 1);

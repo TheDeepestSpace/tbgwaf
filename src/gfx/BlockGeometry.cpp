@@ -530,8 +530,59 @@ void AppendStairSteps(const std::vector<glm::vec3>& quad, LitVertices* vertices,
   }
 }
 
-void AppendMassingDetail(const tactics::MassingDetail& detail, LitVertices* vertices,
-                         std::vector<GLuint>* indices) {
+void AppendTankFittings(const tactics::MassingDetail& tank, LitVertices* vertices,
+                        std::vector<GLuint>* indices) {
+  const auto& ring = tank.footprint;
+  const glm::vec2 center = (ring[0] + ring[ring.size() / 2]) * 0.5f;
+  const float height = tank.y1 - tank.y0;
+  // The hoops get closer together towards the bottom of the drum.
+  tactics::Obstacle hoop;
+  for (const auto& p : ring) hoop.footprint.push_back(center + (p - center) * 1.04f);
+  for (float t : {0.04f, 0.16f, 0.32f, 0.53f, 0.76f}) {
+    hoop.bounds.min.y = tank.y0 + height * t;
+    hoop.bounds.max.y = hoop.bounds.min.y + 0.035f;
+    AppendPolygonPrism(hoop, vertices, indices);
+  }
+  // Overhanging eave and shallow conical lid.
+  for (auto& p : hoop.footprint) p += (p - center) * 0.05f;
+  hoop.bounds.min.y = tank.y1 - 0.055f;
+  hoop.bounds.max.y = tank.y1;
+  AppendPolygonPrism(hoop, vertices, indices);
+  const glm::vec3 apex(center.x, tank.y1 + tank.tankRoofRise, center.y);
+  const auto rim = [&](size_t i) {
+    const auto& p = hoop.footprint[i % ring.size()];
+    return glm::vec3(p.x, tank.y1, p.y);
+  };
+  for (size_t i = 0; i < ring.size(); ++i) {
+    const auto a = rim(i), b = rim(i + 1);
+    AppendTriangle(a, b, apex, glm::normalize(glm::cross(apex - a, b - a)), vertices, indices);
+  }
+
+  // Raised vent at the peak.
+  for (auto& p : hoop.footprint) p = center + (p - center) * 0.09f;
+  hoop.bounds.min.y = apex.y - 0.06f;
+  hoop.bounds.max.y = apex.y + 0.07f;
+  AppendPolygonPrism(hoop, vertices, indices);
+
+  // A short service ladder, mounted off the first facet to clear the hoops.
+  const glm::vec2 mid = (ring[0] + ring[1]) * 0.5f;
+  const glm::vec2 dir = glm::normalize(ring[1] - ring[0]);
+  const OpeningBasis face{{mid.x, 0, mid.y}, {dir.x, 0, dir.y}, {dir.y, 0, -dir.x}, true};
+  for (float x : {-0.17f, 0.17f}) {
+    AppendOpeningBox(face, x - 0.02f, x + 0.02f, tank.y0, tank.y1 + 0.12f,
+                     0.08f, 0.12f, false, vertices, indices, nullptr);
+    for (float y : {tank.y0 + 0.1f, tank.y1 - 0.1f}) {
+      AppendOpeningBox(face, x - 0.02f, x + 0.02f, y, y + 0.04f, -0.04f, 0.08f,
+                       true, vertices, indices, nullptr);
+    }
+  }
+  for (float y = tank.y0 + 0.22f; y < tank.y1; y += 0.25f) {
+    AppendOpeningBox(face, -0.15f, 0.15f, y, y + 0.03f, 0.085f, 0.115f, false, vertices, indices, nullptr);
+  }
+}
+
+void AppendMassingPrism(const tactics::MassingDetail& detail, LitVertices* vertices,
+                        std::vector<GLuint>* indices) {
   if (detail.top.size() == detail.footprint.size() && detail.top.size() >= 3 &&
       detail.depth > 0.0f) {
     AppendSurfacePatch(detail.top, detail.depth, vertices, indices);
@@ -543,6 +594,21 @@ void AppendMassingDetail(const tactics::MassingDetail& detail, LitVertices* vert
   prism.bounds.min.y = detail.y0;
   prism.bounds.max.y = detail.y1;
   AppendPolygonPrism(prism, vertices, indices);
+}
+
+// Keep the lid and fittings out of the FOV depth maps. Sight tests use
+// the drum alone, while lighting and the see-through pass use the full mesh.
+void AppendMassingDetail(const tactics::MassingDetail& detail, LitVertices* vertices,
+                         std::vector<GLuint>* indices, std::vector<uint8_t>* materials) {
+  const size_t start = vertices->size();
+  AppendMassingPrism(detail, vertices, indices);
+  if (detail.tankRoofRise <= 0 || detail.dead) return;
+  if (materials) {
+    materials->resize(start, 0);
+    materials->resize(vertices->size(), static_cast<uint8_t>(Finish::Copper));
+  }
+  AppendTankFittings(detail, vertices, indices);
+  if (materials) materials->resize(vertices->size(), static_cast<uint8_t>(Finish::Iron));
 }
 
 // Edges of `surface` shared (same endpoints, either direction) with one of its
@@ -947,6 +1013,24 @@ void StampMeshBevel(const BevelOccluders* world, LitVertices* vertices,
   StampBevelTriangles(block, triangles, vertices, indices, bevel, copied);
 }
 
+void AppendBeveledTankFittings(const tactics::MassingDetail& detail, const BevelOccluders& world,
+                               LitVertices* vertices, std::vector<GLuint>* indices,
+                               std::vector<BevelVertex>* bevel, std::vector<uint8_t>* materials,
+                               size_t drumStart) {
+  if (detail.tankRoofRise <= 0 || detail.dead) return;
+  const size_t firstIndex = indices->size();
+  if (materials) {
+    materials->resize(drumStart, 0);
+    materials->resize(vertices->size(), static_cast<uint8_t>(Finish::Copper));
+  }
+  AppendTankFittings(detail, vertices, indices);
+  if (materials) materials->resize(vertices->size(), static_cast<uint8_t>(Finish::Iron));
+  StampMeshBevel(&world, vertices, indices, firstIndex, bevel, nullptr, nullptr, nullptr,
+                 materials);
+  // Vertices the stamping duplicated are iron too.
+  if (materials) materials->resize(vertices->size(), static_cast<uint8_t>(Finish::Iron));
+}
+
 void BuildDeckGeometry(const tactics::Scene& scene, const BevelOccluders& world,
                        DeckGeometry* out) {
   LitVertices& vertices = out->vertices;
@@ -956,7 +1040,15 @@ void BuildDeckGeometry(const tactics::Scene& scene, const BevelOccluders& world,
   for (int i = 0; i < count; ++i) {
     const tactics::WalkSurface& surface = scene.walkSurfaces[i];
     if (surface.terrain) continue;
-    if (!surface.climbProxy) AppendWalkSurface(scene.walkSurfaces, i, &vertices, &indices);
+    // The facade draws a balcony's slab (its Landing); the walk surface
+    // only casts its shadow.
+    if (surface.facadeDrawn) {
+      AppendSurfacePatch(surface.vertices, tactics::kDeckThickness, &out->casterVertices,
+                         &out->casterIndices);
+      out->casterGroups.resize(out->casterIndices.size() / 3, i);
+    } else if (!surface.climbProxy) {
+      AppendWalkSurface(scene.walkSurfaces, i, &vertices, &indices);
+    }
     groups.resize(indices.size() / 3, i);
   }
   // Chains of linked slabs are one surface: their joints must cancel.

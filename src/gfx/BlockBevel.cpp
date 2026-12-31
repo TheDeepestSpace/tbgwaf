@@ -297,7 +297,8 @@ BevelOccluders::BevelOccluders(const tactics::Scene& scene, const std::vector<Be
   }
   for (size_t i = 0; i < scene.walkSurfaces.size(); ++i) {
     const tactics::WalkSurface& s = scene.walkSurfaces[i];
-    if (s.dead || s.climbProxy || s.vertices.size() < 3) continue;
+    // A facade-drawn balcony slab isn't drawn: its Landing is the solid.
+    if (s.dead || s.climbProxy || s.facadeDrawn || s.vertices.size() < 3) continue;
     float y0 = std::numeric_limits<float>::max(), y1 = -y0;
     Prism prism;
     for (const glm::vec3& v : s.vertices) {

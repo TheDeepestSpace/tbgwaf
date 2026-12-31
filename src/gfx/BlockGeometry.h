@@ -33,8 +33,14 @@ void AppendSurfacePatch(const std::vector<glm::vec3>& polygon, float thickness,
                         const std::vector<char>* hiddenEdges = nullptr);
 void AppendStairSteps(const std::vector<glm::vec3>& quad, LitVertices* vertices,
                       std::vector<GLuint>* indices);
+// The detail's solid alone: sight tests and the FOV depth maps.
+void AppendMassingPrism(const tactics::MassingDetail& detail, LitVertices* vertices,
+                        std::vector<GLuint>* indices);
+// The solid plus a water tank's lid and fittings, `materials` (per vertex,
+// optional) finishing those.
 void AppendMassingDetail(const tactics::MassingDetail& detail, LitVertices* vertices,
-                         std::vector<GLuint>* indices);
+                         std::vector<GLuint>* indices,
+                         std::vector<uint8_t>* materials = nullptr);
 std::vector<char> SharedEdges(const std::vector<tactics::WalkSurface>& surfaces,
                               const tactics::WalkSurface& surface);
 void AppendWalkSurface(const std::vector<tactics::WalkSurface>& surfaces, int index,
@@ -78,6 +84,10 @@ struct DeckGeometry {
   std::vector<BevelVertex> bevel;
   std::vector<BevelBlock> blocks;  // Per chain, at its root walk surface.
   std::vector<int> chain;          // Per walk surface, its chain's root.
+  // Facade-drawn balcony slabs, for the shadow pass only.
+  LitVertices casterVertices;
+  std::vector<GLuint> casterIndices;
+  std::vector<int> casterGroups;
 };
 // Every walk surface as one mesh (slabs, shared chain edges hidden): decks,
 // ramps, roof slabs, stairs, stoops and rear platforms.
@@ -92,5 +102,13 @@ void StampMeshBevel(const BevelOccluders* world, LitVertices* vertices,
                     std::vector<BevelVertex>* bevel, std::vector<GLuint>* copied = nullptr,
                     const BevelOccluders* local = nullptr, std::vector<int>* groups = nullptr,
                     std::vector<uint8_t>* materials = nullptr);
+
+// A water tank's lid and fittings, bevelled as their own pieces (the drum,
+// whose vertices start at `drumStart`, is bevelled with the massing).
+// `materials` also finishes the drum. Nothing for other details.
+void AppendBeveledTankFittings(const tactics::MassingDetail& detail, const BevelOccluders& world,
+                               LitVertices* vertices, std::vector<GLuint>* indices,
+                               std::vector<BevelVertex>* bevel,
+                               std::vector<uint8_t>* materials, size_t drumStart = 0);
 
 }  // namespace gfx

@@ -16,6 +16,7 @@
 #include "game/Unit.h"
 #include "gfx/FigureRig.h"
 #include "gfx/RotationDome.h"
+#include "gfx/SceneRenderer.h"
 
 using tactics::GameLogic;
 using tactics::InputMode;
@@ -344,7 +345,7 @@ bool OrderIconButton(OrderIcon icon, float side, const char* idSuffix = "") {
 
 HudActions DrawHud(const GameLogic& game, Team team, bool planning, const PaneRect& rect,
                    int windowHeight, const gfx::OrbitCamera& camera, HudLayout* layout,
-                   float* roundPanelBottom, const NetHudInfo* net) {
+                   float* roundPanelBottom, const NetHudInfo* net, const bool* lightPreset) {
   HudActions actions;
   // Window ids are suffixed with the team so two panes can share one ImGui
   // context (the visual runner) without their windows colliding.
@@ -440,6 +441,23 @@ HudActions DrawHud(const GameLogic& game, Team team, bool planning, const PaneRe
     ImGui::SameLine();
     bool& playbookOpen = PlaybookOpen(team);
     if (Button(playbookOpen ? "Close Playbook" : "Playbook")) playbookOpen = !playbookOpen;
+    // Player-facing look (issue #515): a popup with only the Dark / Light
+    // choice. Nothing covers the view until it is opened; a tap outside
+    // closes it.
+    if (lightPreset) {
+      ImGui::SameLine();
+      if (Button("Visual")) ImGui::OpenPopup("visual_settings");
+      // Drops down from the button rather than from the tap point.
+      ImGui::SetNextWindowPos(
+          ImVec2(ImGui::GetItemRectMin().x, ImGui::GetItemRectMax().y + 4.0f),
+          ImGuiCond_Appearing);
+      if (ImGui::BeginPopup("visual_settings")) {
+        ImGui::TextDisabled("Visual");
+        bool light = *lightPreset;
+        if (DrawVisualPresetButtons(light, layout)) actions.lightPreset = light;
+        ImGui::EndPopup();
+      }
+    }
     if (committed) {
       ImGui::TextColored(ImVec4(0.55f, 0.9f, 0.55f, 1.0f),
                          net->peerReady ? "Both committed -- round starting..."
@@ -1515,18 +1533,32 @@ TimelineActions DrawTimeline(const tactics::TurnTimeline& timeline,
   return actions;
 }
 
-void DrawDebugPanel(bool& disableFov, bool& coverView, bool& disableShadows, bool& thermal, bool& thermalBlackHot,
-                    bool& darkMode, float& thermalFovAlpha, float& whiteHotGray, float& whiteHotContrast,
-                    float& aoRadius, float& aoStrength, int& aoQuality, int& aoSoftness,
-                    int& aoQualityPreset, gfx::VoxelAoSettings& voxelAo,
-                    gfx::LightingSettings& lighting, bool& lightingReset,
-                    float& shadowVisibility, float& shadowDarkness,
-                    bool& disableOcclusionFade, bool& npr, gfx::NprSettings& nprSettings,
+void DrawDebugPanel(gfx::RenderDebugOptions& debug, int& aoQualityPreset, bool& lightingReset,
+                    bool& darkMode,
                     bool& showFps, bool& showRotationDome, bool& showServerMemory,
                     float fps, float frameMs,
                     float fovMs, const gfx::RenderFrameStats& stats, BombPanelState* bomb,
                     float top,
                     std::optional<size_t> wasmHeapBytes) {
+  bool& disableFov = debug.disableFov;
+  bool& coverView = debug.coverView;
+  bool& disableShadows = debug.disableShadows;
+  bool& thermal = debug.thermal;
+  bool& thermalBlackHot = debug.thermalBlackHot;
+  float& thermalFovAlpha = debug.thermalFovAlpha;
+  float& whiteHotGray = debug.thermalWhiteHotGray;
+  float& whiteHotContrast = debug.thermalWhiteHotContrast;
+  float& aoRadius = debug.thermalAo.radius;
+  float& aoStrength = debug.thermalAo.strength;
+  int& aoQuality = debug.thermalAo.quality;
+  int& aoSoftness = debug.thermalAo.softness;
+  gfx::VoxelAoSettings& voxelAo = debug.voxelAo;
+  gfx::LightingSettings& lighting = debug.lighting;
+  float& shadowVisibility = debug.thermalShadowVisibility;
+  float& shadowDarkness = debug.thermalShadowDarkness;
+  bool& disableOcclusionFade = debug.disableOcclusionFade;
+  bool& npr = debug.npr;
+  gfx::NprSettings& nprSettings = debug.nprSettings;
   ImGui::SetNextWindowPos(ImVec2(10.0f, top), ImGuiCond_Always);
   // Once per run (not FirstUseEver) so a saved imgui.ini can't reopen it at startup.
   ImGui::SetNextWindowCollapsed(true, ImGuiCond_Once);
@@ -1620,6 +1652,24 @@ void DrawDebugPanel(bool& disableFov, bool& coverView, bool& disableShadows, boo
   ImGui::TableNextColumn();
   ImGui::TextDisabled("Visual");
   ImGui::Checkbox("Disable shadows", &disableShadows);
+  ImGui::Checkbox("Diorama", &debug.diorama);
+  if (debug.diorama) {
+    auto& settings = debug.dioramaSettings;
+    ImGui::PushItemWidth(130.0f);
+    int mode = settings.screenBand ? 1 : 0;
+    if (ImGui::Combo("Focus mode", &mode, "Depth\0Screen band\0")) settings.screenBand = mode == 1;
+    if (settings.screenBand) {
+      ImGui::SliderFloat("Band width", &settings.screenBandWidth, 0.0f, 1.0f, "%.2f");
+    } else {
+      ImGui::SliderFloat("Focus offset", &settings.focusOffset, -30.0f, 30.0f, "%.1f m");
+      ImGui::SliderFloat("Band width", &settings.bandWidth, 0.0f, 30.0f, "%.1f m");
+    }
+    ImGui::SliderFloat("Max blur px", &settings.maxBlurPx, 0.0f, 12.0f, "%.1f");
+    ImGui::SliderFloat("Vignette strength", &settings.vignetteStrength, 0.0f, 1.0f, "%.2f");
+    ImGui::SliderFloat("Vignette radius", &settings.vignetteRadius, 0.0f, 1.0f, "%.2f");
+    ImGui::SliderFloat("Vignette softness", &settings.vignetteSoftness, 0.01f, 1.0f, "%.2f");
+    ImGui::PopItemWidth();
+  }
   // Soft block-edge bevel (issue #448), in both the normal and the AO view;
   // on by default via the AO quality presets. Off = legacy hard cube edges.
   ImGui::Checkbox("Edge bevel", &lighting.bevel);
@@ -1743,6 +1793,33 @@ void DrawDebugPanel(bool& disableFov, bool& coverView, bool& disableShadows, boo
   }
   ImGui::EndTable();
   ImGui::End();
+}
+
+bool DrawVisualPresetButtons(bool& lightPreset, HudLayout* layout) {
+  const ImVec2 button(72.0f, 34.0f);  // Comfortable touch target.
+  const ImVec4 active = ImGui::GetStyle().Colors[ImGuiCol_ButtonActive];
+  bool changed = false;
+  for (int i = 0; i < 2; ++i) {
+    const bool light = i == 1;
+    const bool selected = lightPreset == light;
+    if (i) ImGui::SameLine();
+    if (selected) {
+      ImGui::PushStyleColor(ImGuiCol_Button, active);
+      ImGui::PushStyleColor(ImGuiCol_ButtonHovered, active);
+    }
+    const char* label = light ? "Light" : "Dark";
+    if (ImGui::Button(label, button) && !selected) {
+      lightPreset = light;
+      changed = true;
+    }
+    if (layout) {
+      const ImVec2 mn = ImGui::GetItemRectMin();
+      const ImVec2 mx = ImGui::GetItemRectMax();
+      layout->buttons.emplace_back(label, glm::vec2((mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f));
+    }
+    if (selected) ImGui::PopStyleColor(2);
+  }
+  return changed;
 }
 
 void DrawServerMemoryPanel(const std::vector<float>& rssMib, float windowWidth, const char* note) {

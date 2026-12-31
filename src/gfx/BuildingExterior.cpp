@@ -510,6 +510,10 @@ void Courses(const Wall& w, const Building& b, float top, bool front, bool rear,
           w.Box(u, u + 0.1f, slab, o->y1 - slab + 0.08f, 0, 0.12f, Finish::Iron);
         w.Box(o->u0 - 0.1f, o->u1 + 0.1f, o->y1, 0.08f, 0, 0.12f, Finish::Iron);
         Landing(w, o->u0 - 0.42f, o->u1 + 0.42f, slab, false);
+        // Threshold over the floor inset, between the wall's inner face and
+        // the floor piece. The balcony's walk surface isn't drawn (the
+        // Landing is its slab), so this closes the gap in the doorway.
+        w.Box(o->u0, o->u1, slab - 0.13f, 0.13f, -0.55f, -0.3f, Finish::Stone);
         continue;
       }
       if (b.enterable || o->kind != Opening::Kind::Window) continue;

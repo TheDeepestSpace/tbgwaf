@@ -141,6 +141,7 @@ set(APP_GFX_SOURCES
   src/gfx/FigureRig.cpp
   src/gfx/AmbientOcclusion.cpp
   src/gfx/VoxelAo.cpp
+  src/gfx/VisualPreset.cpp
   src/gfx/Ragdoll.cpp
   src/gfx/SceneRenderer.cpp
   src/gfx/BuildingExterior.cpp
@@ -515,6 +516,7 @@ else()
       src/gfx/FigureRig.cpp
       src/gfx/AmbientOcclusion.cpp
       src/gfx/VoxelAo.cpp
+      src/gfx/VisualPreset.cpp
       src/gfx/Ragdoll.cpp
       src/gfx/SceneRenderer.cpp
       src/gfx/BuildingExterior.cpp
@@ -530,6 +532,13 @@ else()
     add_executable(tactics_building_exterior_tests tests/building_exterior_tests.cpp)
     target_link_libraries(tactics_building_exterior_tests PRIVATE tactics_gfx)
     add_test(NAME building_exterior_tests COMMAND tactics_building_exterior_tests)
+
+    # Visual presets (issue #515): each preset's values and lossless
+    # Dark/Light round trips, GL-free.
+    add_executable(tactics_visual_preset_tests tests/visual_preset_tests.cpp)
+    target_include_directories(tactics_visual_preset_tests PRIVATE tests)
+    target_link_libraries(tactics_visual_preset_tests PRIVATE tactics_gfx)
+    add_test(NAME visual_preset_tests COMMAND tactics_visual_preset_tests)
 
     # Per-team HUD (Turn panel, action menu, team label), shared by the
     # interactive app and the visual scenario runner.
@@ -709,6 +718,14 @@ else()
         TIMEOUT 120
         ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;SDL_VIDEODRIVER=x11"
       )
+      add_executable(tactics_diorama_render_tests tests/visual/diorama_render_tests.cpp)
+      target_link_libraries(tactics_diorama_render_tests PRIVATE tactics_gfx PkgConfig::SDL2
+                                                               PkgConfig::EGL)
+      add_test(NAME diorama_render_tests
+        COMMAND ${XVFB_RUN_EXECUTABLE} --auto-servernum $<TARGET_FILE:tactics_diorama_render_tests>)
+      set_tests_properties(diorama_render_tests PROPERTIES
+        TIMEOUT 120
+        ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;SDL_VIDEODRIVER=x11")
       # Voxel AO hybrid (issue #447): toggle/determinism/bounce/re-bake
       # assertions without goldens.
       add_executable(tactics_voxel_ao_render_tests tests/visual/voxel_ao_render_tests.cpp)

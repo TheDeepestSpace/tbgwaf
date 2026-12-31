@@ -16,6 +16,7 @@
 #include "game/Unit.h"
 #include "gfx/FigureRig.h"
 #include "gfx/RotationDome.h"
+#include "gfx/SceneRenderer.h"
 
 using tactics::GameLogic;
 using tactics::InputMode;
@@ -1575,18 +1576,32 @@ TimelineActions DrawTimeline(const tactics::TurnTimeline& timeline,
   return actions;
 }
 
-void DrawDebugPanel(bool& disableFov, bool& coverView, bool& disableShadows, bool& thermal, bool& thermalBlackHot,
-                    bool& darkMode, float& thermalFovAlpha, float& whiteHotGray, float& whiteHotContrast,
-                    float& aoRadius, float& aoStrength, int& aoQuality, int& aoSoftness,
-                    int& aoQualityPreset, gfx::VoxelAoSettings& voxelAo,
-                    gfx::LightingSettings& lighting, bool& lightingReset,
-                    float& shadowVisibility, float& shadowDarkness,
-                    bool& disableOcclusionFade, bool& npr, gfx::NprSettings& nprSettings,
+void DrawDebugPanel(gfx::RenderDebugOptions& debug, int& aoQualityPreset, bool& lightingReset,
+                    bool& darkMode,
                     bool& showFps, bool& showRotationDome, bool& showServerMemory,
                     float fps, float frameMs,
                     float fovMs, const gfx::RenderFrameStats& stats, BombPanelState* bomb,
                     float top,
                     std::optional<size_t> wasmHeapBytes) {
+  bool& disableFov = debug.disableFov;
+  bool& coverView = debug.coverView;
+  bool& disableShadows = debug.disableShadows;
+  bool& thermal = debug.thermal;
+  bool& thermalBlackHot = debug.thermalBlackHot;
+  float& thermalFovAlpha = debug.thermalFovAlpha;
+  float& whiteHotGray = debug.thermalWhiteHotGray;
+  float& whiteHotContrast = debug.thermalWhiteHotContrast;
+  float& aoRadius = debug.thermalAo.radius;
+  float& aoStrength = debug.thermalAo.strength;
+  int& aoQuality = debug.thermalAo.quality;
+  int& aoSoftness = debug.thermalAo.softness;
+  gfx::VoxelAoSettings& voxelAo = debug.voxelAo;
+  gfx::LightingSettings& lighting = debug.lighting;
+  float& shadowVisibility = debug.thermalShadowVisibility;
+  float& shadowDarkness = debug.thermalShadowDarkness;
+  bool& disableOcclusionFade = debug.disableOcclusionFade;
+  bool& npr = debug.npr;
+  gfx::NprSettings& nprSettings = debug.nprSettings;
   ImGui::SetNextWindowPos(ImVec2(10.0f, top), ImGuiCond_Always);
   // Once per run (not FirstUseEver) so a saved imgui.ini can't reopen it at startup.
   ImGui::SetNextWindowCollapsed(true, ImGuiCond_Once);
@@ -1680,6 +1695,24 @@ void DrawDebugPanel(bool& disableFov, bool& coverView, bool& disableShadows, boo
   ImGui::TableNextColumn();
   ImGui::TextDisabled("Visual");
   ImGui::Checkbox("Disable shadows", &disableShadows);
+  ImGui::Checkbox("Diorama", &debug.diorama);
+  if (debug.diorama) {
+    auto& settings = debug.dioramaSettings;
+    ImGui::PushItemWidth(130.0f);
+    int mode = settings.screenBand ? 1 : 0;
+    if (ImGui::Combo("Focus mode", &mode, "Depth\0Screen band\0")) settings.screenBand = mode == 1;
+    if (settings.screenBand) {
+      ImGui::SliderFloat("Band width", &settings.screenBandWidth, 0.0f, 1.0f, "%.2f");
+    } else {
+      ImGui::SliderFloat("Focus offset", &settings.focusOffset, -30.0f, 30.0f, "%.1f m");
+      ImGui::SliderFloat("Band width", &settings.bandWidth, 0.0f, 30.0f, "%.1f m");
+    }
+    ImGui::SliderFloat("Max blur px", &settings.maxBlurPx, 0.0f, 12.0f, "%.1f");
+    ImGui::SliderFloat("Vignette strength", &settings.vignetteStrength, 0.0f, 1.0f, "%.2f");
+    ImGui::SliderFloat("Vignette radius", &settings.vignetteRadius, 0.0f, 1.0f, "%.2f");
+    ImGui::SliderFloat("Vignette softness", &settings.vignetteSoftness, 0.01f, 1.0f, "%.2f");
+    ImGui::PopItemWidth();
+  }
   // Soft block-edge bevel (issue #448), in both the normal and the AO view;
   // on by default via the AO quality presets. Off = legacy hard cube edges.
   ImGui::Checkbox("Edge bevel", &lighting.bevel);

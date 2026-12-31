@@ -348,8 +348,9 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
   renderDebug.disableTrees = true;
   // Cover styling is hidden in goldens, matching the live default (outline-only).
   renderDebug.coverView = false;
-  // Every scenario renders in the AO view, like the live app default.
-  renderDebug.thermal = true;
+  // Scenarios default to the AO view. Diorama works with any base view.
+  renderDebug.diorama = scenario.diorama;
+  renderDebug.thermal = scenario.thermal;
   renderDebug.thermalBlackHot = scenario.thermalBlackHot;
   // Ink outlines (NPR over the AO view) only where a scenario asks for them;
   // the default goldens pin the plain AO view.
@@ -1134,14 +1135,7 @@ int main(int argc, char** argv) {
     return 1;
   }
 
-  // ImGui without the SDL backend: no input, we set DisplaySize/DeltaTime
-  // ourselves per frame, so the HUD renders deterministically.
   IMGUI_CHECKVERSION();
-  ImGui::CreateContext();
-  ImGui::StyleColorsDark();
-  ImGui::GetIO().IniFilename = nullptr;
-  ImGui_ImplOpenGL3_Init("#version 300 es");
-
   gfx::SceneRenderer renderer;
   if (!renderer.Init()) return 1;
 
@@ -1164,7 +1158,17 @@ int main(int argc, char** argv) {
     }
   }
   for (const auto& file : options.scenarios) {
+    // ImGui without the SDL backend: no input, we set DisplaySize/DeltaTime
+    // ourselves per frame, so the HUD renders deterministically. A context
+    // per scenario: window state (a collapsed panel keeps its last expanded
+    // width) must not depend on which scenarios ran earlier in this shard.
+    ImGui::CreateContext();
+    ImGui::StyleColorsDark();
+    ImGui::GetIO().IniFilename = nullptr;
+    ImGui_ImplOpenGL3_Init("#version 300 es");
     RunOneScenario(file, options, renderer, netSession.get(), &stats);
+    ImGui_ImplOpenGL3_Shutdown();
+    ImGui::DestroyContext();
   }
   if (netSession) {
     netSession->control.Send(R"({"t":"shutdown"})");
@@ -1174,8 +1178,6 @@ int main(int argc, char** argv) {
   }
 
   renderer.Destroy();
-  ImGui_ImplOpenGL3_Shutdown();
-  ImGui::DestroyContext();
   SDL_GL_DeleteContext(glContext);
   SDL_DestroyWindow(window);
   SDL_Quit();

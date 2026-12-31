@@ -19,6 +19,7 @@
 #include "gfx/AmbientOcclusion.h"
 #include "gfx/Camera.h"
 #include "gfx/Mesh.h"
+#include "gfx/FigureMesh.h"
 #include "gfx/Shader.h"
 #include "gfx/Trees.h"
 
@@ -258,9 +259,11 @@ class SceneRenderer {
  private:
   Shader unlitShader_;
   Shader litShader_;
+  Shader figureLitShader_;
   Shader colorShader_;
   Shader coneSurfaceShader_;
   Shader depthShader_;
+  Shader figureDepthShader_;
   Shader thermalSensorShader_;
   AmbientOcclusion thermalOcclusion_;
   // Voxel AO occupancy grids (issue #447), one per pane team: during
@@ -278,6 +281,7 @@ class SceneRenderer {
   void SetCrossfadeOverlay(bool active, int x, int y);
   CubeMesh cubeMesh_;
   SphereMesh sphereMesh_;
+  FigureMesh figureMesh_;
   LineMesh pathLine_;
   ColorTriangleMesh fovConeMesh_;
   ColorTriangleMesh shotConeMesh_;

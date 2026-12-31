@@ -64,3 +64,21 @@ and `.diff.png` land under `build/integration_visual_out/<scenario>/screenshots/
 ```sh
 scripts/update_golden_baselines.sh   # also refreshes the other goldens
 ```
+
+## Pass/fail: one rule, page and CI agree
+
+A scenario passes iff its runner reports no failures (a failed step or
+assert, a golden diff, a recording error). `tactics_integration_tests`
+(`integration_tests` shards), `tactics_integration_visual --strict`
+(`integration_visual_tests` in `build-and-test`, and the PR `integration_video`
+jobs) exit 1 on any failure, and every one of those jobs is covered by
+`ci-gate`. The review page shows `timeline.json`'s `passed` (written from that
+same failure list) as is; a scenario with no timeline is "not filmed" (failed).
+The page also writes `results.json`, is stamped with the head SHA it was built
+for, and warns when the PR head has moved past it.
+
+`integration_gate_selftest` runs the deliberately failing fixtures in
+`tests/integration_selftest/` (bad assert, wrong golden under
+`tests/integration_selftest_goldens/`) through both runners and the page
+generator and fails unless all three agree; `tests/scripts/test_integration_gate.py`
+pins the CI wiring (no ctest filter drops the golden suites).

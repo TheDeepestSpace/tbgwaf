@@ -44,6 +44,7 @@
 #include "game/Cover.h"
 #include "gfx/AimGizmo.h"
 #include "gfx/Camera.h"
+#include "gfx/FigureSkin.h"
 #include "gfx/SceneRenderer.h"
 #include "gfx/VisualPreset.h"
 #include "net/DebugBundle.h"
@@ -465,7 +466,7 @@ int PickUnit(const gfx::Ray& ray, const std::vector<Unit>& units) {
   for (const auto& unit : units) {
     if (!unit.alive) continue;
     float t = 0.0f;
-    if (tactics::RayIntersectsAABB(ray.origin, ray.direction, unit.Bounds(), &t)) {
+    if (tactics::RayIntersectsAABB(ray.origin, ray.direction, gfx::FigureBounds(unit), &t)) {
       if (t < bestT) {
         bestT = t;
         bestId = unit.id;

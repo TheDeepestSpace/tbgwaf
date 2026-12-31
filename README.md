@@ -534,6 +534,13 @@ triage. See [docs/beta-tester.md](docs/beta-tester.md).
 
 ### Weapons & the asset/animation gallery
 
+Each figure uses one procedurally lofted skin on a biped skeleton.
+`gfx::FigureBindPose` defines the joint hierarchy and the ragdoll's rest
+lengths. Animation and physics both supply local bone transforms. The game
+and gallery upload the same indexed mesh once per renderer and skin it on
+the GPU. Picking, tracker boxes and squad portraits use the same weights
+on the CPU. The weapon and back flag stay rigid on their attachment bones.
+
 Figures carry one of three procedural blocky weapons (issue #126), assigned
 deterministically by unit id (`id % 3`): 0 = assault rifle, 1 = sniper
 rifle, 2 = Desert Eagle — so every squad of three fields one of each. The

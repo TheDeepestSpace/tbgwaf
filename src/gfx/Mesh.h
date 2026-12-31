@@ -46,7 +46,7 @@ class ScopedDrawStats {
 };
 
 // A unit cube spanning [0,1]^3, drawn with glDrawElements. Callers scale and
-// translate it via the model matrix to represent obstacles, unit bodies, etc.
+// translate it via the model matrix to represent obstacles and rigid props.
 class CubeMesh {
  public:
   void Init();
@@ -60,10 +60,8 @@ class CubeMesh {
   GLsizei indexCount_ = 0;
 };
 
-// A smooth unit sphere centered at the origin. Callers turn it into heads,
-// torsos, joints, and rounded limb segments with non-uniform model scaling.
-// Positions and normals are both uploaded so ellipsoids shade smoothly even
-// though obstacles continue to use the hard-edged CubeMesh.
+// A smooth unit sphere for round props and effects such as grenades,
+// flag finials and muzzle flashes.
 class SphereMesh {
  public:
   void Init();

@@ -731,12 +731,16 @@ jobs:
           path: site/integration
           merge-multiple: true
 
-      # Scenarios whose filming job failed are listed as "not filmed".
+      # Scenarios whose filming job failed are listed as "not filmed". The
+      # page is stamped with the head SHA and warns in the browser once the PR
+      # head moves on (issue #529: a stale page looked like a CI disagreement).
       - name: Generate integration review page
         run: |
           python3 scripts/generate_integration_review_page.py \
             --base ${{ github.event.pull_request.base.sha }} \
             --head ${{ github.event.pull_request.head.sha }} \
+            --repo ${{ github.repository }} \
+            --pr ${{ github.event.pull_request.number }} \
             --out site/integration
 
       - name: Request publish into the PR preview

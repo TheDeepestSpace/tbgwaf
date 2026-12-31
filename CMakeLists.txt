@@ -800,6 +800,23 @@ else()
           TIMEOUT 1800
           ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;SDL_VIDEODRIVER=x11"
         )
+        # Issue #529: a deliberately failing assert and golden diff
+        # (tests/integration_selftest*) must fail both runners, and the review
+        # page must mark exactly those scenarios failed.
+        add_test(
+          NAME integration_gate_selftest
+          COMMAND ${XVFB_RUN_EXECUTABLE} --auto-servernum --server-args=-screen\ 0\ 1280x1024x24
+                  ${Python3_EXECUTABLE} -B tests/scripts/integration_gate_selftest.py
+                  --headless $<TARGET_FILE:tactics_integration_tests>
+                  --visual $<TARGET_FILE:tactics_integration_visual>
+                  --server $<TARGET_FILE:tbgwaf_server_testctl>
+                  --out ${CMAKE_BINARY_DIR}/integration_gate_selftest_out
+          WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+        )
+        set_tests_properties(integration_gate_selftest PROPERTIES
+          TIMEOUT 300
+          ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;SDL_VIDEODRIVER=x11"
+        )
       endif()
     endif()
     if(XVFB_RUN_EXECUTABLE)

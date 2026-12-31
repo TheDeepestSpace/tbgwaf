@@ -1,12 +1,26 @@
 {
   "head": "8a368d8f0e5edf08804d8262482d97e5d4bdbd03",
   "counts": {
-    "passed": 3
+    "passed": 5
   },
-  "problems": [
-    "browser: no results directory (job result: failure)"
-  ],
+  "problems": [],
   "entries": [
+    {
+      "key": "browser-desktop-figure-card-tap-alternation-keeps-selection-in-sync-and-never-fr",
+      "suite": "browser",
+      "test": "figure/card tap alternation keeps selection in sync and never freezes",
+      "label": "Browser \u00b7 desktop",
+      "status": "passed",
+      "duration": 19.135
+    },
+    {
+      "key": "browser-mobile-figure-card-tap-alternation-keeps-selection-in-sync-and-never-fre",
+      "suite": "browser",
+      "test": "figure/card tap alternation keeps selection in sync and never freezes",
+      "label": "Browser \u00b7 mobile",
+      "status": "passed",
+      "duration": 11.937
+    },
     {
       "key": "native-hud_tests",
       "suite": "native",

@@ -14,8 +14,9 @@
 #include "game/ActionChain.h"
 #include "game/Cover.h"
 #include "game/Unit.h"
-#include "gfx/FigureRig.h"
+#include "gfx/FigureSkin.h"
 #include "gfx/RotationDome.h"
+#include "gfx/SceneRenderer.h"
 
 using tactics::GameLogic;
 using tactics::InputMode;
@@ -605,143 +606,48 @@ void DrawWeaponIcon(ImDrawList* dl, tactics::WeaponType weapon, const ImVec2& or
 // body, built from its own rig (gfx::BuildFigureRestPose: standing idle,
 // unarmed, arms at its sides -- the weapon is the card's corner glyph), so
 // the portrait follows the in-game figure whenever the rig changes.
-// Orthographic front view framed head to feet. Each part is painted
-// back to front: its projected silhouette filled with `bg` (hiding what it
-// covers), then its front-facing wire (lat/long rings on the rounded parts,
-// front faces' edges on the boxes) and its outline in `ink`.
+// The card already has a flat background. Draw the front grid and trace
+// the zero crossing of the view-facing normal across each skin triangle.
 void DrawFigurePortrait(ImDrawList* dl, const Unit& unit, const ImVec2& mn, const ImVec2& mx,
-                        ImU32 ink, ImU32 faint, ImU32 bg) {
-  const gfx::FigureParts parts = gfx::BuildFigureRestPose(unit);
-
-  // Straight front view (the figure faces +X), slightly from above so the
-  // pose reads left/right mirror-symmetric, framed on the whole body: feet
-  // at 0, crown at ~1.74.
-  const glm::vec3 bodyCenter(0.0f, 0.86f, 0.0f);
-  const glm::vec3 eyeDir = glm::normalize(glm::vec3(1.0f, 0.12f, 0.0f));
-  const glm::mat4 view = glm::lookAt(bodyCenter + eyeDir * 10.0f, bodyCenter, glm::vec3(0, 1, 0));
-  const float w = mx.x - mn.x;
-  const float h = mx.y - mn.y;
-  const float scale = h / 2.0f;  // Pixels per world unit: ~2 units of height in frame.
-  const ImVec2 anchor(mn.x + w * 0.5f, mn.y + h * 0.5f);  // Body center on screen.
-  auto ToScreen = [&](const glm::vec3& v) {
-    return ImVec2(anchor.x + v.x * scale, anchor.y - v.y * scale);
+                        ImU32 ink, ImU32 faint) {
+  const auto& mesh = gfx::GetFigureSkin();
+  const auto skin = gfx::SkinMatrices(gfx::BuildFigureRestPose(unit).World());
+  const glm::vec3 center(0.0f, 0.86f, 0.0f);
+  const glm::vec3 eye = glm::normalize(glm::vec3(1.0f, 0.12f, 0.0f));
+  const auto view = glm::lookAt(center + eye * 10.0f, center, glm::vec3(0, 1, 0));
+  const float scale = (mx.y - mn.y) * 0.5f;
+  const glm::vec2 anchor((mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f);
+  struct Point {
+    glm::vec2 pos;
+    float facing;
   };
-
-  struct Item {
-    const gfx::FigurePart* part;
-    glm::mat4 mv;
-    float depth;
-  };
-  std::vector<Item> items;
-  items.reserve(parts.size());
-  for (const gfx::FigurePart& part : parts) {
-    const glm::mat4 mv = view * part.model;
-    const glm::vec3 local =
-        part.primitive == gfx::FigurePrimitive::Box ? glm::vec3(0.5f) : glm::vec3(0.0f);
-    items.push_back({&part, mv, glm::vec3(mv * glm::vec4(local, 1.0f)).z});
+  std::vector<Point> points;
+  points.reserve(mesh.vertices.size());
+  for (const auto& v : mesh.vertices) {
+    const glm::vec4 p = view * glm::vec4(gfx::SkinPosition(v, skin), 1.0f);
+    const glm::vec3 normal = glm::mat3(skin[v.bones[0]]) * v.normal * v.weights.x +
+                             glm::mat3(skin[v.bones[1]]) * v.normal * v.weights.y;
+    points.push_back({anchor + glm::vec2(p.x, -p.y) * scale, glm::dot(normal, eye)});
   }
-  // Farthest first (view space looks down -Z).
-  std::sort(items.begin(), items.end(),
-            [](const Item& a, const Item& b) { return a.depth < b.depth; });
-
-  // Convex hull (monotone chain) of projected points, for silhouette fills.
-  auto Hull = [](std::vector<ImVec2> pts) {
-    std::sort(pts.begin(), pts.end(), [](const ImVec2& a, const ImVec2& b) {
-      return a.x < b.x || (a.x == b.x && a.y < b.y);
-    });
-    auto cross = [](const ImVec2& o, const ImVec2& a, const ImVec2& b) {
-      return (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
-    };
-    std::vector<ImVec2> hull(pts.size() * 2);
-    size_t k = 0;
-    for (size_t i = 0; i < pts.size(); ++i) {
-      while (k >= 2 && cross(hull[k - 2], hull[k - 1], pts[i]) <= 0.0f) --k;
-      hull[k++] = pts[i];
-    }
-    for (size_t i = pts.size() - 1, lo = k + 1; i-- > 0;) {
-      while (k >= lo && cross(hull[k - 2], hull[k - 1], pts[i]) <= 0.0f) --k;
-      hull[k++] = pts[i];
-    }
-    hull.resize(k > 1 ? k - 1 : k);
-    return hull;
+  auto line = [&](glm::vec2 a, glm::vec2 b, ImU32 color) {
+    dl->AddLine(ImVec2(a.x, a.y), ImVec2(b.x, b.y), color);
   };
-
-  constexpr float kPi = 3.14159265f;
-  for (const Item& item : items) {
-    const glm::mat4& mv = item.mv;
-    const glm::mat3 normalMat = glm::transpose(glm::inverse(glm::mat3(mv)));
-    auto Project = [&](const glm::vec3& p) { return ToScreen(glm::vec3(mv * glm::vec4(p, 1.0f))); };
-    auto Facing = [&](const glm::vec3& n) { return (normalMat * n).z > 0.0f; };
-
-    if (item.part->primitive == gfx::FigurePrimitive::Box) {
-      std::vector<ImVec2> corners;
-      for (int c = 0; c < 8; ++c) {
-        corners.push_back(Project(glm::vec3(c & 1 ? 1.0f : 0.0f, c & 2 ? 1.0f : 0.0f,
-                                            c & 4 ? 1.0f : 0.0f)));
-      }
-      const std::vector<ImVec2> hull = Hull(corners);
-      if (hull.size() >= 3) dl->AddConvexPolyFilled(hull.data(), static_cast<int>(hull.size()), bg);
-      // Each face: axis, side (0/1) -> its 4 corners in loop order.
-      for (int axis = 0; axis < 3; ++axis) {
-        for (int side = 0; side < 2; ++side) {
-          glm::vec3 n(0.0f);
-          n[axis] = side ? 1.0f : -1.0f;
-          if (!Facing(n)) continue;
-          const int a = 1 << ((axis + 1) % 3), b = 1 << ((axis + 2) % 3);
-          const int base = side ? (1 << axis) : 0;
-          const int loop[4] = {base, base | a, base | a | b, base | b};
-          for (int e = 0; e < 4; ++e) {
-            dl->AddLine(corners[loop[e]], corners[loop[(e + 1) % 4]], ink);
-          }
-        }
-      }
-      continue;
-    }
-
-    // Rounded part: unit sphere under the model matrix.
-    auto Sphere = [](float lat, float lon) {
-      return glm::vec3(std::cos(lat) * std::cos(lon), std::sin(lat),
-                       std::cos(lat) * std::sin(lon));
-    };
-    std::vector<ImVec2> samples;
-    for (int la = -3; la <= 3; ++la) {
-      for (int lo = 0; lo < 16; ++lo) {
-        samples.push_back(Project(Sphere(la * kPi / 7.0f, lo * kPi / 8.0f)));
+  for (size_t i = 0; i < mesh.wire.size(); i += 2) {
+    const Point& a = points[mesh.wire[i]];
+    const Point& b = points[mesh.wire[i + 1]];
+    if (a.facing > 0 && b.facing > 0) line(a.pos, b.pos, faint);
+  }
+  for (size_t i = 0; i < mesh.triangles.size(); i += 3) {
+    glm::vec2 crossings[2];
+    int count = 0;
+    for (int j = 0; j < 3; ++j) {
+      const Point& a = points[mesh.triangles[i + j]];
+      const Point& b = points[mesh.triangles[i + (j + 1) % 3]];
+      if ((a.facing > 0) != (b.facing > 0)) {
+        crossings[count++] = glm::mix(a.pos, b.pos, a.facing / (a.facing - b.facing));
       }
     }
-    samples.push_back(Project(glm::vec3(0, 1, 0)));
-    samples.push_back(Project(glm::vec3(0, -1, 0)));
-    const std::vector<ImVec2> hull = Hull(samples);
-    if (hull.size() < 3) continue;
-    dl->AddConvexPolyFilled(hull.data(), static_cast<int>(hull.size()), bg);
-    float extent = 0.0f;
-    for (const ImVec2& p : hull) {
-      extent = std::max({extent, std::fabs(p.x - hull[0].x), std::fabs(p.y - hull[0].y)});
-    }
-    // Wire rings only where they'd read (skip on small joint balls/limbs).
-    if (extent > 14.0f) {
-      constexpr int kSegs = 28;
-      auto Ring = [&](auto point) {
-        glm::vec3 q0 = point(0.0f);
-        for (int i = 1; i <= kSegs; ++i) {
-          const glm::vec3 q1 = point(static_cast<float>(i) / kSegs);
-          if (Facing(q0) && Facing(q1)) dl->AddLine(Project(q0), Project(q1), faint);
-          q0 = q1;
-        }
-      };
-      for (int m = 0; m < 4; ++m) {  // Meridians (great circles) every 45 deg.
-        const float lon = m * kPi / 4.0f;
-        Ring([&](float u) {
-          const float a = u * 2.0f * kPi;
-          return glm::vec3(std::cos(a) * std::cos(lon), std::sin(a), std::cos(a) * std::sin(lon));
-        });
-      }
-      for (float latDeg : {-50.0f, -20.0f, 10.0f, 40.0f}) {  // Parallels.
-        const float lat = latDeg * kPi / 180.0f;
-        Ring([&](float u) { return Sphere(lat, u * 2.0f * kPi); });
-      }
-    }
-    dl->AddPolyline(hull.data(), static_cast<int>(hull.size()), ink, ImDrawFlags_Closed, 1.0f);
+    if (count == 2) line(crossings[0], crossings[1], ink);
   }
 }
 
@@ -827,32 +733,22 @@ void DrawTrackerBox(ImDrawList* dl, ImVec2 mn, ImVec2 mx, ImU32 color, ImU32 fai
   dl->AddText(ImVec2(mn.x, mn.y - ImGui::GetTextLineHeight() - 2.0f), color, label);
 }
 
-// Screen-space extent of `unit`'s bounding box through the pane camera.
-// False when any corner is behind the camera (no sane 2D box then).
-// During a peek the drawn body steps and leans past the corner
-// (Unit::PeekLeanOffset; the sim position stays on the tile), so the box is
-// the union over the parked and the leaned body -- it follows the figure
-// out and back instead of sitting on the empty tile.
+// Use the same posed bounds as picking, including the step and lean in a peek.
 bool FigureScreenBox(const Unit& unit, const gfx::OrbitCamera& camera, const PaneRect& rect,
                      int windowHeight, ImVec2* outMin, ImVec2* outMax) {
-  using tactics::constants::kAgentRadius;
+  const auto bounds = gfx::FigureBounds(unit);
   const glm::mat4 viewProj =
       camera.ProjectionMatrix(static_cast<float>(rect.width) / static_cast<float>(windowHeight)) *
       camera.ViewMatrix();
   glm::vec2 mn(1e9f), mx(-1e9f);
-  const glm::vec3 lean = unit.PeekLeanOffset();
-  const int shifts = glm::dot(lean, lean) > 0.0f ? 2 : 1;
-  for (int shift = 0; shift < shifts; ++shift) {
-    for (int corner = 0; corner < 8; ++corner) {
-      const glm::vec3 world = unit.position + (shift ? lean : glm::vec3(0.0f)) +
-                              glm::vec3(corner & 1 ? kAgentRadius : -kAgentRadius,
-                                        corner & 2 ? tactics::constants::kUnitHeight : 0.0f,
-                                        corner & 4 ? kAgentRadius : -kAgentRadius);
-      if ((viewProj * glm::vec4(world, 1.0f)).w <= 1e-3f) return false;
-      const glm::vec2 p = WorldToWindow(world, camera, rect, windowHeight);
-      mn = glm::min(mn, p);
-      mx = glm::max(mx, p);
-    }
+  for (int corner = 0; corner < 8; ++corner) {
+    const glm::vec3 world(corner & 1 ? bounds.max.x : bounds.min.x,
+                          corner & 2 ? bounds.max.y : bounds.min.y,
+                          corner & 4 ? bounds.max.z : bounds.min.z);
+    if ((viewProj * glm::vec4(world, 1.0f)).w <= 1e-3f) return false;
+    const glm::vec2 p = WorldToWindow(world, camera, rect, windowHeight);
+    mn = glm::min(mn, p);
+    mx = glm::max(mx, p);
   }
   *outMin = ImVec2(mn.x, mn.y);
   *outMax = ImVec2(mx.x, mx.y);
@@ -1260,7 +1156,7 @@ SquadPanelActions DrawSquadPanel(const GameLogic& game, Team team, bool planning
     const ImVec2 photoMax(bottom.x - kPad, top.y + kPhotoTop + kPhotoHeight);
     dl->AddRectFilled(photoMin, photoMax, photoBg);
     dl->PushClipRect(photoMin, photoMax, true);
-    DrawFigurePortrait(dl, unit, photoMin, photoMax, unit.alive ? ink : faint, faint, photoBg);
+    DrawFigurePortrait(dl, unit, photoMin, photoMax, unit.alive ? ink : faint, faint);
     dl->PopClipRect();
     dl->AddRect(photoMin, photoMax, unit.alive ? dim : faint);
     if (!unit.alive) {
@@ -1532,18 +1428,32 @@ TimelineActions DrawTimeline(const tactics::TurnTimeline& timeline,
   return actions;
 }
 
-void DrawDebugPanel(bool& disableFov, bool& coverView, bool& disableShadows, bool& thermal, bool& thermalBlackHot,
-                    bool& darkMode, float& thermalFovAlpha, float& whiteHotGray, float& whiteHotContrast,
-                    float& aoRadius, float& aoStrength, int& aoQuality, int& aoSoftness,
-                    int& aoQualityPreset, gfx::VoxelAoSettings& voxelAo,
-                    gfx::LightingSettings& lighting, bool& lightingReset,
-                    float& shadowVisibility, float& shadowDarkness,
-                    bool& disableOcclusionFade, bool& npr, gfx::NprSettings& nprSettings,
+void DrawDebugPanel(gfx::RenderDebugOptions& debug, int& aoQualityPreset, bool& lightingReset,
+                    bool& darkMode,
                     bool& showFps, bool& showRotationDome, bool& showServerMemory,
                     float fps, float frameMs,
                     float fovMs, const gfx::RenderFrameStats& stats, BombPanelState* bomb,
                     float top,
                     std::optional<size_t> wasmHeapBytes) {
+  bool& disableFov = debug.disableFov;
+  bool& coverView = debug.coverView;
+  bool& disableShadows = debug.disableShadows;
+  bool& thermal = debug.thermal;
+  bool& thermalBlackHot = debug.thermalBlackHot;
+  float& thermalFovAlpha = debug.thermalFovAlpha;
+  float& whiteHotGray = debug.thermalWhiteHotGray;
+  float& whiteHotContrast = debug.thermalWhiteHotContrast;
+  float& aoRadius = debug.thermalAo.radius;
+  float& aoStrength = debug.thermalAo.strength;
+  int& aoQuality = debug.thermalAo.quality;
+  int& aoSoftness = debug.thermalAo.softness;
+  gfx::VoxelAoSettings& voxelAo = debug.voxelAo;
+  gfx::LightingSettings& lighting = debug.lighting;
+  float& shadowVisibility = debug.thermalShadowVisibility;
+  float& shadowDarkness = debug.thermalShadowDarkness;
+  bool& disableOcclusionFade = debug.disableOcclusionFade;
+  bool& npr = debug.npr;
+  gfx::NprSettings& nprSettings = debug.nprSettings;
   ImGui::SetNextWindowPos(ImVec2(10.0f, top), ImGuiCond_Always);
   // Once per run (not FirstUseEver) so a saved imgui.ini can't reopen it at startup.
   ImGui::SetNextWindowCollapsed(true, ImGuiCond_Once);
@@ -1637,6 +1547,24 @@ void DrawDebugPanel(bool& disableFov, bool& coverView, bool& disableShadows, boo
   ImGui::TableNextColumn();
   ImGui::TextDisabled("Visual");
   ImGui::Checkbox("Disable shadows", &disableShadows);
+  ImGui::Checkbox("Diorama", &debug.diorama);
+  if (debug.diorama) {
+    auto& settings = debug.dioramaSettings;
+    ImGui::PushItemWidth(130.0f);
+    int mode = settings.screenBand ? 1 : 0;
+    if (ImGui::Combo("Focus mode", &mode, "Depth\0Screen band\0")) settings.screenBand = mode == 1;
+    if (settings.screenBand) {
+      ImGui::SliderFloat("Band width", &settings.screenBandWidth, 0.0f, 1.0f, "%.2f");
+    } else {
+      ImGui::SliderFloat("Focus offset", &settings.focusOffset, -30.0f, 30.0f, "%.1f m");
+      ImGui::SliderFloat("Band width", &settings.bandWidth, 0.0f, 30.0f, "%.1f m");
+    }
+    ImGui::SliderFloat("Max blur px", &settings.maxBlurPx, 0.0f, 12.0f, "%.1f");
+    ImGui::SliderFloat("Vignette strength", &settings.vignetteStrength, 0.0f, 1.0f, "%.2f");
+    ImGui::SliderFloat("Vignette radius", &settings.vignetteRadius, 0.0f, 1.0f, "%.2f");
+    ImGui::SliderFloat("Vignette softness", &settings.vignetteSoftness, 0.01f, 1.0f, "%.2f");
+    ImGui::PopItemWidth();
+  }
   // Soft block-edge bevel (issue #448), in both the normal and the AO view;
   // on by default via the AO quality presets. Off = legacy hard cube edges.
   ImGui::Checkbox("Edge bevel", &lighting.bevel);

@@ -19,14 +19,8 @@ static int gFailures = 0;
   } while (0)
 
 namespace {
-// Highest part center = the head.
 glm::vec3 Head(const Unit& u) {
-  glm::vec3 best(0.0f, -1e9f, 0.0f);
-  for (const gfx::FigurePart& p : gfx::BuildFigure(u)) {
-    const glm::vec3 c(p.model[3]);
-    if (p.primitive == gfx::FigurePrimitive::Rounded && c.y > best.y) best = c;
-  }
-  return best;
+  return gfx::BuildFigurePose(u).World()[gfx::Head][3];
 }
 }  // namespace
 
@@ -82,8 +76,7 @@ int main() {
   u.coverYaw = glm::half_pi<float>();
 
   // The attack hold places the elbows on the sill with the weapon level
-  // along the facing (issue #370): the wireframe weapon box (the only Box
-  // part) must point forward and horizontal from a grip held out at
+  // along the facing (issue #370): the weapon bone must point forward and horizontal from a grip held out at
   // elbow-rest height -- not the pitched low carry of a figure merely bent
   // over the edge.
   {
@@ -95,23 +88,20 @@ int main() {
     a.coverKind = 3;
     a.coverBlend = 1.0f;
     a.weapon = WeaponType::AssaultRifle;
-    const auto WeaponBox = [](const Unit& unit) {
-      for (const gfx::FigurePart& p : gfx::BuildFigureWireframe(unit)) {
-        if (p.primitive == gfx::FigurePrimitive::Box) return p.model;
-      }
-      return glm::mat4(0.0f);
+    const auto grip = [](const Unit& unit) {
+      return gfx::BuildFigurePose(unit).World()[gfx::Weapon];
     };
-    const glm::mat4 held = WeaponBox(a);
+    const glm::mat4 held = grip(a);
     const glm::vec3 barrel = glm::normalize(glm::vec3(held[0]));
     CHECK(barrel.x > 0.9f);              // Along the facing...
     CHECK(std::fabs(barrel.y) < 0.15f);  // ...and level over the edge.
-    const glm::vec3 center(held * glm::vec4(0.5f, 0.5f, 0.5f, 1.0f));
+    const glm::vec3 center(held[3]);
     CHECK(center.x > 0.3f);                       // Held out over the sill...
     CHECK(center.y > 0.75f && center.y < 1.15f);  // ...at elbow-rest height.
     Unit s = a;
     s.coverKind = 0;
     s.coverBlend = 0.0f;
-    const glm::vec3 carry = glm::normalize(glm::vec3(WeaponBox(s)[0]));
+    const glm::vec3 carry = glm::normalize(glm::vec3(grip(s)[0]));
     CHECK(std::fabs(carry.y) > 0.4f);  // Standing low carry stays pitched.
 
     // The up/down look (issue #370). Pitched down, the figure leans further
@@ -128,8 +118,8 @@ int main() {
     CHECK(up.EyePosition().x < a.EyePosition().x - 0.05f);
     CHECK(up.EyePosition().y < a.EyePosition().y - 0.2f);
     CHECK(up.SightPosition().y < a.SightPosition().y - 0.2f);
-    const glm::vec3 barrelDown = glm::normalize(glm::vec3(WeaponBox(down)[0]));
-    const glm::vec3 barrelUp = glm::normalize(glm::vec3(WeaponBox(up)[0]));
+    const glm::vec3 barrelDown = glm::normalize(glm::vec3(grip(down)[0]));
+    const glm::vec3 barrelUp = glm::normalize(glm::vec3(grip(up)[0]));
     CHECK(barrelDown.y < -0.3f);
     CHECK(barrelUp.y > 0.3f);
     CHECK(Head(down).x > Head(a).x + 0.05f);  // Hanging further out...
@@ -185,9 +175,7 @@ int main() {
   u.peekYaw = glm::half_pi<float>();
   u.peekElapsed = tactics::constants::kPeekOutSeconds + 0.2f;  // Holding.
   const auto torsoYawOf = [](const Unit& unit) {
-    // The torso is the first part BuildFigure emits; its model's X column
-    // is the figure's forward (scaled). Project onto the ground plane.
-    const glm::vec4 fwd = gfx::BuildFigure(unit)[0].model[0];
+    const glm::vec4 fwd = gfx::BuildFigurePose(unit).World()[gfx::Chest][0];
     return std::atan2(fwd.z, fwd.x);
   };
   u.peekLean = tactics::kPeekHeadClearance + 0.05f;  // Corner at the shoulder.
@@ -207,17 +195,10 @@ int main() {
   // A deep lean is a step, not a shear (PR #371 review: the legs must
   // never detach from the torso): what the spine lean cannot cover moves
   // the whole figure, feet included, and the feet straddle the step.
-  const auto lowestOf = [](const Unit& unit) {
-    glm::vec3 best(0.0f, 1e9f, 0.0f);
-    for (const gfx::FigurePart& p : gfx::BuildFigure(unit)) {
-      const glm::vec3 c(p.model[3]);
-      if (c.y < best.y) best = c;
-    }
-    return best;
-  };
   u.peekLean = tactics::kPeekHeadClearance + tactics::kCoverEdgeReach;
-  const glm::vec3 farTorso(gfx::BuildFigure(u)[0].model[3]);
-  const glm::vec3 farFoot = lowestOf(u);
+  const auto bones = gfx::BuildFigurePose(u).World();
+  const glm::vec3 farTorso(bones[gfx::Spine][3]);
+  const glm::vec3 farFoot(bones[gfx::FootL][3].y < bones[gfx::FootR][3].y ? bones[gfx::FootL][3] : bones[gfx::FootR][3]);
   CHECK(farFoot.z > 0.3f);  // The feet stepped toward the corner (+Z)...
   CHECK(std::hypot(farTorso.x - farFoot.x, farTorso.z - farFoot.z) < 0.6f);  // ...under the torso.
   // And the head still lands on the sim's exact lean offset.

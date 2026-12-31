@@ -167,16 +167,16 @@ void TestDisplacementStaysOnShotAxisAndReplaysExactly() {
   }
 }
 
-void TestFigurePartsFollowRagdoll() {
-  const gfx::FigureParts standing = gfx::BuildFigure(tactics::Unit{});
-  const tactics::Unit down = Downed(1, tactics::constants::kKnockdownMaxSeconds);
-  const gfx::FigureParts parts = gfx::BuildFigure(down);
-  CHECK(!parts.empty());
-  CHECK(parts.size() >= 12);
-  // Every part's centre sits near the ground once at rest.
-  for (const gfx::FigurePart& p : parts) CHECK(p.model[3].y < down.position.y + 0.9f);
-  const gfx::FigureParts mid = gfx::BuildFigure(Downed(1, 0.1f));
-  CHECK(mid.size() == parts.size());
+void TestBonesFollowRagdoll() {
+  for (float t : {0.0f, 0.1f, tactics::constants::kKnockdownMaxSeconds}) {
+    const auto down = Downed(1, t);
+    const auto joints = gfx::JointPositions(gfx::BuildFigurePose(down).World());
+    const auto simulated = gfx::SampleRagdoll(down);
+    for (int i = 0; i < gfx::kRagJointCount; ++i) {
+      CHECK(glm::distance(joints[i], simulated[i]) < 1e-4f);
+      if (t > 1.0f) CHECK(joints[i].y < down.position.y + 0.9f);
+    }
+  }
 }
 
 void TestGunReleaseAndDrop() {
@@ -653,7 +653,7 @@ int main() {
   TestLimbLengthsPreserved();
   TestDeterministicAndCacheBounded();
   TestDisplacementStaysOnShotAxisAndReplaysExactly();
-  TestFigurePartsFollowRagdoll();
+  TestBonesFollowRagdoll();
   if (g_failures == 0) std::puts("ragdoll_tests: OK");
   return g_failures == 0 ? 0 : 1;
 }

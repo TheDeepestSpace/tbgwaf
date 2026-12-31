@@ -1,0 +1,6 @@
+name: assert_fails
+description: Deliberately failing assert; integration_gate_selftest expects every gate to fail it.
+steps:
+  - server: start
+  - app: [alice]
+  - assert: {app: alice, screen: gameplay}

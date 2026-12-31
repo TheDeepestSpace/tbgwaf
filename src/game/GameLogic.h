@@ -180,7 +180,7 @@ struct GameSnapshot {
     float idleElapsed = 0.0f;
     float shootElapsed = -1.0f;
     float shootAimYaw = 0.0f;
-    float rideTravel = -1.0f;
+    float rideTravel = -1.0f;  // Frozen at the hit for a downed rider.
     float rideLength = 0.0f;
     float rideSlope = 0.0f;
     float grabElapsed = -1.0f;  // Flag pickup reach beat (see Unit).
@@ -1236,15 +1236,23 @@ class GameLogic {
   // After a world change mid-round: moves whose remaining path lost its
   // footing (a floor hole, a collapsed storey) are rerouted to their
   // destination within the round's remaining budget, or cut short where the
-  // footing ends. Fresh rubble is not a reason to stop (see
+  // footing ends. Fresh rubble is not a reason to reroute (see
   // CrushFiguresUnderDebris: crossing a landing spot is the player's own
-  // gamble).
+  // gamble) -- though a mover that sees a chunk coming into its path stops
+  // short of it (StopForVisibleDebris).
   void RecheckActiveMoves();
   bool worldChangedThisTick_ = false;
 
   // A solid chunk whose body overlaps a figure -- falling onto it, sliding
   // into it, or walked into after it landed this round -- knocks it down.
   void CrushFiguresUnderDebris();
+  // Issue #527: a mover that can see a solid chunk (flying, or landed this
+  // round) about to occupy its path within the next
+  // constants::kDebrisStopLookahead seconds stops where it stands; the rest
+  // of the move plan (queued legs, later chain actions) is dropped, as for
+  // a take-cover hold. Chunks it cannot see (behind it, occluded) and
+  // cosmetic litter never stop it. True when `move` was stopped.
+  bool StopForVisibleDebris(ActiveMove& move, Unit& mover);
   size_t rubbleAtRestCount_ = 0;  // Count RebuildSightObstacles() last saw.
   unsigned long long sightRevision_ = 0;
   // Bumped by every RebuildSightObstacles(), i.e. whenever the geometry a

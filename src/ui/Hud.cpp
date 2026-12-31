@@ -5,6 +5,7 @@
 #include <cfloat>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <initializer_list>
 #include <string>
 #include <vector>
@@ -1026,6 +1027,11 @@ void DrawFigureTrackers(const GameLogic& game, Team team, bool planning, const P
     DrawFigureTracker(unit, TrackerStateFor(game, unit, planning), planning, time, rect,
                       windowHeight, camera);
   }
+}
+
+bool IsDockedPanelWindow(const char* windowName) {
+  // DrawSquadPanel's window id is "###Squad<team>" (the visible title varies).
+  return windowName && std::strstr(windowName, "###Squad") != nullptr;
 }
 
 SquadPanelActions DrawSquadPanel(const GameLogic& game, Team team, bool planning,

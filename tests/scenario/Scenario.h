@@ -318,7 +318,11 @@ struct Scenario {
   //   diorama: true -- add tilt-shift blur and vignette to the selected view.
   //   squad_panel: false (default) | true -- draw each pane's squad profile
   //     cards panel (issue #425). Off by default so pre-panel goldens stay
-  //     unchanged (the decorative-trees treatment).
+  //     unchanged (the decorative-trees treatment). The visual runner
+  //     records the panel apart from the scene: each pane's view golden /
+  //     video has no panel over it, and the panel gets its own panels-only
+  //     turn_NN_<team>_panels.png / <team>_panels.webm, shown under the view
+  //     on the review page.
   //   squad_panel_collapsed: false (default) | true -- pin the panel
   //     collapsed (the mobile space-saver state).
   //   squad_hover_unit: <id> -- pin that own-team figure's card hovered, so

@@ -252,6 +252,13 @@ SquadPanelActions DrawSquadPanel(const tactics::GameLogic& game, tactics::Team t
                                  std::optional<int> forceHoverUnit = std::nullopt,
                                  double time = 0.0, SquadPanelLayout* layout = nullptr);
 
+// True for the ImGui window name of a docked HUD panel: the squad / figure
+// cards panel today. The headless scenario recorder lifts these windows off
+// each pane's scene and renders them as a separate panels-only image under
+// that pane's view, so they never cover the figures in goldens or review
+// videos. A new docked panel opts in by matching here.
+bool IsDockedPanelWindow(const char* windowName);
+
 // Button presses on the turn-timeline strip (issue #143); like HudActions,
 // reported back for the caller to apply to its TimelinePlayback.
 struct TimelineActions {

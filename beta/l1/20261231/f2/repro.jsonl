@@ -1,0 +1,3 @@
+{"type":"header","format":"tbgwaf-repro-log","version":1,"scene":"beta:arena:9127","seed":9127,"build":"1fded4891","created":"2026-12-31T16:25:42Z","initial_hash":"67dccd7a53a62f4a"}
+{"type":"input","seq":1,"round":1,"t":0,"op":"set_playbook","team":"blue","table":[0,1,3,5],"ignore_idle":false,"take_cover":false,"hash":"67dccd7a53a62f4a"}
+{"type":"input","seq":2,"round":1,"t":0,"op":"set_playbook","team":"red","table":[0,1,3,5],"ignore_idle":false,"take_cover":false,"hash":"67dccd7a53a62f4a"}

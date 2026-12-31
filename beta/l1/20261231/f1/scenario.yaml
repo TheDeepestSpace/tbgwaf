@@ -1,0 +1,27 @@
+# Beta tester L1 (issue #459) game g2 of run 20261231: urban seed 48213, recorded by tactics_beta_play.
+# Replays through scenario_tests / net_scenario_tests / tactics_visual_tests --video.
+name: beta_l1_20261231_g2
+tags: [beta-l1]
+map: {"generate":{"seed":48213,"type":"urban"}}
+units:
+  - {"facing_degrees":45,"id":0,"position":[-47.41632,4.696685,-50.24475],"team":"blue"}
+  - {"facing_degrees":45,"id":1,"position":[-48.83054,4.696685,-48.83054],"team":"blue"}
+  - {"facing_degrees":45,"id":2,"position":[-50.24475,4.696685,-47.41632],"team":"blue"}
+  - {"facing_degrees":-135,"id":3,"position":[49.41632,0,50.24475],"team":"red"}
+  - {"facing_degrees":-135,"id":4,"position":[49.33054,0,48.83054],"team":"red"}
+  - {"facing_degrees":-135,"id":5,"position":[50.24475,0,47.41632],"team":"red"}
+playbook:
+  blue: {stationary_unseen: do_nothing, stationary_seen: shoot, moving_unseen: continue, moving_seen: shoot_continue, ignore_idle: false, take_cover_on_fire: false}
+  red: {stationary_unseen: do_nothing, stationary_seen: shoot, moving_unseen: continue, moving_seen: shoot_continue, ignore_idle: false, take_cover_on_fire: false}
+shot_rolls: [0.537,0.119,0.444,0.95,0.15,0.576,0.165,0.922,0.029,0.902,0.107,0.526,0.195,0.119,0.501,0.518,0.877,0.445,0.615,0.343,0.066,0.318,0.134,0.94,0.791,0.036,0.496,0.544,0.767,0.723,0.898,0.916,0.541,0.682,0.471,0.245,0.417,0.397,0.915,0.423,0.589,0.42,0.802,0.805,0.243,0.983,0.485,0.821,0.941,0.184,0.492,0.914,0.834,0.902,0.163,0.488,0.27,0.902,0.558,0.209,0.063,0.935,0.177,0.051]
+script:
+  # raw (red, accepted): {"t":"pass","unit":3}
+  # raw (red, accepted): {"t":"pass","unit":4}
+  # raw (red, accepted): {"t":"pass","unit":5}
+  # raw (red, accepted): {"t":"commit"}
+  # raw (red, no reply): {"dir":[0,-1,0],"pos":[-48.83,6,-48.83],"t":"debug_grenade"}
+  - {"action":"pass","actor":0}
+  - {"action":"pass","actor":1}
+  - {"action":"pass","actor":2}
+  - {"action": "commit"}
+# finding f1 (exploit): Online players can send debug grenade/bomb messages and wipe out the unseen enemy squad in round 1 -- at step 4, round 1

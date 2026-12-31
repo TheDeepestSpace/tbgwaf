@@ -1,0 +1,9 @@
+{"type":"header","format":"tbgwaf-repro-log","version":1,"scene":"beta:urban:48213","seed":48213,"build":"1fded4891","created":"2026-12-31T16:25:31Z","initial_hash":"f2b77ad2b264b76a"}
+{"type":"input","seq":1,"round":1,"t":0,"op":"set_playbook","team":"blue","table":[0,1,3,5],"ignore_idle":false,"take_cover":false,"hash":"f2b77ad2b264b76a"}
+{"type":"input","seq":2,"round":1,"t":0,"op":"set_playbook","team":"red","table":[0,1,3,5],"ignore_idle":false,"take_cover":false,"hash":"f2b77ad2b264b76a"}
+{"type":"input","seq":3,"round":1,"t":4337,"op":"click_unit","unit":0,"team":"blue","hash":"e616c8db69d1bafb"}
+{"type":"input","seq":4,"round":1,"t":4337,"op":"choose_pass","hash":"45237b44b31a276b"}
+{"type":"input","seq":5,"round":1,"t":4338,"op":"click_unit","unit":1,"team":"blue","hash":"faac7a61aab3a77a"}
+{"type":"input","seq":6,"round":1,"t":4338,"op":"choose_pass","hash":"431cda7502688902"}
+{"type":"input","seq":7,"round":1,"t":4339,"op":"click_unit","unit":2,"team":"blue","hash":"c6151671a639df03"}
+{"type":"input","seq":8,"round":1,"t":4339,"op":"choose_pass","hash":"b08a4dde0287aed1"}

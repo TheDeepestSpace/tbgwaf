@@ -1,5 +1,64 @@
 [
  {
+  "run": "20261231",
+  "date": "2026-12-31",
+  "games": 3,
+  "rounds": 2,
+  "calls": 65,
+  "tool_tokens_est": 7467,
+  "agent_cost": "",
+  "findings": [
+   {
+    "automatic": false,
+    "class": "triage",
+    "date": "2026-12-31",
+    "details": "Observed (urban seed 48213): red passed all figures, committed, then sent {\"t\":\"debug_grenade\",\"pos\":[-48.83,6,-48.83],\"dir\":[0,-1,0]} on its own game socket. The server accepted it silently; all three blue figures (hidden in fog, ~140 units away) died in round 1 and red won. In arena, place_bomb/detonate_bomb/grenade_blast are accepted the same way, including after commit, and rewrite the map. The queued grenade ignores throw range, grenade supply, friendly-fire setting and the commit lock.\nExpected: a seated player on the shipped tbgwaf_server cannot use debug tools against the opponent (gate behind a server flag, or restrict to solo/local rooms). Lobby.cpp handles these for any non-spectator seat with no build or config gate.\nRules reference: src/net/Protocol.h and docs/world-changes.md document these as debug-panel messages for any seated player (issue #350), so this is intentional plumbing whose abuse in two-player online matches needs a triage decision. README.md: commit locks plans, throws limited to 25 units and 2 grenades. No tests/scenarios YAML covers these wire messages.",
+    "files": [
+     "finding.json",
+     "scenario.yaml",
+     "repro.jsonl"
+    ],
+    "game": "g2",
+    "id": "f1",
+    "kind": "exploit",
+    "map": "urban",
+    "round": 1,
+    "run": "20261231",
+    "seed": 48213,
+    "signature": "exploit-0e3d9100c652",
+    "step": 4,
+    "title": "Online players can send debug grenade/bomb messages and wipe out the unseen enemy squad in round 1",
+    "status": "new",
+    "videos": [],
+    "route": "needs triage"
+   },
+   {
+    "automatic": false,
+    "class": "triage",
+    "date": "2026-12-31",
+    "details": "Observed (arena seed 9127): blue0 'move' to blue1's position [-12,0,0] while blue1 is unplanned (accepted), then blue1 'pass' and blue2 'pass', then commit (ack ok). Red passes all three and commits (ack ok). Both teams get a 'round' message but the round stays 1, nothing moves, both ready flags reset. Committing again repeats it. Red cannot fix blue's overlap.\nExpected: the server refuses the overlapping team's commit with an error (or the planning step that creates the overlap). GameSession::Apply(Commit) checks only NeedsPlan; GameLogic::CommitRound() then returns early because CanCommitRound() is false (HasPlanOverlap). The stock HUD disables Commit in this state, so it needs a custom client, but the opponent gets no explanation.\nRules reference: docs/turn-timeline.md, 'Figures may not overlap while walking' (#267): CanCommitRound is false while any planned move overlaps. tests/scenarios/figure_overlap_reroute.yaml covers rerouting only, not server commit.",
+    "files": [
+     "finding.json",
+     "scenario.yaml",
+     "repro.jsonl"
+    ],
+    "game": "g3",
+    "id": "f2",
+    "kind": "exploit",
+    "map": "arena",
+    "round": 1,
+    "run": "20261231",
+    "seed": 9127,
+    "signature": "exploit-f817a70d991c",
+    "step": 0,
+    "title": "Server acks commit while planned moves overlap; the round silently never runs, so one client can freeze the match",
+    "status": "new",
+    "videos": [],
+    "route": "needs triage"
+   }
+  ]
+ },
+ {
   "run": "20261228",
   "date": "2026-12-28",
   "games": 3,

@@ -25,6 +25,7 @@
 #include <glm/gtc/constants.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 
+#include "game/ActionChain.h"
 #include "game/Cover.h"
 #include "game/Geometry.h"
 #include "game/WorldChange.h"
@@ -54,7 +55,8 @@ PaneOverlays BuildPaneOverlays(const tactics::GameLogic& game, tactics::Team pan
     overlays.movePreviewRides = &game.MovePreviewRides();
     // A later leg is drawn at 50% alpha; the first leg is solid green.
     overlays.moveFrontierSubsequentLeg = selected->plan.type == tactics::PlannedActionType::Move &&
-                                         selected->plan.movePath.size() >= 2;
+                                         selected->plan.movePath.size() >= 2 &&
+                                         !game.AppendAwaitingAction();
     if (game.MovePreviewValid()) {
       overlays.movePreviewPath = &game.MovePreviewPath();
     } else if (hoveredGroundPoint) {
@@ -226,10 +228,14 @@ void main() {
 const char* kColorFragmentShaderSrc = R"(#version 300 es
 precision mediump float;
 in vec4 vColor;
-out vec4 FragColor;
+layout(location = 0) out vec4 FragColor;
+// Enabled only for the aim selector. Alpha 1 replaces the mask even
+// while the selector's colour blends over the scene.
+layout(location = 1) out vec4 BlurMask;
 #pragma crossfade_overlay
 void main() {
   FragColor = vec4(vColor.rgb, vColor.a * CrossfadeWeight());
+  BlurMask = vec4(0.0, 0.0, 0.0, 1.0);
 }
 )";
 
@@ -419,9 +425,6 @@ uniform int uAmbientAlphaOut;
 uniform vec2 uSceneTone;
 uniform int uWater;
 uniform int uNpr;
-// G-buffer pass for outlining see-through geometry: 1 shell, 2 interior,
-// 3 interior drawn at the shell's opacity, 4 a stair seen through a slab.
-uniform int uFadedMark;
 // Issue #405 see-through crossfade: 1 keeps only the fragments on the
 // nearest transitioning surface, whose depth the crossfade's depth-only
 // pass left in uCrossfadeDepth (pane-local texels: gl_FragCoord minus
@@ -434,6 +437,9 @@ uniform vec2 uCrossfadeOrigin;
 // shading and outlines included), instead of shading it here.
 uniform int uCrossfadeSample;
 uniform highp sampler2D uCrossfadeColor;
+// G-buffer tags: 1 shell, 2 interior, 3 interior drawn at the shell's
+// opacity, 4 stair seen through a slab, 5 solid diorama targets.
+uniform int uSurfaceMark;
 uniform int uCelBands;
 uniform float uCelSoftness;
 // Round maps (issue #398): the playable circle drawn as a thick dark line
@@ -706,10 +712,14 @@ void main() {
   // faded shell, 0.5 the pronounced interior, 0.625 an interior surface at
   // the shell's opacity, 0.375 a stair seen through a floor slab
   // (AmbientOcclusion kFadedOutline).
-  float fadedTag = uFadedMark == 1 ? 0.75
-                 : (uFadedMark == 2 ? 0.5
-                 : (uFadedMark == 3 ? 0.625 : (uFadedMark == 4 ? 0.375 : 1.0)));
-  WorldNormal = vec4(normal * 0.5 + 0.5, fadedTag);
+  float tag = 1.0;
+  if (uSurfaceMark == 1) tag = 0.75;
+  if (uSurfaceMark == 2) tag = 0.5;
+  if (uSurfaceMark == 3) tag = 0.625;
+  if (uSurfaceMark == 4) tag = 0.375;
+  // Flags and grenades keep their material shading but stay sharp.
+  if (uSurfaceMark == 5) tag = 0.875;
+  WorldNormal = vec4(normal * 0.5 + 0.5, tag);
   // Lit and thermal shading see the brick courses; shadows, texture
   // projection and the G-buffer keep the flat wall.
   float cavity;
@@ -851,6 +861,9 @@ void main() {
     FragColor = WithBoundary(vec4(vec3(clamp(gray, 0.0, 1.0)), uColor.a));
     return;
   }
+  // The plain lit view needs no normals. Reuse attachment 1 for the
+  // same blur mask as the AO/NPR composite (red 0 keeps a target sharp).
+  WorldNormal = vec4(tag == 1.0 ? 1.0 : 0.0);
   vec3 base = paint;
   if (uMonochrome != 0) base = vec3(dot(base, vec3(0.299, 0.587, 0.114)));
   FragColor = WithBoundary(vec4(base * lit, uColor.a));
@@ -1804,8 +1817,59 @@ void BuildSurfacePatch(const std::vector<glm::vec3>& polygon, float thickness,
   mesh->SetMesh(vertices, indices);
 }
 
-void AppendMassingDetail(const tactics::MassingDetail& detail, LitVertices* vertices,
-                         std::vector<GLuint>* indices) {
+void AppendTankFittings(const tactics::MassingDetail& tank, LitVertices* vertices,
+                        std::vector<GLuint>* indices) {
+  const auto& ring = tank.footprint;
+  const glm::vec2 center = (ring[0] + ring[ring.size() / 2]) * 0.5f;
+  const float height = tank.y1 - tank.y0;
+  // The hoops get closer together towards the bottom of the drum.
+  tactics::Obstacle hoop;
+  for (const auto& p : ring) hoop.footprint.push_back(center + (p - center) * 1.04f);
+  for (float t : {0.04f, 0.16f, 0.32f, 0.53f, 0.76f}) {
+    hoop.bounds.min.y = tank.y0 + height * t;
+    hoop.bounds.max.y = hoop.bounds.min.y + 0.035f;
+    AppendPolygonPrism(hoop, vertices, indices);
+  }
+  // Overhanging eave and shallow conical lid.
+  for (auto& p : hoop.footprint) p += (p - center) * 0.05f;
+  hoop.bounds.min.y = tank.y1 - 0.055f;
+  hoop.bounds.max.y = tank.y1;
+  AppendPolygonPrism(hoop, vertices, indices);
+  const glm::vec3 apex(center.x, tank.y1 + tank.tankRoofRise, center.y);
+  const auto rim = [&](size_t i) {
+    const auto& p = hoop.footprint[i % ring.size()];
+    return glm::vec3(p.x, tank.y1, p.y);
+  };
+  for (size_t i = 0; i < ring.size(); ++i) {
+    const auto a = rim(i), b = rim(i + 1);
+    AppendTriangle(a, b, apex, glm::normalize(glm::cross(apex - a, b - a)), vertices, indices);
+  }
+
+  // Raised vent at the peak.
+  for (auto& p : hoop.footprint) p = center + (p - center) * 0.09f;
+  hoop.bounds.min.y = apex.y - 0.06f;
+  hoop.bounds.max.y = apex.y + 0.07f;
+  AppendPolygonPrism(hoop, vertices, indices);
+
+  // A short service ladder, mounted off the first facet to clear the hoops.
+  const glm::vec2 mid = (ring[0] + ring[1]) * 0.5f;
+  const glm::vec2 dir = glm::normalize(ring[1] - ring[0]);
+  const OpeningBasis face{{mid.x, 0, mid.y}, {dir.x, 0, dir.y}, {dir.y, 0, -dir.x}, true};
+  for (float x : {-0.17f, 0.17f}) {
+    AppendOpeningBox(face, x - 0.02f, x + 0.02f, tank.y0, tank.y1 + 0.12f,
+                     0.08f, 0.12f, false, vertices, indices);
+    for (float y : {tank.y0 + 0.1f, tank.y1 - 0.1f}) {
+      AppendOpeningBox(face, x - 0.02f, x + 0.02f, y, y + 0.04f, -0.04f, 0.08f,
+                       true, vertices, indices);
+    }
+  }
+  for (float y = tank.y0 + 0.22f; y < tank.y1; y += 0.25f) {
+    AppendOpeningBox(face, -0.15f, 0.15f, y, y + 0.03f, 0.085f, 0.115f, false, vertices, indices);
+  }
+}
+
+void AppendMassingPrism(const tactics::MassingDetail& detail, LitVertices* vertices,
+                        std::vector<GLuint>* indices) {
   if (detail.top.size() == detail.footprint.size() && detail.top.size() >= 3 &&
       detail.depth > 0.0f) {
     AppendSurfacePatch(detail.top, detail.depth, vertices, indices);
@@ -1817,6 +1881,21 @@ void AppendMassingDetail(const tactics::MassingDetail& detail, LitVertices* vert
   prism.bounds.min.y = detail.y0;
   prism.bounds.max.y = detail.y1;
   AppendPolygonPrism(prism, vertices, indices);
+}
+
+// Keep the lid and fittings out of the FOV depth maps. Sight tests use
+// the drum alone, while lighting and the see-through pass use the full mesh.
+void AppendMassingDetail(const tactics::MassingDetail& detail, LitVertices* vertices,
+                         std::vector<GLuint>* indices, std::vector<uint8_t>* materials = nullptr) {
+  const size_t start = vertices->size();
+  AppendMassingPrism(detail, vertices, indices);
+  if (detail.tankRoofRise <= 0 || detail.dead) return;
+  if (materials) {
+    materials->resize(start, 0);
+    materials->resize(vertices->size(), static_cast<uint8_t>(Finish::Copper));
+  }
+  AppendTankFittings(detail, vertices, indices);
+  if (materials) materials->resize(vertices->size(), static_cast<uint8_t>(Finish::Iron));
 }
 
 // A terrain stair as one concrete wedge: the sloped flight and the flat
@@ -2052,7 +2131,7 @@ void BuildFovSceneMesh(const tactics::Scene& scene, LitTriangleMesh* mesh) {
   // Parapets, roof furniture and awnings occlude like the gameplay LOS.
   for (const tactics::MassingDetail& d : scene.massing) {
     if (d.dead) continue;
-    AppendMassingDetail(d, &vertices, &indices);
+    AppendMassingPrism(d, &vertices, &indices);
   }
   for (const tactics::WalkSurface& surface : scene.walkSurfaces) {
     if (surface.climbProxy) continue;
@@ -2251,6 +2330,7 @@ unsigned long long MassingFingerprint(const tactics::Scene& scene) {
   };
   for (const tactics::MassingDetail& d : scene.massing) {
     mix(&d.kind, sizeof(d.kind));
+    mix(&d.tankRoofRise, sizeof(d.tankRoofRise));
     mix(&d.dead, sizeof(d.dead));
     mix(&d.y0, sizeof(d.y0));
     mix(&d.y1, sizeof(d.y1));
@@ -2369,6 +2449,7 @@ unsigned long long DeckFingerprint(const tactics::Scene& scene) {
     mix(s.groundConnections.data(), s.groundConnections.size() * sizeof(glm::vec3));
     mix(&s.stair, sizeof(s.stair));
     mix(&s.climbProxy, sizeof(s.climbProxy));
+    mix(&s.facadeDrawn, sizeof(s.facadeDrawn));
   }
   return h;
 }
@@ -2400,13 +2481,22 @@ void BuildBeams(const tactics::Scene& scene, tactics::Beam::Paint paint, LitTria
 // edges hidden): decks, ramps, roof slabs, stoops and rear platforms are
 // scene-static, so re-tessellating them per frame (and per pane) is wasted
 // work once facade stoops multiply their count (issue #152).
-void BuildDeckMesh(const tactics::Scene& scene, LitTriangleMesh* mesh) {
-  LitVertices vertices;
-  std::vector<GLuint> indices;
-  std::vector<int> groups;
+// `facadeDrawn` balcony slabs go to `casterOnly` instead: the facade draws
+// their visible top, but the facade isn't a shadow caster, so the slab
+// still casts from the depth pass.
+void BuildDeckMesh(const tactics::Scene& scene, LitTriangleMesh* mesh,
+                   LitTriangleMesh* casterOnly) {
+  LitVertices vertices, casterVertices;
+  std::vector<GLuint> indices, casterIndices;
+  std::vector<int> groups, casterGroups;
   for (size_t i = 0; i < scene.walkSurfaces.size(); ++i) {
     if (scene.walkSurfaces[i].terrain) continue;
-    if (scene.walkSurfaces[i].climbProxy) {
+    if (scene.walkSurfaces[i].facadeDrawn) {
+      AppendSurfacePatch(scene.walkSurfaces[i].vertices, kDeckThickness, &casterVertices,
+                         &casterIndices);
+      casterGroups.resize(casterIndices.size() / 3, static_cast<int>(i));
+    }
+    if (scene.walkSurfaces[i].climbProxy || scene.walkSurfaces[i].facadeDrawn) {
       groups.resize(indices.size() / 3, static_cast<int>(i));
       continue;
     }
@@ -2419,6 +2509,7 @@ void BuildDeckMesh(const tactics::Scene& scene, LitTriangleMesh* mesh) {
     groups.resize(indices.size() / 3, static_cast<int>(i));
   }
   mesh->SetChunkedMesh(vertices, indices, BuildingGrid(scene), &groups);
+  casterOnly->SetChunkedMesh(casterVertices, casterIndices, BuildingGrid(scene), &casterGroups);
 }
 
 // One walk surface exactly as the deck mesh draws it (slab with shared chain
@@ -2438,12 +2529,17 @@ void BuildMassingMesh(const tactics::Scene& scene, LitTriangleMesh* mesh) {
   LitVertices vertices;
   std::vector<GLuint> indices;
   std::vector<int> groups;
+  std::vector<uint8_t> materials;
   for (const tactics::MassingDetail& d : scene.massing) {
     if (d.dead) continue;
-    AppendMassingDetail(d, &vertices, &indices);
+    AppendMassingDetail(d, &vertices, &indices, &materials);
     groups.resize(indices.size() / 3, static_cast<int>(&d - scene.massing.data()));
   }
   mesh->SetChunkedMesh(vertices, indices, BuildingGrid(scene), &groups);
+  if (!materials.empty()) {
+    materials.resize(vertices.size(), 0);
+    mesh->SetMaterials(materials);
+  }
 }
 
 // For each walk surface, the building it belongs to: its explicit tag
@@ -2742,13 +2838,6 @@ void DrawPlantedFlagDepth(const Shader& shader, const CubeMesh& cube, const Sphe
   }
 }
 
-// Frozen stand-in for `unit` at the end of its planned move: the destination,
-// the planned final facing and the pose (cover crouch/lean, attack-position
-// lean) the figure will take on arrival. Drawn as the translucent ghost, and its
-// eye is where the preview FOV is cast from.
-// The planned peek's stand-in: the figure on its own tile, held at the fully
-// leaned-out aimed stance (so EyePosition() is the corner-peeking eye, and its
-// facing is the wall it peeks around). False if the plan's corner isn't open.
 // Per-frame callers (ghost FOV and ghost drawing, every pane) ask the same
 // obstacle queries about the same tile; the answer only changes when the
 // sight obstacles are rebuilt or the tile moves, so remember the last few.
@@ -2793,12 +2882,20 @@ const ArrivalCover& CachedArrivalCover(const GameLogic& game, const glm::vec3& f
   return cache.back().second;
 }
 
-bool BuildPeekGhost(const GameLogic& game, const Unit& unit, Unit* out,
+// The planned peek's stand-in: the figure on the tile the peek starts from
+// (`from`: its own tile, or the end of a move chained before it), held at the
+// fully leaned-out aimed stance (so EyePosition() is the corner-peeking eye,
+// and its facing is the wall it peeks around). `legYaw` is the facing the
+// figure arrives with. False if the peek's corner isn't open from `from`.
+bool BuildPeekGhost(const GameLogic& game, const Unit& unit, const tactics::PlannedAction& peek,
+                    const glm::vec3& from, float legYaw, Unit* out,
                     tactics::PeekOption* optionOut = nullptr) {
-  for (const tactics::PeekOption& option : CachedPeekOptions(game, unit.position)) {
-    if (option.side != unit.plan.peekSide) continue;
+  for (const tactics::PeekOption& option : CachedPeekOptions(game, from)) {
+    if (option.side != peek.peekSide) continue;
     Unit ghost = unit;
+    ghost.position = from;
     ghost.facingYaw = option.wallYaw;
+    ghost.facingPitch = 0.0f;
     ghost.turnLag = 0.0f;
     ghost.idleElapsed = 0.0f;
     ghost.walkPhase = 0.0f;
@@ -2812,9 +2909,17 @@ bool BuildPeekGhost(const GameLogic& game, const Unit& unit, Unit* out,
     // peekWallYaw drives the drawn swing (the rig sweeps it on the beat's
     // envelope), so the ghost must carry the option's wall.
     ghost.peekElapsed = tactics::constants::kPeekOutSeconds;
+    // A peek that overruns the turn freezes at the 5 s mark: the ghost holds
+    // that last frame (still mid-lean), not the fully leaned-out pose. Only
+    // the last action of the chain (`plan`) can overrun.
+    if (&peek == &unit.plan && tactics::OverrunSeconds(unit) > tactics::kChainEpsilon) {
+      const float frozenAt = tactics::kTurnBudgetSeconds - tactics::PlanStartSeconds(unit) +
+                             unit.plan.progress;
+      ghost.peekElapsed = glm::clamp(frozenAt, 0.0f, tactics::constants::kPeekTotalSeconds);
+    }
     ghost.peekYaw = option.stepYaw;
     ghost.peekLean = option.lean;
-    ghost.peekLegYaw = unit.facingYaw;
+    ghost.peekLegYaw = legYaw;
     ghost.peekWallYaw = option.wallYaw;
     *out = ghost;
     if (optionOut) *optionOut = option;
@@ -2823,10 +2928,14 @@ bool BuildPeekGhost(const GameLogic& game, const Unit& unit, Unit* out,
   return false;
 }
 
-Unit BuildMoveGhost(const GameLogic& game, const Unit& unit) {
+// Frozen stand-in for `unit` at the end of a planned move: the destination,
+// the planned final facing and the pose (cover crouch/lean, attack-position
+// lean) the figure will take on arrival. Drawn as the translucent ghost, and its
+// eye is where the preview FOV is cast from.
+Unit BuildMoveGhost(const GameLogic& game, const Unit& unit, const tactics::PlannedAction& move) {
   Unit ghost = unit;
-  ghost.position = unit.plan.movePath.back();
-  ghost.facingYaw = unit.plan.endFacingYaw;
+  ghost.position = move.movePath.back();
+  ghost.facingYaw = move.endFacingYaw;
   ghost.turnLag = 0.0f;
   // Frozen stand-in: the copy would otherwise inherit the live figure's
   // idle/walk clocks and cover pose (which belongs to its current tile).
@@ -2835,6 +2944,10 @@ Unit BuildMoveGhost(const GameLogic& game, const Unit& unit) {
   ghost.walkBlend = 0.0f;
   ghost.climbBlend = 0.0f;
   ghost.facingPitch = 0.0f;
+  // A figure frozen mid-peek still carries the beat's clock and lean; the
+  // destination stand-in is a regular standing pose, not the frozen lean.
+  ghost.peekElapsed = -1.0f;
+  ghost.peekLean = 0.0f;
   // The cover pose belongs to the destination, not the current tile:
   // classify it so a ghost ending behind cover crouches (or leans) as
   // the figure will on arrival.
@@ -2850,7 +2963,7 @@ Unit BuildMoveGhost(const GameLogic& game, const Unit& unit) {
     if (arrival.attack) {
       ghost.coverKind = 3;
       ghost.coverYaw = tactics::ClampAttackFacing(ghost.facingYaw, arrival.attackNormalYaw);
-      ghost.facingPitch = tactics::ClampAttackPitch(unit.plan.endFacingPitch);
+      ghost.facingPitch = tactics::ClampAttackPitch(move.endFacingPitch);
     }
     ghost.coverBlend = ghost.coverKind != 0 ? 1.0f : 0.0f;
   }
@@ -2858,6 +2971,63 @@ Unit BuildMoveGhost(const GameLogic& game, const Unit& unit) {
   ghost.rideTravel = -1.0f;
   ghost.grabElapsed = -1.0f;
   return ghost;
+}
+
+// One translucent stand-in of a figure's planned chain this turn.
+struct ChainGhost {
+  Unit figure;
+  const tactics::PlannedAction* action = nullptr;  // The move/peek it stands for.
+  bool peek = false;
+  glm::vec3 peekFrom{0.0f};  // Peek only: the tile it leans from...
+  glm::vec3 peekSpot{0.0f};  // ...and the lean point past the corner.
+};
+
+// Multi-action turns (issue #399): a ghost for every move and peek planned
+// this turn (planPrefix, then plan), each placed where the chain has taken the
+// figure by then -- so a move keeps its destination ghost after another
+// action is chained behind it, and a chained peek leans from the end of the
+// move before it. A move directly followed by a peek leaves no standing ghost
+// of its own: the peek's ghost stands on that same tile. Last round's carried
+// remainder only advances the start position (it is drawn in amber).
+std::vector<ChainGhost> BuildChainGhosts(const GameLogic& game, const Unit& unit) {
+  std::vector<ChainGhost> out;
+  glm::vec3 pos = unit.position;
+  float yaw = unit.facingYaw;
+  for (const tactics::PlannedAction& a : unit.carry) {
+    if (a.type == tactics::PlannedActionType::Move && a.movePath.size() >= 2) {
+      pos = a.movePath.back();
+      yaw = a.endFacingYaw;
+    }
+  }
+  std::vector<const tactics::PlannedAction*> planned;
+  for (const tactics::PlannedAction& a : unit.planPrefix) planned.push_back(&a);
+  if (unit.plan.type != tactics::PlannedActionType::None) planned.push_back(&unit.plan);
+  for (size_t i = 0; i < planned.size(); ++i) {
+    const tactics::PlannedAction& a = *planned[i];
+    if (a.type == tactics::PlannedActionType::Move && a.movePath.size() >= 2) {
+      const bool peekNext =
+          i + 1 < planned.size() && planned[i + 1]->type == tactics::PlannedActionType::Peek;
+      if (!peekNext) {
+        ChainGhost g;
+        g.figure = BuildMoveGhost(game, unit, a);
+        g.action = &a;
+        out.push_back(std::move(g));
+      }
+      pos = a.movePath.back();
+      yaw = a.endFacingYaw;
+    } else if (a.type == tactics::PlannedActionType::Peek) {
+      ChainGhost g;
+      tactics::PeekOption option;
+      if (BuildPeekGhost(game, unit, a, pos, yaw, &g.figure, &option)) {
+        g.action = &a;
+        g.peek = true;
+        g.peekFrom = pos;
+        g.peekSpot = option.spot;
+        out.push_back(std::move(g));
+      }
+    }
+  }
+  return out;
 }
 
 // Half-transparent solid stand-in for `unit`: the full figure in one flat
@@ -4409,7 +4579,7 @@ bool SceneRenderer::Init() {
     return false;
   }
   if (!thermalOcclusion_.Init()) {
-    std::fprintf(stderr, "Failed to compile the thermal ambient occlusion shaders\n");
+    std::fprintf(stderr, "Failed to compile the scene post-processing shaders\n");
     return false;
   }
   cubeMesh_.Init();
@@ -4446,6 +4616,7 @@ bool SceneRenderer::Init() {
   massingMesh_.Init();
   facadeMesh_.Init();
   deckMesh_.Init();
+  deckCasterMesh_.Init();
   for (auto& mesh : beamMeshes_) mesh.Init();
   obstacleMesh_.Init();
   obstacleCasterMesh_.Init();
@@ -4546,6 +4717,7 @@ void SceneRenderer::Destroy() {
   facadeRecessHoles_.clear();
   facadeKey_ = 0;
   deckMesh_.Destroy();
+  deckCasterMesh_.Destroy();
   for (auto& mesh : beamMeshes_) mesh.Destroy();
   beamKey_.clear();
   obstacleMesh_.Destroy();
@@ -5229,7 +5401,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   {
     const unsigned long long deckKey = DeckFingerprint(game.GetScene());
     if (deckKey != deckKey_) {
-      BuildDeckMesh(game.GetScene(), &deckMesh_);
+      BuildDeckMesh(game.GetScene(), &deckMesh_, &deckCasterMesh_);
       deckKey_ = deckKey;
     }
   }
@@ -5302,6 +5474,10 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       depthShader_.SetMat4("uLightMVP", lightSpaceMatrix_);
       deckMesh_.DrawVisible(inShadowMap);
     }
+    if (deckCasterMesh_.HasGeometry()) {
+      depthShader_.SetMat4("uLightMVP", lightSpaceMatrix_);
+      deckCasterMesh_.DrawVisible(inShadowMap);
+    }
     for (const auto& mesh : beamMeshes_) {
       if (!mesh.HasGeometry()) continue;
       depthShader_.SetMat4("uLightMVP", lightSpaceMatrix_);
@@ -5369,24 +5545,14 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     if (planningMoves && !debug.disableFov) {
       for (const Unit& unit : game.GetScene().units) {
         if (!unit.alive || (!overlays.spectatorFov && unit.team != team)) continue;
-        // A planned peek previews the FOV from its furthest lean, facing the
-        // wall it peeks around.
-        if (unit.plan.type == tactics::PlannedActionType::Peek) {
-          Unit peekGhost;
-          if (BuildPeekGhost(game, unit, &peekGhost)) {
-            ghostFovMasks.push_back({AcquireFovMaps(peekGhost, 3, peekGhost.facingYaw,
-                                                    drawTerrain, mapHalfExtent),
-                                     tactics::constants::kShootHalfFovDegrees});
-          }
-          continue;
+        // Every ghost of the chain previews the FOV from its pose: a move's
+        // at the destination and final facing, a peek's from its furthest
+        // lean, facing the wall it peeks around.
+        for (const ChainGhost& g : BuildChainGhosts(game, unit)) {
+          ghostFovMasks.push_back({AcquireFovMaps(g.figure, 3, g.figure.facingYaw, drawTerrain,
+                                                  mapHalfExtent),
+                                   tactics::constants::kShootHalfFovDegrees});
         }
-        if (unit.plan.type != tactics::PlannedActionType::Move || unit.plan.movePath.size() < 2) {
-          continue;
-        }
-        const Unit ghost = BuildMoveGhost(game, unit);
-        ghostFovMasks.push_back({AcquireFovMaps(ghost, 3, ghost.facingYaw, drawTerrain,
-                                                mapHalfExtent),
-                                 tactics::constants::kShootHalfFovDegrees});
       }
     }
     // Free-aim (issue #129): three 120-degree sectors (each within the two
@@ -5437,10 +5603,13 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   // NPR on its own replaces the lit look; with the AO (thermal) view on it
   // layers screen-space outlines over that view instead.
   const bool npr = debug.npr && !debug.thermal;
-  const bool thermalAo = debug.thermal
-      ? thermalOcclusion_.Begin(width, height, debug.thermalBlackHot ? 0.86f : whiteHotVoid)
-      : (npr && thermalOcclusion_.Begin(width, height, 0.10f));
-  if ((debug.thermal || npr) && !thermalAo) {
+  const bool shade = debug.thermal || debug.npr;
+  const bool postProcess = shade || debug.diorama;
+  const bool captured = postProcess && thermalOcclusion_.Begin(
+      width, height, npr ? glm::vec3(0.10f) : voidColor, debug.diorama, shade);
+  // AO/NPR need the shaded composite; a diorama-only capture does not.
+  const bool thermalAo = captured && shade;
+  if (postProcess && !captured) {
     glBindFramebuffer(GL_FRAMEBUFFER, targetFramebuffer);
     glViewport(x, y, width, height);
     glScissor(x, y, width, height);
@@ -5919,7 +6088,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   litShader_.SetVec2("uSceneTone", glm::vec2(1.0f, 1.0f));
   litShader_.SetVec2("uWhiteHotTone", glm::vec2(debug.thermalWhiteHotGray,
                                                 std::max(debug.thermalWhiteHotContrast, 0.0f)));
-  const bool nprActive = npr && thermalAo;
+  const bool nprActive = npr && captured;
   litShader_.SetInt("uNpr", nprActive ? 1 : 0);
   litShader_.SetInt("uCelBands", std::clamp(debug.nprSettings.celBands, 2, 16));
   litShader_.SetFloat("uCelSoftness", std::clamp(debug.nprSettings.celSoftness, 0.0f, 1.0f));
@@ -6340,6 +6509,8 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       }
     }
   }
+  const bool diorama = captured && debug.diorama;
+  if (diorama) litShader_.SetInt("uSurfaceMark", 5);
   thermalMaterial(ThermalMaterial::Figure);
   litShader_.SetVec3("uBoundary", glm::vec3(0.0f));  // The line paints the world, not figures.
   for (const Unit& unit : game.GetScene().units) {
@@ -6362,8 +6533,13 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
         glm::scale(glm::mat4(1.0f), glm::vec3(tactics::constants::kGrenadeRadius));
     DrawLitModel(litShader_, sphereMesh_, viewProj, lightSpaceMatrix_, model, teamColor);
   }
+  if (diorama) litShader_.SetInt("uSurfaceMark", 0);
   litShader_.SetVec3("uBoundary", boundaryLine);
 
+  // Keep the whole 3D pane together until after FOV, tracers, blasts and
+  // plan previews. Only the final diorama composite uses the pane offset.
+  const GLuint sceneTarget = diorama ? thermalOcclusion_.DioramaTarget() : targetFramebuffer;
+  const int sceneX = diorama ? 0 : x, sceneY = diorama ? 0 : y;
   if (thermalAo) {
     // Voxel AO (issue #447): bake/refresh this pane's occupancy grid and
     // hand its binding to the composite. The bake is revision-gated, so a
@@ -6478,10 +6654,10 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       crossfadeComposited = true;
     }
     if (nprActive) {
-      thermalOcclusion_.CompositeNpr(targetFramebuffer, x, y, view, proj, debug.nprSettings,
+      thermalOcclusion_.CompositeNpr(sceneTarget, sceneX, sceneY, view, proj, debug.nprSettings,
                                      &debug.voxelAo, voxelGrid);
     } else {
-      thermalOcclusion_.Composite(targetFramebuffer, x, y, view, proj, debug.thermalBlackHot,
+      thermalOcclusion_.Composite(sceneTarget, sceneX, sceneY, view, proj, debug.thermalBlackHot,
                                   debug.thermalAo, &debug.voxelAo, voxelGrid,
                                   debug.npr ? &debug.nprSettings : nullptr, &lighting,
                                   &bounceLights);
@@ -6490,6 +6666,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, shadowDepthTex_);
   }
+  if (diorama) AmbientOcclusion::SetMaskWrites(false);
 
   // Issue #136: alpha-blended re-draw of the occluders marked above, sorted
   // front-to-back and stencil-capped so each pixel is blended exactly once
@@ -6604,7 +6781,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       // A plain building hides its whole interior behind the prism, the
       // roof-access flight included (PR #436 review).
       if (fadeSurface[i] && !walkSurfaces[i].dead && !walkSurfaces[i].climbProxy &&
-          !isPlainSolid(b)) {
+          !walkSurfaces[i].facadeDrawn && !isPlainSolid(b)) {
         const bool inInterior = b >= 0 && !isPlain(b);
         (inInterior ? interior : shell)
             .push_back({glm::distance(cameraPos, tactics::SurfaceCenter(walkSurfaces[i])), -1,
@@ -6675,7 +6852,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     }
     // Outlines apply to the see-through blocks in both the NPR view and the
     // NPR-over-AO view.
-    const bool fadedOutlines = thermalAo && debug.npr;
+    const bool fadedOutlines = captured && debug.npr;
     // The faded pieces are not drawn one by one (a mesh upload and a draw
     // call each, thousands per frame once the movement frontier fades the
     // enterable buildings around it, issue #400): each list is merged into
@@ -6916,7 +7093,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     };
     // `stairs`: -1 draws every interior surface (the colour pass), 1 only
     // the stair flights, 0 only the floor slabs. With `mark` the draws carry
-    // the uFadedMark class tag for the G-buffer pass feeding
+    // the uSurfaceMark class tag for the G-buffer pass feeding
     // CompositeFadedOutlines: a building's floor or stair stays an interior
     // there even at the shell's opacity (3), so its edge against the shell
     // is still outlined; `coveredTag` re-tags the draw as a stair seen
@@ -6938,7 +7115,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
           step.indexCount += steps[++i].indexCount;
         }
         thermalMaterial(static_cast<ThermalMaterial>(step.material));
-        if (mark) litShader_.SetInt("uFadedMark", coveredTag ? 4 : (step.pronounced ? 2 : 3));
+        if (mark) litShader_.SetInt("uSurfaceMark", coveredTag ? 4 : (step.pronounced ? 2 : 3));
         if (step.kind == FadedBatch::Step::Kind::Box) {
           const tactics::Obstacle& obstacle = obstacles[step.index];
           DrawBoxLit(litShader_, cubeMesh_, viewProj, lightSpaceMatrix_, obstacle.bounds.min,
@@ -6951,7 +7128,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     const auto drawShellGeometry = [&](bool mark) {
       FadedBatch& batch = (mark ? fadedShellMark_ : fadedShell_)[fadedPane];
       refreshShell(batch, mark);
-      if (mark) litShader_.SetInt("uFadedMark", 1);
+      if (mark) litShader_.SetInt("uSurfaceMark", 1);
       for (const FadedBatch::Step& step : batch.steps) {
         thermalMaterial(static_cast<ThermalMaterial>(step.material));
         if (step.kind == FadedBatch::Step::Kind::Run) {
@@ -7368,11 +7545,11 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       glStencilMask(0x00);
       drawShellGeometry(true);
       glStencilMask(0xFF);
-      litShader_.SetInt("uFadedMark", 0);
+      litShader_.SetInt("uSurfaceMark", 0);
       glDisable(GL_STENCIL_TEST);
-      glBindFramebuffer(GL_FRAMEBUFFER, targetFramebuffer);
-      glViewport(x, y, width, height);
-      glScissor(x, y, width, height);
+      glBindFramebuffer(GL_FRAMEBUFFER, sceneTarget);
+      glViewport(sceneX, sceneY, width, height);
+      glScissor(sceneX, sceneY, width, height);
       glDepthMask(GL_TRUE);
     }
     glEnable(GL_BLEND);
@@ -7467,9 +7644,9 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       glDepthFunc(GL_LESS);
       // The lit shader writes the draw's alpha straight through: f.
       for (const FadeTransition& t : fadeTransitions) t.draw(t.fade);
-      glBindFramebuffer(GL_FRAMEBUFFER, targetFramebuffer);
-      glViewport(x, y, width, height);
-      glScissor(x, y, width, height);
+      glBindFramebuffer(GL_FRAMEBUFFER, sceneTarget);
+      glViewport(sceneX, sceneY, width, height);
+      glScissor(sceneX, sceneY, width, height);
       glActiveTexture(GL_TEXTURE0 + kCrossfadeDepthUnit);
       glBindTexture(GL_TEXTURE_2D, crossfadeDepthTex_);
       glActiveTexture(GL_TEXTURE0 + kCrossfadeFadeUnit);
@@ -7482,8 +7659,8 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
         litShader_.SetInt("uCrossfadeSample", 1);
       }
       litShader_.SetInt("uCrossfadeNearest", 1);
-      litShader_.SetVec2("uCrossfadeOrigin", glm::vec2(static_cast<float>(x),
-                                                       static_cast<float>(y)));
+      litShader_.SetVec2("uCrossfadeOrigin", glm::vec2(static_cast<float>(sceneX),
+                                                       static_cast<float>(sceneY)));
       glEnable(GL_BLEND);
       glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
       glDepthMask(GL_FALSE);
@@ -7510,8 +7687,8 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
         crossfadeHaloShader_.Use();
         crossfadeHaloShader_.SetInt("uCrossfadeDepth", static_cast<int>(kCrossfadeDepthUnit));
         crossfadeHaloShader_.SetInt("uCrossfadeColor", static_cast<int>(kCrossfadeColorUnit));
-        crossfadeHaloShader_.SetVec2("uCrossfadeOrigin", glm::vec2(static_cast<float>(x),
-                                                                   static_cast<float>(y)));
+        crossfadeHaloShader_.SetVec2("uCrossfadeOrigin", glm::vec2(static_cast<float>(sceneX),
+                                                                   static_cast<float>(sceneY)));
         crossfadeHaloShader_.SetFloat("uAlpha", 1.0f - fade);
         if (!crossfadeVao_) glGenVertexArrays(1, &crossfadeVao_);
         glBindVertexArray(crossfadeVao_);
@@ -7528,7 +7705,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     glDepthMask(GL_TRUE);
     glDisable(GL_BLEND);
     if (fadedOutlines) {
-      thermalOcclusion_.CompositeFadedOutlines(targetFramebuffer, x, y, view, proj,
+      thermalOcclusion_.CompositeFadedOutlines(sceneTarget, sceneX, sceneY, view, proj,
                                                debug.nprSettings,
                                                EasedFadeOpacity(maxFadeLevel, kOccluderFadeOpacity),
                                                EasedFadeOpacity(maxFadeLevel, kInteriorFadeOpacity));
@@ -7536,9 +7713,9 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   }
 
   // The overlays below fade with any block mid-transition (see the crossfade).
-  SetCrossfadeOverlay(!fadeTransitions.empty(), x, y);
+  SetCrossfadeOverlay(!fadeTransitions.empty(), sceneX, sceneY);
 
-  if (debug.thermal) ApplyThermalSensor(x, y, width, height);
+  if (debug.thermal) ApplyThermalSensor(sceneX, sceneY, width, height);
 
   // Navmesh boundary debug overlay (opaque lines, depth-tested like the
   // scene geometry so cells hidden behind obstacles/hills read correctly).
@@ -7716,6 +7893,11 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     }
     return lit;
   };
+  const auto drawSelector = [&](const glm::vec3& point) {
+    if (diorama) AmbientOcclusion::SetMaskWrites(true);
+    DrawAimMarker(colorShader_, aimOverlayMesh_, viewProj, point, aimColor);
+    if (diorama) AmbientOcclusion::SetMaskWrites(false);
+  };
   const Unit* aimingShooter = nullptr;
   if (overlays.selectionHighlight && overlays.showShotCone) {
     if (const Unit* selected = game.FindUnit(*game.SelectedUnitId())) {
@@ -7727,8 +7909,11 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
         glDepthFunc(GL_LEQUAL);
         // With a free-aim point placed, the cone previews that shot: it
         // leaves the turned figure and may pitch toward a sky/elevated aim.
+        // After a chained move the shot leaves from where the figure will
+        // stand, not where it stands now.
+        const Unit shooterAtStart = game.SlotStartUnit(*selected);
         DrawShotCone(colorShader_, coneSurfaceShader_, shotConeMesh_, cubeMesh_, sphereMesh_,
-                     viewProj, *selected, coneLitUnits(*selected), obstacles,
+                     viewProj, shooterAtStart, coneLitUnits(*selected), obstacles,
                      game.GetScene().sidewalks, game.GetScene().mapHalfExtent,
                      overlays.aimConeTarget ? &*overlays.aimConeTarget : nullptr);
         glDepthFunc(GL_LESS);
@@ -7754,18 +7939,21 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
         coneAim = lockTarget->position +
                   glm::vec3(0.0f, tactics::constants::kTorsoAimHeight, 0.0f);
       }
+      // The shot leaves from where the chain before it has taken the figure.
+      std::vector<const tactics::PlannedAction*> before;
+      for (const tactics::PlannedAction& a : unit.carry) before.push_back(&a);
+      for (const tactics::PlannedAction& a : unit.planPrefix) before.push_back(&a);
+      const Unit shooterAtStart = tactics::ChainStandIn(unit, before);
       glEnable(GL_DEPTH_TEST);
       glDepthFunc(GL_LEQUAL);
       DrawShotCone(colorShader_, coneSurfaceShader_, shotConeMesh_, cubeMesh_, sphereMesh_,
-                   viewProj, unit, coneLitUnits(unit), obstacles,
+                   viewProj, shooterAtStart, coneLitUnits(unit), obstacles,
                    game.GetScene().sidewalks, game.GetScene().mapHalfExtent,
                    coneAim ? &*coneAim : nullptr);
       glDepthFunc(GL_LESS);
       // A planned shot keeps its "+" selector until the commit, like a
       // planned move keeps its destination ghost.
-      if (coneAim) {
-        DrawAimMarker(colorShader_, aimOverlayMesh_, viewProj, *coneAim, aimColor);
-      }
+      if (coneAim) drawSelector(*coneAim);
     }
   }
   // The unconfirmed "+" selector the aiming player has placed, acid green
@@ -7773,7 +7961,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   if (overlays.aimMarker) {
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LEQUAL);
-    DrawAimMarker(colorShader_, aimOverlayMesh_, viewProj, *overlays.aimMarker, aimColor);
+    drawSelector(*overlays.aimMarker);
     glDepthFunc(GL_LESS);
   }
   glDisable(GL_POLYGON_OFFSET_FILL);
@@ -8542,30 +8730,50 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   if (planning) {
     for (const Unit& unit : game.GetScene().units) {
       if (!unit.alive || (!overlays.spectatorFov && unit.team != team)) continue;
-      if (unit.plan.type == tactics::PlannedActionType::Move && unit.plan.movePath.size() >= 2) {
-        drawMovePath(unit.plan.movePath, unit.plan.moveRides,
-                     glm::vec4(pathGreen, 1.0f));
-        // Half-transparent figure at the destination, showing the planned
-        // final facing (persists until the turn is committed).
-        const Unit ghost = BuildMoveGhost(game, unit);
-        // Common highlight green for both teams (darker in the black-hot view).
-        const glm::vec3 ghostGreen = debug.thermal ? thermalGreen : glm::vec3(0.3f, 0.9f, 0.4f);
+      // Multi-action turns (issue #399): the rest of a move frozen at last
+      // round's 5 s mark (amber: it resumes first, not editable) and moves
+      // chained earlier in this turn (the plan's green).
+      for (const tactics::PlannedAction& carried : unit.carry) {
+        if (carried.type == tactics::PlannedActionType::Move && carried.movePath.size() >= 2) {
+          drawMovePath(carried.movePath, carried.moveRides, glm::vec4(1.0f, 0.65f, 0.2f, 1.0f));
+        }
+      }
+      for (const tactics::PlannedAction& earlier : unit.planPrefix) {
+        if (earlier.type == tactics::PlannedActionType::Move && earlier.movePath.size() >= 2) {
+          drawMovePath(earlier.movePath, earlier.moveRides, glm::vec4(pathGreen, 1.0f));
+        }
+      }
+      // Half-transparent figures for the chain's moves and peeks: a move's at
+      // its destination with the planned final facing, a peek's leaning out
+      // from the tile it starts on (plus a short line to the lean point past
+      // the corner). They persist until the turn is committed.
+      // Common highlight green for both teams (darker in the black-hot view).
+      const glm::vec3 ghostGreen = debug.thermal ? thermalGreen : glm::vec3(0.3f, 0.9f, 0.4f);
+      for (const ChainGhost& g : BuildChainGhosts(game, unit)) {
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-        DrawGhostFigure(unlitShader_, cubeMesh_, sphereMesh_, viewProj, ghost,
+        if (g.peek) {
+          static const std::vector<tactics::PathRide> kNoPeekRides;
+          drawMovePath({g.peekFrom, g.peekSpot}, kNoPeekRides, glm::vec4(pathGreen, 1.0f));
+        }
+        DrawGhostFigure(unlitShader_, cubeMesh_, sphereMesh_, viewProj, g.figure,
                         glm::vec4(ghostGreen, 0.5f));
         glDepthMask(GL_TRUE);
         glDisable(GL_BLEND);
         // Attack position: the two-axis aim gizmo floats in front of the
-        // ghost, outside the window frame (issue #370), in the same green
-        // as the ghost it steers.
+        // editable move's ghost, outside the window frame (issue #370), in
+        // the same green as the ghost it steers.
         float gizmoNormal = 0.0f;
-        if (ghost.coverKind == 3 &&
-            tactics::ClassifyAttackPosition(game.SightObstacles(), ghost.position, &gizmoNormal)) {
-          DrawAimGizmo(unlitShader_, pathLine_, viewProj, ghost.position, gizmoNormal,
-                       ghost.coverYaw, ghost.facingPitch,
-                       glm::vec4(ghostGreen, 1.0f));
+        if (g.action == &unit.plan && !g.peek && g.figure.coverKind == 3 &&
+            tactics::ClassifyAttackPosition(game.SightObstacles(), g.figure.position,
+                                            &gizmoNormal)) {
+          DrawAimGizmo(unlitShader_, pathLine_, viewProj, g.figure.position, gizmoNormal,
+                       g.figure.coverYaw, g.figure.facingPitch, glm::vec4(ghostGreen, 1.0f));
         }
+      }
+      if (unit.plan.type == tactics::PlannedActionType::Move && unit.plan.movePath.size() >= 2) {
+        drawMovePath(unit.plan.movePath, unit.plan.moveRides,
+                     glm::vec4(pathGreen, 1.0f));
         // Chained legs for later rounds: the same green at 50% alpha, with a
         // marker at each leg end so they read apart from the leg about to
         // execute (solid).
@@ -8599,32 +8807,17 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       if (unit.plan.type == tactics::PlannedActionType::Throw && unit.plan.hasAimPoint) {
         drawThrow(game.CachedThrowFor(unit, unit.plan.aimPoint), 1.0f);
       }
-      // Planned peek (issue #291, reworked in PR #371): a short line from
-      // the tile to the lean point past the corner plus a translucent
-      // stand-in *on the tile itself*, twisted into the leaned-out hold, so
-      // the plan reads as "this figure will peek from here around that
-      // corner" -- the feet never move.
-      if (unit.plan.type == tactics::PlannedActionType::Peek) {
-        Unit ghost;
-        tactics::PeekOption option;
-        if (BuildPeekGhost(game, unit, &ghost, &option)) {
-          glEnable(GL_BLEND);
-          glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-          static const std::vector<tactics::PathRide> kNoPeekRides;
-          drawMovePath({unit.position, option.spot}, kNoPeekRides, glm::vec4(pathGreen, 1.0f));
-          DrawGhostFigure(unlitShader_, cubeMesh_, sphereMesh_, viewProj, ghost,
-                          glm::vec4(debug.thermal ? thermalGreen : glm::vec3(0.3f, 0.9f, 0.4f),
-                                    0.5f));
-          glDepthMask(GL_TRUE);
-          glDisable(GL_BLEND);
-        }
-      }
       // Planned locked shots draw no line here: the shot cone aimed at the
       // target's torso (plus the "+" marker) is the whole preview, same as
       // a planned free-aim shot.
     }
   }
   SetCrossfadeOverlay(false, x, y);
+  if (diorama) {
+    thermalOcclusion_.CompositeDiorama(targetFramebuffer, x, y, proj,
+                                       glm::length(camera.Position() - camera.target),
+                                       debug.dioramaSettings);
+  }
   glDisable(GL_SCISSOR_TEST);
 }
 

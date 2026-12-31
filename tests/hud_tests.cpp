@@ -6,7 +6,10 @@
 
 #include <unistd.h>
 
+#include <cfloat>
 #include <cmath>
+#include <optional>
+#include <utility>
 #include <cstdio>
 #include <vector>
 
@@ -129,6 +132,92 @@ void TestSquadPanelCollapsedLayout() {
   CHECK(layout.cards.empty());
 }
 
+// Hit area == drawn tracker rectangle: edges/corners hit, just outside misses,
+// overlap goes to the figure nearest the camera.
+void TestTrackerRectHitTesting() {
+  GameLogic game(ThreeBlueScene());
+  gfx::OrbitCamera camera;
+  const ui::PaneRect rect{0, 960};
+  const auto& units = game.GetScene().units;
+  const Unit& u = units[1];
+  glm::vec2 mn, mx;
+  CHECK(ui::FigureTrackerRect(u, camera, rect, 540, &mn, &mx));
+  const glm::vec2 c = (mn + mx) * 0.5f;
+  const std::vector<Unit> only{u};
+  CHECK(ui::PickFigureByTracker(only, camera, rect, 540, c) == u.id);
+  CHECK(ui::PickFigureByTracker(only, camera, rect, 540, mn) == u.id);
+  CHECK(ui::PickFigureByTracker(only, camera, rect, 540, mx) == u.id);
+  CHECK(ui::PickFigureByTracker(only, camera, rect, 540, glm::vec2(mn.x, mx.y)) == u.id);
+  CHECK(ui::PickFigureByTracker(only, camera, rect, 540, glm::vec2(mx.x, mn.y)) == u.id);
+  CHECK(ui::PickFigureByTracker(only, camera, rect, 540, mn - glm::vec2(1.0f, 0.0f)) == -1);
+  CHECK(ui::PickFigureByTracker(only, camera, rect, 540, mx + glm::vec2(0.0f, 1.0f)) == -1);
+  // Dead figures are not hittable.
+  Unit dead = u;
+  dead.alive = false;
+  CHECK(ui::PickFigureByTracker({dead}, camera, rect, 540, c) == -1);
+  // Overlap: a nearer figure at the same screen spot wins regardless of order.
+  Unit near = u, far = u;
+  near.id = 10;
+  far.id = 11;
+  const glm::vec3 toCam = glm::normalize(camera.Position() - u.position);
+  near.position = u.position + toCam * 1.0f;
+  far.position = u.position - toCam * 1.0f;
+  glm::vec2 nmn, nmx;
+  CHECK(ui::FigureTrackerRect(near, camera, rect, 540, &nmn, &nmx));
+  const glm::vec2 p = (nmn + nmx) * 0.5f;
+  CHECK(ui::PickFigureByTracker({far, near}, camera, rect, 540, p) == 10);
+  CHECK(ui::PickFigureByTracker({near, far}, camera, rect, 540, p) == 10);
+}
+
+// Visual presets (issue #515): the Round panel's Visual button opens a
+// popup with only Dark / Light, and a tap on the other preset reports it.
+// Without a preset pointer (the visual goldens) there is no button.
+void TestVisualPresetPopup() {
+  GameLogic game(ThreeBlueScene());
+  gfx::OrbitCamera camera;
+  const ui::PaneRect rect{0, 960};
+  ImGuiIO& io = ImGui::GetIO();
+  const auto frame = [&](const bool* light) {
+    BeginFrame(960.0f, 540.0f);
+    ui::HudLayout layout;
+    const ui::HudActions actions =
+        ui::DrawHud(game, Team::Blue, true, rect, 540, camera, &layout, nullptr, nullptr, light);
+    ImGui::EndFrame();
+    return std::make_pair(actions, layout);
+  };
+  CHECK(frame(nullptr).second.FindButton("Visual") == nullptr);
+  const bool dark = false;
+  // Tap at `at` (press and release on separate frames, like a touch).
+  const auto tap = [&](glm::vec2 at) {
+    std::optional<bool> picked;
+    io.AddMousePosEvent(at.x, at.y);
+    frame(&dark);
+    io.AddMouseButtonEvent(0, true);
+    frame(&dark);
+    io.AddMouseButtonEvent(0, false);
+    if (auto a = frame(&dark).first.lightPreset) picked = a;
+    if (auto a = frame(&dark).first.lightPreset) picked = a;
+    return picked;
+  };
+  auto [actions, layout] = frame(&dark);
+  const glm::vec2* visual = layout.FindButton("Visual");
+  CHECK(visual != nullptr);
+  CHECK(layout.FindButton("Light") == nullptr);  // Closed until tapped.
+  if (!visual) return;
+  CHECK(!tap(*visual).has_value());
+  auto open = frame(&dark).second;
+  const glm::vec2* light = open.FindButton("Light");
+  const glm::vec2* darkButton = open.FindButton("Dark");
+  CHECK(light != nullptr && darkButton != nullptr);
+  if (!light || !darkButton) return;
+  // The active preset is a no-op; the other one is reported.
+  CHECK(!tap(*darkButton).has_value());
+  const auto picked = tap(*light);
+  CHECK(picked.has_value() && *picked);
+  io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+  frame(&dark);
+}
+
 int main(int argc, char** argv) {
   IMGUI_CHECKVERSION();
   ImGui::CreateContext();
@@ -137,6 +226,8 @@ int main(int argc, char** argv) {
       TBG_TEST(TestSelectedTrackerMarchingDashesTerminate),
       TBG_TEST(TestSquadPanelReportsCardLayout),
       TBG_TEST(TestSquadPanelCollapsedLayout),
+      TBG_TEST(TestTrackerRectHitTesting),
+      TBG_TEST(TestVisualPresetPopup),
   };
   const bool ok = RunSelectedTests(argc, argv, cases);
   ImGui::DestroyContext();

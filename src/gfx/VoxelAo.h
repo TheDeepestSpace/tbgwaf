@@ -46,6 +46,10 @@ void ApplyAoQualityPreset(AoQualityPreset preset, VoxelAoSettings* settings);
 // rays for a full-res AO buffer, longer reach and a lighter voxel term.
 // Other presets are left as they are.
 void ApplyDarkModeVoxelAo(AoQualityPreset preset, VoxelAoSettings* settings);
+// The Light visual preset's tuning of a preset (issue #515), likewise on
+// top of ApplyAoQualityPreset: Mobile gets few rays over a fine grid at full
+// resolution and a light voxel term. Other presets are left as they are.
+void ApplyLightModeVoxelAo(AoQualityPreset preset, VoxelAoSettings* settings);
 const char* AoQualityPresetName(AoQualityPreset preset);
 // "off" / "mobile" / "desktop" / "ultra"; false (and *out untouched) otherwise.
 bool ParseAoQualityPreset(const char* name, AoQualityPreset* out);

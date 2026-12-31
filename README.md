@@ -229,10 +229,20 @@ to green. The **FOV opacity** slider (while AO is on) sets the team FOV tint str
 the thermal world (default 0.25; the normal view uses 0.15). White-hot is its own gray look
 rather than an inverted black-hot (light roofs, darker walls, dark windows and crevices); its
 **Gray level** and **Gray contrast** sliders (shown with Black hot off) shift and spread those
-tones. The **Dark mode** checkbox (on by default) is a profile: checked, it switches to
-white-hot with the tuned dark look (gray level -0.22, gray contrast 0.51, AO strength 2.1,
-AO softness 1, outline strength 0.62, outline LOD 0.06); unchecked, it restores the earlier
-default black-hot look. The sliders and **Black hot** still tune from there. The `thermal_urban_black_hot` and
+tones.
+
+**Visual presets (issue #515).** The Round panel's **Visual** button opens a
+small popup with the player-facing choice: **Dark** (default, the white-hot
+tuned look) or **Light** (black-hot, flat tones without hemisphere light or
+edge bevel, light sun shadows, AO radius 3.0 / strength 0.9 / softness 1, and
+on the `mobile` tier 5 voxel rays, 10-unit reach, 1.02-unit voxels, 0.31
+strength, full-res AO buffer). Picking one applies every setting it owns
+(`gfx::ApplyVisualPreset`), so Dark -> Light -> Dark is lossless; the per-AO-
+tier slider memory is rebuilt on each switch. The choice is remembered
+(`localStorage["tbgwaf.visualPreset"]` on the web, shared by both canvases;
+a `visual_preset` file in SDL's pref dir natively; `TBGWAF_VISUAL_PRESET=dark|light`
+overrides it at startup). The debug panel's **Dark mode** checkbox shows and
+drives the same preset; its sliders and **Black hot** still tune from there. The `thermal_urban_black_hot` and
 `thermal_urban_white_hot` scenarios show both polarities on the same city;
 scenario YAML selects them with `render: {thermal: true, thermal_black_hot: false}`
 for white-hot (omit `thermal_black_hot` for black-hot). `render: {npr: true}`
@@ -255,10 +265,9 @@ in the debug panel's **AO preset** combo, by `?ao=off|mobile|desktop|ultra`
 on the web (plus numeric overrides `aoRays`, `aoGrid`, `aoDist`,
 `aoStrength`, `aoScale`, and 0/1 `aoVoxel`/`aoSsao`/`aoBounce`), or by the
 matching `TBGWAF_AO_PRESET` / `TBGWAF_AO_*` env vars natively. Unpinned,
-the default Dark mode starts on a tuned `mobile` tier everywhere (4 rays,
-~2-unit voxels, 15-unit reach, 0.55 strength, full-res AO buffer); in light
-mode the web page defaults mobile browsers (coarse pointer) to `mobile` and
-desktops to `desktop`. When no preset is pinned, the app steps the tier down whenever
+both visual presets start on their tuned `mobile` tier everywhere (Dark: 4
+rays, ~2-unit voxels, 15-unit reach, 0.55 strength, full-res AO buffer;
+Light: see above). When no preset is pinned, the app steps the tier down whenever
 frame time stays over a 40 ms budget. Scenario YAML pins it with
 `render: {ao_preset: desktop, ao_mode: hybrid}` (`ao_mode` selects
 `ssao` / `voxel` / `hybrid`), and the visual runner's `--ao-preset` /
@@ -285,6 +294,20 @@ checkbox (on by default via the AO quality presets) carries a radius slider
 legacy hard-edge output bit-exactly. The visual runner's `--bevel on|off`
 flag overrides it for before/after sweeps, and the `edge_bevel_corner`
 scenario pins a building-corner close-up of the default-on look.
+
+**Debug → Diorama** adds a soft vignette and shallow depth of field to
+the current view. It starts on and works with AO and NPR enabled
+together or separately. In **Depth** mode, the
+sharp band is centred on the camera target. Positive **Focus offset** moves
+it farther away. **Band width** is in metres. **Screen band** instead
+keeps a horizontal strip sharp, with width measured as a fraction of the
+pane height. **Max blur px** sets the radius at normal zoom and eases down
+for close-ups. The vignette sliders control edge darkening, where it
+starts and how gradually it builds. FOV cones, paths, tracers and blast
+spheres share the scene's blur and vignette. Figures, flags, flying grenades,
+aim markers and the HUD stay sharp. Scenarios can combine all three with
+`render: {thermal: true, npr: true, diorama: true}`. The `diorama_urban`
+scenario sets `thermal: false` for the lit view.
 
 ### Flag objective (CTF part 1)
 
@@ -535,8 +558,8 @@ empty-mag clip dumps the whole magazine at the weapon's own fire interval,
 each bullet leaving its own scattered tracer line (drag to orbit,
 scroll to zoom, play/pause and scrub the loop) — and a turntable for every
 street fixture model the urban map places (sedan, SUV, pickup, coach bus,
-bench, newsstand, planter, dumpster, trash bin, fire hydrant, parking meter),
-each at its in-game size, plus one
+bench, newsstand, planter, dumpster, trash bin, fire hydrant, parking meter,
+mailbox), each at its in-game size, plus one
 item per building kind (residential, mixed-use, office, commercial hall, civic tower,
 parking garage): a real generated building cut out of its city
 (`src/gallery/BuildingShowcase.*`) and drawn by the game's own renderer, the camera
@@ -577,8 +600,9 @@ recorded the same way: a plan job sizes the shard matrix
 (`--master --plan`), `scenario_shard` jobs record in parallel
 (`fail-fast: false`), and a `collect` job builds the page with
 `--collect --allow-missing`, so scenarios from a failed or hung shard are
-marked failed instead of losing the other shards' videos. Only `publish`
-holds `gh-pages-deploy`.
+marked failed instead of losing the other shards' videos. The `publish` job
+files a request with the debounced gh-pages publisher instead of pushing
+itself (see [docs/gh-pages-publishing.md](docs/gh-pages-publishing.md)).
 
 ## Online play (server)
 
@@ -592,6 +616,12 @@ cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DTBGWAF_BUILD_CLIENT=OFF
 cmake --build build
 ./build/tbgwaf_server --port 8080     # PORT env var also works; GET /health -> 200
 ```
+
+**Persistence:** `TBGWAF_DB_PATH=/path/games.db` (or `--db FILE`) stores two-player
+matches in SQLite so they survive reconnects and restarts; the menu gets
+**My games** (Resume / Replay). See [docs/persistence.md](docs/persistence.md).
+The `integration` scenario suite (`tests/integration/`, ctest `integration_tests`)
+exercises this against a real server.
 
 `-DTBGWAF_BUILD_CLIENT=OFF` skips the SDL2/GLES app and GL-based tests;
 `-DTBGWAF_BUILD_SERVER=OFF` skips the server. Both default to ON.
@@ -681,8 +711,11 @@ target to GitHub Pages automatically (`.github/workflows/pages.yml`).
 Pull requests also get their own preview build, published to a per-PR
 subdirectory (`pr-preview/pr-<number>/`) on the `gh-pages` branch
 (`.github/workflows/pr-preview.yml`) without touching the production build.
-The workflow comments on the PR with a link to the preview once it's ready,
-and removes the preview automatically when the PR closes.
+The workflow comments on the PR with a link to the preview, and the preview
+is removed automatically when the PR closes. All gh-pages publishing is
+batched by a debounced publisher so Pages builds can finish (one push per
+quiet period; pages typically go live 15-45 min after their job) — see
+[docs/gh-pages-publishing.md](docs/gh-pages-publishing.md).
 
 ## App flow
 
@@ -716,6 +749,7 @@ flowchart TD
     builder_edit -->|back_to_builder| builder
     gameplay -->|back_to_builder| builder
     room -->|create_room| gameplay
+    room -->|create_ai_room| gameplay
     room -->|join_room| gameplay
     room -->|back| game_mode
 ```
@@ -743,6 +777,15 @@ flowchart TD
     fire setting applies). Walls and terrain are untouched. Enemy grenades
     are fogged like figures: visible only while inside your squad's FOV;
     the explosion itself is shown to everyone.
+  - **Then...** (issue #399): with an action planned, chain another one
+    after it in the same turn. A turn's actions play back to back within a
+    5 s budget (move = distance / run speed, peek 3 s, shot = one weapon
+    interval each). A peek or burst may run past 5 s: the figure freezes
+    mid-action at the 5 s mark, holds that pose (exposed, if mid-peek)
+    through planning, and finishes first thing next round, which shortens
+    that turn's budget by the same amount. Each squad card shows that figure's
+    turn budget bar. See
+    [docs/multi-action-turns.md](docs/multi-action-turns.md).
 - **Right-click drag** to orbit the camera; **scroll** to zoom. Either side
   can freely look around its own viewport at any time.
 - **Esc** cancels the current action/selection.

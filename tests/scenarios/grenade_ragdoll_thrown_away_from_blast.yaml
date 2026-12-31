@@ -1,0 +1,50 @@
+name: grenade_ragdoll_thrown_away_from_blast
+tags: [combat, grenade, physics]
+description: >
+  Blast ragdolls (issue #444): a grenade comes to rest at red1's feet among three red figures in
+  the open. Each victim is thrown away from where the grenade went off, not along its facing:
+  red1 (nearest) hardest, red2 (mid-radius) a shorter way, red3 (near the radius edge) barely
+  at all, so the bodies end up spread outward from the blast. Red4 is far outside the radius and
+  survives. The second round is a pass so the settled bodies can be compared.
+
+camera:
+  target: [10, 0]
+  zoom: -8
+
+map:
+  half_extent: 15
+
+friendly_fire: false
+
+units:
+  - {id: 0, team: blue, position: [0, 0, 0], facing_degrees: 0}
+  - {id: 1, team: red, position: [10.8, 0, 0.4], facing_degrees: 90}   # Nearest the blast.
+  - {id: 2, team: red, position: [8.4, 0, -1.6], facing_degrees: 0}    # Mid-radius.
+  - {id: 3, team: red, position: [10, 0, 3.4], facing_degrees: 270}    # Near the radius edge.
+  - {id: 4, team: red, position: [13, 0, -12], facing_degrees: 180}   # Far outside the radius.
+
+script:
+  - action: throw
+    actor: 0
+    at: [10, 0, 0]
+  - action: pass
+    actor: 1
+  - action: pass
+    actor: 2
+  - action: pass
+    actor: 3
+  - action: pass
+    actor: 4
+  - action: commit
+  - assert: {unit: 1, alive: false}
+  - assert: {unit: 2, alive: false}
+  - assert: {unit: 3, alive: false}
+  - assert: {unit: 4, alive: true}
+  - assert: {round: 2}
+  - action: pass
+    actor: 0
+  - action: pass
+    actor: 4
+  - action: commit
+  - assert: {round: 3}
+  - assert: {winner: none}

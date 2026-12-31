@@ -1,5 +1,9 @@
 #include "server/GameSession.h"
 
+#include <sstream>
+
+#include "game/ActionChain.h"
+
 #include <cmath>
 
 #include "game/MapGenerator.h"
@@ -25,19 +29,21 @@ constexpr int kSpectatorSlot = 2;
 
 namespace {
 // Seed-generated matches spawn at the map-suggested opposite corners (#226).
-Scene GenerateMatchScene(uint32_t seed, const std::string& kind, bool ctf) {
+Scene GenerateMatchScene(uint32_t seed, const std::string& kind, bool ctf, int roundLimit) {
   Scene scene = GenerateMapByKind(seed, kind);
   ApplySpawnHints(&scene);
   scene.flag.enabled = ctf;
+  scene.roundLimit = roundLimit;
   return scene;
 }
 }  // namespace
 
-GameSession::GameSession(uint32_t seed, std::string mapKind, bool ctf)
+GameSession::GameSession(uint32_t seed, std::string mapKind, bool ctf, int roundLimit)
     : seed_(seed),
       mapKind_(std::move(mapKind)),
       ctf_(ctf),
-      game_(GenerateMatchScene(seed, mapKind_, ctf_)) {
+      roundLimit_(roundLimit),
+      game_(GenerateMatchScene(seed, mapKind_, ctf_, roundLimit_)) {
   game_.SetMatchSeed(seed_);  // Explosion seeds hash it (issue #350).
 }
 
@@ -60,7 +66,7 @@ GameSession::Result GameSession::Apply(Team team, const net::Action& action, uin
       return {false, "planning is closed"};
     }
     for (const Unit& unit : game_.GetScene().units) {
-      if (unit.team == team && unit.alive && unit.plan.type == PlannedActionType::None) {
+      if (unit.team == team && tactics::NeedsPlan(unit)) {
         return {false, "every living figure needs a plan before committing"};
       }
     }
@@ -70,7 +76,7 @@ GameSession::Result GameSession::Apply(Team team, const net::Action& action, uin
   if (action.kind == net::ActionKind::NewMatch) {
     if (game_.Mode() != InputMode::GameOver) return {false, "match is still running"};
     seed_ = newSeed;
-    game_.Reset(fixedScene_ ? *fixedScene_ : GenerateMatchScene(seed_, mapKind_, ctf_));
+    game_.Reset(fixedScene_ ? *fixedScene_ : GenerateMatchScene(seed_, mapKind_, ctf_, roundLimit_));
     ready_ = {false, false};
     history_.clear();
     worldSent_ = 0;
@@ -93,13 +99,64 @@ GameSession::Result GameSession::ApplyBotPlan(Team team, const ai::JevRequest* r
                                                const std::vector<std::string>& choices) {
   if (!PlanningOpen()) return {false, "planning is closed"};
   if (ready_[static_cast<int>(team)]) return {false, "team is already committed"};
-  if (request && !ai::ApplyJevChoice(&game_, *request, choices) &&
-      !ai::ApplyJevChoice(&game_, *request, ai::DeterministicFallbackChoice(*request))) {
-    return {false, "Jev's plan is no longer legal"};
+  // Jev plans on a scratch copy and its orders are then applied to the match
+  // like a human's (the click flow's side effects stay on the copy), so the
+  // live match is exactly what a restart replays from the stored orders.
+  Json orders = OrdersOf(game_, team);
+  if (request) {
+    GameLogic scratch = game_;
+    if (!ai::ApplyJevChoice(&scratch, *request, choices)) {
+      // Master's recovery: a failed attempt may leave the scratch half-applied.
+      scratch = game_;
+      if (!ai::ApplyJevChoice(&scratch, *request, ai::DeterministicFallbackChoice(*request))) {
+        return {false, "Jev's plan is no longer legal"};
+      }
+    }
+    orders = OrdersOf(scratch, team);
   }
+  for (const Unit& u : game_.GetScene().units) {
+    if (u.team == team) game_.FindUnit(u.id)->plan = PlannedAction{};
+  }
+  return ApplyOrders(team, orders);
+}
+
+Json GameSession::OrdersFor(Team team) const { return OrdersOf(game_, team); }
+
+Json GameSession::OrdersOf(const GameLogic& game, Team team) {
+  Json plans{Json::Array{}};
+  for (const Unit& u : game.GetScene().units) {
+    if (u.team != team || !u.alive) continue;
+    plans.Push(net::EncodeAction(net::PlanToAction(u)));
+  }
+  Json orders;
+  orders.Set("plans", std::move(plans));
+  orders.Set("playbook", net::EncodePlaybook(game.Playbook(team)));
+  return orders;
+}
+
+GameSession::Result GameSession::ApplyOrders(Team team, const Json& orders) {
+  std::vector<net::Action> actions;
+  for (const Json& plan : orders["plans"].AsArray()) {
+    net::Action action;
+    std::string error;
+    if (!net::ParseAction(plan, &action, &error)) return {false, "stored order: " + error};
+    actions.push_back(std::move(action));
+  }
+  Json reaction;
+  reaction.Set("t", "reaction");
+  reaction.Set("table", orders["playbook"]);
+  net::Action playbook;
+  std::string error;
+  if (!net::ParseAction(reaction, &playbook, &error)) return {false, "stored playbook: " + error};
+  actions.push_back(std::move(playbook));
   net::Action commit;
   commit.kind = net::ActionKind::Commit;
-  return Apply(team, commit);
+  actions.push_back(std::move(commit));
+  for (const net::Action& action : actions) {
+    const Result result = Apply(team, action);
+    if (!result.ok) return result;
+  }
+  return {};
 }
 
 std::array<Json, 3> GameSession::RunRound() {
@@ -129,7 +186,7 @@ std::array<Json, 3> GameSession::RunRound() {
       for (const Unit& u : units) {
         if (!spectator && !Visible(game_, viewer, u, vis)) continue;
         // [id,x,y,z,yaw,alive,moving,coverKind,coverBlend,coverYaw,
-        //  peekElapsed,peekYaw,peekLean,peekLegYaw,peekWallYaw,pitch]: the cover
+        //  peekElapsed,peekYaw,peekLean,peekLegYaw,peekWallYaw,pitch,knockAxisX,knockAxisZ]: the cover
         //  pose ships
         // with each frame (issue #292) because a client never simulates a
         // round -- without it the crouch/lean would only appear once
@@ -137,7 +194,9 @@ std::array<Json, 3> GameSession::RunRound() {
         // ships the same way (PR #371): a peek leans in place, so without
         // it a client would draw the peeker idle and its local sighting
         // memory would never see the exposure.
-        // pitch is the attack position's up/down look (issue #370).
+        // pitch is the attack position's up/down look (issue #370). knockAxis is the
+        // knockdown axis (up x dir, length 1 + blast push), so a client throws a blast victim
+        // away from the blast like the server does.
         list.Push(Json(Json::Array{Num(u.id), Num(u.position.x), Num(u.position.y), Num(u.position.z),
                                    Num(u.facingYaw), Num(u.alive ? 1 : 0),
                                    Num(game_.IsUnitMoving(u.id) ? 1 : 0), Num(u.coverKind),
@@ -148,7 +207,9 @@ std::array<Json, 3> GameSession::RunRound() {
                                    Num(std::round(u.peekLean * 1000.0) / 1000.0),
                                    Num(std::round(u.peekLegYaw * 1000.0) / 1000.0),
                                    Num(std::round(u.peekWallYaw * 1000.0) / 1000.0),
-                                   Num(std::round(u.facingPitch * 1000.0) / 1000.0)}));
+                                   Num(std::round(u.facingPitch * 1000.0) / 1000.0),
+                                   Num(std::round(u.knockdownAxis.x * 1000.0) / 1000.0),
+                                   Num(std::round(u.knockdownAxis.z * 1000.0) / 1000.0)}));
       }
       Json frame;
       frame.Set("t", Num(std::round(t * 100.0) / 100.0));
@@ -289,6 +350,15 @@ Json GameSession::StateBody(std::optional<Team> viewer) const {
     j.Set("pos", net::EncodeVec3(u.position));
     j.Set("yaw", Num(u.facingYaw));
     j.Set("alive", Json(u.alive));
+    // Multi-action turns (issue #399): an own figure frozen mid-action
+    // carries the rest into this turn; the client needs it to price its
+    // plans against the same budget (WriteActionList text, floats exact).
+    if (own && u.alive && !u.carry.empty()) {
+      std::ostringstream carry;
+      carry.precision(9);
+      tactics::WriteActionList(carry, u.carry);
+      j.Set("carry", carry.str());
+    }
     // Grenade supply is own-team (or spectator) info only: an enemy's
     // remaining grenades stay hidden even while the figure is visible.
     if (own || !viewer) j.Set("grenades", Num(u.grenades));
@@ -323,6 +393,19 @@ Json GameSession::DumpState() const {
     j.Set("cover_tile_kind", Num(u.coverTileKind));
     j.Set("cover_yaw", Num(u.coverYaw));
     j.Set("cover_blend", Num(u.coverBlend));
+    // Multi-action turns (issue #399): the planned chain (planPrefix then
+    // plan), the frozen carry-over and the peek lean, so an oracle can check
+    // budgets and frozen poses against ground truth.
+    std::vector<tactics::PlannedAction> chain = u.planPrefix;
+    if (u.plan.type != PlannedActionType::None) chain.push_back(u.plan);
+    std::ostringstream chainText, carryText;
+    chainText.precision(9);
+    carryText.precision(9);
+    tactics::WriteActionList(chainText, chain);
+    tactics::WriteActionList(carryText, u.carry);
+    j.Set("chain", chainText.str());
+    j.Set("carry", carryText.str());
+    j.Set("peek", Json(Json::Array{Num(u.peekElapsed), Num(u.peekYaw), Num(u.peekLean)}));
     // The plan as the clients are told it (leg ends), so a test can compare
     // a client's mirrored plan with the authoritative one (issue #470).
     j.Set("plan", net::EncodeAction(net::PlanToAction(u)));

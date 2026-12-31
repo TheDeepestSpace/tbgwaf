@@ -36,6 +36,7 @@ namespace {
 //   0x7d1f0b2du   enterable      which parcels are hollow
 //   0x61c88647u   roof access    free-vs-anchored roof stair, bulkhead, wall pick
 //   0x3a55196eu   massing          parapets, roof furniture, awnings
+//   0xcda412b7u   water tanks      drum proportions and lid pitch
 //   0x51f0a3c9u   facades          door spots, stoops, rear platforms, window grids
 //   0x6c57f00du   furniture        feature presence, then curb-side item stations/kinds
 //   0x8a513d21u   parking meters   metered vs. plain posts per block edge
@@ -625,80 +626,409 @@ constexpr float kDeckUnderClearance = 2.2f;  // Headroom a deck keeps over any t
 constexpr float kFlatMargin = 9.0f;       // Flat corridor either side of a wall ramped through at grade.
 
 // A ramped opening through one wall where an avenue crosses it: inside the
-// across-band around `foot + t * along`, the wall's step becomes a linear
-// climb over `length` instead of a sharp cliff.
+// across-band around `foot + t * along` (for t up to `length` past the
+// edge), the wall's step becomes a linear climb over `length` instead of a
+// sharp cliff. The crossing lies on one straight stretch of the edge, whose
+// line `dot(n, p) = d0` (n toward the raised side) the climb is measured
+// from.
 struct TerrainChannel {
   glm::vec2 foot{0.0f}, along{0.0f, 1.0f};  // `along` points at the raised side.
   float width = 0.0f, length = 1.0f;
+  glm::vec2 n{0.0f, 1.0f};
+  float d0 = 0.0f;
+  size_t seg = 0;  // The edge segment it crosses.
 };
 
 // A stair attached along the cliff face, on the low side: a straight flight
 // at kStairGrade, then a flat landing (kLanding) at the level's height.
 // Movement follows these planar grades in the heightfield; the renderer
-// draws the same shape as one extruded wedge.
+// draws the same shape as one extruded wedge. A flight and its landing lie
+// on one straight stretch of the edge.
 struct TerrainFlight {
-  float tFoot = 0.0f;  // Wall-line param of the foot.
+  float tFoot = 0.0f;  // Edge arclength param of the foot.
   float dir = 1.0f;    // Climbs toward increasing (+1) or decreasing (-1) t.
   float run = 1.0f;    // Flight length along the wall (rise / kStairGrade).
+  glm::vec2 foot{0.0f};             // The foot's point on the edge.
+  glm::vec2 along{1.0f, 0.0f};      // Unit climb direction along the edge.
+  glm::vec2 n{0.0f, 1.0f};          // Unit normal of its stretch toward the raised side.
 };
 
+// Liang-Barsky: clips the param range [*t0, *t1] of o + t*d to the square.
+bool ClipParamToSquare(glm::vec2 o, glm::vec2 d, float half, float* t0, float* t1) {
+  for (int axis = 0; axis < 2; ++axis) {
+    const float oa = axis == 0 ? o.x : o.y, da = axis == 0 ? d.x : d.y;
+    if (std::fabs(da) < 1e-9f) {
+      if (std::fabs(oa) > half) return false;
+      continue;
+    }
+    float a = (-half - oa) / da, b = (half - oa) / da;
+    if (a > b) std::swap(a, b);
+    *t0 = std::max(*t0, a);
+    *t1 = std::min(*t1, b);
+  }
+  return *t1 > *t0;
+}
+
+void MergeIntervals(std::vector<std::pair<float, float>>* intervals) {
+  std::sort(intervals->begin(), intervals->end());
+  std::vector<std::pair<float, float>> merged;
+  for (const auto& i : *intervals) {
+    if (!(i.second > i.first)) continue;
+    if (!merged.empty() && i.first <= merged.back().second) {
+      merged.back().second = std::max(merged.back().second, i.second);
+    } else {
+      merged.push_back(i);
+    }
+  }
+  *intervals = std::move(merged);
+}
+
+// Param interval of o + t*d within `radius` of segment [a, b] (empty: an
+// inverted pair). The capsule is convex, so the set is one interval.
+std::pair<float, float> LineCapsuleInterval(glm::vec2 o, glm::vec2 d, glm::vec2 a, glm::vec2 b,
+                                            float radius) {
+  float lo = std::numeric_limits<float>::infinity(), hi = -lo;
+  // Each disc end.
+  for (const glm::vec2 c : {a, b}) {
+    const glm::vec2 rel = o - c;
+    const float bq = glm::dot(rel, d), cq = glm::dot(rel, rel) - radius * radius;
+    const float disc = bq * bq - cq;
+    if (disc < 0.0f) continue;
+    const float r = std::sqrt(disc);
+    lo = std::min(lo, -bq - r);
+    hi = std::max(hi, -bq + r);
+  }
+  // The rectangle between them.
+  const glm::vec2 e = b - a;
+  const float length = glm::length(e);
+  if (length > 1e-6f) {
+    const glm::vec2 ed = e / length, en(-ed.y, ed.x);
+    float t0 = -std::numeric_limits<float>::infinity(), t1 = -t0;
+    bool empty = false;
+    const auto clip = [&](glm::vec2 n, float lo0, float hi0) {
+      const float f = glm::dot(n, o - a), slope = glm::dot(n, d);
+      if (std::fabs(slope) < 1e-9f) {
+        if (f < lo0 || f > hi0) empty = true;
+        return;
+      }
+      float x = (lo0 - f) / slope, y = (hi0 - f) / slope;
+      if (x > y) std::swap(x, y);
+      t0 = std::max(t0, x);
+      t1 = std::min(t1, y);
+    };
+    clip(en, -radius, radius);
+    clip(ed, 0.0f, length);
+    if (!empty && t1 > t0) {
+      lo = std::min(lo, t0);
+      hi = std::max(hi, t1);
+    }
+  }
+  return {lo, hi};
+}
+
+// One level edge (issue #517): a bent polyline, a graph over the main axis
+// `dir` (see TerrainWall), its end segments continuing as rays. Positions
+// along it are arclength params from the first vertex (negative before it,
+// past the last one along the end ray).
 struct TerrainWallSpec {
-  glm::vec2 origin{0.0f}, dir{1.0f, 0.0f};  // The step line; also the centerline of the level band.
-  glm::vec2 raisedN{0.0f, 1.0f};            // Unit normal toward the raised side.
-  glm::vec2 lineOrigin{0.0f};               // A point on the step line (== origin).
-  float stepD = 0.0f;                       // Step line: dot(raisedN, p) >= stepD is raised.
+  glm::vec2 origin{0.0f}, dir{1.0f, 0.0f};  // Main axis; origin on the edge at the artery crossing.
+  glm::vec2 raisedN{0.0f, 1.0f};            // Unit main-axis normal toward the raised side.
+  glm::vec2 lineOrigin{0.0f};               // == origin.
+  std::vector<glm::vec2> pts;               // The edge, ordered along `dir`.
+  std::vector<float> arc;                   // Arclength at each vertex.
   float rise = 0.0f;
-  float cutWidth = 0.0f;                    // Band carved from the blocks around the step line.
+  float cutWidth = 0.0f;                    // Band carved from the blocks around the edge.
   float arteryS = 0.0f;                     // Artery param of the street crossing.
   bool arteryRamp = false;                  // Artery ramps through (vs deck flying over).
   bool branchRamp = false;                  // Same for the branch, when it crosses.
   float branchU = -1000.0f;                 // Branch param of the crossing, if any.
   std::vector<TerrainChannel> channels;     // Filled by the terrain emitter.
   std::vector<TerrainFlight> flights;       // Likewise.
-  std::vector<std::pair<float, float>> gaps;  // Wall-line param intervals left open.
+  std::vector<std::pair<float, float>> gaps;  // Edge arclength intervals left open.
 
-  // Where the step line meets a road through `origin` along `roadDir`:
-  // the road param of the crossing and the run of its at-grade ramp.
-  float CrossingParam(glm::vec2 roadOrigin, glm::vec2 roadDir) const {
-    return (stepD - glm::dot(raisedN, roadOrigin)) / glm::dot(raisedN, roadDir);
+  // Per-segment frames, filled by Finish(): unit direction, unit normal
+  // toward the raised side, that line's offset, and each vertex's position
+  // along the main axis.
+  std::vector<glm::vec2> segDir, segN;
+  std::vector<float> segD, us;
+
+  void Finish() {
+    arc.assign(pts.size(), 0.0f);
+    for (size_t i = 1; i < pts.size(); ++i) arc[i] = arc[i - 1] + glm::distance(pts[i - 1], pts[i]);
+    lineOrigin = origin;
+    segDir.clear();
+    segN.clear();
+    segD.clear();
+    us.clear();
+    for (size_t k = 0; k + 1 < pts.size(); ++k) {
+      const glm::vec2 e = glm::normalize(pts[k + 1] - pts[k]);
+      glm::vec2 n(-e.y, e.x);
+      if (glm::dot(n, raisedN) < 0.0f) n = -n;
+      segDir.push_back(e);
+      segN.push_back(n);
+      segD.push_back(glm::dot(n, pts[k]));
+    }
+    for (const glm::vec2& p : pts) us.push_back(glm::dot(dir, p));
   }
-  float RampRun(glm::vec2 roadDir) const {
-    return rise / kRampGrade / std::max(0.25f, std::fabs(glm::dot(raisedN, roadDir)));
+  size_t Segments() const { return pts.size() - 1; }
+  glm::vec2 SegDir(size_t k) const { return segDir[k]; }
+  // Unit normal of segment k toward the raised side.
+  glm::vec2 SegN(size_t k) const { return segN[k]; }
+  float SegD(size_t k) const { return segD[k]; }
+  // Segment whose stretch along the main axis holds `p`.
+  size_t SegmentAt(glm::vec2 p) const {
+    const float u = glm::dot(dir, p);
+    size_t lo = 0, hi = pts.size() - 1;
+    while (hi - lo > 1) {
+      const size_t mid = (lo + hi) / 2;
+      if (us[mid] <= u) lo = mid;
+      else hi = mid;
+    }
+    return lo;
   }
-  // The corridor a road ramping through this wall climbs in: the band of
-  // `halfWidth` about its centerline (through `onLine`, a point on the step
-  // line, along `along` toward the raised side) between the step line and
-  // the ramp's top, the parallel line rise/kRampGrade beyond it. A
-  // parallelogram whose short sides run along the step, so an oblique
+  size_t SegmentAtArc(float s) const {
+    size_t k = 0;
+    while (k + 2 < pts.size() && arc[k + 1] <= s) ++k;
+    return k;
+  }
+  glm::vec2 At(float s) const {
+    const size_t k = SegmentAtArc(s);
+    return pts[k] + SegDir(k) * (s - arc[k]);
+  }
+  glm::vec2 NormalAtArc(float s) const { return SegN(SegmentAtArc(s)); }
+  glm::vec2 DirAtArc(float s) const { return SegDir(SegmentAtArc(s)); }
+  // Signed offset along raisedN (> 0: raised side).
+  float Offset(glm::vec2 p) const { return LevelEdgeOffset(pts, dir, raisedN, p); }
+  // Signed distance to the line of the local segment (exact on a straight stretch).
+  float LineDist(glm::vec2 p) const {
+    const size_t k = SegmentAt(p);
+    return glm::dot(SegN(k), p) - SegD(k);
+  }
+  // Signed Euclidean distance to the edge (> 0: raised side), and the
+  // nearest segment.
+  float Dist(glm::vec2 p, size_t* segment = nullptr) const {
+    float best = std::numeric_limits<float>::infinity();
+    size_t bestK = 0;
+    const size_t last = Segments() - 1;
+    for (size_t k = 0; k <= last; ++k) {
+      const glm::vec2 a = pts[k], e = pts[k + 1] - pts[k];
+      float t = glm::dot(p - a, e) / std::max(1e-12f, glm::dot(e, e));
+      if (k > 0) t = std::max(t, 0.0f);
+      if (k < last) t = std::min(t, 1.0f);
+      const float d = glm::distance(p, a + e * t);
+      if (d < best) {
+        best = d;
+        bestK = k;
+      }
+    }
+    if (segment) *segment = bestK;
+    return Offset(p) >= 0.0f ? best : -best;
+  }
+  // Arclength param of the edge point nearest `p`.
+  float ArcOf(glm::vec2 p) const {
+    float best = std::numeric_limits<float>::infinity(), bestS = 0.0f;
+    const size_t last = Segments() - 1;
+    for (size_t k = 0; k <= last; ++k) {
+      const glm::vec2 a = pts[k], e = pts[k + 1] - pts[k];
+      const float length = glm::length(e);
+      float t = glm::dot(p - a, e) / std::max(1e-12f, length * length);
+      if (k > 0) t = std::max(t, 0.0f);
+      if (k < last) t = std::min(t, 1.0f);
+      const float d = glm::distance(p, a + e * t);
+      if (d < best) {
+        best = d;
+        bestS = arc[k] + t * length;
+      }
+    }
+    return bestS;
+  }
+  // Arclength range of the edge inside the disc of `radius` about the origin.
+  bool ArcRangeInDisc(float radius, float* s0, float* s1) const {
+    *s0 = std::numeric_limits<float>::infinity();
+    *s1 = -*s0;
+    for (size_t k = 0; k < Segments(); ++k) {
+      const glm::vec2 e = SegDir(k);
+      const float length = glm::distance(pts[k], pts[k + 1]);
+      const float b = glm::dot(pts[k], e), cq = glm::dot(pts[k], pts[k]) - radius * radius;
+      const float disc = b * b - cq;
+      if (disc <= 0.0f) continue;
+      float t0 = -b - std::sqrt(disc), t1 = -b + std::sqrt(disc);
+      if (k > 0) t0 = std::max(t0, 0.0f);
+      if (k + 1 < Segments()) t1 = std::min(t1, length);
+      if (t1 <= t0) continue;
+      *s0 = std::min(*s0, arc[k] + t0);
+      *s1 = std::max(*s1, arc[k] + t1);
+    }
+    return *s1 > *s0;
+  }
+  // Arclength range of the edge inside the square [-half, half]^2.
+  bool ArcRangeInSquare(float half, float* s0, float* s1) const {
+    *s0 = std::numeric_limits<float>::infinity();
+    *s1 = -*s0;
+    for (size_t k = 0; k < Segments(); ++k) {
+      const float length = glm::distance(pts[k], pts[k + 1]);
+      float t0 = k == 0 ? -1e6f : 0.0f, t1 = k + 1 == Segments() ? 1e6f : length;
+      if (!ClipParamToSquare(pts[k], SegDir(k), half, &t0, &t1)) continue;
+      *s0 = std::min(*s0, arc[k] + t0);
+      *s1 = std::max(*s1, arc[k] + t1);
+    }
+    return *s1 > *s0;
+  }
+  // Every crossing of the line o + t*d with the edge.
+  struct Hit {
+    float t, s;
+    size_t seg;
+  };
+  std::vector<Hit> Crossings(glm::vec2 o, glm::vec2 d) const {
+    std::vector<Hit> hits;
+    const size_t last = Segments() - 1;
+    for (size_t k = 0; k <= last; ++k) {
+      const glm::vec2 a = pts[k], e = pts[k + 1] - pts[k];
+      const float denom = d.x * e.y - d.y * e.x;
+      if (std::fabs(denom) < 1e-9f) continue;
+      const glm::vec2 rel = a - o;
+      const float t = (rel.x * e.y - rel.y * e.x) / denom;
+      const float lambda = (rel.x * d.y - rel.y * d.x) / denom;
+      if ((k > 0 && lambda < 0.0f) || (k < last && lambda >= 1.0f)) continue;
+      hits.push_back({t, arc[k] + lambda * glm::length(e), k});
+    }
+    std::sort(hits.begin(), hits.end(), [](const Hit& x, const Hit& y) { return x.t < y.t; });
+    return hits;
+  }
+  // The crossing nearest `tHint` along the line (a far param if none).
+  Hit CrossingNear(glm::vec2 o, glm::vec2 d, float tHint = 0.0f) const {
+    Hit best{1.0e7f, 0.0f, 0};
+    for (const Hit& h : Crossings(o, d)) {
+      if (std::fabs(h.t - tHint) < std::fabs(best.t - tHint)) best = h;
+    }
+    return best;
+  }
+  float CrossingParam(glm::vec2 o, glm::vec2 d, float tHint = 0.0f) const {
+    return CrossingNear(o, d, tHint).t;
+  }
+  // Run of an at-grade ramp through segment k along `roadDir`.
+  float RampRun(glm::vec2 roadDir, size_t k) const {
+    return rise / kRampGrade / std::max(0.25f, std::fabs(glm::dot(SegN(k), roadDir)));
+  }
+  // The corridor a road ramping through segment k climbs in: the band of
+  // `halfWidth` about its centerline (through `onLine`, a point on the
+  // segment, along `along` toward the raised side) between the segment line
+  // and the ramp's top, the parallel line rise/kRampGrade beyond it. A
+  // parallelogram whose short sides run along the edge, so an oblique
   // crossing leaves no sliver of the level inside the road.
-  std::vector<glm::vec2> RampZone(glm::vec2 onLine, glm::vec2 along, float halfWidth) const {
-    const float a = std::max(0.25f, glm::dot(raisedN, along));
+  std::vector<glm::vec2> RampZone(glm::vec2 onLine, glm::vec2 along, float halfWidth,
+                                  size_t k) const {
+    const glm::vec2 n = SegN(k);
+    const float a = std::max(0.25f, glm::dot(n, along));
     const glm::vec2 across(-along.y, along.x);
-    const float lateral = glm::dot(raisedN, across);  // Step distance gained per unit across.
+    const float lateral = glm::dot(n, across);  // Step distance gained per unit across.
     const float run = rise / kRampGrade / a;
     const glm::vec2 l = onLine - across * halfWidth + along * (lateral * halfWidth / a);
     const glm::vec2 r = onLine + across * halfWidth - along * (lateral * halfWidth / a);
     return {l, r, r + along * run, l + along * run};
   }
+  // The ramp corridor of a highway road (through `roadOrigin` along
+  // `roadDir`) ramping through this wall at its crossing nearest `tHint`.
+  std::vector<glm::vec2> RoadRampZone(glm::vec2 roadOrigin, glm::vec2 roadDir, float tHint,
+                                      float halfWidth) const {
+    const Hit hit = CrossingNear(roadOrigin, roadDir, tHint);
+    const glm::vec2 foot = roadOrigin + roadDir * hit.t;
+    const glm::vec2 along = roadDir * (glm::dot(SegN(hit.seg), roadDir) > 0.0f ? 1.0f : -1.0f);
+    return RampZone(foot, along, halfWidth, hit.seg);
+  }
+  // True when the edge near every point of `zone` (and along its outline)
+  // is segment k's straight stretch: the nearest edge point lies inside
+  // segment k at least `margin` from its ends, so a climb measured from
+  // that segment's line agrees with the edge itself.
+  bool StraightAround(const std::vector<glm::vec2>& zone, size_t k, float margin) const {
+    const glm::vec2 a = pts[k], e = SegDir(k);
+    const float length = glm::distance(pts[k], pts[k + 1]);
+    const float lo = k == 0 ? -1e9f : margin, hi = k + 1 == Segments() ? 1e9f : length - margin;
+    for (size_t i = 0; i < zone.size(); ++i) {
+      const glm::vec2 p0 = zone[i], p1 = zone[(i + 1) % zone.size()];
+      for (int j = 0; j < 4; ++j) {
+        const glm::vec2 p = glm::mix(p0, p1, j / 4.0f);
+        const float t = glm::dot(p - a, e);
+        if (t < lo || t > hi) return false;
+        const float lineD = glm::dot(SegN(k), p) - SegD(k);
+        if (std::fabs(std::fabs(Dist(p)) - std::fabs(lineD)) > 0.01f) return false;
+      }
+    }
+    return true;
+  }
+  // Arclength intervals of the edge inside the band |dot(n, p) - d0| < hw.
+  std::vector<std::pair<float, float>> BandIntervals(glm::vec2 n, float d0, float hw) const {
+    std::vector<std::pair<float, float>> out;
+    const size_t last = Segments() - 1;
+    for (size_t k = 0; k <= last; ++k) {
+      const glm::vec2 a = pts[k], e = SegDir(k);
+      const float length = glm::distance(pts[k], pts[k + 1]);
+      const float f = glm::dot(n, a) - d0, slope = glm::dot(n, e);
+      float t0 = k == 0 ? -1e6f : 0.0f, t1 = k == last ? 1e6f : length;
+      if (std::fabs(slope) < 1e-6f) {
+        if (std::fabs(f) >= hw) continue;
+      } else {
+        float x = (-hw - f) / slope, y = (hw - f) / slope;
+        if (x > y) std::swap(x, y);
+        t0 = std::max(t0, x);
+        t1 = std::min(t1, y);
+      }
+      if (t1 > t0) out.emplace_back(arc[k] + t0, arc[k] + t1);
+    }
+    MergeIntervals(&out);
+    return out;
+  }
+  // Param intervals of the line o + t*d within `radius` of the edge.
+  std::vector<std::pair<float, float>> LineNear(glm::vec2 o, glm::vec2 d, float radius) const {
+    std::vector<std::pair<float, float>> out;
+    for (size_t k = 0; k < Segments(); ++k) {
+      glm::vec2 a = pts[k], b = pts[k + 1];
+      // The end rays, as long stretches far past the map.
+      if (k == 0) a -= SegDir(k) * 1.0e4f;
+      if (k + 1 == Segments()) b += SegDir(k) * 1.0e4f;
+      const auto i = LineCapsuleInterval(o, d, a, b, radius);
+      if (i.second > i.first) out.push_back(i);
+    }
+    MergeIntervals(&out);
+    return out;
+  }
+  // Every line across which this step's ground can change plane: each
+  // segment's line, and the top of an at-grade climb through it (ramps and
+  // channels share the run rise / kRampGrade off the segment line).
+  std::vector<std::pair<glm::vec2, float>> GradeLines() const {
+    std::vector<std::pair<glm::vec2, float>> out;
+    for (size_t k = 0; k < Segments(); ++k) {
+      out.emplace_back(SegN(k), SegD(k));
+      out.emplace_back(SegN(k), SegD(k) + rise / kRampGrade);
+    }
+    return out;
+  }
   // Height factor of this step at p: 0 on the low side, 1 on the raised
   // side, with the channels' and flights' climbs in between.
   float Factor(glm::vec2 p) const {
-    const float d = glm::dot(raisedN, p) - stepD;
     for (const TerrainChannel& channel : channels) {
       const glm::vec2 rel = p - channel.foot;
+      const float a = glm::dot(rel, channel.along);
+      // The corridor's ends run along the edge: an oblique crossing skews
+      // them by up to `skew` either way along the road.
+      const glm::vec2 across(-channel.along.y, channel.along.x);
+      const float skew = channel.width * 0.5f * std::fabs(glm::dot(channel.n, across)) /
+                         std::max(0.25f, glm::dot(channel.n, channel.along));
+      if (a < -skew - 2.0f || a > channel.length + skew + 2.0f) continue;
       if (std::fabs(rel.x * channel.along.y - rel.y * channel.along.x) <= channel.width * 0.5f) {
+        const float d = glm::dot(channel.n, p) - channel.d0;
         return std::clamp(d / (rise / kRampGrade), 0.0f, 1.0f);  // One plane from the step line.
       }
     }
-    if (d < 0.0f && d >= -kFlightWidth) {
-      const float t = glm::dot(p - lineOrigin, dir);
-      for (const TerrainFlight& flight : flights) {
-        const float along = (t - flight.tFoot) * flight.dir;
-        if (along < -1e-4f || along > flight.run + kLanding + 1e-4f) continue;
-        return std::clamp(along / flight.run, 0.0f, 1.0f);  // The landing holds 1.
-      }
+    for (const TerrainFlight& flight : flights) {
+      const glm::vec2 rel = p - flight.foot;
+      const float dn = glm::dot(rel, flight.n);
+      if (dn >= 0.0f || dn < -kFlightWidth) continue;
+      const float along = glm::dot(rel, flight.along);
+      if (along < -1e-4f || along > flight.run + kLanding + 1e-4f) continue;
+      return std::clamp(along / flight.run, 0.0f, 1.0f);  // The landing holds 1.
     }
-    return SmoothStep01((d + kStepBlend) / kStepBlend);
+    return SmoothStep01((LineDist(p) + kStepBlend) / kStepBlend);
   }
 };
 
@@ -717,6 +1047,9 @@ struct TerrainTunnelSpec {
   size_t wall0 = 0, wall1 = 0;
   TunnelRoad road = TunnelRoad::Local;
   int streetCut = -1;
+  // Bore() and FloorZone(), fixed once the tunnel is planned (the edges
+  // never move afterwards); sampled per ground query, so kept.
+  std::vector<glm::vec2> bore, floorZone;
 
   float FloorAt(float t) const {
     const float delta = floor1 - floor0;
@@ -733,21 +1066,25 @@ struct TerrainTunnelSpec {
     return 0.5f * (t0 + t1);
   }
 
-  std::vector<glm::vec2> Bore(const std::vector<TerrainWallSpec>& walls) const {
+  const std::vector<glm::vec2>& Bore(const std::vector<TerrainWallSpec>&) const { return bore; }
+  const std::vector<glm::vec2>& FloorZone(const std::vector<TerrainWallSpec>&) const {
+    return floorZone;
+  }
+  std::vector<glm::vec2> ComputeBore(const std::vector<TerrainWallSpec>& walls) const {
     const glm::vec2 across(-dir.y, dir.x);
     const float half = width * 0.5f;
-    const auto corner = [&](size_t wall, float side) {
+    const auto corner = [&](size_t wall, float side, float hint) {
       const glm::vec2 edgeOrigin = origin + across * (side * half);
-      return edgeOrigin + dir * walls[wall].CrossingParam(edgeOrigin, dir);
+      return edgeOrigin + dir * walls[wall].CrossingParam(edgeOrigin, dir, hint);
     };
-    std::vector<glm::vec2> out = {corner(wall0, -1.0f), corner(wall1, -1.0f),
-                                  corner(wall1, 1.0f), corner(wall0, 1.0f)};
+    std::vector<glm::vec2> out = {corner(wall0, -1.0f, t0), corner(wall1, -1.0f, t1),
+                                  corner(wall1, 1.0f, t1), corner(wall0, 1.0f, t0)};
     if (PolygonSignedArea(out) < 0.0f) std::reverse(out.begin(), out.end());
     return out;
   }
 
-  std::vector<glm::vec2> FloorZone(const std::vector<TerrainWallSpec>& walls) const {
-    std::vector<glm::vec2> zone = Bore(walls);
+  std::vector<glm::vec2> ComputeFloorZone(const std::vector<TerrainWallSpec>& walls) const {
+    std::vector<glm::vec2> zone = ComputeBore(walls);
     // The sampled heightfield bilinearly blends one cell around a sharp
     // portal. Hold the road grade through that cell so a walkable sample
     // never lands halfway up the otherwise vertical portal edge.
@@ -772,8 +1109,7 @@ struct TerrainPlan {
 float TierHeight(const TerrainPlan& terrain, glm::vec2 p) {
   float y = 0.0f;
   for (const TerrainWallSpec& w : terrain.walls) {
-    const float d = glm::dot(w.raisedN, p) - w.stepD;
-    y += w.rise * SmoothStep01((d + kStepBlend) / kStepBlend);
+    y += w.rise * SmoothStep01((w.LineDist(p) + kStepBlend) / kStepBlend);
   }
   return y;
 }
@@ -804,12 +1140,29 @@ bool PlanTunnelForRoad(TerrainPlan* terrain, glm::vec2 origin, glm::vec2 dir, fl
                        const std::vector<std::pair<float, float>>& forbidden = {}) {
   struct Crossing { size_t wall; float t; };
   std::vector<Crossing> crossings;
+  // A crossing too oblique for a portal, or at a bend of the edge (the
+  // bore's two sides would meet different stretches), spoils its span.
+  std::vector<float> spoiled;
+  const glm::vec2 across(-dir.y, dir.x);
   for (size_t i = 0; i < terrain->walls.size(); ++i) {
     const TerrainWallSpec& wall = terrain->walls[i];
-    const float denom = glm::dot(wall.raisedN, dir);
-    if (std::fabs(denom) < 0.2f) continue;
-    const float t = wall.CrossingParam(origin, dir);
-    if (t > tMin + 2.0f && t < tMax - 2.0f) crossings.push_back({i, t});
+    for (const TerrainWallSpec::Hit& hit : wall.Crossings(origin, dir)) {
+      if (hit.t <= tMin + 2.0f || hit.t >= tMax - 2.0f) continue;
+      const glm::vec2 q = origin + dir * hit.t;
+      const glm::vec2 n = wall.SegN(hit.seg);
+      const float facing = glm::dot(n, dir);
+      bool clean = std::fabs(facing) >= 0.2f;
+      if (clean) {
+        // The portal as the bore's two sides actually meet this segment's
+        // line: an oblique crossing reaches it far along the road.
+        const float reach = width * 0.5f + 1.0f;
+        const float skew = reach * glm::dot(n, across) / facing;
+        const glm::vec2 l = q - across * reach + dir * skew, r = q + across * reach - dir * skew;
+        clean = wall.StraightAround({l - dir, r - dir, r + dir, l + dir}, hit.seg, 1.0f);
+      }
+      if (clean) crossings.push_back({i, hit.t});
+      else spoiled.push_back(hit.t);
+    }
   }
   std::sort(crossings.begin(), crossings.end(),
             [](const Crossing& a, const Crossing& b) { return a.t < b.t; });
@@ -819,6 +1172,7 @@ bool PlanTunnelForRoad(TerrainPlan* terrain, glm::vec2 origin, glm::vec2 dir, fl
     if (b.t - a.t < 8.0f) continue;
     bool blockedSpan = false;
     for (const auto& f : forbidden) blockedSpan |= b.t > f.first && a.t < f.second;
+    for (const float t : spoiled) blockedSpan |= t > a.t - 2.0f && t < b.t + 2.0f;
     if (blockedSpan) continue;
     constexpr float sample = 0.35f;
     const float lowA = TierHeight(*terrain, origin + dir * (a.t - sample));
@@ -834,6 +1188,9 @@ bool PlanTunnelForRoad(TerrainPlan* terrain, glm::vec2 origin, glm::vec2 dir, fl
     if (!rng->Chance(chance)) continue;
     terrain->tunnels.push_back({origin, dir, width, a.t, b.t, lowA, lowB, roof,
                                 a.wall, b.wall, road, streetCut});
+    TerrainTunnelSpec& placedTunnel = terrain->tunnels.back();
+    placedTunnel.bore = placedTunnel.ComputeBore(terrain->walls);
+    placedTunnel.floorZone = placedTunnel.ComputeFloorZone(terrain->walls);
     placed = true;
     ++i;  // Paired portals cannot also belong to an overlapping bore.
   }
@@ -851,56 +1208,220 @@ float HighwayGradeAt(const TerrainPlan& terrain, glm::vec2 p, glm::vec2 roadDir,
   }
   float y = 0.0f;
   for (const TerrainWallSpec& w : terrain.walls) {
-    const float d = glm::dot(w.raisedN, p) - w.stepD;
     if (branchRoad ? w.branchRamp : w.arteryRamp) {
-      y += w.rise * std::clamp(d / (w.RampRun(roadDir) * std::fabs(glm::dot(w.raisedN, roadDir))),
-                               0.0f, 1.0f);
+      // Measured as the distance from the edge, so the climb stays within
+      // the ramp grade even near a bend.
+      size_t k = 0;
+      const float d = w.Dist(p, &k);
+      const float a = std::fabs(glm::dot(w.SegN(k), roadDir));
+      y += w.rise * std::clamp(d / (w.RampRun(roadDir, k) * a), 0.0f, 1.0f);
     } else {
-      y += w.rise * SmoothStep01((d + kStepBlend) / kStepBlend);
+      y += w.rise * SmoothStep01((w.LineDist(p) + kStepBlend) / kStepBlend);
     }
   }
   return y;
 }
 
+float ArteryBand(const MapGeneratorConfig& c);
+float RimWidth(const MapGeneratorConfig& c);
+
+float SegmentSegmentDistance(glm::vec2 a0, glm::vec2 a1, glm::vec2 b0, glm::vec2 b1);
+
+// The edge offset by `distance` toward `side` (+1 raised, -1 low): each
+// segment's line moved along its normal, consecutive ones joined at their
+// intersection (a miter on the outer side of a bend, the trimmed corner on
+// the inner one). False when the offset is no longer a graph over the main
+// axis with segments of at least `minRun` there (a stretch too short for
+// its bends), so nothing set back from the edge folds over itself.
+bool OffsetEdge(const TerrainWallSpec& w, float distance, float side, float minRun,
+                std::vector<glm::vec2>* out) {
+  out->clear();
+  const size_t segments = w.Segments();
+  const auto line = [&](size_t k, glm::vec2* p, glm::vec2* e) {
+    *e = w.SegDir(k);
+    *p = w.pts[k] + w.SegN(k) * (side * distance);
+  };
+  glm::vec2 p, e;
+  line(0, &p, &e);
+  out->push_back(p);
+  for (size_t k = 1; k < segments; ++k) {
+    glm::vec2 q, f;
+    line(k, &q, &f);
+    const float denom = e.x * f.y - e.y * f.x;
+    if (std::fabs(denom) < 1e-5f) {
+      out->push_back(q);
+    } else {
+      const glm::vec2 rel = q - p;
+      const float t = (rel.x * f.y - rel.y * f.x) / denom;
+      out->push_back(p + e * t);
+    }
+    p = q;
+    e = f;
+  }
+  out->push_back(w.pts.back() + w.SegN(segments - 1) * (side * distance));
+  for (size_t i = 1; i < out->size(); ++i) {
+    const float run = glm::dot(w.dir, (*out)[i] - (*out)[i - 1]);
+    // The far tails are long; only the bends' own stretches can fold.
+    if (run < minRun) return false;
+  }
+  return true;
+}
+
+// Closest two level edges may run (edge to edge): room for both bands, the
+// stairs either side, and a walkable strip of the tier between them.
+constexpr float kMinEdgeGap = 2.0f * kLevelBand + 2.0f;
+
 // The level steps, placed against the artery line alone: 1-3 per seed
 // (terrainLevelCount pins the count), each crossing the artery at a spot
 // that leaves room on the map for an at-grade ramp through it and a flat
-// stretch between neighbouring climbs.
+// stretch between neighbouring climbs. Each level edge is a bent polyline
+// (issue #517): a graph over one main axis shared by the seed's edges,
+// roughly perpendicular to the artery, with 2-4 corners at any angle
+// (gentle bends to acute ones). It runs straight across the artery's
+// corridor (an at-grade climb there needs one plane), and its far ends
+// continue parallel to the axis, so two edges whose corners keep
+// kMinEdgeGap apart never cross, on the map or past it.
 TerrainPlan BuildTerrainPlan(uint32_t seed, const MapGeneratorConfig& c, const ArterySpec& artery) {
   TerrainPlan terrain;
   if (!TerrainEnabled(seed, c)) return terrain;
   Rng rng(seed ^ kTerrainStream);
+  const float half = UrbanMapHalfExtent(c);
   const float length = artery.sMax - artery.sMin;
   const int drawn = 1 + rng.Int(0, 2);
   const int wanted = c.terrainLevelCount < 0 ? drawn : c.terrainLevelCount;
+  const glm::vec2 axis = Rotate(artery.normal, rng.Float(-0.18f, 0.18f));
+  const glm::vec2 perp(-axis.y, axis.x);
+  const float bendReach = 1.45f * half;  // Corners end here: off the map square.
+  const float tailReach = 12.0f * half;  // Past every distant-city prism.
+  const float window = ArteryBand(c) + 12.0f;  // Straight either side of the artery.
+  constexpr float kMinStretch = 18.0f;
+  // Steepest stretch off the main axis. Later attempts at a level that
+  // will not fit beside the others bend it more gently, with fewer corners.
+  float kMaxAngle = 1.1f;
   for (int i = 0; i < wanted; ++i) {
     bool placed = false;
-    for (int attempt = 0; attempt < 24 && !placed; ++attempt) {
+    for (int attempt = 0; attempt < 160 && !placed; ++attempt) {
+      kMaxAngle = std::max(0.55f, 1.1f - 0.012f * static_cast<float>(attempt));
       TerrainWallSpec w;
-      const float sCross = artery.sMin + length * rng.Float(0.20f, 0.80f);
-      w.dir = Rotate(artery.normal, rng.Float(-0.18f, 0.18f));
+      // Later attempts reach further along the artery for room beside the
+      // levels already placed (the ramp-fit check below still applies).
+      const float reachOut = attempt < 32 ? 0.20f : 0.08f;
+      const float sCross = artery.sMin + length * rng.Float(reachOut, 1.0f - reachOut);
+      w.dir = axis;
       w.origin = artery.origin + artery.dir * sCross;
       const float side = rng.Chance(0.5f) ? 1.0f : -1.0f;
-      w.raisedN = glm::vec2(-w.dir.y, w.dir.x) * side;
+      w.raisedN = perp * side;
       w.rise = constants::kUnitHeight * rng.Float(1.0f, i == 0 ? 5.0f : 2.5f);
-      // The level band is carved around the step line like a street.
+      // The level band is carved around the edge like a street.
       w.cutWidth = kLevelBand;
-      w.stepD = glm::dot(w.raisedN, w.origin);
-      w.lineOrigin = w.origin;
       w.arteryS = sCross;
+
+      // Corners: main-axis positions, then each stretch's angle, walking
+      // out from the straight one across the artery.
+      const int bends = rng.Int(2, attempt < 32 ? 4 : 3);
+      const int before = rng.Int(0, bends);  // Corners on the -u side.
+      std::vector<float> us;
+      for (const float heading : {-1.0f, 1.0f}) {
+        const int count = heading < 0.0f ? before : bends - before;
+        float u = window + rng.Float(0.0f, 20.0f);
+        for (int b = 0; b < count && u < 0.95f * bendReach; ++b) {
+          us.push_back(heading * u);
+          u += kMinStretch + rng.Float(0.0f, 30.0f);
+        }
+      }
+      std::sort(us.begin(), us.end());
+      const bool spaced = us.size() >= 2;
+      const float centerAngle = rng.Float(-0.25f, 0.25f);
+      std::vector<float> turns(us.size() + 2);
+      for (float& t : turns) t = rng.Float(0.45f, 2.2f) * (rng.Chance(0.5f) ? 1.0f : -1.0f);
+      if (!spaced) continue;
+      us.insert(us.begin(), -bendReach);
+      us.push_back(bendReach);
+      // Stretch j runs from us[j] to us[j + 1]; the center one holds u = 0.
+      const size_t stretches = us.size() - 1;
+      size_t center = 0;
+      while (center + 1 < stretches && us[center + 1] < 0.0f) ++center;
+      // Each turn's sign is drawn, but a stretch heading away from the
+      // map's middle turns back toward it, so the edge stays on the map.
+      std::vector<float> angle(stretches, centerAngle);
+      std::vector<float> vs(us.size(), 0.0f);
+      const float offset0 = glm::dot(perp, w.origin);  // The main-axis line through the map center is v = -offset0.
+      const auto nextAngle = [&](float previous, float turn, float v, float heading) {
+        // `heading` is +1 walking toward +u, -1 toward -u; v' = heading * tan(a).
+        float a = previous + turn;
+        const float drift = v + offset0;  // Offset from the map's middle line.
+        if (std::fabs(drift) > 0.3f * half && heading * std::tan(a) * drift > 0.0f) a = previous - turn;
+        if (std::fabs(a) > kMaxAngle) a = previous - turn;
+        a = std::clamp(a, -kMaxAngle, kMaxAngle);
+        if (std::fabs(a - previous) < 0.45f) a = previous + (previous > 0.0f ? -0.6f : 0.6f);
+        return a;
+      };
+      vs[center] = std::tan(centerAngle) * us[center];
+      vs[center + 1] = std::tan(centerAngle) * us[center + 1];
+      for (size_t j = center + 1; j < stretches; ++j) {
+        angle[j] = nextAngle(angle[j - 1], turns[j], vs[j], 1.0f);
+        vs[j + 1] = vs[j] + std::tan(angle[j]) * (us[j + 1] - us[j]);
+      }
+      for (size_t j = center; j-- > 0;) {
+        angle[j] = nextAngle(angle[j + 1], turns[j], vs[j + 1], -1.0f);
+        vs[j] = vs[j + 1] - std::tan(angle[j]) * (us[j + 1] - us[j]);
+      }
+      bool inside = true;
+      for (size_t j = 0; j < us.size(); ++j) {
+        const float limit = (j == 0 || j + 1 == us.size()) ? 1.3f * half : 0.8f * half;
+        inside &= std::fabs(vs[j] + offset0) <= limit;
+      }
+      if (!inside) continue;
+      w.pts.push_back(w.origin + axis * -tailReach + perp * vs.front());
+      for (size_t j = 0; j < us.size(); ++j) w.pts.push_back(w.origin + axis * us[j] + perp * vs[j]);
+      w.pts.push_back(w.origin + axis * tailReach + perp * vs.back());
+      w.Finish();
+      // Nothing set back from the edge (the band, the stairs) folds.
+      std::vector<glm::vec2> offset;
+      bool clean = true;
+      for (const float sideSign : {1.0f, -1.0f}) {
+        clean &= OffsetEdge(w, kLevelBand * 0.5f + 1.5f, sideSign, 4.0f, &offset);
+      }
+      if (!clean) continue;
+      // Enough of the edge on the playable disc for its stairs beside the
+      // artery corridor (a level skimming the rim would get none).
+      {
+        float s0 = 0.0f, s1 = 0.0f;
+        if (!w.ArcRangeInDisc(half - RimWidth(c) - 2.0f, &s0, &s1) || s1 - s0 < 70.0f) continue;
+      }
       // The artery's at-grade climb through this wall, with a flat window
       // either side, must fit on the map.
-      const float sStep = w.CrossingParam(artery.origin, artery.dir);
-      const float runA = w.RampRun(artery.dir);
-      const float sA = std::min(sStep, sStep + runA * (glm::dot(w.raisedN, artery.dir) > 0.0f ? 1.0f : -1.0f));
-      const float sB = std::max(sStep, sStep + runA * (glm::dot(w.raisedN, artery.dir) > 0.0f ? 1.0f : -1.0f));
+      const TerrainWallSpec::Hit hit = w.CrossingNear(artery.origin, artery.dir, sCross);
+      const float sStep = hit.t;
+      const float runA = w.RampRun(artery.dir, hit.seg);
+      const float toward = glm::dot(w.SegN(hit.seg), artery.dir) > 0.0f ? 1.0f : -1.0f;
+      const float sA = std::min(sStep, sStep + runA * toward);
+      const float sB = std::max(sStep, sStep + runA * toward);
       if (sA - 12.0f < artery.sMin + 4.0f || sB + 12.0f > artery.sMax - 4.0f) continue;
+      // The whole climb corridor lies off one straight stretch, so the ramp
+      // is one plane up to its top.
+      if (!w.StraightAround(w.RoadRampZone(artery.origin, artery.dir, sCross, ArteryBand(c) + 1.0f),
+                            hit.seg, 1.0f)) {
+        continue;
+      }
       // Keep level steps apart along the artery: between two climbs the
       // corridor needs a flat window at the local tier.
       bool separated = true;
       for (const TerrainWallSpec& other : terrain.walls) {
-        const float needed = 14.0f + runA + other.RampRun(artery.dir) * 1.1f;
+        const size_t otherSeg = other.CrossingNear(artery.origin, artery.dir, other.arteryS).seg;
+        const float needed = 14.0f + runA + other.RampRun(artery.dir, otherSeg) * 1.1f;
         if (std::fabs(sCross - other.arteryS) < std::max(30.0f, needed)) separated = false;
+        // Edges never cross and keep their gap everywhere (the rays past
+        // their ends run parallel, at the gap of the end vertices).
+        for (size_t x = 0; x < w.Segments() && separated; ++x) {
+          for (size_t y = 0; y < other.Segments(); ++y) {
+            if (SegmentSegmentDistance(w.pts[x], w.pts[x + 1], other.pts[y], other.pts[y + 1]) <
+                kMinEdgeGap) {
+              separated = false;
+              break;
+            }
+          }
+        }
       }
       if (!separated) continue;
       terrain.walls.push_back(std::move(w));
@@ -944,9 +1465,10 @@ void FinishHighwayPlan(HighwayPlan* planOut, uint32_t seed, const MapGeneratorCo
   std::vector<Crossing> crossings;
   for (size_t i = 0; i < terrain.walls.size(); ++i) {
     const TerrainWallSpec& w = terrain.walls[i];
-    const float sStep = w.CrossingParam(artery.origin, artery.dir);
-    const float run = w.RampRun(artery.dir);
-    const float sign = glm::dot(w.raisedN, artery.dir) > 0.0f ? 1.0f : -1.0f;
+    const TerrainWallSpec::Hit hit = w.CrossingNear(artery.origin, artery.dir, w.arteryS);
+    const float sStep = hit.t;
+    const float run = w.RampRun(artery.dir, hit.seg);
+    const float sign = glm::dot(w.SegN(hit.seg), artery.dir) > 0.0f ? 1.0f : -1.0f;
     crossings.push_back({i, sStep, std::min(sStep, sStep + sign * run),
                          std::max(sStep, sStep + sign * run)});
   }
@@ -1105,13 +1627,27 @@ void FinishHighwayPlan(HighwayPlan* planOut, uint32_t seed, const MapGeneratorCo
     std::vector<std::pair<float, float>> zones;
     for (size_t i = 0; i < terrain.walls.size(); ++i) {
       const TerrainWallSpec& w = terrain.walls[i];
-      const float denom = glm::dot(w.raisedN, b.dir);
-      const float u = w.CrossingParam(b.start, b.dir);
-      if (u <= -8.0f || u >= b.length + 8.0f) continue;
-      const float run = w.RampRun(b.dir);
+      // A bent edge may meet the branch more than once; one crossing per
+      // edge keeps each wall's ramp (or flyover) a single clean opening.
+      std::vector<TerrainWallSpec::Hit> hits;
+      for (const TerrainWallSpec::Hit& h : w.Crossings(b.start, b.dir)) {
+        if (h.t > -8.0f && h.t < b.length + 8.0f) hits.push_back(h);
+      }
+      if (hits.empty()) continue;
+      if (strict && hits.size() > 1) return false;
+      const float denom = glm::dot(w.SegN(hits[0].seg), b.dir);
+      const float u = hits[0].t;
+      const float run = w.RampRun(b.dir, hits[0].seg);
       const float uA = std::min(u, u + run * (denom > 0.0f ? 1.0f : -1.0f));
       const float uB = std::max(u, u + run * (denom > 0.0f ? 1.0f : -1.0f));
-      if (uA - 6.0f >= 2.0f && uB + 6.0f <= gradeEnd - 2.0f) {
+      // A ramp needs one straight stretch of the edge under its corridor.
+      const glm::vec2 bn(-b.dir.y, b.dir.x);
+      const float hw = b.width * 0.5f + c.localStreetWidth * 0.4f + 1.0f;
+      const glm::vec2 pA = b.start + b.dir * (uA - 1.0f), pB = b.start + b.dir * (uB + 1.0f);
+      const bool straight =
+          hits.size() == 1 &&
+          w.StraightAround({pA - bn * hw, pB - bn * hw, pB + bn * hw, pA + bn * hw}, hits[0].seg, 1.0f);
+      if (straight && uA - 6.0f >= 2.0f && uB + 6.0f <= gradeEnd - 2.0f) {
         for (const auto& z : zones) {
           if (std::min(uB, z.second) + 14.0f > std::max(uA, z.first)) return false;  // Two climbs need a flat window between them.
         }
@@ -1209,7 +1745,7 @@ void FinishHighwayPlan(HighwayPlan* planOut, uint32_t seed, const MapGeneratorCo
   // under the on-ramp: the deck's lift rides the ramped grade, so the slab
   // stays smooth instead of stepping with the wall beneath.
   for (TerrainWallSpec& w : terrain.walls) {
-    const float u = w.CrossingParam(b.start, b.dir);
+    const float u = w.CrossingParam(b.start, b.dir, b.length * 0.5f);
     if (u > -8.0f && u < b.length + 8.0f && (!plan.elevated || u - 8.0f <= b.riseEnd + 2.0f)) {
       w.branchRamp = true;
       w.branchU = u;
@@ -1737,6 +2273,8 @@ void ChooseTunnelRoutes(uint32_t seed, const MapGeneratorConfig& c, const Highwa
   }
 }
 
+bool PolygonsOverlap(const std::vector<glm::vec2>& a, const std::vector<glm::vec2>& b);
+
 bool TunnelUsesWall(const TerrainPlan& terrain, TunnelRoad road, int streetCut, size_t wall) {
   for (const TerrainTunnelSpec& tunnel : terrain.tunnels) {
     if (TunnelMatchesRoad(tunnel, road, streetCut) &&
@@ -1777,12 +2315,49 @@ void ChooseRampChannels(uint32_t seed, const MapGeneratorConfig& c, const Highwa
           continue;
         }
         if (pass == 0 && !cut.secondaryArtery) continue;
-        const float denom = glm::dot(w.raisedN, cut.dir);
+        // The crossing within the street's reach (a bent edge may meet a
+        // street more than once; any other crossing it is trimmed at).
+        float paved0 = 0.0f, paved1 = 0.0f;
+        if (!CutPavedExtent(cut, plan, c, &paved0, &paved1)) continue;
+        const TerrainWallSpec::Hit hit = w.CrossingNear(cut.origin, cut.dir, 0.5f * (paved0 + paved1));
+        if (hit.t < paved0 || hit.t > paved1) continue;
+        const float denom = glm::dot(w.SegN(hit.seg), cut.dir);
         if (std::fabs(denom) < 0.55f) continue;  // Too oblique for a straight climb.
-        const glm::vec2 q = cut.origin + cut.dir * w.CrossingParam(cut.origin, cut.dir);
-        const float run = w.RampRun(cut.dir);
+        // The band stretch the climb passes holds no other crossing (a bend
+        // turning back across the street right after the ramp): that one
+        // would be left unpaved-for, as the street's own.
+        {
+          int nearby = 0;
+          const auto hits = w.Crossings(cut.origin, cut.dir);
+          for (const auto& band : w.LineNear(cut.origin, cut.dir, (w.cutWidth + cut.width) * 0.5f)) {
+            if (hit.t <= band.first || hit.t >= band.second) continue;
+            for (const auto& h : hits) nearby += h.t > band.first && h.t < band.second ? 1 : 0;
+          }
+          if (nearby != 1) continue;
+        }
+        const glm::vec2 q = cut.origin + cut.dir * hit.t;
+        const float run = w.RampRun(cut.dir, hit.seg);
         const glm::vec2 along = cut.dir * (denom > 0.0f ? 1.0f : -1.0f);
+        // The climb needs one straight stretch of the edge under it.
+        {
+          const glm::vec2 across(-along.y, along.x);
+          const float hw = cut.width * 0.5f + 1.0f;
+          const glm::vec2 a = q - along * 2.0f, b = q + along * (run + 2.0f);
+          if (!w.StraightAround({a - across * hw, b - across * hw, b + across * hw, a + across * hw},
+                                hit.seg, 1.0f)) {
+            continue;
+          }
+        }
         bool fits = true;
+        // Nor may the climb reach over a bore: a bent edge can bring
+        // another street's tunnel right under this ramp's corridor.
+        {
+          std::vector<glm::vec2> zone = w.RampZone(q, along, cut.width * 0.5f + 1.5f, hit.seg);
+          if (PolygonSignedArea(zone) < 0.0f) std::reverse(zone.begin(), zone.end());
+          for (const TerrainTunnelSpec& tunnel : terrain->tunnels) {
+            if (PolygonsOverlap(zone, tunnel.floorZone)) fits = false;
+          }
+        }
         for (const glm::vec2 e : {q - along * 6.0f, q, q + along * run, q + along * (run + 6.0f)}) {
           if (std::max(std::fabs(e.x), std::fabs(e.y)) > half - RimWidth(c) - 2.0f) fits = false;
           // The whole climb stays on this cut's side of the artery: the
@@ -1801,11 +2376,12 @@ void ChooseRampChannels(uint32_t seed, const MapGeneratorConfig& c, const Highwa
           }
           for (const TerrainWallSpec& other : terrain->walls) {
             if (&other == &w) continue;
-            if (std::fabs(glm::dot(other.raisedN, e) - other.stepD) < 6.0f) fits = false;
+            if (std::fabs(other.Dist(e)) < 6.0f) fits = false;
           }
         }
         if (!fits) continue;
-        w.channels.push_back(TerrainChannel{q, along, cut.width, run});
+        w.channels.push_back(
+            TerrainChannel{q, along, cut.width, run, w.SegN(hit.seg), w.SegD(hit.seg), hit.seg});
         placed = true;
         break;
       }
@@ -1887,33 +2463,42 @@ void TrimStreetsAtWalls(const MapGeneratorConfig& c, const HighwayPlan& plan,
         }
       }
       // The level band, grown by the street's own width: a street brushing
-      // the band at a shallow angle is cut off as well.
-      const float denom = glm::dot(w.raisedN, cut.dir);
-      const bool tunnel = TunnelUsesWall(terrain, TunnelRoad::Local,
-                                         static_cast<int>(i), wallIndex);
-      if (!own && !tunnel && std::fabs(denom) > 1e-3f) {
-        const float t = (w.stepD - glm::dot(w.raisedN, cut.origin)) / denom;
-        const float halfStrip = (w.cutWidth + cut.width) * 0.5f / std::fabs(denom);
-        add(t - halfStrip, t + halfStrip);
+      // the band at a shallow angle is cut off as well. A bent edge may
+      // meet the street more than once; only the stretch the street's own
+      // ramp (or bore) passes is left to it.
+      std::vector<float> passes;
+      if (own) passes.push_back(glm::dot(own->foot - cut.origin, cut.dir));
+      for (const TerrainTunnelSpec& tunnel : terrain.tunnels) {
+        if (!TunnelMatchesRoad(tunnel, TunnelRoad::Local, static_cast<int>(i))) continue;
+        if (tunnel.wall0 == wallIndex) passes.push_back(tunnel.t0);
+        if (tunnel.wall1 == wallIndex) passes.push_back(tunnel.t1);
+      }
+      for (const auto& band : w.LineNear(cut.origin, cut.dir, (w.cutWidth + cut.width) * 0.5f)) {
+        bool passed = false;
+        for (const float t : passes) passed |= t > band.first && t < band.second;
+        if (!passed) add(band.first, band.second);
       }
       // Ramp corridors of the other roads through this wall.
       float lo = 0.0f, hi = 0.0f;
       for (const TerrainChannel& ch : w.channels) {
         if (&ch == own) continue;
-        if (through(cut, w.RampZone(ch.foot, ch.along, ch.width * 0.5f), &lo, &hi)) add(lo, hi);
+        if (through(cut, w.RampZone(ch.foot, ch.along, ch.width * 0.5f, ch.seg), &lo, &hi)) {
+          add(lo, hi);
+        }
       }
       if (w.arteryRamp) {
-        const glm::vec2 foot = artery.origin + artery.dir * w.CrossingParam(artery.origin, artery.dir);
-        const glm::vec2 along = artery.dir * (glm::dot(w.raisedN, artery.dir) > 0.0f ? 1.0f : -1.0f);
         // Grown to the artery band, where cross streets end: one ending
         // above the ramp cut would face a cliff instead of the artery.
-        if (through(cut, w.RampZone(foot, along, ArteryBand(c) + 0.5f), &lo, &hi)) add(lo, hi);
+        if (through(cut, w.RoadRampZone(artery.origin, artery.dir, w.arteryS, ArteryBand(c) + 0.5f),
+                    &lo, &hi)) {
+          add(lo, hi);
+        }
       }
       if (plan.hasBranch && w.branchRamp) {
         const BranchSpec& branch = plan.branch;
-        const glm::vec2 foot = branch.start + branch.dir * w.CrossingParam(branch.start, branch.dir);
-        const glm::vec2 along = branch.dir * (glm::dot(w.raisedN, branch.dir) > 0.0f ? 1.0f : -1.0f);
-        if (through(cut, w.RampZone(foot, along, branch.width * 0.5f + c.localStreetWidth * 0.4f + 0.5f),
+        if (through(cut,
+                    w.RoadRampZone(branch.start, branch.dir, w.branchU,
+                                   branch.width * 0.5f + c.localStreetWidth * 0.4f + 0.5f),
                     &lo, &hi)) {
           add(lo, hi);
         }
@@ -2018,6 +2603,27 @@ bool DropOrphanChannels(TerrainPlan* terrain, const std::vector<StreetCut>& cuts
   return dropped;
 }
 
+// Drops every local bore whose street no longer runs all through it (cut
+// short by a corridor a bent edge brought next to a portal): a tunnel with
+// no road would be an empty hole in the level. True when any was dropped.
+bool DropOrphanTunnels(TerrainPlan* terrain, const std::vector<StreetCut>& cuts) {
+  auto& tunnels = terrain->tunnels;
+  const size_t before = tunnels.size();
+  tunnels.erase(std::remove_if(tunnels.begin(), tunnels.end(),
+                               [&](const TerrainTunnelSpec& tunnel) {
+                                 if (tunnel.road != TunnelRoad::Local || tunnel.streetCut < 0) {
+                                   return false;
+                                 }
+                                 const StreetCut& cut = cuts[static_cast<size_t>(tunnel.streetCut)];
+                                 const float lo = tunnel.t0 - 1.0f, hi = tunnel.t1 + 1.0f;
+                                 const auto kept = cut.Kept(lo, hi);
+                                 return kept.size() != 1 || kept[0].first > lo + 1e-3f ||
+                                        kept[0].second < hi - 1e-3f;
+                               }),
+                tunnels.end());
+  return tunnels.size() != before;
+}
+
 // How many avenues become additional arteries: pinned by
 // config.extraArteries, otherwise drawn per seed (half the seeds keep the
 // single artery, 30% add one, 20% add two).
@@ -2041,15 +2647,9 @@ StreetGraph BuildStreetGraph(uint32_t seed, const MapGeneratorConfig& c, const H
   const float band = ArteryBand(c);
   StreetGraph graph;
   graph.roads = BuildUrbanRoads(seed, c);
-  // Terrain wall strips first: one full map-spanning line per level step,
-  // carved on both artery sides so no block ever straddles a wall. They
-  // are not streets: nothing is paved there.
-  for (const TerrainWallSpec& w : terrain.walls) {
-    for (const int side : {1, -1}) {
-      graph.cuts.push_back({w.origin, w.dir, w.cutWidth, side, UrbanStreetClass::Cross, 0.0f,
-                            /*terrainBoundary=*/true});
-    }
-  }
+  // The level bands are carved from the blocks by BuildBlocks
+  // (CarveLevelBands): they follow the bent edges, not a street line.
+  (void)terrain;
   for (const int side : {1, -1}) {
     if (plan.hasBranch && plan.branch.side == side) {
       graph.cuts.push_back({plan.branch.start, plan.branch.dir,
@@ -2108,9 +2708,31 @@ StreetGraph BuildStreetGraph(uint32_t seed, const MapGeneratorConfig& c, const H
       cut.blocked.clear();
     }
     TrimStreetsAtWalls(c, plan, terrain, &graph.cuts);
-    if (!DropOrphanChannels(terrainPlan, graph.cuts)) break;
+    const bool droppedChannels = DropOrphanChannels(terrainPlan, graph.cuts);
+    if (!DropOrphanTunnels(terrainPlan, graph.cuts) && !droppedChannels) break;
   }
   return graph;
+}
+
+// Carves every level band (cutWidth about each bent edge) out of the
+// regions, keeping the convex pieces either side (issue #517): the region
+// beyond each offset edge, split only at the offset's reflex corners, so a
+// block never straddles an edge and keeps a street's setback from the
+// cliff. Mitered offsets keep at least that setback at the bends.
+void CarveLevelBands(std::vector<std::vector<glm::vec2>>* regions, const TerrainPlan& terrain) {
+  for (const TerrainWallSpec& w : terrain.walls) {
+    std::vector<std::vector<glm::vec2>> next;
+    for (const float side : {1.0f, -1.0f}) {
+      std::vector<glm::vec2> offset;
+      OffsetEdge(w, w.cutWidth * 0.5f, side, -1e9f, &offset);
+      for (const auto& region : *regions) {
+        for (auto& piece : ClipToLevelEdgeSide(region, offset, w.dir, w.raisedN * side)) {
+          if (piece.size() >= 3 && PolygonArea(piece) > 1.0f) next.push_back(std::move(piece));
+        }
+      }
+    }
+    *regions = std::move(next);
+  }
 }
 
 // Block pass. Convex polygon blocks: the map square extended by the spill
@@ -2154,6 +2776,7 @@ std::vector<UrbanBlock> BuildBlocks(uint32_t seed, const MapGeneratorConfig& c,
     std::vector<glm::vec2> base =
         KeepSide(extRect, n, static_cast<float>(side) * arteryD + ArteryBand(c));
     if (base.size() >= 3) regions.push_back(std::move(base));
+    CarveLevelBands(&regions, terrain);
     // Through streets first, then the ones a level cut short (they stop at
     // junctions the first batch already made).
     std::vector<const StreetCut*> trimmed;
@@ -2314,12 +2937,10 @@ std::vector<UrbanBlock> BuildBlocks(uint32_t seed, const MapGeneratorConfig& c,
         t0 = std::min(t0, t);
         t1 = std::max(t1, t);
       }
-      for (const StreetCut& wall : graph->cuts) {
-        if (!wall.terrainBoundary) continue;
-        const glm::vec2 n(-wall.dir.y, wall.dir.x);
+      for (const TerrainWallSpec& wall : terrain.walls) {
         for (const float t : {t0, t1}) {
-          const float d = std::fabs(glm::dot(origin + cutDirection * t - wall.origin, n));
-          if (d < wall.width * 0.5f + splitWidth * 0.5f + 0.5f) clear = false;
+          const float d = std::fabs(wall.Dist(origin + cutDirection * t));
+          if (d < wall.cutWidth * 0.5f + splitWidth * 0.5f + 0.5f) clear = false;
         }
       }
       // ...and the road is level: both ends stand on one tier.
@@ -2615,16 +3236,48 @@ UrbanStreetClass FrontageClass(const CityPlan& city, glm::vec2 a, glm::vec2 b, g
       cls = cut.cls;
     }
   }
+  // A level band fronts like a back street.
+  for (const TerrainWallSpec& w : city.terrain.walls) {
+    size_t k = 0;
+    const float d = std::fabs(w.Dist(probe, &k)) - w.cutWidth * 0.5f;
+    if (std::fabs(glm::dot(edgeDir, w.SegDir(k))) < kParallel) continue;
+    if (d < best) {
+      best = d;
+      cls = UrbanStreetClass::Cross;
+    }
+  }
   return cls;
 }
 
 // Winds a parcel counter-clockwise (keeping `frontageEdge` on the same
 // edge) and fills in `depth` as the footprint's extent behind the frontage.
+// True when no two non-adjacent edges of `polygon` meet: a sliver block's
+// collapsed inset can fold into a bowtie, no footprint for a building.
+bool SimplePolygon(const std::vector<glm::vec2>& polygon) {
+  const size_t n = polygon.size();
+  const auto cross = [](glm::vec2 a, glm::vec2 b) { return a.x * b.y - a.y * b.x; };
+  for (size_t i = 0; i < n; ++i) {
+    const glm::vec2 a0 = polygon[i], a1 = polygon[(i + 1) % n];
+    for (size_t j = i + 2; j < n; ++j) {
+      if (i == 0 && j + 1 == n) continue;  // Adjacent through the wrap.
+      const glm::vec2 b0 = polygon[j], b1 = polygon[(j + 1) % n];
+      const float d1 = cross(a1 - a0, b0 - a0), d2 = cross(a1 - a0, b1 - a0);
+      const float d3 = cross(b1 - b0, a0 - b0), d4 = cross(b1 - b0, a1 - b0);
+      if (((d1 > 0.0f) != (d2 > 0.0f)) && ((d3 > 0.0f) != (d4 > 0.0f))) return false;
+    }
+  }
+  return true;
+}
+
 void FinishParcel(Parcel* parcel) {
   std::vector<glm::vec2>& fp = parcel->footprint;
+  const int n = static_cast<int>(fp.size());
+  parcel->frontageEdge = ((parcel->frontageEdge % n) + n) % n;
   if (PolygonSignedArea(fp) < 0.0f) {
     std::reverse(fp.begin(), fp.end());
-    parcel->frontageEdge = static_cast<int>(fp.size()) - 2 - parcel->frontageEdge;
+    // Edge i (v_i -> v_i+1) runs backwards as edge n - 2 - i, the last
+    // one (v_n-1 -> v_0) wrapping round to n - 1.
+    parcel->frontageEdge = (((n - 2 - parcel->frontageEdge) % n) + n) % n;
   }
   const glm::vec2 a = fp[parcel->frontageEdge];
   const glm::vec2 b = fp[(parcel->frontageEdge + 1) % fp.size()];
@@ -2719,6 +3372,9 @@ void PlanBlockParcels(const CityPlan& city, const UrbanBlock& block, size_t bloc
     if (parcel.footprint.size() < 3 || PolygonArea(parcel.footprint) < kMinBuildingArea) return;
     parcel.block = static_cast<int>(blockIndex);
     if (parcel.kindRoll < 0.0f) parcel.kindRoll = rng->Unit01();
+    // After its draw, so the stream stays put. (Flat cities keep their
+    // pinned layouts; the bent level bands are what carve such slivers.)
+    if (city.terrain.enabled && !SimplePolygon(parcel.footprint)) return;
     FinishParcel(&parcel);
     for (const glm::vec2& v : parcel.footprint) {
       parcel.offMap |= glm::length(v) > mapHalf - 1e-3f;  // Past the playable circle.
@@ -3168,6 +3824,7 @@ constexpr uint32_t kArchetypeStream = 0xa5c47e75u;  // Floors, variants, setback
 constexpr uint32_t kEnterableStream = 0x7d1f0b2du;   // Which parcels are hollow.
 constexpr uint32_t kRoofStream = 0x61c88647u;        // Roof access draws (issue #160).
 constexpr uint32_t kMassingStream = 0x3a55196eu;    // Parapets, roof furniture, awnings.
+constexpr uint32_t kTankStream = 0xcda412b7u;
 
 // Street-class-weighted kind table, Residential/MixedUse/Office/Commercial/
 // Garage (Civic is reserved for the landmark towers). Artery frontage leans
@@ -3739,121 +4396,136 @@ void BuildUrbanTerrain(Scene* scene, CityPlan* cityPlan, uint32_t seed,
     wall.raisedNormal = w.raisedN;
     wall.lineOrigin = w.lineOrigin;
     wall.rise = w.rise;
-    const auto lineAt = [&](float t) { return w.lineOrigin + w.dir * t; };
+    wall.points = w.pts;
+    // Positions along the edge are arclength params (see TerrainWallSpec).
+    const auto lineAt = [&](float t) { return w.At(t); };
+    // The playable disc (Scene::mapRadius: terrain cities are arterial,
+    // so round) bounds where stairs may stand.
     float tMin = 0.0f, tMax = 0.0f;
-    ClipLineToSquare(w.lineOrigin, w.dir, half, &tMin, &tMax);
-
-    // Param interval of the step line inside a band |dot(n, p) - d0| < hw;
-    // an inverted pair means the line never crosses it.
-    const auto bandInterval = [&](glm::vec2 n, float d0, float hw) {
-      const float slope = glm::dot(n, w.dir);
-      if (std::fabs(slope) < 0.15f) return std::make_pair(1.0f, -1.0f);
-      const float tc = (d0 - glm::dot(n, w.lineOrigin)) / slope;
-      const float ht = hw / std::fabs(slope);
-      return std::make_pair(tc - ht, tc + ht);
-    };
-    const auto branchBand = [&](float extra) {
-      auto band = bandInterval(branchN, glm::dot(branchN, plan.branch.start),
-                               plan.branch.width * 0.5f + c.localStreetWidth * 0.4f + extra);
-      if (plan.hasBranch && band.first < band.second) {
-        const glm::vec2 q = lineAt(0.5f * (band.first + band.second));
-        const float u = glm::dot(q - plan.branch.start, plan.branch.dir);
-        if (u > -8.0f && u < plan.branch.length + 8.0f) return band;
+    if (!w.ArcRangeInDisc(half, &tMin, &tMax)) {
+      scene->terrainWalls.push_back(std::move(wall));
+      continue;
+    }
+    // The one interval of `intervals` holding `t` (an inverted pair if none).
+    const auto containing = [](const std::vector<std::pair<float, float>>& intervals, float t) {
+      for (const auto& i : intervals) {
+        if (t >= i.first - 1e-3f && t <= i.second + 1e-3f) return i;
       }
       return std::make_pair(1.0f, -1.0f);
     };
+    const auto branchBands = [&](float extra) {
+      std::vector<std::pair<float, float>> out;
+      if (!plan.hasBranch) return out;
+      for (const auto& band : w.BandIntervals(branchN, glm::dot(branchN, plan.branch.start),
+                                              plan.branch.width * 0.5f +
+                                                  c.localStreetWidth * 0.4f + extra)) {
+        const glm::vec2 q = lineAt(0.5f * (band.first + band.second));
+        const float u = glm::dot(q - plan.branch.start, plan.branch.dir);
+        if (u > -8.0f && u < plan.branch.length + 8.0f) out.push_back(band);
+      }
+      return out;
+    };
     std::vector<std::pair<float, float>> tunnelPortals;
     for (const TerrainTunnelSpec& tunnel : terrain.tunnels) {
-      if (tunnel.wall0 != wallIndex && tunnel.wall1 != wallIndex) continue;
-      const std::vector<glm::vec2> bore = tunnel.Bore(terrain.walls);
-      const glm::vec2 a = tunnel.wall0 == wallIndex ? bore[0] : bore[1];
-      const glm::vec2 b = tunnel.wall0 == wallIndex ? bore[3] : bore[2];
-      const float ta = glm::dot(a - w.lineOrigin, w.dir);
-      const float tb = glm::dot(b - w.lineOrigin, w.dir);
-      tunnelPortals.emplace_back(std::min(ta, tb) - 0.6f, std::max(ta, tb) + 0.6f);
+      for (const bool first : {true, false}) {
+        if ((first ? tunnel.wall0 : tunnel.wall1) != wallIndex) continue;
+        const std::vector<glm::vec2> bore = tunnel.Bore(terrain.walls);
+        const glm::vec2 a = first ? bore[0] : bore[1];
+        const glm::vec2 b = first ? bore[3] : bore[2];
+        const float ta = w.ArcOf(a), tb = w.ArcOf(b);
+        tunnelPortals.emplace_back(std::min(ta, tb) - 0.6f, std::max(ta, tb) + 0.6f);
+      }
     }
 
-    // Stretches of the wall line where nothing may be placed: the rim
-    // streets, the highway corridors and every street crossing. `hard`
-    // holds just the rim and corridors, for a last-resort flight across a
-    // dead-ending street's mouth.
+    // Stretches of the edge where nothing may be placed: the rim streets,
+    // the highway corridors, every street crossing and the edge's corners
+    // (a flight hugs one straight stretch). `hard` holds just the rim,
+    // corridors and corners, for a last-resort flight across a dead-ending
+    // street's mouth.
     std::vector<std::pair<float, float>> blocked, hard;
     const float rim = RimWidth(c) + 2.0f;
     hard.emplace_back(tMin - 1.0f, tMin + rim);
     hard.emplace_back(tMax - rim, tMax + 1.0f);
-    const auto arteryBand = bandInterval(artery.normal, glm::dot(artery.normal, artery.origin),
-                                         c.arteryWidth * 0.5f + 6.0f);
-    hard.push_back(arteryBand);
-    {
-      const auto band = branchBand(5.0f);
-      if (band.first < band.second) hard.push_back(band);
-    }
+    const std::vector<std::pair<float, float>> arteryBands =
+        w.BandIntervals(artery.normal, glm::dot(artery.normal, artery.origin),
+                        c.arteryWidth * 0.5f + 6.0f);
+    for (const auto& band : arteryBands) hard.push_back(band);
+    for (const auto& band : branchBands(5.0f)) hard.push_back(band);
     for (const auto& portal : tunnelPortals) {
       hard.emplace_back(portal.first - 4.0f, portal.second + 4.0f);
     }
+    for (size_t k = 1; k + 1 < w.pts.size(); ++k) {
+      // Inside a bend of angle `inner`, a strip `reach` deep along one
+      // stretch meets the other one this far from the corner.
+      const float turn = std::acos(std::clamp(glm::dot(w.SegDir(k - 1), w.SegDir(k)), -1.0f, 1.0f));
+      const float inner = std::max(0.2f, 3.14159265f - turn);
+      const float reach = kFlightWidth + 1.5f;
+      const float margin = 1.0f + reach / std::tan(inner * 0.5f);
+      hard.emplace_back(w.arc[k] - margin, w.arc[k] + margin);
+    }
     blocked = hard;
     for (const StreetCut& cut : city.streets.cuts) {
-      // A street cut short before this wall leaves its stretch free.
-      if (!cut.gaps.empty() && std::fabs(glm::dot(w.raisedN, cut.dir)) > 1e-3f &&
-          cut.InGap(w.CrossingParam(cut.origin, cut.dir))) {
-        continue;
-      }
       const glm::vec2 n(-cut.dir.y, cut.dir.x);
-      const auto band = bandInterval(n, glm::dot(n, cut.origin), cut.width * 0.5f + 3.0f);
-      if (band.first < band.second) blocked.push_back(band);
+      for (const auto& band : w.BandIntervals(n, glm::dot(n, cut.origin), cut.width * 0.5f + 3.0f)) {
+        // A street cut short before this crossing leaves its stretch free.
+        const float t = glm::dot(lineAt(0.5f * (band.first + band.second)) - cut.origin, cut.dir);
+        if (!cut.gaps.empty() && cut.InGap(t)) continue;
+        blocked.push_back(band);
+      }
     }
 
     // Wall gaps where a road ramps through at grade.
     if (w.arteryRamp) {
-      w.gaps.push_back(bandInterval(artery.normal, glm::dot(artery.normal, artery.origin),
-                                    c.arteryWidth * 0.5f + 0.6f));
+      const glm::vec2 q = artery.origin + artery.dir * w.CrossingParam(artery.origin, artery.dir, w.arteryS);
+      const auto gap = containing(w.BandIntervals(artery.normal, glm::dot(artery.normal, artery.origin),
+                                                  c.arteryWidth * 0.5f + 0.6f),
+                                  w.ArcOf(q));
+      if (gap.first < gap.second) w.gaps.push_back(gap);
     }
     if (plan.hasBranch && w.branchRamp) {
-      w.gaps.push_back(bandInterval(branchN, glm::dot(branchN, plan.branch.start),
-                                    plan.branch.width * 0.5f + c.localStreetWidth * 0.4f + 0.6f));
+      const glm::vec2 q = plan.branch.start + plan.branch.dir * w.CrossingParam(plan.branch.start, plan.branch.dir, w.branchU);
+      const auto gap = containing(
+          w.BandIntervals(branchN, glm::dot(branchN, plan.branch.start),
+                          plan.branch.width * 0.5f + c.localStreetWidth * 0.4f + 0.6f),
+          w.ArcOf(q));
+      if (gap.first < gap.second) w.gaps.push_back(gap);
     }
     for (const auto& portal : tunnelPortals) w.gaps.push_back(portal);
 
     // Avenue ramp-throughs were chosen with the street graph: their gaps.
     for (const TerrainChannel& channel : w.channels) {
       const glm::vec2 n(-channel.along.y, channel.along.x);
-      const auto gap =
-          bandInterval(n, glm::dot(n, channel.foot), channel.width * 0.5f + 0.6f);
+      const auto gap = containing(
+          w.BandIntervals(n, glm::dot(n, channel.foot), channel.width * 0.5f + 0.6f),
+          w.ArcOf(channel.foot));
+      if (!(gap.first < gap.second)) continue;
       w.gaps.push_back(gap);
       blocked.emplace_back(gap.first - 4.0f, gap.second + 4.0f);
       hard.emplace_back(gap.first - 4.0f, gap.second + 4.0f);
     }
 
-    // Sections of the wall line between the splitters that fragment the
-    // raised level: the highway corridors, ramped avenues (their flank
-    // walls seal the climb's sides) and the other walls' boundary streets.
-    // Each gets its own flight, so no fragment strands.
+    // Sections of the edge between the splitters that fragment the raised
+    // level: the highway corridors and ramped avenues (their flank walls
+    // seal the climb's sides). Each gets its own flight, so no fragment
+    // strands. (Other edges keep kMinEdgeGap away, so their bands never
+    // reach this one.)
     std::vector<std::pair<float, float>> splitters;
     splitters.emplace_back(tMin - 1.0f, tMin + rim);
     splitters.emplace_back(tMax - rim, tMax + 1.0f);
-    splitters.emplace_back(arteryBand.first - 2.0f, arteryBand.second + 2.0f);
-    {
-      const auto band = branchBand(6.0f);
-      if (band.first < band.second) splitters.push_back(band);
-    }
+    for (const auto& band : arteryBands) splitters.emplace_back(band.first - 2.0f, band.second + 2.0f);
+    for (const auto& band : branchBands(6.0f)) splitters.push_back(band);
     for (const auto& gap : w.gaps) splitters.emplace_back(gap.first - 2.0f, gap.second + 2.0f);
-    for (const TerrainWallSpec& other : terrain.walls) {
-      if (&other == &w) continue;
-      const glm::vec2 n(-other.dir.y, other.dir.x);
-      const auto band = bandInterval(n, glm::dot(n, other.origin), other.cutWidth * 0.5f + 3.0f);
-      if (band.first < band.second) splitters.push_back(band);
-    }
     const auto sections = FreeIntervals(tMin, tMax, splitters);
 
     // Stairs along the cliff face: a straight flight on the low side climbs
     // parallel to the cliff, then a flat landing at the level's height. A
-    // stair needs its whole stretch of the wall line free, with its foot and
-    // head on usable ground: on the map, outside the highway corridors and
-    // clear of every other wall's step.
+    // stair needs its whole stretch of the edge free and straight, with its
+    // foot and head on usable ground: on the map, outside the highway
+    // corridors and clear of every other wall's step.
     const float run = w.rise / kStairGrade;
     const float need = run + kLanding + 2.0f * kFlightMargin;
     const auto usableSpot = [&](glm::vec2 e) {
-      if (std::max(std::fabs(e.x), std::fabs(e.y)) > half - RimWidth(c) - 1.5f) return false;
+      if (glm::length(e) > half - RimWidth(c) - 1.5f) return false;
       if (std::fabs(glm::dot(e - artery.origin, artery.normal)) < c.arteryWidth * 0.5f + 3.0f) {
         return false;
       }
@@ -3866,13 +4538,11 @@ void BuildUrbanTerrain(Scene* scene, CityPlan* cityPlan, uint32_t seed,
         }
       }
       for (const TerrainWallSpec& other : terrain.walls) {
-        if (&other != &w && std::fabs(glm::dot(other.raisedN, e) - other.stepD) < 3.5f) {
-          return false;
-        }
+        if (&other != &w && std::fabs(other.Dist(e)) < 3.5f) return false;
       }
       return true;
     };
-    // Stretches of the line already taken by a flight, so two never collide.
+    // Stretches of the edge already taken by a flight, so two never collide.
     std::vector<std::pair<float, float>> used;
     const auto clear = [&](float lo, float hi, const std::vector<std::pair<float, float>>& taken) {
       for (const auto& u : taken) {
@@ -3880,18 +4550,26 @@ void BuildUrbanTerrain(Scene* scene, CityPlan* cityPlan, uint32_t seed,
       }
       return true;
     };
-    // A flight occupying [t0, t0 + need] of the line, climbing in `dir`.
+    // A flight occupying [t0, t0 + need] of the edge, climbing in `dir`.
     const auto placeFlight = [&](float t0, float dir, bool lenient) {
       if (!clear(t0, t0 + need, used) || !clear(t0, t0 + need, lenient ? hard : blocked)) {
         return false;
       }
+      const size_t k = w.SegmentAtArc(t0);
+      if (w.SegmentAtArc(t0 + need) != k) return false;  // One straight stretch.
+      const glm::vec2 n = w.SegN(k), e = w.SegDir(k);
       const float tFoot = dir > 0.0f ? t0 + kFlightMargin : t0 + need - kFlightMargin;
       const float tHead = tFoot + dir * (run + kLanding * 0.5f);  // Landing center.
-      const glm::vec2 foot = lineAt(tFoot) - w.raisedN * (kFlightWidth * 0.5f);
-      const glm::vec2 top = lineAt(tHead) + w.raisedN * 1.2f;
+      const glm::vec2 foot = lineAt(tFoot) - n * (kFlightWidth * 0.5f);
+      const glm::vec2 top = lineAt(tHead) + n * 1.2f;
       if (!usableSpot(foot) || !usableSpot(top)) return false;
+      // Nothing else of this edge comes near the stair (a bend's far stretch).
+      if (std::fabs(w.Dist(foot) + kFlightWidth * 0.5f) > 0.02f ||
+          std::fabs(w.Dist(top) - 1.2f) > 0.02f) {
+        return false;
+      }
       used.emplace_back(t0, t0 + need);
-      w.flights.push_back(TerrainFlight{tFoot, dir, run});
+      w.flights.push_back(TerrainFlight{tFoot, dir, run, lineAt(tFoot), e * dir, n});
       // The cliff opens over the landing so the stair lets onto the level.
       const float tLand0 = tFoot + dir * run, tLand1 = tFoot + dir * (run + kLanding);
       w.gaps.emplace_back(std::min(tLand0, tLand1) - 0.3f, std::max(tLand0, tLand1) + 0.3f);
@@ -3917,11 +4595,23 @@ void BuildUrbanTerrain(Scene* scene, CityPlan* cityPlan, uint32_t seed,
                               lenient);
           }
         }
+        // A bent edge's stretches are shorter: try every free run of the
+        // section before giving up on it.
+        if (!has) {
+          for (const auto& free : FreeIntervals(section.first, section.second, lenient ? hard : blocked)) {
+            if (free.second - free.first < need + 1.0f) continue;
+            for (const float dir : {firstDir, -firstDir}) {
+              if (!has) has = placeFlight(0.5f * (free.first + free.second - need), dir, lenient);
+            }
+          }
+        }
       }
     }
     // Flavor flights on the free stretches between streets, up to two per
     // artery side.
-    const float tArtery = 0.5f * (arteryBand.first + arteryBand.second);
+    const float tArtery = arteryBands.empty()
+                              ? w.ArcOf(w.origin)
+                              : 0.5f * (arteryBands.front().first + arteryBands.back().second);
     int placedCount[2] = {0, 0};
     for (const auto& freeRun : FreeIntervals(tMin, tMax, blocked)) {
       const float length = freeRun.second - freeRun.first;
@@ -3960,9 +4650,9 @@ void BuildUrbanTerrain(Scene* scene, CityPlan* cityPlan, uint32_t seed,
   // renderer extrudes both down to the low ground as one wedge; movement
   // follows the same grades in the heightfield.
   for (const TerrainWallSpec& w : terrain.walls) {
-    const auto lineAt = [&](float t) { return w.lineOrigin + w.dir * t; };
-    const glm::vec2 inner = -w.raisedN * 0.02f, outer = -w.raisedN * kFlightWidth;
+    const auto lineAt = [&](float t) { return w.At(t); };
     for (const TerrainFlight& flight : w.flights) {
+      const glm::vec2 inner = -flight.n * 0.02f, outer = -flight.n * kFlightWidth;
       const float tHead = flight.tFoot + flight.dir * flight.run;
       const float tEnd = tHead + flight.dir * kLanding;
       const float lowY = UrbanGroundAt(city, c, lineAt(flight.tFoot) + outer * 0.5f);
@@ -4035,53 +4725,62 @@ void EmitTerrainCliffs(Scene* scene, const CityPlan& city, const MapGeneratorCon
 
   for (size_t wallIndex = 0; wallIndex < terrain.walls.size(); ++wallIndex) {
     const TerrainWallSpec& w = terrain.walls[wallIndex];
-    const auto lineAt = [&](float t) { return w.lineOrigin + w.dir * t; };
+    const auto lineAt = [&](float t) { return w.At(t); };
     float tMin = 0.0f, tMax = 0.0f;
-    ClipLineToSquare(w.lineOrigin, w.dir, half - 0.25f, &tMin, &tMax);
-    // The step line is open only where a ramp zone or a stair landing lets
-    // onto the level. `w.gaps` also holds the margins that keep other things
+    if (!w.ArcRangeInSquare(half - 0.25f, &tMin, &tMax)) continue;
+    // The edge is open only where a ramp zone or a stair landing lets onto
+    // the level. `w.gaps` also holds the margins that keep other things
     // clear of a ramp; those stretches are still cliffs, so they get a wall.
     std::vector<std::pair<float, float>> open;
+    // The cliff over [t0, t1] of the edge: one wall per straight stretch
+    // (they overlap at the corners), clipped to the map.
     const auto emit = [&](float t0, float t1) {
       if (t1 - t0 < 0.1f) return;
-      navWall(lineAt(t0), lineAt(t1), -w.raisedN * 0.6f, w.raisedN * 0.6f);
+      for (size_t k = 0; k < w.Segments(); ++k) {
+        float a = k == 0 ? t0 : std::max(t0, w.arc[k]);
+        float b = k + 1 == w.Segments() ? t1 : std::min(t1, w.arc[k + 1]);
+        if (b - a < 0.1f) continue;
+        const glm::vec2 e = w.SegDir(k), n = w.SegN(k);
+        float c0 = a - w.arc[k], c1 = b - w.arc[k];
+        if (!ClipParamToSquare(w.pts[k], e, half - 0.25f, &c0, &c1)) continue;
+        navWall(w.pts[k] + e * c0, w.pts[k] + e * c1, -n * 0.6f, n * 0.6f);
+      }
     };
 
     // A ramp corridor through this wall (an avenue's or a highway's): the
     // zone is cut out of the tier, and its two long sides are cliffs
     // between the ramp and the level beside it.
-    const auto rampCut = [&](glm::vec2 onLine, glm::vec2 along, float halfWidth) {
-      const std::vector<glm::vec2> zone = w.RampZone(onLine, along, halfWidth);
+    const auto rampCut = [&](const std::vector<glm::vec2>& zone) {
       scene->terrainCutouts.push_back(zone);
-      const float t0 = glm::dot(zone[0] - w.lineOrigin, w.dir);
-      const float t1 = glm::dot(zone[1] - w.lineOrigin, w.dir);
+      const float t0 = w.ArcOf(zone[0]);
+      const float t1 = w.ArcOf(zone[1]);
       open.emplace_back(std::min(t0, t1), std::max(t0, t1));
+      const glm::vec2 along = glm::normalize(zone[3] - zone[0]);
       const glm::vec2 across(-along.y, along.x);
       navWall(zone[0], zone[3], across * 0.6f, -across * 0.6f);
       navWall(zone[1], zone[2], -across * 0.6f, across * 0.6f);
     };
     for (const TerrainChannel& channel : w.channels) {
-      rampCut(channel.foot, channel.along, channel.width * 0.5f);
+      rampCut(w.RampZone(channel.foot, channel.along, channel.width * 0.5f, channel.seg));
     }
-    const auto highwayCut = [&](glm::vec2 origin, glm::vec2 roadDir, float corridorHalf) {
-      const glm::vec2 foot = origin + roadDir * w.CrossingParam(origin, roadDir);
-      const glm::vec2 along = roadDir * (glm::dot(w.raisedN, roadDir) > 0.0f ? 1.0f : -1.0f);
-      rampCut(foot, along, corridorHalf);
-    };
-    if (w.arteryRamp) highwayCut(artery.origin, artery.dir, c.arteryWidth * 0.5f);
+    if (w.arteryRamp) {
+      rampCut(w.RoadRampZone(artery.origin, artery.dir, w.arteryS, c.arteryWidth * 0.5f));
+    }
     if (plan.hasBranch && w.branchRamp) {
-      highwayCut(plan.branch.start, plan.branch.dir, plan.branch.width * 0.5f);
+      rampCut(w.RoadRampZone(plan.branch.start, plan.branch.dir, w.branchU,
+                             plan.branch.width * 0.5f));
     }
     // A tunnel opens the cliff at each portal but, unlike a ramp, does not
     // cut away the raised band beyond that face.
     for (const TerrainTunnelSpec& tunnel : terrain.tunnels) {
-      if (tunnel.wall0 != wallIndex && tunnel.wall1 != wallIndex) continue;
-      const std::vector<glm::vec2> bore = tunnel.Bore(terrain.walls);
-      const glm::vec2 a = tunnel.wall0 == wallIndex ? bore[0] : bore[1];
-      const glm::vec2 b = tunnel.wall0 == wallIndex ? bore[3] : bore[2];
-      const float ta = glm::dot(a - w.lineOrigin, w.dir);
-      const float tb = glm::dot(b - w.lineOrigin, w.dir);
-      open.emplace_back(std::min(ta, tb) - 0.15f, std::max(ta, tb) + 0.15f);
+      for (const bool first : {true, false}) {
+        if ((first ? tunnel.wall0 : tunnel.wall1) != wallIndex) continue;
+        const std::vector<glm::vec2> bore = tunnel.Bore(terrain.walls);
+        const glm::vec2 a = first ? bore[0] : bore[1];
+        const glm::vec2 b = first ? bore[3] : bore[2];
+        const float ta = w.ArcOf(a), tb = w.ArcOf(b);
+        open.emplace_back(std::min(ta, tb) - 0.15f, std::max(ta, tb) + 0.15f);
+      }
     }
     for (const TerrainFlight& flight : w.flights) {
       const float tLand0 = flight.tFoot + flight.dir * flight.run;
@@ -4100,10 +4799,11 @@ void EmitTerrainCliffs(Scene* scene, const CityPlan& city, const MapGeneratorCon
     // landing's far end, so the stair only lets off onto the level.
     for (const TerrainFlight& flight : w.flights) {
       const float tEnd = flight.tFoot + flight.dir * (flight.run + kLanding);
-      navWall(lineAt(flight.tFoot) - w.raisedN * kFlightWidth, lineAt(tEnd) - w.raisedN * kFlightWidth,
-              -w.raisedN * 0.6f, w.raisedN * 0.6f);
-      navWall(lineAt(tEnd) - w.raisedN * kFlightWidth, lineAt(tEnd), w.dir * (flight.dir * 0.6f),
-              -w.dir * (flight.dir * 0.6f));
+      const glm::vec2 n = flight.n;
+      navWall(lineAt(flight.tFoot) - n * kFlightWidth, lineAt(tEnd) - n * kFlightWidth,
+              -n * 0.6f, n * 0.6f);
+      navWall(lineAt(tEnd) - n * kFlightWidth, lineAt(tEnd), flight.along * 0.6f,
+              -flight.along * 0.6f);
     }
   }
 
@@ -4136,7 +4836,7 @@ void EmitTerrainCliffs(Scene* scene, const CityPlan& city, const MapGeneratorCon
     // connect it to the road below.
     TerrainTunnelSpec walkRoof = tunnel;
     walkRoof.width += 2.0f * (0.15f + constants::kAgentRadius + 0.35f);
-    const std::vector<glm::vec2> footprint = walkRoof.Bore(terrain.walls);
+    const std::vector<glm::vec2> footprint = walkRoof.ComputeBore(terrain.walls);
     WalkSurface roof;
     for (const glm::vec2& p : footprint) roof.vertices.emplace_back(p.x, tunnel.ceiling, p.y);
     roof.terrain = true;
@@ -4412,15 +5112,29 @@ void EmitHighwaySurfaces(Scene* scene, const CityPlan& city, const MapGeneratorC
         // patch is one plane, including an oblique crossing of a level.
         for (const TerrainWallSpec& wall : city.terrain.walls) {
           const bool ramp = roadIndex == 0 ? wall.arteryRamp : wall.branchRamp;
-          splitAt(&pieces, wall.raisedN, wall.stepD);
-          if (ramp) splitAt(&pieces, wall.raisedN, wall.stepD + wall.rise / kRampGrade);
+          const auto grades = wall.GradeLines();
+          for (size_t g = 0; g < grades.size(); ++g) {
+            if (g % 2 == 1 && !ramp) continue;  // A ramp top.
+            splitAt(&pieces, grades[g].first, grades[g].second);
+          }
         }
         const glm::vec2 origin = roadIndex == 0 ? plan.artery.origin : plan.branch.start;
         const TunnelRoad tunnelRoad = roadIndex == 0 ? TunnelRoad::Artery : TunnelRoad::Branch;
         for (const TerrainTunnelSpec& tunnel : city.terrain.tunnels) {
           if (tunnel.road != tunnelRoad) continue;
-          splitAt(&pieces, tunnel.dir,
-                  glm::dot(tunnel.dir, tunnel.origin) + tunnel.RampBreak());
+          const float base = glm::dot(tunnel.dir, tunnel.origin);
+          for (const float t : {tunnel.t0, tunnel.RampBreak(), tunnel.t1}) {
+            splitAt(&pieces, tunnel.dir, base + t);
+          }
+          // The floor zone's outline: a bent edge's portal may sit oblique
+          // to the road, and the floor holds its own plane inside it.
+          const std::vector<glm::vec2>& zone = tunnel.floorZone;
+          for (size_t z = 0; z < zone.size(); ++z) {
+            const glm::vec2 e = zone[(z + 1) % zone.size()] - zone[z];
+            if (glm::length(e) < 1e-4f) continue;
+            const glm::vec2 n = glm::normalize(glm::vec2(-e.y, e.x));
+            splitAt(&pieces, n, glm::dot(n, zone[z]));
+          }
         }
         if (plan.elevated) {
           const std::vector<float> profileBreaks =
@@ -4545,8 +5259,7 @@ void EmitStreetSurfaces(Scene* scene, const CityPlan& city, const MapGeneratorCo
   };
   std::vector<Line> lines;
   for (const TerrainWallSpec& wall : city.terrain.walls) {
-    lines.push_back({wall.raisedN, wall.stepD});
-    lines.push_back({wall.raisedN, wall.stepD + wall.rise / kRampGrade});
+    for (const auto& grade : wall.GradeLines()) lines.push_back({grade.first, grade.second});
     for (const TerrainChannel& channel : wall.channels) {
       const glm::vec2 across(-channel.along.y, channel.along.x);
       const float sideD = glm::dot(across, channel.foot);
@@ -4755,7 +5468,7 @@ void EmitPiers(Scene* scene, const CityPlan& city, const MapGeneratorConfig& c, 
         // Stepped footing: a plinth wider than the shaft wrapping its base.
         // Never inside a retaining wall where the deck crosses a level step.
         for (const TerrainWallSpec& w : city.terrain.walls) {
-          if (std::fabs(glm::dot(w.raisedN, foot) - w.stepD) < 3.4f) return false;
+          if (std::fabs(w.Dist(foot)) < 3.4f) return false;
         }
         if (!columnFits(foot, height)) return false;
         std::vector<glm::vec2> footing = ClipModelToMap(
@@ -5979,6 +6692,7 @@ void EmitBuildings(Scene* scene, const CityPlan& city, const std::vector<Parcel>
 void EmitMassing(Scene* scene, const std::vector<Parcel>& parcels, uint32_t seed,
                  size_t firstBuilding = 0) {
   Rng rng(seed ^ kMassingStream);
+  Rng tanks(seed ^ kTankStream);
   constexpr float kParapetThickness = 0.25f;
   // Elbow height over the roof walk: inside kAttackMinHeight..kAttackMaxHeight
   // and below constants::kMuzzleHeight, so a figure leaning on it really can
@@ -5988,7 +6702,7 @@ void EmitMassing(Scene* scene, const std::vector<Parcel>& parcels, uint32_t seed
   constexpr float kAwningDepth = 1.1f;  // Over the 1.5 sidewalk, short of the curb.
   constexpr float kAwningThickness = 0.15f;
   struct Fixture { float along, across, height; };
-  const Fixture kTank{1.2f, 1.2f, 1.5f}, kAc{0.9f, 0.6f, 0.6f}, kBulkhead{2.2f, 1.6f, 1.3f};
+  const Fixture kTank{1.2f, 1.2f, 1.6f}, kAc{0.9f, 0.6f, 0.6f}, kBulkhead{2.2f, 1.6f, 1.3f};
 
   for (size_t bi = firstBuilding; bi < scene->buildings.size(); ++bi) {
     const Building& b = scene->buildings[bi];
@@ -6149,8 +6863,24 @@ void EmitMassing(Scene* scene, const std::vector<Parcel>& parcels, uint32_t seed
             overlaps |= glm::distance(centre, other) < r + halfDiag + 0.3f;
           }
           if (overlaps) continue;
-          push(MassingDetail::Kind::RoofFixture, {corners[0], corners[1], corners[2], corners[3]},
-               roofTop, roofTop + f.height);
+          if (&f == &kTank) {
+            // Keep the square placement test and its reserved disc so the
+            // rest of the roof (and every subsequent roof) rolls as before.
+            // A round drum can use the corners' spare room on a wide roof.
+            const float radius = std::min(tanks.Float(0.65f, halfDiag),
+                                          DistanceToPolygonEdges(centre, roof) - margin);
+            const float height = std::min(f.height, radius * tanks.Float(1.9f, 2.3f));
+            std::vector<glm::vec2> ring;
+            constexpr int kSides = 12;
+            for (int i = 0; i < kSides; ++i) {
+              ring.push_back(centre + radius * Rotate(along, 2.0f * kPi * i / kSides));
+            }
+            push(MassingDetail::Kind::RoofFixture, std::move(ring), roofTop, roofTop + height);
+            scene->massing.back().tankRoofRise = radius * tanks.Float(0.42f, 0.72f);
+          } else {
+            push(MassingDetail::Kind::RoofFixture, {corners[0], corners[1], corners[2], corners[3]},
+                 roofTop, roofTop + f.height);
+          }
           placed.emplace_back(centre, halfDiag);
           break;
         }
@@ -6656,8 +7386,8 @@ void EmitFacades(Scene* scene, const CityPlan& city, const std::vector<Parcel>& 
             const glm::vec2 out(dir.y, -dir.x);
             constexpr float kInnerFace = 0.3f + 0.25f;  // Wall thickness + floor inset.
             constexpr float kBalconyDepth = 0.95f;
-            const glm::vec2 i0 = a + dir * u0 - out * (kInnerFace + 0.1f);
-            const glm::vec2 i1 = a + dir * u1 - out * (kInnerFace + 0.1f);
+            const glm::vec2 i0 = a + dir * u0 - out * kInnerFace;
+            const glm::vec2 i1 = a + dir * u1 - out * kInnerFace;
             const glm::vec2 o0 = a + dir * u0 + out * kBalconyDepth;
             const glm::vec2 o1 = a + dir * u1 + out * kBalconyDepth;
             const glm::vec2 probe = a + dir * (0.5f * (u0 + u1)) - out * (kInnerFace + 0.05f);
@@ -6683,6 +7413,7 @@ void EmitFacades(Scene* scene, const CityPlan& city, const std::vector<Parcel>& 
                                                {i1.x, floorY, i1.y}, {i0.x, floorY, i0.y}},
                                               /*connectsToGround=*/false);
               scene->walkSurfaces[balcony].building = static_cast<int>(bi);
+              scene->walkSurfaces[balcony].facadeDrawn = true;  // The Landing slab.
               scene->walkSurfaces[balcony].neighbors.push_back(floorPiece);
               scene->walkSurfaces[floorPiece].neighbors.push_back(balcony);
               scene->facadeOpenings.push_back(FacadeOpening{
@@ -6764,7 +7495,7 @@ constexpr FurnitureSpec kFurnitureSpecs[] = {
     {StreetFixtureModel::FireHydrant},
     {StreetFixtureModel::None, {0.12f, 2.40f, 0.12f}},  // Street sign post.
     {StreetFixtureModel::None, {0.16f, 5.40f, 0.16f}},  // Lamp post.
-    {StreetFixtureModel::None, {0.34f, 1.05f, 0.26f}},  // Mailbox.
+    {StreetFixtureModel::Mailbox},
 };
 constexpr FurnitureSpec kParkingMeter{StreetFixtureModel::ParkingMeter};
 constexpr int kFurnitureKinds = static_cast<int>(sizeof(kFurnitureSpecs) / sizeof(FurnitureSpec));
@@ -8437,8 +9168,16 @@ std::vector<DistantPrism> BuildDistantCity(uint32_t seed, const MapGeneratorConf
   };
   std::vector<SplitLine> grades;
   for (const TerrainWallSpec& wall : city.terrain.walls) {
-    grades.push_back({wall.origin, wall.dir});
-    grades.push_back({wall.origin + wall.raisedN * (wall.rise / kRampGrade), wall.dir});
+    // The edge itself splits the ground exactly (see below); the climbs'
+    // tops are lines off the straight stretches they cross.
+    const auto rampTop = [&](size_t k) {
+      grades.push_back({wall.pts[k] + wall.SegN(k) * (wall.rise / kRampGrade), wall.SegDir(k)});
+    };
+    if (wall.arteryRamp) rampTop(wall.CrossingNear(artery.origin, artery.dir, wall.arteryS).seg);
+    if (city.highway.hasBranch && wall.branchRamp) {
+      rampTop(wall.CrossingNear(branch.start, branch.dir, wall.branchU).seg);
+    }
+    for (const TerrainChannel& channel : wall.channels) rampTop(channel.seg);
     for (const TerrainChannel& channel : wall.channels) {
       const glm::vec2 across(-channel.along.y, channel.along.x);
       grades.push_back({channel.foot + across * (channel.width * 0.5f), channel.along});
@@ -8458,6 +9197,17 @@ std::vector<DistantPrism> BuildDistantCity(uint32_t seed, const MapGeneratorConf
   // to the map edge where the real ground plane takes over.
   {
     std::vector<std::vector<glm::vec2>> regions = {outerRect};
+    for (const TerrainWallSpec& wall : city.terrain.walls) {
+      std::vector<std::vector<glm::vec2>> next;
+      for (const auto& region : regions) {
+        for (const glm::vec2 up : {wall.raisedN, -wall.raisedN}) {
+          for (auto& piece : ClipToLevelEdgeSide(region, wall.pts, wall.dir, up)) {
+            if (PolygonArea(piece) > 0.5f) next.push_back(std::move(piece));
+          }
+        }
+      }
+      regions = std::move(next);
+    }
     for (const SplitLine& line : grades) SplitRegions(&regions, line.origin, line.dir);
     for (const SplitLine& line : corridors) SplitRegions(&regions, line.origin, line.dir);
     for (const auto& region : regions) {
@@ -8495,6 +9245,7 @@ std::vector<DistantPrism> BuildDistantCity(uint32_t seed, const MapGeneratorConf
       std::vector<glm::vec2> base =
           KeepSide(outerRect, n, static_cast<float>(side) * arteryD + ArteryBand(c));
       if (base.size() >= 3) regions.push_back(std::move(base));
+      CarveLevelBands(&regions, city.terrain);
       for (const StreetCut& cut : city.streets.cuts) {
         if (cut.blockSplit || cut.side != side) continue;
         CutStreet(&regions, cut.origin, cut.dir, cut.width);

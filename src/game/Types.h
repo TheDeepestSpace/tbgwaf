@@ -357,6 +357,10 @@ struct WalkSurface {
   // Invisible navigation proxy for a crate/car top or its ramp (AddClimbRamp):
   // the obstacle itself is what gets drawn, so the renderer skips the patch.
   bool climbProxy = false;
+  // Balcony slab whose visible top the facade dressing already draws
+  // (BuildingExterior's Landing): the deck batch skips the patch so the two
+  // coplanar tops don't z-fight. Navigation, LOS and physics are unchanged.
+  bool facadeDrawn = false;
   // Index into Scene::buildings when the patch is a floor or stair inside a
   // generated building (roadmap 5.4), else -1. The renderer fades it with
   // the rest of that building.
@@ -556,9 +560,6 @@ constexpr float kMuzzleHeight = 0.93f;
 constexpr float kMuzzleSide = 0.30f;
 constexpr float kConeStartAlpha = 0.5f;  // Shot-cone opacity at the gun tip; fades to 0 at kShootRange.
 constexpr float kShootHalfFovDegrees = 75.0f;  // 150 degree total FOV cone.
-// Length given to a blast victim's knockdownAxis (normally unit length): the ragdoll reads it as
-// a harder shove. Visual only.
-constexpr float kBlastAxisLength = 2.0f;
 constexpr float kKnockdownDuration = 0.4f;  // Seconds for the rigid (non-ragdoll) tip-over.
 // Longest a ragdoll fall can run (gfx/Ragdoll.h simulates at most this much);
 // knockdownElapsed stops here. It only advances while a round executes (or

@@ -83,7 +83,10 @@ void TestPlayAndArtifacts(const std::string& server, const fs::path& out) {
     CHECK(!cands["candidates"].AsArray().empty());
     std::string moveId;
     for (const Json& c : cands["candidates"].AsArray()) {
-      if (c["kind"].AsString() == "move" && c["fig"].AsNumber() == 0) moveId = c["id"].AsString();
+      // The first move: a short step, clear of the squad mates' spots.
+      if (moveId.empty() && c["kind"].AsString() == "move" && c["fig"].AsNumber() == 0) {
+        moveId = c["id"].AsString();
+      }
     }
     CHECK(!moveId.empty());
     Json a = s.Call("act", Args("{\"candidate\": \"" + moveId + "\"}"));

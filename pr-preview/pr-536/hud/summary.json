@@ -1,0 +1,35 @@
+{
+  "head": "8a368d8f0e5edf08804d8262482d97e5d4bdbd03",
+  "counts": {
+    "passed": 3
+  },
+  "problems": [
+    "browser: no results directory (job result: failure)"
+  ],
+  "entries": [
+    {
+      "key": "native-hud_tests",
+      "suite": "native",
+      "test": "hud_tests",
+      "label": "Native \u00b7 unit",
+      "status": "passed",
+      "duration": 1.24881
+    },
+    {
+      "key": "native-hud_input_mouse",
+      "suite": "native",
+      "test": "hud_input_mouse",
+      "label": "Native \u00b7 mouse",
+      "status": "passed",
+      "duration": 11.1499
+    },
+    {
+      "key": "native-hud_input_touch",
+      "suite": "native",
+      "test": "hud_input_touch",
+      "label": "Native \u00b7 touch",
+      "status": "passed",
+      "duration": 10.9672
+    }
+  ]
+}

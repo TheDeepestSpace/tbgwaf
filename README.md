@@ -309,6 +309,20 @@ legacy hard-edge output bit-exactly. The visual runner's `--bevel on|off`
 flag overrides it for before/after sweeps, and the `edge_bevel_corner`
 scenario pins a building-corner close-up of the default-on look.
 
+**Debug → Diorama** adds a soft vignette and shallow depth of field to
+the current view. It starts on and works with AO and NPR enabled
+together or separately. In **Depth** mode, the
+sharp band is centred on the camera target. Positive **Focus offset** moves
+it farther away. **Band width** is in metres. **Screen band** instead
+keeps a horizontal strip sharp, with width measured as a fraction of the
+pane height. **Max blur px** sets the radius at normal zoom and eases down
+for close-ups. The vignette sliders control edge darkening, where it
+starts and how gradually it builds. FOV cones, paths, tracers and blast
+spheres share the scene's blur and vignette. Figures, flags, flying grenades,
+aim markers and the HUD stay sharp. Scenarios can combine all three with
+`render: {thermal: true, npr: true, diorama: true}`. The `diorama_urban`
+scenario sets `thermal: false` for the lit view.
+
 ### Flag objective (CTF part 1)
 
 A scene (or scenario YAML `flag:` block) can enable a neutral flag at the map

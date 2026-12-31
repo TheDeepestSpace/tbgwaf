@@ -360,6 +360,10 @@ struct WalkSurface {
   // Invisible navigation proxy for a crate/car top or its ramp (AddClimbRamp):
   // the obstacle itself is what gets drawn, so the renderer skips the patch.
   bool climbProxy = false;
+  // Balcony slab whose visible top the facade dressing already draws
+  // (BuildingExterior's Landing): the deck batch skips the patch so the two
+  // coplanar tops don't z-fight. Navigation, LOS and physics are unchanged.
+  bool facadeDrawn = false;
   // Index into Scene::buildings when the patch is a floor or stair inside a
   // generated building (roadmap 5.4), else -1. The renderer fades it with
   // the rest of that building.

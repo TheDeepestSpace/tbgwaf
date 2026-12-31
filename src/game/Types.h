@@ -300,6 +300,9 @@ struct MassingDetail {
   std::vector<glm::vec3> top;
   float depth = 0.0f;
   bool dead = false;  // Its building was removed: footprint/top cleared, never drawn.
+  // Intact rooftop water tank only. The drum is the sight/blocking prism.
+  // Its conical lid and fittings come off when a cut leaves prism fragments.
+  float tankRoofRise = 0.0f;
 };
 
 // A window or door on a generated building's facade (issue #152, roadmap
@@ -601,6 +604,11 @@ constexpr float kMoveSpeed = 4.0f;  // Default run speed, world units per second
 // fixed-length window. A figure's plannable move distance is bounded by
 // runSpeed * kRoundDuration, so every move animation fits in the window.
 constexpr float kRoundDuration = 5.0f;  // Seconds of execution per round.
+// Issue #527: how far ahead (in seconds of its own walking) a mover checks
+// its path for a visible solid debris chunk about to occupy it, and the
+// clearance (beyond the body radius) it keeps from one.
+constexpr float kDebrisStopLookahead = 1.0f;
+constexpr float kDebrisStopClearance = 0.2f;
 // Tactical peek (issue #291, reworked in PR #371): a figure on a tactical
 // cover tile can spend its round's action leaning out past the corner --
 // the feet stay planted on the tile while the torso turns toward the wall

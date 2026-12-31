@@ -11,7 +11,16 @@ thumbnails; any number of actors), all driven by one transport, plus charts
 of render FPS, memory and network traffic per second over the same clock.
 
   --plan       print the CI matrix: {"scenario": [stems...], "count": N}
-  --out DIR    build DIR/index.html from the filmed scenarios in DIR/media
+  --out DIR    build DIR/index.html (and DIR/results.json) from the filmed
+               scenarios in DIR/media
+
+Pass/fail: a scenario passes iff its timeline.json says "passed": true, which
+tactics_integration_visual writes from the same failure list that decides its
+--strict exit status (the integration_video and integration_visual_tests
+gates); a scenario without a timeline ("not filmed") fails. `verdict()` is the
+only place this page decides it. The page is stamped with the commit it was
+built for and, given --repo/--pr, warns in the browser when the PR head has
+moved on (its results are then stale: check CI for the new head).
 
 No dependencies beyond the standard library.
 """
@@ -19,6 +28,7 @@ No dependencies beyond the standard library.
 import argparse
 import html
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -51,6 +61,20 @@ def classify(base: str, head: str, repo_root: Path) -> dict[str, str]:
         elif status[:1] == "M":
             kinds[Path(path).stem] = "changed"
     return kinds
+
+
+PASS, FAIL, NOT_FILMED = "pass", "fail", "not filmed"
+
+
+def verdict(tl: dict | None) -> str:
+    """The page's one pass/fail rule: the runner's own verdict, nothing else."""
+    if tl is None:
+        return NOT_FILMED
+    return PASS if tl.get("passed") is True else FAIL
+
+
+def badge(v: str) -> str:
+    return f'<span class="status {"pass" if v == PASS else "fail"}">{v}</span>'
 
 
 def pill(kind: str | None) -> str:
@@ -144,10 +168,16 @@ PAGE = """<!DOCTYPE html>
            font-variant-numeric: tabular-nums; }}
   th:first-child, td:first-child, th:nth-child(2), td:nth-child(2) {{ text-align: left; }}
   .empty {{ color: var(--muted); font-style: italic; }}
+  .stamp {{ color: var(--soft); font-size: 0.9rem; }}
+  .summary.fail {{ color: #ffb3b3; font-weight: 600; }}
+  .summary.pass {{ color: #9fe0ae; font-weight: 600; }}
+  .stale {{ background: #4a3a10; border: 1px solid #8a6a1a; color: #ffe2a0;
+           padding: 0.5rem 0.8rem; border-radius: 4px; }}
 </style>
 </head>
 <body>
 <h1>Integration scenario review</h1>
+{stamp}
 <p class="nav"><a href="../scenarios/">Gameplay scenario review &rarr;</a> ·
 <a href="../gallery/">Asset gallery &rarr;</a></p>
 <p>Every scenario under <code>{scenario_dir}</code> at this PR's head, filmed by
@@ -167,6 +197,7 @@ Step times in the sidebar are video time.</p>
 <script>
 const ACTOR_COLORS = {colors};
 {js}
+{stale_js}
 </script>
 </body>
 </html>
@@ -549,12 +580,11 @@ def section(stem: str, tl: dict | None, kind: str | None = None) -> str:
     path = f"{SCENARIO_DIR}/{stem}.yaml"
     if tl is None:
         return (f'<section class="scenario" id="{e(stem)}"><h2>{e(stem)} '
-                f'<span class="status fail">not filmed</span> {pill(kind)}</h2>'
+                f'{badge(NOT_FILMED)} {pill(kind)}</h2>'
                 f'<div class="path">{e(path)}</div>'
                 f'<p class="empty">The recorder produced no timeline for this scenario '
                 f'(see the integration_videos job log).</p></section>')
-    status = '<span class="status pass">pass</span>' if tl.get("passed") else \
-        '<span class="status fail">fail</span>'
+    status = badge(verdict(tl))
     failures = ""
     if tl.get("failures"):
         failures = f'<div class="failures">{e(chr(10).join(tl["failures"]))}</div>'
@@ -593,9 +623,29 @@ def section(stem: str, tl: dict | None, kind: str | None = None) -> str:
 </section>"""
 
 
-def build_page(stems: list[str], media: Path, kinds: dict[str, str] | None = None) -> str:
-    # Without a base/head pair (local runs) no pills are shown.
-    kind_of = (lambda st: kinds.get(st, "existing")) if kinds is not None else (lambda st: None)
+STALE_JS = r"""
+// The page stays up while a newer push is still being filmed: say so instead
+// of letting old verdicts pass for the PR's current state.
+(function () {
+const b = document.body.dataset;
+if (!b.repo || !b.pr || !b.head) return;
+fetch("https://api.github.com/repos/" + b.repo + "/pulls/" + b.pr)
+  .then(r => r.ok ? r.json() : null)
+  .then(pr => {
+    if (!pr || !pr.head || pr.head.sha === b.head) return;
+    const p = document.createElement("p");
+    p.className = "stale";
+    p.textContent = "Stale: these results are for " + b.head.slice(0, 7) + ", but the PR head is now " +
+      pr.head.sha.slice(0, 7) + ". Its integration run has not published yet; CI (ci-gate) " +
+      "is the source of truth for the new head.";
+    document.querySelector(".stamp").after(p);
+  })
+  .catch(() => {});
+})();
+"""
+
+
+def load_timelines(stems: list[str], media: Path) -> dict[str, dict | None]:
     timelines = {}
     for stem in stems:
         f = media / stem / "timeline.json"
@@ -603,34 +653,81 @@ def build_page(stems: list[str], media: Path, kinds: dict[str, str] | None = Non
             timelines[stem] = json.loads(f.read_text())
         except (OSError, ValueError):
             timelines[stem] = None
+    return timelines
+
+
+def results(timelines: dict[str, dict | None], head: str | None = None) -> dict:
+    """Machine-readable verdicts (results.json), the same ones the page shows."""
+    verdicts = {stem: verdict(tl) for stem, tl in timelines.items()}
+    return {"head": head, "scenarios": verdicts,
+            "failed": sorted(st for st, v in verdicts.items() if v != PASS)}
+
+
+def stamp_html(head: str | None, run_url: str | None, summary: dict) -> str:
+    e = html.escape
+    bits = []
+    if head:
+        bits.append(f'Results for <code>{e(head[:7])}</code>')
+    if run_url:
+        bits.append(f'<a href="{e(run_url)}">workflow run</a>')
+    n, failed = len(summary["scenarios"]), summary["failed"]
+    cls = "fail" if failed else "pass"
+    text = (f"{len(failed)} of {n} scenario{'s' if n != 1 else ''} failed" if failed
+            else f"all {n} scenario{'s' if n != 1 else ''} passed")
+    bits.append(f'<span class="summary {cls}">{text}</span>')
+    return f'<p class="stamp">{" · ".join(bits)}</p>'
+
+
+def build_page(stems: list[str], media: Path, kinds: dict[str, str] | None = None,
+               head: str | None = None, run_url: str | None = None,
+               repo: str | None = None, pr: str | None = None) -> str:
+    # Without a base/head pair (local runs) no pills are shown.
+    kind_of = (lambda st: kinds.get(st, "existing")) if kinds is not None else (lambda st: None)
+    timelines = load_timelines(stems, media)
     toc_items = []
     for stem in stems:
         tl = timelines[stem]
-        if tl is None:
-            badge = '<span class="status fail">not filmed</span>'
-            extra = ""
-        else:
-            badge = ('<span class="status pass">pass</span>' if tl.get("passed")
-                     else '<span class="status fail">fail</span>')
+        extra = ""
+        if tl is not None:
             n = len(tl.get("actors", []))
             extra = f' <span style="color:#8a919c">{n} actor{"s" if n != 1 else ""}</span>'
-        toc_items.append(f'<li><a href="#{html.escape(stem)}">{html.escape(stem)} {pill(kind_of(stem))} {badge}{extra}</a></li>')
+        toc_items.append(f'<li><a href="#{html.escape(stem)}">{html.escape(stem)} {pill(kind_of(stem))} '
+                         f'{badge(verdict(tl))}{extra}</a></li>')
     toc = f'<ul class="toc">{"".join(toc_items)}</ul>' if stems else \
         '<p class="empty">No integration scenarios.</p>'
     sections = "\n".join(section(s, timelines[s], kind_of(s)) for s in stems)
-    return PAGE.format(scenario_dir=SCENARIO_DIR, toc=toc, sections=sections,
-                       colors=json.dumps(ACTOR_COLORS), js=JS)
+    page = PAGE.format(scenario_dir=SCENARIO_DIR, toc=toc, sections=sections,
+                       stamp=stamp_html(head, run_url, results(timelines, head)),
+                       colors=json.dumps(ACTOR_COLORS), js=JS, stale_js=STALE_JS)
+    attrs = "".join(f' data-{k}="{html.escape(v)}"' for k, v in
+                    (("repo", repo), ("pr", pr), ("head", head)) if v)
+    return page.replace("<body>", f"<body{attrs}>", 1)
+
+
+def default_run_url() -> str | None:
+    env = os.environ
+    if env.get("GITHUB_RUN_ID") and env.get("GITHUB_REPOSITORY"):
+        return (f'{env.get("GITHUB_SERVER_URL", "https://github.com")}/{env["GITHUB_REPOSITORY"]}'
+                f'/actions/runs/{env["GITHUB_RUN_ID"]}')
+    return None
 
 
 def main() -> int:
+    global SCENARIO_DIR
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--plan", action="store_true", help="print the CI matrix and exit")
     parser.add_argument("--out", type=Path, help="page directory (media under OUT/media)")
     parser.add_argument("--base", help="base commit: with --head, marks scenarios new/changed/existing")
-    parser.add_argument("--head", help="head commit")
+    parser.add_argument("--head", help="head commit (stamped on the page)")
+    parser.add_argument("--repo", help="owner/name: with --pr and --head, the page warns when stale")
+    parser.add_argument("--pr", help="pull request number")
+    parser.add_argument("--run-url", default=default_run_url(), help="workflow run link on the page")
+    parser.add_argument("--scenario-dir", default=SCENARIO_DIR,
+                        help=f"scenario YAMLs, relative to --repo-root (default {SCENARIO_DIR})")
     parser.add_argument("--repo-root", type=Path, default=Path.cwd())
     args = parser.parse_args()
+    SCENARIO_DIR = args.scenario_dir
     stems = list_stems(args.repo_root)
     if args.plan:
         print(json.dumps({"scenario": stems, "count": len(stems)}))
@@ -639,8 +736,13 @@ def main() -> int:
         parser.error("--out is required unless --plan")
     kinds = classify(args.base, args.head, args.repo_root) if args.base and args.head else None
     args.out.mkdir(parents=True, exist_ok=True)
-    (args.out / "index.html").write_text(build_page(stems, args.out / "media", kinds))
-    print(f"[integration-review] wrote {args.out / 'index.html'} ({len(stems)} scenarios)",
+    media = args.out / "media"
+    (args.out / "index.html").write_text(
+        build_page(stems, media, kinds, args.head, args.run_url, args.repo, args.pr))
+    summary = results(load_timelines(stems, media), args.head)
+    (args.out / "results.json").write_text(json.dumps(summary, indent=1) + "\n")
+    print(f"[integration-review] wrote {args.out / 'index.html'} ({len(stems)} scenarios, "
+          f"{len(summary['failed'])} failed: {', '.join(summary['failed']) or 'none'})",
           file=sys.stderr)
     return 0
 

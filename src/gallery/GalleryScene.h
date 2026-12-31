@@ -8,6 +8,7 @@
 #include "game/Unit.h"
 #include "game/Weapon.h"
 #include "gfx/Mesh.h"
+#include "gfx/FigureMesh.h"
 #include "gfx/Shader.h"
 
 namespace gallery {
@@ -95,8 +96,8 @@ ViewState DefaultView(int itemIndex);
 // (exposed so tools/tests can reuse the exact mapping).
 tactics::Unit AnimationUnit(const GalleryItem& item, double t);
 
-// Owns the GL resources (one unshadowed lit shader + the shared cube and
-// sphere meshes) and renders one catalog item at loop time `t` into the
+// Owns the GL resources (an unshadowed lit shader, the figure skin,
+// and the shared prop meshes) and renders one catalog item at loop time `t` into the
 // bottom-left `width` x `height` rect of the current framebuffer.
 class GalleryRenderer {
  public:
@@ -108,6 +109,7 @@ class GalleryRenderer {
   gfx::Shader litShader_;
   gfx::CubeMesh cubeMesh_;
   gfx::SphereMesh sphereMesh_;
+  gfx::FigureMesh figureMesh_;
   // The selected street fixture's triangles, rebuilt when the item changes.
   gfx::LitTriangleMesh fixtureMesh_;
   int fixtureMeshItem_ = -1;

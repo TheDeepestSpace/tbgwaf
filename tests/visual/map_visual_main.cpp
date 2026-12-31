@@ -174,6 +174,27 @@ int main(int argc, char** argv) {
   exterior("city_shopfront_seed_7", {-9.3f, 4.0f, -24.6f}, -5, -0.81f, -0.23f, false, false);
   exterior("city_balconies_black_hot_seed_7", {19.8f, 6, 38.9f}, -1, -0.68f, 3.62f, true, false);
   exterior("city_escape_white_hot_seed_7", {-42.4f, 15, -13.6f}, -6, -0.45f, 2.1f, true, true);
+  // Look across the first water tank's ladder so the hoop spacing, drum
+  // proportions and slope of the lid read in both daylight and thermal.
+  for (uint32_t seed : {1u, 7u}) {
+    MapCase shot{"city_water_tank_seed_" + std::to_string(seed),
+                 tactics::GenerateUrbanMap(seed, gradeConfig), -13.2f, false, -0.56f};
+    const auto& details = shot.scene.massing;
+    const auto tank = std::find_if(details.begin(), details.end(),
+                                   [](const auto& d) { return d.tankRoofRise > 0; });
+    if (tank == details.end()) {
+      std::fprintf(stderr, "Missing water tank in seed %u\n", seed);
+      return 1;
+    }
+    const auto& ring = tank->footprint;
+    const glm::vec2 center = (ring[0] + ring[ring.size() / 2]) * 0.5f;
+    const glm::vec2 face = (ring[0] + ring[1]) * 0.5f - center;
+    shot.cameraTarget = {center.x, 0.5f * (tank->y0 + tank->y1 + tank->tankRoofRise), center.y};
+    shot.yawOffset = std::atan2(face.y, face.x) - gfx::OrbitCamera{}.Yaw() +
+                     (seed == 1 ? -0.6f : 0.6f);
+    shot.thermal = shot.npr = seed == 7;
+    cases.push_back(std::move(shot));
+  }
   tactics::MapGeneratorConfig terrainConfig = gradeConfig;
   terrainConfig.features.terrain.mode = tactics::FeatureMode::On;
   for (const uint32_t seed : kCitySeeds) {

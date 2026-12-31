@@ -1,0 +1,37 @@
+name: bomb_debris_mover_stops
+tags: [combat, bomb, physics, destruction, movement]
+description: >
+  Issue #527: a moving figure stops instead of walking into blast debris it can see. Red0 walks
+  east along the north face of a building. A bomb at the face goes off 1s into the round and throws
+  solid chunks across the stretch of street ahead of red0. Red0 sees them coming, stops short and
+  survives (before the fix it walked on into the debris and was knocked out). Blue0 is far away.
+
+camera:
+  target: [0, 0]
+  zoom: 24
+
+map:
+  half_extent: 12
+  obstacles:
+    - {center: [0, -1.5], half_extent: [2.5, 2.5], height: 6}
+
+units:
+  - {id: 0, team: blue, position: [-10, 0, -9], facing_degrees: 0}
+  - {id: 1, team: red, position: [-9, 0, 2], facing_degrees: 0}
+
+script:
+  - action: pass
+    actor: 0
+  - action: move
+    actor: 1
+    destination: [9, 0, 2]
+    comment: Planned straight along the face, past the blast spot.
+  - action: bomb
+    position: [0, 3, 1]
+    radius: 3.5
+    at: 1.0
+    comment: Goes off 1s in, with red0 at x = -5; the chunks cross the street ahead of it.
+  - action: commit
+  - assert: {unit: 1, alive: true}
+  - assert: {unit: 1, position: [-5.1, 0, 2], tolerance: 1.0}
+  - assert: {unit: 0, alive: true}

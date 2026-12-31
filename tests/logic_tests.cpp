@@ -6350,6 +6350,107 @@ void TestFallingChunkCrushesFigureInItsPath() {
   CHECK(game.GetScene().units[1].alive);
 }
 
+// A hand-authored chunk like FallingSlabChange's, but thrown along a straight
+// line from `from` to `to` (its centre) over `duration` seconds.
+WorldChange ThrownSlabChange(const glm::vec3& from, const glm::vec3& to, float at,
+                             float duration) {
+  WorldChange c = FallingSlabChange(glm::vec3(from.x, 0.0f, from.z), at, duration);
+  Obstacle& piece = c.pieces[0];
+  piece.footprint = {{from.x - 0.6f, from.z - 0.6f},
+                     {from.x + 0.6f, from.z - 0.6f},
+                     {from.x + 0.6f, from.z + 0.6f},
+                     {from.x - 0.6f, from.z + 0.6f}};
+  piece.bounds = AABB{glm::vec3(from.x - 0.6f, from.y - 0.3f, from.z - 0.6f),
+                      glm::vec3(from.x + 0.6f, from.y + 0.3f, from.z + 0.6f)};
+  DebrisFlight& flight = c.flights[0];
+  const int segments = std::max(1, static_cast<int>(std::lround(duration / kDebrisKeyDt)));
+  flight.keys.clear();
+  for (int k = 0; k <= segments; ++k) {
+    DebrisKey key;
+    key.position = glm::mix(from, to, static_cast<float>(k) / static_cast<float>(segments));
+    flight.keys.push_back(key);
+  }
+  return c;
+}
+
+// Issue #527: Blue walks north along x = -4 from z = -4 to z = 6 (4 m/s).
+// Red passes behind the wall. Returns the game after the round, with
+// `zAtBlast` the figure's z when the round clock reached `blastAt`.
+GameLogic RunDebrisWalk(const WorldChange& change, float blastAt, float* zAtBlast) {
+  Scene scene = BombWallScene();
+  scene.units[0].position = glm::vec3(-4.0f, 0.0f, -4.0f);
+  scene.units[0].facingYaw = 0.5f * kPi;  // Already facing up the path.
+  GameLogic game(scene);
+  CHECK(game.AcceptWorldChange(change));
+  game.ClickUnit(0, Team::Blue);
+  game.ChooseMove();
+  game.ClickGround(glm::vec3(-4.0f, 0.0f, 6.0f), Team::Blue);
+  CHECK(glm::distance(game.MoveChainEnd(), glm::vec3(-4.0f, 0.0f, 6.0f)) < 0.2f);
+  game.FinishMovePlan();
+  game.ClickUnit(1, Team::Red);
+  game.ChoosePass();
+  CHECK(game.CanCommitRound());
+  game.CommitRound();
+  int guard = 0;
+  *zAtBlast = 1e9f;
+  while (game.Mode() == InputMode::Executing && ++guard < 1000) {
+    game.Update(0.05f);
+    if (*zAtBlast > 1e8f && game.ExecutionElapsed() >= blastAt) {
+      *zAtBlast = game.GetScene().units[0].position.z;
+    }
+  }
+  return game;
+}
+
+// A chunk that falls in plain view onto the stretch of path the figure is
+// about to cross: unchecked, the figure would be under it as it comes down
+// (centre at z = 3, below head height from 1.44 s on, when the walk puts the
+// figure at z = 1.8..3.9 over 1.45..1.98 s). It stops short instead,
+// survives, and the rest of the move is dropped.
+void TestMoverStopsBeforeVisibleFallingChunk() {
+  float zAtBlast = 0.0f;
+  GameLogic game = RunDebrisWalk(FallingSlabChange(glm::vec3(-4.0f, 0.0f, 3.0f), 1.0f, 0.8f),
+                                 1.0f, &zAtBlast);
+  const Unit& blue = game.GetScene().units[0];
+  CHECK(zAtBlast > -0.5f && zAtBlast < 0.5f);  // Still walking when it was thrown.
+  CHECK(blue.alive);
+  CHECK(blue.position.z < 1.6f);  // Short of the chunk's near face (z = 2.4).
+  CHECK(blue.position.z > -1.0f);
+  CHECK(std::abs(blue.position.x + 4.0f) < 0.05f);
+  CHECK(game.GetScene().units[1].alive);
+}
+
+// The same walk with a chunk the figure cannot see: thrown along the path
+// from behind it, faster than it walks. Nothing changes -- it keeps walking
+// and the chunk runs it down.
+void TestMoverIgnoresDebrisOutOfSight() {
+  float zAtBlast = 0.0f;
+  GameLogic game = RunDebrisWalk(ThrownSlabChange(glm::vec3(-4.0f, 0.9f, -7.0f),
+                                                  glm::vec3(-4.0f, 0.9f, 7.0f), 1.0f, 1.4f),
+                                 1.0f, &zAtBlast);
+  CHECK(zAtBlast > -0.5f && zAtBlast < 0.5f);
+  const Unit& blue = game.GetScene().units[0];
+  CHECK(!blue.alive);
+  CHECK(blue.position.z > 3.0f);  // Kept walking until the chunk caught it.
+}
+
+// Cosmetic litter is no obstacle: the same visible fall, demoted to litter
+// too small to hurt, does not stop the walk.
+void TestMoverIgnoresVisibleLitter() {
+  WorldChange change = FallingSlabChange(glm::vec3(-4.0f, 0.0f, 3.0f), 1.0f, 0.8f);
+  change.flights[0].solid = false;
+  change.pieces[0].footprint = {{-4.14f, 2.86f}, {-3.86f, 2.86f}, {-3.86f, 3.14f}, {-4.14f, 3.14f}};
+  change.pieces[0].bounds.min.x = -4.14f;
+  change.pieces[0].bounds.max.x = -3.86f;
+  change.pieces[0].bounds.min.z = 2.86f;
+  change.pieces[0].bounds.max.z = 3.14f;
+  float zAtBlast = 0.0f;
+  GameLogic game = RunDebrisWalk(change, 1.0f, &zAtBlast);
+  const Unit& blue = game.GetScene().units[0];
+  CHECK(blue.alive);
+  CHECK(blue.position.z > 5.8f);  // Walked the whole way.
+}
+
 // A figure leaning on a thin wall (rail, deck edge) has its gun tip 0.3 aside
 // poked through it; the shot must still leave from the body side.
 void TestShotLeavesFromBodyWhenMuzzlePokesThroughLeanedWall() {
@@ -7300,6 +7401,9 @@ int main() {
   TestDebrisFollowsRoundClock();
   TestAirborneDebrisNeitherBlocksNorPreviews();
   TestFallingChunkCrushesFigureInItsPath();
+  TestMoverStopsBeforeVisibleFallingChunk();
+  TestMoverIgnoresDebrisOutOfSight();
+  TestMoverIgnoresVisibleLitter();
   TestDeadFiguresSeeThroughProbes();
   TestBuildingsContainingPoints();
   TestNavMeshRoutesAroundObstacle();

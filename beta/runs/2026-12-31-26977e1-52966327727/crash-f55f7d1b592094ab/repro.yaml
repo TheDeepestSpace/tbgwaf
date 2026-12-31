@@ -1,0 +1,26 @@
+# beta-tester repro (issue #458): crash-f55f7d1b592094ab
+# beta-mode: in-process
+# invariant: crash / SIGSEGV
+# case seed: 966327727095 (urban seed 96582), build 26977e1
+# shrunk from 21 to 14 steps
+# Re-run: tactics_beta_fuzzer --out DIR --recheck repro.yaml
+name: beta_966327727095
+tags: [beta-tester]
+lenient: true
+map:
+  generate: {type: urban, seed: 96582, elevated: true, features: {terrain: off}}
+script:
+  - {action: pass, actor: 3}
+  - {action: pass, actor: 0}
+  - {action: pass, actor: 1}
+  - {action: pass, actor: 2}
+  - {action: pass, actor: 4}
+  - {action: pass, actor: 5}
+  - {action: commit}
+  - {action: throw, actor: 0, at: [-82.576889, 0, -15.950242]}
+  - {action: pass, actor: 3}
+  - {action: pass, actor: 4}
+  - {action: pass, actor: 5}
+  - {action: throw, actor: 2, at: [-53.8067245, 0, 14.2377949]}
+  - {action: pass, actor: 1}
+  - {action: commit}

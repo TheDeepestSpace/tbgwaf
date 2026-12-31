@@ -186,9 +186,13 @@ void main() {
 const char* kColorFragmentShaderSrc = R"(#version 300 es
 precision mediump float;
 in vec4 vColor;
-out vec4 FragColor;
+layout(location = 0) out vec4 FragColor;
+// Enabled only for the aim selector. Alpha 1 replaces the mask even
+// while the selector's colour blends over the scene.
+layout(location = 1) out vec4 BlurMask;
 void main() {
   FragColor = vColor;
+  BlurMask = vec4(0.0, 0.0, 0.0, 1.0);
 }
 )";
 
@@ -350,9 +354,9 @@ uniform int uAmbientAlphaOut;
 uniform vec2 uSceneTone;
 uniform int uWater;
 uniform int uNpr;
-// G-buffer pass for outlining see-through geometry: 1 shell, 2 interior,
-// 3 interior drawn at the shell's opacity, 4 a stair seen through a slab.
-uniform int uFadedMark;
+// G-buffer tags: 1 shell, 2 interior, 3 interior drawn at the shell's
+// opacity, 4 stair seen through a slab, 5 solid diorama targets.
+uniform int uSurfaceMark;
 uniform int uCelBands;
 uniform float uCelSoftness;
 // Round maps (issue #398): the playable circle drawn as a thick dark line
@@ -606,10 +610,14 @@ void main() {
   // faded shell, 0.5 the pronounced interior, 0.625 an interior surface at
   // the shell's opacity, 0.375 a stair seen through a floor slab
   // (AmbientOcclusion kFadedOutline).
-  float fadedTag = uFadedMark == 1 ? 0.75
-                 : (uFadedMark == 2 ? 0.5
-                 : (uFadedMark == 3 ? 0.625 : (uFadedMark == 4 ? 0.375 : 1.0)));
-  WorldNormal = vec4(normal * 0.5 + 0.5, fadedTag);
+  float tag = 1.0;
+  if (uSurfaceMark == 1) tag = 0.75;
+  if (uSurfaceMark == 2) tag = 0.5;
+  if (uSurfaceMark == 3) tag = 0.625;
+  if (uSurfaceMark == 4) tag = 0.375;
+  // Flags and grenades keep their material shading but stay sharp.
+  if (uSurfaceMark == 5) tag = 0.875;
+  WorldNormal = vec4(normal * 0.5 + 0.5, tag);
   // Lit and thermal shading see the brick courses; shadows, texture
   // projection and the G-buffer keep the flat wall.
   float cavity;
@@ -751,6 +759,9 @@ void main() {
     FragColor = WithBoundary(vec4(vec3(clamp(gray, 0.0, 1.0)), uColor.a));
     return;
   }
+  // The plain lit view needs no normals. Reuse attachment 1 for the
+  // same blur mask as the AO/NPR composite (red 0 keeps a target sharp).
+  WorldNormal = vec4(tag == 1.0 ? 1.0 : 0.0);
   vec3 base = paint;
   if (uMonochrome != 0) base = vec3(dot(base, vec3(0.299, 0.587, 0.114)));
   FragColor = WithBoundary(vec4(base * lit, uColor.a));
@@ -2329,6 +2340,7 @@ unsigned long long DeckFingerprint(const tactics::Scene& scene) {
     mix(s.groundConnections.data(), s.groundConnections.size() * sizeof(glm::vec3));
     mix(&s.stair, sizeof(s.stair));
     mix(&s.climbProxy, sizeof(s.climbProxy));
+    mix(&s.facadeDrawn, sizeof(s.facadeDrawn));
   }
   return h;
 }
@@ -2360,13 +2372,22 @@ void BuildBeams(const tactics::Scene& scene, tactics::Beam::Paint paint, LitTria
 // edges hidden): decks, ramps, roof slabs, stoops and rear platforms are
 // scene-static, so re-tessellating them per frame (and per pane) is wasted
 // work once facade stoops multiply their count (issue #152).
-void BuildDeckMesh(const tactics::Scene& scene, LitTriangleMesh* mesh) {
-  LitVertices vertices;
-  std::vector<GLuint> indices;
-  std::vector<int> groups;
+// `facadeDrawn` balcony slabs go to `casterOnly` instead: the facade draws
+// their visible top, but the facade isn't a shadow caster, so the slab
+// still casts from the depth pass.
+void BuildDeckMesh(const tactics::Scene& scene, LitTriangleMesh* mesh,
+                   LitTriangleMesh* casterOnly) {
+  LitVertices vertices, casterVertices;
+  std::vector<GLuint> indices, casterIndices;
+  std::vector<int> groups, casterGroups;
   for (size_t i = 0; i < scene.walkSurfaces.size(); ++i) {
     if (scene.walkSurfaces[i].terrain) continue;
-    if (scene.walkSurfaces[i].climbProxy) {
+    if (scene.walkSurfaces[i].facadeDrawn) {
+      AppendSurfacePatch(scene.walkSurfaces[i].vertices, kDeckThickness, &casterVertices,
+                         &casterIndices);
+      casterGroups.resize(casterIndices.size() / 3, static_cast<int>(i));
+    }
+    if (scene.walkSurfaces[i].climbProxy || scene.walkSurfaces[i].facadeDrawn) {
       groups.resize(indices.size() / 3, static_cast<int>(i));
       continue;
     }
@@ -2379,6 +2400,7 @@ void BuildDeckMesh(const tactics::Scene& scene, LitTriangleMesh* mesh) {
     groups.resize(indices.size() / 3, static_cast<int>(i));
   }
   mesh->SetChunkedMesh(vertices, indices, BuildingGrid(scene), &groups);
+  casterOnly->SetChunkedMesh(casterVertices, casterIndices, BuildingGrid(scene), &casterGroups);
 }
 
 // One walk surface exactly as the deck mesh draws it (slab with shared chain
@@ -4439,7 +4461,7 @@ bool SceneRenderer::Init() {
     return false;
   }
   if (!thermalOcclusion_.Init()) {
-    std::fprintf(stderr, "Failed to compile the thermal ambient occlusion shaders\n");
+    std::fprintf(stderr, "Failed to compile the scene post-processing shaders\n");
     return false;
   }
   cubeMesh_.Init();
@@ -4476,6 +4498,7 @@ bool SceneRenderer::Init() {
   massingMesh_.Init();
   facadeMesh_.Init();
   deckMesh_.Init();
+  deckCasterMesh_.Init();
   for (auto& mesh : beamMeshes_) mesh.Init();
   obstacleMesh_.Init();
   obstacleCasterMesh_.Init();
@@ -4576,6 +4599,7 @@ void SceneRenderer::Destroy() {
   facadeRecessHoles_.clear();
   facadeKey_ = 0;
   deckMesh_.Destroy();
+  deckCasterMesh_.Destroy();
   for (auto& mesh : beamMeshes_) mesh.Destroy();
   beamKey_.clear();
   obstacleMesh_.Destroy();
@@ -5249,7 +5273,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   {
     const unsigned long long deckKey = DeckFingerprint(game.GetScene());
     if (deckKey != deckKey_) {
-      BuildDeckMesh(game.GetScene(), &deckMesh_);
+      BuildDeckMesh(game.GetScene(), &deckMesh_, &deckCasterMesh_);
       deckKey_ = deckKey;
     }
   }
@@ -5321,6 +5345,10 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     if (deckMesh_.HasGeometry()) {
       depthShader_.SetMat4("uLightMVP", lightSpaceMatrix_);
       deckMesh_.DrawVisible(inShadowMap);
+    }
+    if (deckCasterMesh_.HasGeometry()) {
+      depthShader_.SetMat4("uLightMVP", lightSpaceMatrix_);
+      deckCasterMesh_.DrawVisible(inShadowMap);
     }
     for (const auto& mesh : beamMeshes_) {
       if (!mesh.HasGeometry()) continue;
@@ -5447,10 +5475,13 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   // NPR on its own replaces the lit look; with the AO (thermal) view on it
   // layers screen-space outlines over that view instead.
   const bool npr = debug.npr && !debug.thermal;
-  const bool thermalAo = debug.thermal
-      ? thermalOcclusion_.Begin(width, height, debug.thermalBlackHot ? 0.86f : whiteHotVoid)
-      : (npr && thermalOcclusion_.Begin(width, height, 0.10f));
-  if ((debug.thermal || npr) && !thermalAo) {
+  const bool shade = debug.thermal || debug.npr;
+  const bool postProcess = shade || debug.diorama;
+  const bool captured = postProcess && thermalOcclusion_.Begin(
+      width, height, npr ? glm::vec3(0.10f) : voidColor, debug.diorama, shade);
+  // AO/NPR need the shaded composite; a diorama-only capture does not.
+  const bool thermalAo = captured && shade;
+  if (postProcess && !captured) {
     glBindFramebuffer(GL_FRAMEBUFFER, targetFramebuffer);
     glViewport(x, y, width, height);
     glScissor(x, y, width, height);
@@ -5880,7 +5911,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   litShader_.SetVec2("uSceneTone", glm::vec2(1.0f, 1.0f));
   litShader_.SetVec2("uWhiteHotTone", glm::vec2(debug.thermalWhiteHotGray,
                                                 std::max(debug.thermalWhiteHotContrast, 0.0f)));
-  const bool nprActive = npr && thermalAo;
+  const bool nprActive = npr && captured;
   litShader_.SetInt("uNpr", nprActive ? 1 : 0);
   litShader_.SetInt("uCelBands", std::clamp(debug.nprSettings.celBands, 2, 16));
   litShader_.SetFloat("uCelSoftness", std::clamp(debug.nprSettings.celSoftness, 0.0f, 1.0f));
@@ -6169,6 +6200,8 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
                    glm::vec4(kObstacleColor * 0.82f, 1.0f));
     }
   }
+  const bool diorama = captured && debug.diorama;
+  if (diorama) litShader_.SetInt("uSurfaceMark", 5);
   thermalMaterial(ThermalMaterial::Figure);
   litShader_.SetVec3("uBoundary", glm::vec3(0.0f));  // The line paints the world, not figures.
   for (const Unit& unit : game.GetScene().units) {
@@ -6191,8 +6224,13 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
         glm::scale(glm::mat4(1.0f), glm::vec3(tactics::constants::kGrenadeRadius));
     DrawLitModel(litShader_, sphereMesh_, viewProj, lightSpaceMatrix_, model, teamColor);
   }
+  if (diorama) litShader_.SetInt("uSurfaceMark", 0);
   litShader_.SetVec3("uBoundary", boundaryLine);
 
+  // Keep the whole 3D pane together until after FOV, tracers, blasts and
+  // plan previews. Only the final diorama composite uses the pane offset.
+  const GLuint sceneTarget = diorama ? thermalOcclusion_.DioramaTarget() : targetFramebuffer;
+  const int sceneX = diorama ? 0 : x, sceneY = diorama ? 0 : y;
   if (thermalAo) {
     // Voxel AO (issue #447): bake/refresh this pane's occupancy grid and
     // hand its binding to the composite. The bake is revision-gated, so a
@@ -6258,10 +6296,10 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       }
     }
     if (nprActive) {
-      thermalOcclusion_.CompositeNpr(targetFramebuffer, x, y, view, proj, debug.nprSettings,
+      thermalOcclusion_.CompositeNpr(sceneTarget, sceneX, sceneY, view, proj, debug.nprSettings,
                                      &debug.voxelAo, voxelGrid);
     } else {
-      thermalOcclusion_.Composite(targetFramebuffer, x, y, view, proj, debug.thermalBlackHot,
+      thermalOcclusion_.Composite(sceneTarget, sceneX, sceneY, view, proj, debug.thermalBlackHot,
                                   debug.thermalAo, &debug.voxelAo, voxelGrid,
                                   debug.npr ? &debug.nprSettings : nullptr, &lighting,
                                   &bounceLights);
@@ -6270,6 +6308,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, shadowDepthTex_);
   }
+  if (diorama) AmbientOcclusion::SetMaskWrites(false);
 
   // Issue #136: alpha-blended re-draw of the occluders marked above, sorted
   // front-to-back and stencil-capped so each pixel is blended exactly once
@@ -6384,7 +6423,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       // A plain building hides its whole interior behind the prism, the
       // roof-access flight included (PR #436 review).
       if (fadeSurface[i] && !walkSurfaces[i].dead && !walkSurfaces[i].climbProxy &&
-          !isPlainSolid(b)) {
+          !walkSurfaces[i].facadeDrawn && !isPlainSolid(b)) {
         const bool inInterior = b >= 0 && !isPlain(b);
         (inInterior ? interior : shell)
             .push_back({glm::distance(cameraPos, tactics::SurfaceCenter(walkSurfaces[i])), -1,
@@ -6455,7 +6494,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     }
     // Outlines apply to the see-through blocks in both the NPR view and the
     // NPR-over-AO view.
-    const bool fadedOutlines = thermalAo && debug.npr;
+    const bool fadedOutlines = captured && debug.npr;
     // The faded pieces are not drawn one by one (a mesh upload and a draw
     // call each, thousands per frame once the movement frontier fades the
     // enterable buildings around it, issue #400): each list is merged into
@@ -6680,7 +6719,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     };
     // `stairs`: -1 draws every interior surface (the colour pass), 1 only
     // the stair flights, 0 only the floor slabs. With `mark` the draws carry
-    // the uFadedMark class tag for the G-buffer pass feeding
+    // the uSurfaceMark class tag for the G-buffer pass feeding
     // CompositeFadedOutlines: a building's floor or stair stays an interior
     // there even at the shell's opacity (3), so its edge against the shell
     // is still outlined; `coveredTag` re-tags the draw as a stair seen
@@ -6702,7 +6741,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
           step.indexCount += steps[++i].indexCount;
         }
         thermalMaterial(static_cast<ThermalMaterial>(step.material));
-        if (mark) litShader_.SetInt("uFadedMark", coveredTag ? 4 : (step.pronounced ? 2 : 3));
+        if (mark) litShader_.SetInt("uSurfaceMark", coveredTag ? 4 : (step.pronounced ? 2 : 3));
         if (step.kind == FadedBatch::Step::Kind::Box) {
           const tactics::Obstacle& obstacle = obstacles[step.index];
           DrawBoxLit(litShader_, cubeMesh_, viewProj, lightSpaceMatrix_, obstacle.bounds.min,
@@ -6715,7 +6754,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     const auto drawShellGeometry = [&](bool mark) {
       FadedBatch& batch = (mark ? fadedShellMark_ : fadedShell_)[fadedPane];
       refreshShell(batch, mark);
-      if (mark) litShader_.SetInt("uFadedMark", 1);
+      if (mark) litShader_.SetInt("uSurfaceMark", 1);
       for (const FadedBatch::Step& step : batch.steps) {
         thermalMaterial(static_cast<ThermalMaterial>(step.material));
         if (step.kind == FadedBatch::Step::Kind::Run) {
@@ -7129,11 +7168,11 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       glStencilMask(0x00);
       drawShellGeometry(true);
       glStencilMask(0xFF);
-      litShader_.SetInt("uFadedMark", 0);
+      litShader_.SetInt("uSurfaceMark", 0);
       glDisable(GL_STENCIL_TEST);
-      glBindFramebuffer(GL_FRAMEBUFFER, targetFramebuffer);
-      glViewport(x, y, width, height);
-      glScissor(x, y, width, height);
+      glBindFramebuffer(GL_FRAMEBUFFER, sceneTarget);
+      glViewport(sceneX, sceneY, width, height);
+      glScissor(sceneX, sceneY, width, height);
       glDepthMask(GL_TRUE);
     }
     glEnable(GL_BLEND);
@@ -7173,13 +7212,13 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     glDepthMask(GL_TRUE);
     glDisable(GL_BLEND);
     if (fadedOutlines) {
-      thermalOcclusion_.CompositeFadedOutlines(targetFramebuffer, x, y, view, proj,
+      thermalOcclusion_.CompositeFadedOutlines(sceneTarget, sceneX, sceneY, view, proj,
                                                debug.nprSettings, kOccluderFadeOpacity,
                                                kInteriorFadeOpacity);
     }
   }
 
-  if (debug.thermal) ApplyThermalSensor(x, y, width, height);
+  if (debug.thermal) ApplyThermalSensor(sceneX, sceneY, width, height);
 
   // Navmesh boundary debug overlay (opaque lines, depth-tested like the
   // scene geometry so cells hidden behind obstacles/hills read correctly).
@@ -7357,6 +7396,11 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     }
     return lit;
   };
+  const auto drawSelector = [&](const glm::vec3& point) {
+    if (diorama) AmbientOcclusion::SetMaskWrites(true);
+    DrawAimMarker(colorShader_, aimOverlayMesh_, viewProj, point, aimColor);
+    if (diorama) AmbientOcclusion::SetMaskWrites(false);
+  };
   const Unit* aimingShooter = nullptr;
   if (overlays.selectionHighlight && overlays.showShotCone) {
     if (const Unit* selected = game.FindUnit(*game.SelectedUnitId())) {
@@ -7412,9 +7456,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       glDepthFunc(GL_LESS);
       // A planned shot keeps its "+" selector until the commit, like a
       // planned move keeps its destination ghost.
-      if (coneAim) {
-        DrawAimMarker(colorShader_, aimOverlayMesh_, viewProj, *coneAim, aimColor);
-      }
+      if (coneAim) drawSelector(*coneAim);
     }
   }
   // The unconfirmed "+" selector the aiming player has placed, acid green
@@ -7422,7 +7464,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   if (overlays.aimMarker) {
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LEQUAL);
-    DrawAimMarker(colorShader_, aimOverlayMesh_, viewProj, *overlays.aimMarker, aimColor);
+    drawSelector(*overlays.aimMarker);
     glDepthFunc(GL_LESS);
   }
   glDisable(GL_POLYGON_OFFSET_FILL);
@@ -8272,6 +8314,11 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       // target's torso (plus the "+" marker) is the whole preview, same as
       // a planned free-aim shot.
     }
+  }
+  if (diorama) {
+    thermalOcclusion_.CompositeDiorama(targetFramebuffer, x, y, proj,
+                                       glm::length(camera.Position() - camera.target),
+                                       debug.dioramaSettings);
   }
   glDisable(GL_SCISSOR_TEST);
 }

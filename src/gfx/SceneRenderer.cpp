@@ -495,9 +495,16 @@ vec4 WithBoundary(vec4 color) {
 // half extents mark non-block geometry (ground, figures, debris prisms),
 // which keeps hard edges. uBevelStrength blends between the hard and the
 // rounded normal.
+//
+// A negative Y half extent marks a destruction piece (issue #531) carrying
+// the box of the intact block it was cut from: only fragments on that box's
+// surface (a face parallel to a box face, lying on it) round, so its
+// untouched edges keep their bevel and its torn faces stay hard.
 vec3 BevelNormal(vec3 n) {
   if (uBevelRadius <= 0.0 || uBevelStrength <= 0.0) return n;
   vec3 h = vBevelB.xyz;
+  bool surfaceOnly = h.y < 0.0;
+  h.y = abs(h.y);
   if (h.x <= 0.0 || h.y <= 0.0 || h.z <= 0.0) return n;
   // Thin pieces cap the radius so opposite faces never share a bevel.
   float r = min(uBevelRadius, min(h.x, min(h.y, h.z)) * 0.95);
@@ -505,6 +512,12 @@ vec3 BevelNormal(vec3 n) {
   vec2 u = vec2(vBevelA.w, vBevelB.w);  // The box's U axis in world XZ.
   vec3 d = vWorldPos - vBevelA.xyz;
   vec3 p = vec3(dot(d.xz, u), d.y, dot(d.xz, vec2(-u.y, u.x)));
+  if (surfaceOnly) {
+    vec3 ln = abs(vec3(dot(n.xz, u), n.y, dot(n.xz, vec2(-u.y, u.x))));
+    vec3 gap = abs(abs(p) - h);
+    float off = ln.x > 0.999 ? gap.x : ln.y > 0.999 ? gap.y : ln.z > 0.999 ? gap.z : 1.0;
+    if (off > 0.01) return n;
+  }
   vec3 q = abs(p) - (h - vec3(r));
   vec3 rounded = max(q, vec3(0.0));
   float len = length(rounded);
@@ -2415,9 +2428,9 @@ unsigned long long ObstacleFingerprint(const tactics::Scene& scene) {
 // as a block: a plain bounds box, or a 4-point rectangular footprint (yawed
 // building wall pieces, collapse slabs). Out-params are the box center,
 // half extents along (U, world Y, V) and the unit U axis in world XZ.
-// False for everything else: fractured pieces with a torn `profile` keep
-// their hard edges, and non-rectangular convex footprints have no box frame
-// (noted in the PR as the chamfered-mesh follow-up).
+// False for everything else: a torn `profile` or a non-rectangular convex
+// footprint has no box frame of its own (destruction pieces borrow their
+// intact block's instead, see StampBevelBox).
 bool ObstacleBevelBox(const tactics::Obstacle& o, glm::vec3* center, glm::vec3* half,
                       glm::vec2* axis) {
   if (!o.profile.empty()) return false;
@@ -2451,12 +2464,28 @@ bool ObstacleBevelBox(const tactics::Obstacle& o, glm::vec3* center, glm::vec3* 
 // Fills the bevel boxes of the vertices appended for one obstacle:
 // `boxes` is the parallel per-vertex array handed to SetBevelBoxes, grown
 // (zero-filled) to the vertex count either way so the two stay aligned.
+//
+// A destruction piece (issue #531) is stamped with the box of the intact
+// block it was cut from, not its own: the faces it kept on that block's
+// surface round exactly the edges they did before the blast, and the seams
+// between pieces (layer cuts across an untouched face) gain no edge of
+// their own. Such boxes carry a negative Y half extent, the shader's flag
+// to round only fragments on the box surface, so the torn faces inside the
+// old block keep hard edges.
 void StampBevelBox(const tactics::Obstacle& obstacle, size_t firstVertex, size_t vertexCount,
                    std::vector<LitTriangleMesh::BevelBox>* boxes) {
   boxes->resize(vertexCount);
   glm::vec3 center, half;
   glm::vec2 axis;
-  if (!ObstacleBevelBox(obstacle, &center, &half, &axis)) return;
+  if (obstacle.intact.valid) {
+    tactics::Obstacle block;
+    block.bounds = obstacle.intact.bounds;
+    block.footprint = obstacle.intact.footprint;
+    if (!ObstacleBevelBox(block, &center, &half, &axis)) return;
+    half.y = -half.y;
+  } else if (!ObstacleBevelBox(obstacle, &center, &half, &axis)) {
+    return;
+  }
   for (size_t v = firstVertex; v < vertexCount; ++v) {
     (*boxes)[v].a = glm::vec4(center, axis.x);
     (*boxes)[v].b = glm::vec4(half, axis.y);

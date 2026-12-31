@@ -139,6 +139,20 @@ struct Obstacle {
   // LOS/raycast and rendering honour it, and the ground navmesh narrows the
   // footprint to where the silhouette crosses a figure's body band.
   std::vector<glm::vec2> profile;
+  // Destruction pieces only (issue #531): the intact block this piece was
+  // cut from -- its `bounds` and `footprint` before the first fracture,
+  // carried down through every later re-cut. Render-only: the soft edge
+  // bevel (issue #448) keeps rounding the original block's edges on the
+  // faces still on its surface, so an untouched edge looks the same before
+  // and after a collapse elsewhere on the block, while torn faces stay hard.
+  // Derived by ApplyWorldChange on every peer (never serialized or
+  // compared); `valid` false on everything else.
+  struct IntactBlock {
+    bool valid = false;
+    AABB bounds;
+    std::vector<glm::vec2> footprint;
+  };
+  IntactBlock intact;
   // Rubble only: the chunk's true body, a convex prism of `outline` (local
   // x, y; counter-clockwise) extruded +-thickness/2 along local z, posed by
   // `pose` (local -> world). `footprint` / `bounds` are its vertical

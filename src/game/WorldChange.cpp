@@ -32,6 +32,22 @@ bool SameObstacle(const Obstacle& a, const Obstacle& b) {
          a.rubble.pose == b.rubble.pose;
 }
 
+// A fracture piece of `source` remembers the intact block it came from
+// (Obstacle::intact): the source's own record when it is itself a piece,
+// else the source's shape. A profiled source with no record (none in
+// practice) has no box to hand down.
+void InheritIntactBlock(const Obstacle& source, Obstacle* piece) {
+  if (source.intact.valid) {
+    piece->intact = source.intact;
+  } else if (source.profile.empty()) {
+    piece->intact.valid = true;
+    piece->intact.bounds = source.bounds;
+    piece->intact.footprint = source.footprint;
+  } else {
+    piece->intact = Obstacle::IntactBlock{};
+  }
+}
+
 void RefreshBuildingLiveness(Scene* scene, int building) {
   if (building < 0 || building >= static_cast<int>(scene->buildings.size())) return;
   Building& b = scene->buildings[building];
@@ -435,6 +451,7 @@ bool ApplyWallHole(Scene* scene, const WorldChange& c) {
     Obstacle out = wall;
     out.dead = false;
     out.profile.clear();
+    InheritIntactBlock(wall, &out);
     out.footprint = {s0, s1, s1 + tv, s0 + tv};
     out.bounds.min = glm::vec3(1e30f, lo.y, 1e30f);
     out.bounds.max = glm::vec3(-1e30f, hi.y, -1e30f);
@@ -779,10 +796,12 @@ bool ApplyWorldChange(Scene* scene, const WorldChange& c) {
         f.edgeA = a;
         f.edgeB = b;
       }
+      const Obstacle target = scene->obstacles[c.target];  // Copy: killed next.
       KillObstacle(scene, c.target);
       for (const Obstacle& piece : c.pieces) {
         Obstacle p = piece;
         p.dead = false;
+        InheritIntactBlock(target, &p);
         scene->obstacles.push_back(std::move(p));
       }
       // Pieces carrying the building index keep it alive.

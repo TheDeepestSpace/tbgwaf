@@ -454,6 +454,7 @@ class SceneRenderer {
   // batched into one static mesh for the shadow and lit passes; the
   // per-surface path remains only for the camera-fade re-draw.
   LitTriangleMesh deckMesh_;
+  LitTriangleMesh deckCasterMesh_;  // Facade-drawn balcony slabs: shadow pass only.
   std::array<LitTriangleMesh, static_cast<size_t>(tactics::Beam::Paint::Count)> beamMeshes_;
   std::vector<tactics::Beam> beamKey_;
   unsigned long long beamOwnersKey_ = 0;

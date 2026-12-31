@@ -86,12 +86,21 @@ class Harness {
     glDeleteTextures(1, &color_);
     glDeleteFramebuffers(1, &fbo_);
   }
-  Probe Render(const tactics::Scene& scene, const gfx::OrbitCamera& camera) {
+  // `aoView`: the app's AO view with its sun shadows fully visible. It
+  // shades by the shadow term alone (no N.L), so it shows what the shadow
+  // map says about faces turned away from the sun.
+  Probe Render(const tactics::Scene& scene, const gfx::OrbitCamera& camera,
+               bool aoView = false) {
     tactics::GameLogic game(scene);
     Probe probe;
     probe.viewProj = camera.ProjectionMatrix(float(kWidth) / kHeight) * camera.ViewMatrix();
     gfx::RenderDebugOptions options;
     options.disableFov = true;
+    if (aoView) {
+      options.thermal = true;
+      options.thermalShadowVisibility = 1.0f;
+      options.thermalShadowDarkness = 0.6f;
+    }
     probe.lit = Draw(game, camera, options);
     options.disableShadows = true;
     probe.unshadowed = Draw(game, camera, options);
@@ -218,6 +227,40 @@ float GroundEdgeError(Harness& harness, float mapHalfExtent, float top, float zo
   return lit - edgeX;
 }
 
+// A wall turned away from the sun is shadowed all the way to its roof line
+// and corners: no lit fringe where the depth bias outruns the distance to
+// the silhouette. Seen in the AO view, which has no N.L term to hide it.
+void CheckBackFacingWall(Harness& harness, float mapHalfExtent, float zoom,
+                         const std::string& name) {
+  constexpr float kRoof = 12.0f;
+  tactics::Scene scene;
+  scene.mapHalfExtent = mapHalfExtent;
+  scene.obstacles.push_back(Box({-3.0f, 0.0f, -3.0f}, {3.0f, kRoof, 3.0f}));
+  const float x = 3.005f;  // The east wall: the sun ray leaves through it.
+  gfx::OrbitCamera camera;
+  SetYaw(&camera, 0.0f);  // From the east.
+  camera.target = glm::vec3(x, kRoof - 2.0f, 0.0f);
+  camera.FitToExtent(zoom);
+  const Probe probe = harness.Render(scene, camera, /*aoView=*/true);
+  Save(probe, name);
+  const float full = probe.Darkening({x, kRoof - 6.0f, 0.0f});
+  Require(full > 12.0f, name + ": wall facing away from the sun is not shadowed");
+  // Stay a couple of screen pixels inside the wall's outline.
+  const float inset = 0.05f + zoom * 0.01f;
+  for (float y = kRoof - 6.0f; y <= kRoof - inset; y += 0.02f) {
+    for (float z : {inset - 3.0f, -2.0f, 0.0f, 2.0f, 3.0f - inset}) {
+      const glm::vec3 p(x, y, z);
+      if (!probe.InPane(p)) continue;
+      if (probe.Darkening(p) < full * 0.8f) {
+        char where[96];
+        std::snprintf(where, sizeof where, ": lit fringe %.2f m below the roof line at z=%.2f",
+                      kRoof - y, z);
+        Require(false, name + where);
+      }
+    }
+  }
+}
+
 // The light depth range follows the view, not the map, and keeps every
 // caster in the height band inside [0, 1] anywhere in the window.
 void CheckFit() {
@@ -253,6 +296,11 @@ void Check(Harness& harness) {
         const float error = WallEdgeError(harness, extent, gap, zoom, name);
         std::printf("%-26s edge error %+.3f m (tolerance %.3f)\n", name, error, tolerance);
         ok &= std::fabs(error) <= tolerance;
+      }
+      {
+        char name[64];
+        std::snprintf(name, sizeof name, "backwall_map%.0f_zoom%.0f", extent, zoom);
+        CheckBackFacingWall(harness, extent, zoom, name);
       }
       for (float top : {0.9f, 3.0f}) {
         char name[64];

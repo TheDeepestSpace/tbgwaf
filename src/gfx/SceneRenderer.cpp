@@ -518,10 +518,18 @@ vec3 BevelNormal(vec3 n) {
 
 float ComputeShadow(vec3 normal) {
   if (uDisableShadows != 0) return 0.0;
+  // A face turned away from the sun is in its own shadow whatever the map
+  // says. The slope-scaled bias below is at its largest there, so the map
+  // alone left such walls lit within a bias of their roof line and corners
+  // (the AO view shades by this value without an N.L term). Ramp in over
+  // the last few degrees before the terminator.
+  float facing = dot(normal, -uLightDir);
+  float selfShadow = 1.0 - smoothstep(0.0, 0.08, facing);
+  if (selfShadow >= 1.0) return 1.0;
   vec3 proj = vLightSpacePos.xyz / vLightSpacePos.w;
   proj = proj * 0.5 + 0.5;
   if (proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0 || proj.z > 1.0) {
-    return 0.0;  // Outside the light's frustum: treat as unshadowed.
+    return selfShadow;  // Outside the light's frustum: no cast shadow.
   }
   float currentDepth = proj.z;
   // Bias in world units (issue #519), converted to normalized light depth.
@@ -531,7 +539,7 @@ float ComputeShadow(vec3 normal) {
   // surfaces and their simplified shadow casters (solid walls behind
   // recessed facades, prop depth proxies). Neither depends on the map's
   // size or the light depth range.
-  float cosTheta = clamp(dot(normal, -uLightDir), 0.0, 1.0);
+  float cosTheta = clamp(facing, 0.0, 1.0);
   float tanTheta = min(sqrt(1.0 - cosTheta * cosTheta) / max(cosTheta, 1e-3), 6.0);
   float biasMeters = max(uShadowTexelMeters * (1.0 + 1.5 * tanTheta),
                          0.05 + 0.15 * (1.0 - cosTheta));
@@ -544,7 +552,7 @@ float ComputeShadow(vec3 normal) {
       shadow += (currentDepth - bias) > sampledDepth ? 1.0 : 0.0;
     }
   }
-  return shadow / 9.0;
+  return max(shadow / 9.0, selfShadow);
 }
 
 float FadedAoShade() {

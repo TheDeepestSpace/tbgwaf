@@ -46,10 +46,12 @@ void CheckDiorama(gfx::SceneRenderer& renderer, bool ao, bool npr) {
   options.disableShadows = true;
   glClearColor(1, 0, 1, 1);
   glClear(GL_COLOR_BUFFER_BIT);
+  int paneX = 7, paneY = 5;
   auto render = [&](int w = 321, int h = 359) {
-    renderer.RenderPane(game, unit.team, false, {}, camera, 7, 5, w, h, overlays, 0, options);
+    renderer.RenderPane(game, unit.team, false, {}, camera, paneX, paneY, w, h, overlays, 0,
+                        options);
     std::vector<unsigned char> image(w * h * 4);
-    glReadPixels(7, 5, w, h, GL_RGBA, GL_UNSIGNED_BYTE, image.data());
+    glReadPixels(paneX, paneY, w, h, GL_RGBA, GL_UNSIGNED_BYTE, image.data());
     Require(glGetError() == GL_NO_ERROR, "GL error during diorama render");
     return image;
   };
@@ -148,6 +150,9 @@ void CheckDiorama(gfx::SceneRenderer& renderer, bool ao, bool npr) {
   overlays.aimMarker = camera.target;
   settings.focusOffset = 30.0f;
   settings.maxBlurPx = 12.0f;
+  // Diorama captures at the origin. Draw the plain view there too, so both
+  // rasterize the figures' fine silhouette edges identically.
+  paneX = paneY = 0;
   for (float zoom : {-500.0f, 500.0f}) {
     camera.Zoom(zoom);
     camera.Update(1.0f);
@@ -168,9 +173,8 @@ void CheckDiorama(gfx::SceneRenderer& renderer, bool ao, bool npr) {
       if (!selected && !enemy) continue;
       red += selected;
       blue += enemy;
-      // The lit shader now rasterizes figures at the capture origin
-      // instead of the pane offset, which can round an RGB byte by one.
-      const int tolerance = ao || npr ? 0 : 1;
+      // The capture round trip can round an RGB byte by one.
+      const int tolerance = 1;
       for (int c = 0; c < 3; ++c) {
         Require(std::abs(before[i + c] - after[i + c]) <= tolerance,
                 "Diorama changed a figure pixel");

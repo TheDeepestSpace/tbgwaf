@@ -36,6 +36,7 @@ namespace {
 //   0x7d1f0b2du   enterable      which parcels are hollow
 //   0x61c88647u   roof access    free-vs-anchored roof stair, bulkhead, wall pick
 //   0x3a55196eu   massing          parapets, roof furniture, awnings
+//   0xcda412b7u   water tanks      drum proportions and lid pitch
 //   0x51f0a3c9u   facades          door spots, stoops, rear platforms, window grids
 //   0x6c57f00du   furniture        feature presence, then curb-side item stations/kinds
 //   0x8a513d21u   parking meters   metered vs. plain posts per block edge
@@ -3823,6 +3824,7 @@ constexpr uint32_t kArchetypeStream = 0xa5c47e75u;  // Floors, variants, setback
 constexpr uint32_t kEnterableStream = 0x7d1f0b2du;   // Which parcels are hollow.
 constexpr uint32_t kRoofStream = 0x61c88647u;        // Roof access draws (issue #160).
 constexpr uint32_t kMassingStream = 0x3a55196eu;    // Parapets, roof furniture, awnings.
+constexpr uint32_t kTankStream = 0xcda412b7u;
 
 // Street-class-weighted kind table, Residential/MixedUse/Office/Commercial/
 // Garage (Civic is reserved for the landmark towers). Artery frontage leans
@@ -6723,6 +6725,7 @@ void EmitRoofSlabs(Scene* scene, size_t firstBuilding = 0) {
 void EmitMassing(Scene* scene, const std::vector<Parcel>& parcels, uint32_t seed,
                  size_t firstBuilding = 0) {
   Rng rng(seed ^ kMassingStream);
+  Rng tanks(seed ^ kTankStream);
   constexpr float kParapetThickness = 0.25f;
   // Elbow height over the roof walk: inside kAttackMinHeight..kAttackMaxHeight
   // and below constants::kMuzzleHeight, so a figure leaning on it really can
@@ -6732,7 +6735,7 @@ void EmitMassing(Scene* scene, const std::vector<Parcel>& parcels, uint32_t seed
   constexpr float kAwningDepth = 1.1f;  // Over the 1.5 sidewalk, short of the curb.
   constexpr float kAwningThickness = 0.15f;
   struct Fixture { float along, across, height; };
-  const Fixture kTank{1.2f, 1.2f, 1.5f}, kAc{0.9f, 0.6f, 0.6f}, kBulkhead{2.2f, 1.6f, 1.3f};
+  const Fixture kTank{1.2f, 1.2f, 1.6f}, kAc{0.9f, 0.6f, 0.6f}, kBulkhead{2.2f, 1.6f, 1.3f};
 
   for (size_t bi = firstBuilding; bi < scene->buildings.size(); ++bi) {
     const Building& b = scene->buildings[bi];
@@ -6893,8 +6896,24 @@ void EmitMassing(Scene* scene, const std::vector<Parcel>& parcels, uint32_t seed
             overlaps |= glm::distance(centre, other) < r + halfDiag + 0.3f;
           }
           if (overlaps) continue;
-          push(MassingDetail::Kind::RoofFixture, {corners[0], corners[1], corners[2], corners[3]},
-               roofTop, roofTop + f.height);
+          if (&f == &kTank) {
+            // Keep the square placement test and its reserved disc so the
+            // rest of the roof (and every subsequent roof) rolls as before.
+            // A round drum can use the corners' spare room on a wide roof.
+            const float radius = std::min(tanks.Float(0.65f, halfDiag),
+                                          DistanceToPolygonEdges(centre, roof) - margin);
+            const float height = std::min(f.height, radius * tanks.Float(1.9f, 2.3f));
+            std::vector<glm::vec2> ring;
+            constexpr int kSides = 12;
+            for (int i = 0; i < kSides; ++i) {
+              ring.push_back(centre + radius * Rotate(along, 2.0f * kPi * i / kSides));
+            }
+            push(MassingDetail::Kind::RoofFixture, std::move(ring), roofTop, roofTop + height);
+            scene->massing.back().tankRoofRise = radius * tanks.Float(0.42f, 0.72f);
+          } else {
+            push(MassingDetail::Kind::RoofFixture, {corners[0], corners[1], corners[2], corners[3]},
+                 roofTop, roofTop + f.height);
+          }
           placed.emplace_back(centre, halfDiag);
           break;
         }

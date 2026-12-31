@@ -302,6 +302,9 @@ struct MassingDetail {
   std::vector<glm::vec3> top;
   float depth = 0.0f;
   bool dead = false;  // Its building was removed: footprint/top cleared, never drawn.
+  // Intact rooftop water tank only. The drum is the sight/blocking prism.
+  // Its conical lid and fittings come off when a cut leaves prism fragments.
+  float tankRoofRise = 0.0f;
 };
 
 // A window or door on a generated building's facade (issue #152, roadmap

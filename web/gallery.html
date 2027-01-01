@@ -55,6 +55,25 @@
       }
       #sidebar button.item:hover { background: #24262b; }
       #sidebar button.item.active { background: #2d4a7a; }
+      /* Building seed variants (issue #560): chips under the active kind. */
+      #sidebar .variants {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+        padding: 4px 0 8px 8px;
+      }
+      #sidebar .variants button {
+        background: #1d1f23;
+        border: 1px solid #2a2c31;
+        border-radius: 4px;
+        color: #c8cbd0;
+        font-size: 11px;
+        padding: 2px 6px;
+        cursor: pointer;
+      }
+      #sidebar .variants button:hover { border-color: #8ab4ff; }
+      #sidebar .variants button.active { background: #2d4a7a; border-color: #2d4a7a; color: #fff; }
+      #sidebar .variants .note { flex-basis: 100%; font-size: 11px; color: #9aa0a6; }
       #main {
         flex: 1 1 auto;
         display: flex;
@@ -366,6 +385,7 @@
           mapSeedsEl.style.display = "block";
           blastShotsEl.style.display = "";
           buttons.forEach(function (b) { b.classList.remove("active"); });
+          showVariants(-1);
           if (blastShotsBtn) blastShotsBtn.classList.remove("active");
           mapSeedsBtn.classList.add("active");
         }
@@ -376,8 +396,53 @@
           mapSeedsEl.style.display = "";
           blastShotsEl.style.display = "block";
           buttons.forEach(function (b) { b.classList.remove("active"); });
+          showVariants(-1);
           if (mapSeedsBtn) mapSeedsBtn.classList.remove("active");
           blastShotsBtn.classList.add("active");
+        }
+
+        // Building seed variants (issue #560): a chip per seed under the
+        // selected kind, variant 0 (the default pick) first. Listing them
+        // runs the variant scan (one city generation per seed, once per page
+        // load), so it is deferred a tick to let the default view draw first.
+        var variantsEl = document.createElement("div");
+        variantsEl.className = "variants";
+        var variantButtons = [];
+        function selectVariant(v) {
+          mod.ccall("gallery_select_variant", null, ["number"], [v]);
+          variantButtons.forEach(function (b, k) { b.classList.toggle("active", k === v); });
+        }
+        function showVariants(i) {
+          variantsEl.innerHTML = "";
+          variantButtons = [];
+          if (i < 0 || mod.ccall("gallery_item_kind", "number", ["number"], [i]) !== 3) {
+            if (variantsEl.parentNode) variantsEl.parentNode.removeChild(variantsEl);
+            return;
+          }
+          buttons[i].insertAdjacentElement("afterend", variantsEl);
+          var note = document.createElement("span");
+          note.className = "note";
+          note.innerText = "Finding seed variants...";
+          variantsEl.appendChild(note);
+          setTimeout(function () {
+            if (mod.ccall("gallery_selected", "number", [], []) !== i) return;
+            var n = mod.ccall("gallery_building_variant_count", "number", ["number"], [i]);
+            var min = mod.ccall("gallery_building_variant_min", "number", [], []);
+            note.innerText = n + " seed variant" + (n === 1 ? "" : "s") +
+                (n < min ? " (only " + n + " distinct found in the seed range)" : "");
+            for (var v = 0; v < n; ++v) {
+              var seed = mod.ccall("gallery_building_variant_seed", "number",
+                                   ["number", "number"], [i, v]);
+              var b = document.createElement("button");
+              b.innerText = "seed " + seed;
+              b.title = v === 0 ? "Default pick" : "Variant " + (v + 1) + " of " + n;
+              b.onclick = selectVariant.bind(null, v);
+              variantsEl.appendChild(b);
+              variantButtons.push(b);
+            }
+            var cur = mod.ccall("gallery_selected_variant", "number", [], []);
+            variantButtons.forEach(function (b, k) { b.classList.toggle("active", k === cur); });
+          }, 50);
         }
 
         function select(i) {
@@ -389,6 +454,7 @@
           if (blastShotsBtn) blastShotsBtn.classList.remove("active");
           mod.ccall("gallery_select", null, ["number"], [i]);
           buttons.forEach(function (b, k) { b.classList.toggle("active", k === i); });
+          showVariants(i);
         }
         select(0);
 

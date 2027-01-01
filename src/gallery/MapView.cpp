@@ -53,20 +53,36 @@ void MapView::Render(float dt, int width, int height) {
                        camera_, 0, 0, width, height, {}, 0, debug);
 }
 
-void MapView::ShowBuilding(tactics::BuildingKind kind) {
-  auto it = buildings_.find(kind);
-  if (it == buildings_.end()) {
-    BuildingShowcase show = MakeBuildingShowcase(kind);
+void MapView::ShowBuilding(tactics::BuildingKind kind, int variant) {
+  auto it = std::find_if(buildings_.begin(), buildings_.end(), [&](const Building& b) {
+    return b.kind == kind && b.variant == variant;
+  });
+  if (it != buildings_.end()) {
+    buildings_.splice(buildings_.begin(), buildings_, it);
+  } else {
+    BuildingShowcase show;
+    if (variant == 0) {
+      show = MakeBuildingShowcase(kind);
+    } else {
+      const std::vector<uint32_t>& seeds = BuildingVariantSeeds(kind);
+      if (variant > 0 && variant < static_cast<int>(seeds.size())) {
+        show = MakeBuildingShowcase(kind, seeds[variant]);
+      }
+    }
     Building entry;
+    entry.kind = kind;
+    entry.variant = variant;
     if (show.building >= 0) {
       entry.focus = show.focus;
       entry.frontYaw = show.frontYaw;
       entry.distance = show.viewDistance;
       entry.game = std::make_unique<tactics::GameLogic>(std::move(show.scene));
     }
-    it = buildings_.emplace(kind, std::move(entry)).first;
+    buildings_.push_front(std::move(entry));
+    if (buildings_.size() > kMaxCachedBuildings) buildings_.pop_back();
   }
-  building_ = it->second.game ? &it->second : nullptr;
+  it = buildings_.begin();
+  building_ = it->game ? &*it : nullptr;
   buildingYaw_ = 0.0f;
   buildingCamera_ = gfx::OrbitCamera();
   if (!building_) return;

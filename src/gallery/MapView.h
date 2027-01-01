@@ -1,7 +1,7 @@
 #pragma once
 
 #include <cstdint>
-#include <map>
+#include <list>
 #include <memory>
 #include <string>
 
@@ -19,8 +19,9 @@ namespace gallery {
 //   the playable circle, where the map kind has one), without figures or fog,
 //   in greyscale. Camera input mirrors the game: left-drag pans, right-drag
 //   rotates, wheel zooms.
-// - Building items: one BuildingShowcase per kind, in colour, the camera
-//   circling it once per loop; drag turns the orbit, wheel zooms.
+// - Building items: one BuildingShowcase per kind and seed variant, in
+//   colour, the camera circling it once per loop; drag turns the orbit,
+//   wheel zooms.
 //
 // The two keep separate scenes and cameras and share the renderer, so the
 // map modal opening over a selected building leaves it intact.
@@ -40,9 +41,11 @@ class MapView {
 
   void Render(float dt, int width, int height);
 
-  // Building items. ShowBuilding builds the kind's showcase on first use
-  // (cached after) and resets the framing to a three-quarter front view.
-  void ShowBuilding(tactics::BuildingKind kind);
+  // Building items. ShowBuilding builds the showcase of `variant` (index
+  // into BuildingVariantSeeds(kind); 0 = the default pick, which needs no
+  // variant scan) on first use and resets the framing to a three-quarter
+  // front view. The last kMaxCachedBuildings showcases stay cached.
+  void ShowBuilding(tactics::BuildingKind kind, int variant = 0);
   void RotateBuilding(float dxPixels, float dyPixels);
   void ZoomBuilding(float wheelTicks);
   // `t` / `duration`: loop time and length; the camera makes one full turn
@@ -54,13 +57,16 @@ class MapView {
   gfx::OrbitCamera camera_;
   std::unique_ptr<tactics::GameLogic> game_;
 
+  static constexpr size_t kMaxCachedBuildings = 8;
   struct Building {
+    tactics::BuildingKind kind = tactics::BuildingKind::Residential;
+    int variant = 0;
     std::unique_ptr<tactics::GameLogic> game;
     glm::vec3 focus{0.0f};
     float frontYaw = 0.0f;
     float distance = 0.0f;
   };
-  std::map<tactics::BuildingKind, Building> buildings_;
+  std::list<Building> buildings_;  // Most recently shown first.
   const Building* building_ = nullptr;
   gfx::OrbitCamera buildingCamera_;
   float buildingYaw_ = 0.0f;  // User drag on top of the turntable.

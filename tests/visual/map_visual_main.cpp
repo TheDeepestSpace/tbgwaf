@@ -582,11 +582,45 @@ int main(int argc, char** argv) {
   rig("cabins", -13.75f, -0.61f, 2.44f, {-19.5f, 16.1f, -15.6f}, true);
   rig("control", -12, -0.71f, 2.14f, {-17, 20, -15}, true);
 
+  // Saves (--update-baselines) or diffs one rendered frame against its golden.
   int failures = 0;
+  const auto checkImage = [&](const std::string& name, const visual::Image& image) {
+    const fs::path goldenPath = options.goldensDir / (name + ".png");
+    if (options.updateBaselines) {
+      if (!visual::SavePng(goldenPath, image)) {
+        std::fprintf(stderr, "FAIL %s: could not write %s\n", name.c_str(),
+                     goldenPath.string().c_str());
+        ++failures;
+      }
+      return;
+    }
+
+    visual::Image golden;
+    if (!visual::LoadPng(goldenPath, &golden)) {
+      std::fprintf(stderr,
+                   "FAIL %s: golden %s missing/unreadable (run "
+                   "scripts/update_golden_baselines.sh to regenerate)\n",
+                   name.c_str(), goldenPath.string().c_str());
+      ++failures;
+      return;
+    }
+    const visual::DiffResult diff = visual::DiffImages(golden, image, kPixelThreshold);
+    if (diff.sizeMismatch || diff.Fraction() > kMaxDiffFraction) {
+      visual::SavePng(options.outDir / (name + ".actual.png"), image);
+      if (!diff.sizeMismatch) visual::SavePng(options.outDir / (name + ".diff.png"), diff.diffImage);
+      std::fprintf(stderr, "FAIL %s: %s (actual/diff written under %s)\n", name.c_str(),
+                   diff.sizeMismatch ? "golden has different dimensions"
+                                     : (std::to_string(diff.Fraction() * 100.0) + "% of pixels differ").c_str(),
+                   options.outDir.string().c_str());
+      ++failures;
+    } else {
+      std::printf("PASS %s\n", name.c_str());
+    }
+  };
+
   for (MapCase& mapCase : cases) {
     const std::string& name = mapCase.name;
     if (name.find(options.only) == std::string::npos) continue;
-    const fs::path goldenPath = options.goldensDir / (name + ".png");
 
     gfx::OrbitCamera camera;
     camera.Rotate(mapCase.yawOffset, mapCase.pitchOffset);
@@ -635,36 +669,47 @@ int main(int argc, char** argv) {
                         camera, 0, 0, kWindowWidth, kWindowHeight, overlays, 0, debug);
     const visual::Image image = visual::CaptureFramebuffer(kWindowWidth, kWindowHeight);
 
-    if (options.updateBaselines) {
-      if (!visual::SavePng(goldenPath, image)) {
-        std::fprintf(stderr, "FAIL %s: could not write %s\n", name.c_str(),
-                     goldenPath.string().c_str());
-        ++failures;
-      }
-      continue;
-    }
+    checkImage(name, image);
+  }
 
-    visual::Image golden;
-    if (!visual::LoadPng(goldenPath, &golden)) {
-      std::fprintf(stderr,
-                   "FAIL %s: golden %s missing/unreadable (run "
-                   "scripts/update_golden_baselines.sh to regenerate)\n",
-                   name.c_str(), goldenPath.string().c_str());
-      ++failures;
-      continue;
+  // Seed-variant contact sheets (issue #560): per building kind, every
+  // gallery variant (gallery::BuildingVariantSeeds, default first) in a 5x4
+  // grid of tiles, each framed like the building goldens above.
+  constexpr int kSheetColumns = 5;
+  constexpr int kSheetRows = 4;
+  static_assert(kSheetColumns * kSheetRows >= gallery::kMaxBuildingVariants);
+  constexpr int kTileWidth = kWindowWidth / kSheetColumns;
+  constexpr int kTileHeight = kWindowHeight / kSheetRows;
+  for (int k = 0; k < tactics::kBuildingKindCount; ++k) {
+    const auto kind = static_cast<tactics::BuildingKind>(k);
+    const std::string name = std::string("building_variants_") + gallery::BuildingShowcaseSlug(kind);
+    if (name.find(options.only) == std::string::npos) continue;
+    glViewport(0, 0, kWindowWidth, kWindowHeight);
+    glDisable(GL_SCISSOR_TEST);
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+    const std::vector<uint32_t>& seeds = gallery::BuildingVariantSeeds(kind);
+    for (size_t v = 0; v < seeds.size(); ++v) {
+      gallery::BuildingShowcase show = gallery::MakeBuildingShowcase(kind, seeds[v]);
+      if (show.building < 0) {
+        std::fprintf(stderr, "FAIL %s: no building in seed %u\n", name.c_str(), seeds[v]);
+        ++failures;
+        continue;
+      }
+      gfx::OrbitCamera camera;
+      camera.Rotate(show.frontYaw + 0.6f + 0.9f, -0.55f);
+      camera.Zoom(show.viewDistance - 18.0f);
+      camera.target = show.focus;
+      camera.Update(1.0e3f);
+      show.scene.units.clear();
+      tactics::GameLogic game(std::move(show.scene));
+      const int column = static_cast<int>(v) % kSheetColumns;
+      const int row = static_cast<int>(v) / kSheetColumns;  // Top row first.
+      renderer.RenderPane(game, tactics::Team::Blue, /*fogActive=*/false,
+                          tactics::TeamVisibility{}, camera, column * kTileWidth,
+                          (kSheetRows - 1 - row) * kTileHeight, kTileWidth, kTileHeight);
     }
-    const visual::DiffResult diff = visual::DiffImages(golden, image, kPixelThreshold);
-    if (diff.sizeMismatch || diff.Fraction() > kMaxDiffFraction) {
-      visual::SavePng(options.outDir / (name + ".actual.png"), image);
-      if (!diff.sizeMismatch) visual::SavePng(options.outDir / (name + ".diff.png"), diff.diffImage);
-      std::fprintf(stderr, "FAIL %s: %s (actual/diff written under %s)\n", name.c_str(),
-                   diff.sizeMismatch ? "golden has different dimensions"
-                                     : (std::to_string(diff.Fraction() * 100.0) + "% of pixels differ").c_str(),
-                   options.outDir.string().c_str());
-      ++failures;
-    } else {
-      std::printf("PASS %s\n", name.c_str());
-    }
+    checkImage(name, visual::CaptureFramebuffer(kWindowWidth, kWindowHeight));
   }
 
   renderer.Destroy();

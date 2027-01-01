@@ -582,10 +582,14 @@ mailbox), each at its in-game size, plus one
 item per building kind (residential, mixed-use, office, commercial hall, civic tower,
 parking garage): a real generated building cut out of its city
 (`src/gallery/BuildingShowcase.*`) and drawn by the game's own renderer, the camera
-circling it once per loop. The catalog, framing, and
+circling it once per loop. Selecting a kind lists up to 20 seed variants (one
+building per city seed, near-duplicates skipped, the default pick first) to
+show how the kind randomizes; `tests/map_goldens/building_variants_*.png` pin
+them as contact sheets. The catalog, framing, and
 renderer live in `src/gallery/GalleryScene.*`, shared verbatim between the
 web viewer (`src/gallery/gallery_main.cpp` + `web/gallery.html`) and a
-native interactive build, `build/tactics_gallery_app` (left/right switch item, space pauses).
+native interactive build, `build/tactics_gallery_app` (left/right switch item, up/down switch building
+variant, space pauses).
 
 ### Beta tester (game fuzzer)
 

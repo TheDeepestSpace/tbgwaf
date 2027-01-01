@@ -1,7 +1,10 @@
 #include "gallery/BuildingShowcase.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <mutex>
+#include <optional>
 #include <tuple>
 
 #include "game/MapGenerator.h"
@@ -13,7 +16,7 @@ namespace {
 using tactics::BuildingKind;
 
 // Seeds searched per kind before giving up (every kind shows up long before).
-constexpr uint32_t kFirstSeed = 7;
+constexpr uint32_t kFirstSeed = kFirstShowcaseSeed;
 constexpr int kSeedTries = 40;
 // How far past the footprint a stoop or rear platform (walk surfaces with
 // no building index) may reach.
@@ -73,6 +76,43 @@ bool BelongsTo(const tactics::Building& b, int index, int obstacle,
   return o.building == index || obstacle == b.obstacle || obstacle == b.upperObstacle;
 }
 
+// What makes two variants look alike: same palette, storeys, hollow or
+// solid, corner count and footprint area to within about 8 m^2.
+using VariantSignature = std::tuple<int, int, bool, size_t, int>;
+
+VariantSignature Signature(const tactics::Building& b) {
+  return {b.style, b.floorCount, b.enterable, b.footprint.size(),
+          static_cast<int>(std::lround(FootprintArea(b.footprint) / 8.0f))};
+}
+
+// One showcase city's pick per kind (nullopt: none of that kind).
+using SeedPicks = std::array<std::optional<VariantSignature>, tactics::kBuildingKindCount>;
+
+struct VariantCache {
+  std::mutex mutex;
+  std::vector<SeedPicks> seeds;  // seeds[i]: kFirstSeed + i, scanned in order.
+  std::array<std::optional<std::vector<uint32_t>>, tactics::kBuildingKindCount> variants;
+};
+
+VariantCache& Cache() {
+  static VariantCache cache;
+  return cache;
+}
+
+const SeedPicks& ScanSeed(VariantCache& cache, int i) {
+  while (static_cast<int>(cache.seeds.size()) <= i) {
+    const uint32_t seed = kFirstSeed + static_cast<uint32_t>(cache.seeds.size());
+    const tactics::Scene scene = tactics::GenerateUrbanMap(seed, ShowcaseConfig());
+    SeedPicks picks;
+    for (int k = 0; k < tactics::kBuildingKindCount; ++k) {
+      const int index = PickBuilding(scene, static_cast<BuildingKind>(k));
+      if (index >= 0) picks[k] = Signature(scene.buildings[index]);
+    }
+    cache.seeds.push_back(picks);
+  }
+  return cache.seeds[i];
+}
+
 }  // namespace
 
 const char* BuildingShowcaseLabel(BuildingKind kind) {
@@ -99,19 +139,42 @@ const char* BuildingShowcaseSlug(BuildingKind kind) {
   return "building";
 }
 
+const std::vector<uint32_t>& BuildingVariantSeeds(BuildingKind kind) {
+  VariantCache& cache = Cache();
+  std::lock_guard<std::mutex> lock(cache.mutex);
+  std::optional<std::vector<uint32_t>>& slot = cache.variants[static_cast<int>(kind)];
+  if (slot) return *slot;
+  std::vector<uint32_t> seeds;
+  std::vector<VariantSignature> kept;
+  for (int i = 0; i < kVariantSeedRange && static_cast<int>(seeds.size()) < kMaxBuildingVariants;
+       ++i) {
+    const std::optional<VariantSignature>& pick = ScanSeed(cache, i)[static_cast<int>(kind)];
+    if (!pick || std::find(kept.begin(), kept.end(), *pick) != kept.end()) continue;
+    kept.push_back(*pick);
+    seeds.push_back(kFirstSeed + static_cast<uint32_t>(i));
+  }
+  slot = std::move(seeds);
+  return *slot;
+}
+
 BuildingShowcase MakeBuildingShowcase(BuildingKind kind) {
+  for (int attempt = 0; attempt < kSeedTries; ++attempt) {
+    BuildingShowcase out = MakeBuildingShowcase(kind, kFirstSeed + static_cast<uint32_t>(attempt));
+    if (out.building >= 0) return out;
+  }
+  return {};
+}
+
+BuildingShowcase MakeBuildingShowcase(BuildingKind kind, uint32_t seed) {
   BuildingShowcase out;
-  const tactics::MapGeneratorConfig config = ShowcaseConfig();
-  for (int attempt = 0; attempt < kSeedTries && out.building < 0; ++attempt) {
-    const uint32_t seed = kFirstSeed + static_cast<uint32_t>(attempt);
-    tactics::Scene scene = tactics::GenerateUrbanMap(seed, config);
+  {
+    tactics::Scene scene = tactics::GenerateUrbanMap(seed, ShowcaseConfig());
     const int index = PickBuilding(scene, kind);
-    if (index < 0) continue;
+    if (index < 0) return out;
     out.scene = std::move(scene);
     out.building = index;
     out.seed = seed;
   }
-  if (out.building < 0) return out;
 
   tactics::Scene& scene = out.scene;
   const int index = out.building;

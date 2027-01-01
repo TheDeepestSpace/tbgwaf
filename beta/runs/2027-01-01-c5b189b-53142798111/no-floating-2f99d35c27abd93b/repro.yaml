@@ -1,0 +1,39 @@
+# beta-tester repro (issue #458): no-floating-2f99d35c27abd93b
+# beta-mode: in-process
+# invariant: no-floating / building # still has an unsupported cluster of obstacle # obstacle #
+# case seed: 142798111413 (urban seed 50395), build c5b189b
+# shrunk from 31 to 25 steps
+# Re-run: tactics_beta_fuzzer --out DIR --recheck repro.yaml
+name: beta_142798111413
+tags: [beta-tester]
+lenient: true
+map:
+  generate: {type: urban, seed: 50395, elevated: false, features: {terrain: on}}
+friendly_fire: false
+script:
+  - {action: throw, actor: 4, at: [71.7346039, 6.26697063, 24.5225143]}
+  - {action: move, actor: 0, destination: [-68.6848373, 0, -20.5749798], waypoints: [[-65.8415527, 0, -24.097908], [-64.5014343, 0, -21.5621853]], final_facing_degrees: 62.5515137}
+  - {action: move, actor: 3, destination: [76.0311966, 6.26697063, 22.027647], waypoints: [[69.1931305, 6.26697063, 24.3058968]], final_facing_degrees: 686.45105, final_pitch_degrees: 28.2492981}
+  - {action: wait, seconds: 0.485679775}
+  - {action: pass, actor: 1}
+  - {action: pass, actor: 2}
+  - {action: pass, actor: 5}
+  - {action: commit}
+  - {action: move, actor: 2, destination: [-285.489655, 0, -305.821594]}
+  - {action: pass, actor: 4}
+  - {action: move, actor: 0, destination: [-64.5172958, 0, -33.4322433]}
+  - {action: move, actor: 3, destination: [72.1021652, 3.27878213, 26.7667198]}
+  - {action: shoot, actor: 1, at: [67.160759, 7.67940664, 30.7360744]}
+  - {action: pass, actor: 2}
+  - {action: pass, actor: 5}
+  - {action: commit}
+  - {action: move, actor: 1, destination: [-71.348526, 0, -11.030076], waypoints: [[-67.1924591, 0, -17.5377312], [-64.1010742, 0, -21.4262524], [-66.964798, 0, -18.9851646]]}
+  - {action: throw, actor: 0, at: [-69.9461365, 0, -40.0711975]}
+  - {action: move, actor: 2, destination: [-57.5363922, 0, -27.7783241], waypoints: [[-64.6928635, 0, -18.4935856]]}
+  - {action: pass, actor: 4}
+  - {action: shoot, actor: 3, at: [-70.9969559, 1.74567246, -20.3643627], shots: 5}
+  - {action: shoot, actor: 5, target: 2, shots: 3}
+  - {action: shoot, actor: 5, target: 1, shots: 0}
+  - {action: pass, actor: 5}
+  - {action: commit}
+  - assert: {no_floating: true}

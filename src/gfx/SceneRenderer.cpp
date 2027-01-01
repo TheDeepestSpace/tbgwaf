@@ -330,6 +330,8 @@ uniform vec3 uLightDir;  // Direction the light travels; surfaces face -uLightDi
 uniform vec3 uViewPos;
 uniform sampler2D uShadowMap;
 uniform int uDisableShadows;
+uniform float uShadowDepthRange;   // World units spanned by light depth 0..1.
+uniform float uShadowTexelMeters;  // World size of one shadow-map texel.
 uniform int uMonochrome;
 uniform int uThermal;
 uniform int uThermalBlackHot;  // 1 = hot reads dark (the review reference), 0 = white-hot.
@@ -529,13 +531,32 @@ vec3 BevelNormal(vec3 n) {
 
 float ComputeShadow(vec3 normal) {
   if (uDisableShadows != 0) return 0.0;
+  // A face turned away from the sun is in its own shadow whatever the map
+  // says. The slope-scaled bias below is at its largest there, so the map
+  // alone left such walls lit within a bias of their roof line and corners
+  // (the AO view shades by this value without an N.L term). Ramp in over
+  // the last few degrees before the terminator.
+  float facing = dot(normal, -uLightDir);
+  float selfShadow = 1.0 - smoothstep(0.0, 0.08, facing);
+  if (selfShadow >= 1.0) return 1.0;
   vec3 proj = vLightSpacePos.xyz / vLightSpacePos.w;
   proj = proj * 0.5 + 0.5;
   if (proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0 || proj.z > 1.0) {
-    return 0.0;  // Outside the light's frustum: treat as unshadowed.
+    return selfShadow;  // Outside the light's frustum: no cast shadow.
   }
   float currentDepth = proj.z;
-  float bias = max(0.003 * (1.0 - max(dot(normal, -uLightDir), 0.0)), 0.0008);
+  // Bias in world units (issue #519), converted to normalized light depth.
+  // The texel term is one texel of constant slack plus the depth the
+  // receiver's own slope spans across the 3x3 PCF footprint; the floor
+  // (5-20 cm, steeper for grazing surfaces) absorbs the gap between drawn
+  // surfaces and their simplified shadow casters (solid walls behind
+  // recessed facades, prop depth proxies). Neither depends on the map's
+  // size or the light depth range.
+  float cosTheta = clamp(facing, 0.0, 1.0);
+  float tanTheta = min(sqrt(1.0 - cosTheta * cosTheta) / max(cosTheta, 1e-3), 6.0);
+  float biasMeters = max(uShadowTexelMeters * (1.0 + 1.5 * tanTheta),
+                         0.05 + 0.15 * (1.0 - cosTheta));
+  float bias = biasMeters / uShadowDepthRange;
   vec2 texelSize = 1.0 / vec2(textureSize(uShadowMap, 0));
   float shadow = 0.0;
   for (int x = -1; x <= 1; ++x) {
@@ -544,7 +565,7 @@ float ComputeShadow(vec3 normal) {
       shadow += (currentDepth - bias) > sampledDepth ? 1.0 : 0.0;
     }
   }
-  return shadow / 9.0;
+  return max(shadow / 9.0, selfShadow);
 }
 
 float FadedAoShade() {
@@ -637,7 +658,7 @@ void main() {
   vec3 bumped = BrickRelief(face, normal, cavity);
 
   float diffuse = max(dot(uNpr != 0 ? normal : bumped, -uLightDir), 0.0);
-  float shadow = ComputeShadow(normal);
+  float shadow = ComputeShadow(face);
   const float kAmbient = 0.35;
   float lit = kAmbient + (1.0 - shadow) * diffuse * 0.65;
   // Masonry finishes (FacadeColor) or the flat colour, plus water streaks.
@@ -687,7 +708,7 @@ void main() {
       return;
     }
     // Optional sun shadows (debug sliders; 0 skips the shadow-map lookup).
-    float shadowAtten = uThermalShadow > 0.0 ? ComputeShadow(normal) * uThermalShadow : 0.0;
+    float shadowAtten = uThermalShadow > 0.0 ? ComputeShadow(face) * uThermalShadow : 0.0;
     float sunShade = (1.0 - shadowAtten) * FadedAoShade();
     float heat;
     float skyFacing = clamp(bumped.y, 0.0, 1.0);
@@ -4833,32 +4854,6 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     streetPropKey_ = streetProps;
   }
 
-  // Fit the light frustum to the camera's current zoom instead of spreading
-  // the shadow map over the whole scene. Cap it at the previous whole-map
-  // coverage so zoomed-out views retain the same bounds.
-  const float cameraDistance = glm::distance(camera.Position(), camera.target);
-  const float orthoHalfExtent = std::min(mapHalfExtent * 1.5f, cameraDistance);
-  const float shadowTexelWorldSize = orthoHalfExtent * 2.0f / kShadowMapSize;
-
-  // Keep the shadow texel grid fixed in world space while panning. Snap in
-  // the light's X/Y basis (rather than world X/Z), since those are the axes
-  // that map onto the shadow texture.
-  const float lightDistance = mapHalfExtent * 3.0f;
-  const glm::mat4 lightBasis = glm::lookAt(-lightDir_, glm::vec3(0.0f),
-                                           glm::vec3(0.0f, 1.0f, 0.0f));
-  glm::vec4 centerInLightSpace = lightBasis * glm::vec4(camera.target, 1.0f);
-  centerInLightSpace.x = std::round(centerInLightSpace.x / shadowTexelWorldSize) *
-                         shadowTexelWorldSize;
-  centerInLightSpace.y = std::round(centerInLightSpace.y / shadowTexelWorldSize) *
-                         shadowTexelWorldSize;
-  const glm::vec3 snappedCenter = glm::vec3(glm::inverse(lightBasis) * centerInLightSpace);
-  const glm::mat4 lightView =
-      glm::lookAt(snappedCenter - lightDir_ * lightDistance, snappedCenter,
-                  glm::vec3(0.0f, 1.0f, 0.0f));
-  lightSpaceMatrix_ = glm::ortho(-orthoHalfExtent, orthoHalfExtent, -orthoHalfExtent,
-                                 orthoHalfExtent, 0.1f, lightDistance * 2.0f) *
-                      lightView;
-
   // A wall piece can break without changing a single opening.
   const auto obstacleKey = ObstacleFingerprint(game.GetScene());
   // Building massing (visual only), rebuilt when the scene's records change
@@ -4945,6 +4940,43 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   if (surfaceBuildingKey_ != (deckKey_ ^ obstacleKey_)) {
     surfaceBuilding_ = RoofBuildings(game.GetScene());
     surfaceBuildingKey_ = deckKey_ ^ obstacleKey_;
+  }
+
+  // Fit the light frustum to the camera's current zoom instead of spreading
+  // the shadow map over the whole scene. Cap it at the previous whole-map
+  // coverage so zoomed-out views retain the same bounds. Its depth range
+  // covers the height band of everything that casts (issue #519).
+  {
+    const float cameraDistance = glm::distance(camera.Position(), camera.target);
+    const float orthoHalfExtent = std::min(mapHalfExtent * 1.5f, cameraDistance);
+    float casterMinY = 0.0f, casterMaxY = 0.0f;
+    const auto include = [&](const LitTriangleMesh& mesh) {
+      glm::vec3 lo, hi;
+      if (!mesh.Bounds(&lo, &hi)) return;
+      casterMinY = std::min(casterMinY, lo.y);
+      casterMaxY = std::max(casterMaxY, hi.y);
+    };
+    for (const LitTriangleMesh* mesh :
+         {&terrainMesh_, &terrainRaisedMesh_, &tunnelRoofMesh_, &terrainStairMesh_,
+          &obstacleCasterMesh_, &streetFurnitureMesh_, &streetPropDepthMesh_, &massingMesh_,
+          &deckMesh_, &debrisMesh_, &treeMesh_}) {
+      include(*mesh);
+    }
+    for (const auto& mesh : beamMeshes_) include(mesh);
+    // Figures and planted flags stand on that geometry; ragdolls and
+    // thrown figures can briefly rise above it.
+    constexpr float kFigureHeadroom = 4.0f;
+    casterMaxY += kFigureHeadroom;
+    for (const Unit& unit : game.GetScene().units) {
+      if (!IsUnitVisibleForRender(unit, team, fogActive, visibility, game.GetScene())) continue;
+      casterMinY = std::min(casterMinY, unit.position.y - 1.0f);
+      casterMaxY = std::max(casterMaxY, unit.position.y + kFigureHeadroom);
+    }
+    const SunShadowFit fit = FitSunShadow(lightDir_, camera.target, orthoHalfExtent, casterMinY,
+                                          casterMaxY, kShadowMapSize);
+    lightSpaceMatrix_ = fit.lightSpace;
+    shadowDepthRange_ = fit.depthRange;
+    shadowTexelMeters_ = fit.texelMeters;
   }
 
   // Shadow pass: only casters this team can currently see.
@@ -5534,6 +5566,8 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     shader.SetVec3("uViewPos", camera.Position());
     shader.SetInt("uShadowMap", 0);
     shader.SetInt("uDisableShadows", sunShadows ? 0 : 1);
+    shader.SetFloat("uShadowDepthRange", shadowDepthRange_);
+    shader.SetFloat("uShadowTexelMeters", shadowTexelMeters_);
     shader.SetInt("uMonochrome", debug.monochrome ? 1 : 0);
     shader.SetInt("uThermal", debug.thermal ? 1 : 0);
     shader.SetInt("uNpr", nprActive ? 1 : 0);
@@ -8034,6 +8068,50 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
                                        debug.dioramaSettings);
   }
   glDisable(GL_SCISSOR_TEST);
+}
+
+SunShadowFit FitSunShadow(const glm::vec3& lightDir, const glm::vec3& focus,
+                          float windowHalfExtent, float casterMinY, float casterMaxY,
+                          int mapSize) {
+  SunShadowFit fit;
+  const glm::vec3 light = glm::normalize(lightDir);
+  const glm::vec3 up(0.0f, 1.0f, 0.0f);
+  fit.texelMeters = windowHalfExtent * 2.0f / float(mapSize);
+  // Keep the shadow texel grid fixed in world space while panning. Snap in
+  // the light's X/Y basis (rather than world X/Z), since those are the axes
+  // that map onto the shadow texture.
+  const glm::mat4 lightBasis = glm::lookAt(-light, glm::vec3(0.0f), up);
+  glm::vec4 center = lightBasis * glm::vec4(focus, 1.0f);
+  center.x = std::round(center.x / fit.texelMeters) * fit.texelMeters;
+  center.y = std::round(center.y / fit.texelMeters) * fit.texelMeters;
+  const glm::vec3 snapped = glm::vec3(glm::inverse(lightBasis) * center);
+  const glm::mat4 lightView = glm::lookAt(snapped - light, snapped, up);
+  // World point at light-view (a, b) and depth d: eye + a*right + b*upAxis +
+  // d*light. Solving its height for the band's two ends at the window's four
+  // corners bounds the depth of anything in the band that maps into the
+  // window (the sun must come from above: light.y < 0).
+  const glm::mat4 toWorld = glm::inverse(lightView);
+  const glm::vec3 eye(toWorld[3]), right(toWorld[0]), upAxis(toWorld[1]);
+  const float lightY = std::min(light.y, -0.05f);
+  float nearDepth = INFINITY, farDepth = -INFINITY;
+  for (float y : {casterMinY, casterMaxY}) {
+    for (float a : {-windowHalfExtent, windowHalfExtent}) {
+      for (float b : {-windowHalfExtent, windowHalfExtent}) {
+        const float d = (y - eye.y - a * right.y - b * upAxis.y) / lightY;
+        nearDepth = std::min(nearDepth, d);
+        farDepth = std::max(farDepth, d);
+      }
+    }
+  }
+  // Margin so geometry exactly on the band's ends is never clipped.
+  constexpr float kDepthMargin = 1.0f;
+  nearDepth -= kDepthMargin;
+  farDepth += kDepthMargin;
+  fit.depthRange = farDepth - nearDepth;
+  fit.lightSpace = glm::ortho(-windowHalfExtent, windowHalfExtent, -windowHalfExtent,
+                              windowHalfExtent, nearDepth, farDepth) *
+                   lightView;
+  return fit;
 }
 
 }  // namespace gfx

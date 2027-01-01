@@ -282,6 +282,12 @@ void LitTriangleMesh::SetMesh(const std::vector<Vertex>& vertices,
   groups_.clear();
   indexCount_ = static_cast<GLsizei>(indices.size());
   if (indexCount_ == 0) return;
+  boundsMin_ = glm::vec3(INFINITY);
+  boundsMax_ = glm::vec3(-INFINITY);
+  for (GLuint index : indices) {
+    boundsMin_ = glm::min(boundsMin_, vertices[index].pos);
+    boundsMax_ = glm::max(boundsMax_, vertices[index].pos);
+  }
   glBindVertexArray(vao_);
   // New vertices invalidate any previously set bevel boxes; the attributes
   // fall back to the zero generic value (no bevel) until SetBevelVertices.

@@ -81,6 +81,8 @@ void Runner::SendOutgoing(App& a) {
 void Runner::Dispatch(App& a, const std::string& text) {
   a.bytesIn += text.size();
   if (std::getenv("NETDBG")) std::fprintf(stderr, "[%s] %.200s\n", a.name.c_str(), text.c_str());
+  // A debug bundle answer is the download's, not the menu's or the match's.
+  if (a.bundleRequest && a.bundleRequest->OnMessage(text)) return;
   if (a.wsIsGames) {
     if (a.games.OnMessage(text)) {
       a.thumbnails.Prune(a.games, [](unsigned) {});
@@ -114,12 +116,14 @@ bool Runner::Pump(int ms) {
   for (auto& [name, a] : apps_) {
     if (!a->wsOpen) continue;
     std::vector<std::string> messages;
-    if (!a->ws.Poll(ms, &messages)) {
+    const bool open = a->ws.Poll(ms, &messages);
+    for (const std::string& text : messages) Dispatch(*a, text);
+    if (!open) {
       a->wsOpen = false;
+      if (a->bundleRequest) a->bundleRequest->OnClose();
       if (a->wsIsGames) a->games.OnClose();
       else if (a->remote) a->remote->OnClose();
     }
-    for (const std::string& text : messages) Dispatch(*a, text);
     // The app remembers the match it is in (localStorage) as soon as it knows it.
     if (a->remote && !a->remote->game_id().empty()) a->lastGameId = a->remote->game_id();
     any = any || !messages.empty();
@@ -413,6 +417,49 @@ bool Runner::Reload(App& a) {
   return true;
 }
 
+bool Runner::DownloadLog(App& a, int row, App* gameOf) {
+  Json context;
+  context.Set("screen", ScreenName(a.screen));
+  std::string gameId;
+  const net::RemoteClient* match = nullptr;
+  if (row >= 0) {
+    if (a.screen != flow::State::MyGames || row >= static_cast<int>(a.games.entries().size())) {
+      return Fail(a.name + ": no My games row " + std::to_string(row) + " to download a log for");
+    }
+    const net::GamesClient::Entry& e = a.games.entries()[row];
+    gameId = e.id;
+    context.Set("row", Json(Json::Object{{"id", Json(e.id)}, {"room", Json(e.room)},
+                                         {"team", Json(e.team)}, {"seed", Json(double(e.seed))},
+                                         {"map", Json(e.map)}, {"ctf", Json(e.ctf)},
+                                         {"finished", Json(e.finished)}}));
+  } else if (a.remote) {
+    match = a.remote.get();
+    gameId = a.remote->game_id();
+  }
+  if (gameOf) gameId = gameOf->lastGameId;
+  hooks_->OnMenuClick(a, "Download log", row);
+  a.bundleRequest = std::make_unique<net::DebugBundleRequest>(net::DebugClientHalf(match, context),
+                                                              gameId, NowMs());
+  if (!a.wsOpen) {
+    a.bundleRequest->ServerUnavailable("not connected to the server");
+  } else {
+    Send(a, a.bundleRequest->RequestFrame(a.token));
+    // Bounded by the request's own timeout: the download never waits longer.
+    while (!a.bundleRequest->Poll(NowMs())) Pump(5);
+  }
+  std::string error;
+  const std::string text = a.bundleRequest->Text("integration");
+  a.bundleRequest.reset();
+  if (!net::ParseDebugBundle(text, &a.bundle, &error)) return Fail(a.name + ": bad bundle: " + error);
+  if (text.find(a.token) != std::string::npos) return Fail(a.name + ": the bundle holds the device token");
+  for (const auto& [name, other] : apps_) {
+    if (text.find(other->token) != std::string::npos) {
+      return Fail(a.name + ": the bundle holds " + name + "'s device token");
+    }
+  }
+  return true;
+}
+
 Snapshot Runner::Take(App& a) {
   Snapshot s;
   s.screen = ScreenName(a.screen);
@@ -499,6 +546,45 @@ bool Runner::Assert(const YAML::Node& node) {
           "same ready/over flags as snapshot " + name);
     check(now.gameId == then.gameId, "same game id as snapshot " + name);
     if (compareReveal) check(now.reveal == then.reveal, "same reveal as snapshot " + name);
+  }
+  if (node["bundle_server"]) {
+    const bool want = node["bundle_server"].as<bool>();
+    check(a->bundle["server"].IsObject() == want,
+          std::string("a bundle ") + (want ? "with" : "without") + " the server half (missing: '" +
+              a->bundle["server_missing"].AsString() + "')");
+  }
+  if (node["bundle_server_missing"]) {
+    const std::string want = node["bundle_server_missing"].as<std::string>();
+    check(a->bundle["server_missing"].AsString().find(want) != std::string::npos,
+          "server_missing containing '" + want + "', got '" + a->bundle["server_missing"].AsString() + "'");
+  }
+  if (node["bundle_game"]) {
+    // The bundle is about that app's game: client and (if present) server half agree.
+    App* other = Get(node, "bundle_game");
+    if (!other) return false;
+    const std::string id = other->lastGameId;
+    check(!id.empty() && a->bundle["client"]["match"]["game"].AsString() == id,
+          "a bundle for " + other->name + "'s game " + id + ", got '" +
+              a->bundle["client"]["match"]["game"].AsString() + "'");
+    if (a->bundle["server"].IsObject()) {
+      check(a->bundle["server"]["game"].AsString() == id, "the server half for game " + id);
+    }
+  }
+  if (node["bundle_rounds"]) {
+    // Resolved rounds recorded by the client (and the server, if present).
+    const int want = node["bundle_rounds"].as<int>();
+    const int got = static_cast<int>(a->bundle["client"]["rounds"].AsArray().size());
+    check(got == want, "the client half to record " + std::to_string(want) + " rounds, got " +
+                           std::to_string(got));
+    if (a->bundle["server"].IsObject()) {
+      const int srv = static_cast<int>(a->bundle["server"]["rounds"].AsArray().size());
+      check(srv == want, "the server half to record " + std::to_string(want) + " rounds, got " +
+                             std::to_string(srv));
+    }
+  }
+  if (node["bundle_replays"]) {
+    const net::DebugReplayReport report = net::ReplayDebugBundle(a->bundle);
+    check(report.ok == node["bundle_replays"].as<bool>(), "bundle replay: " + report.Summary());
   }
   if (node["game_id_differs_from"]) {
     App* other = Get(node, "game_id_differs_from");
@@ -588,6 +674,12 @@ bool Runner::Step(const YAML::Node& step) {
     auto it = apps_.find(arg.as<std::string>());
     if (it == apps_.end()) return Fail("unknown app");
     return Reload(*it->second);
+  }
+  if (verb == "download_log") {
+    App* a = Get(arg);
+    App* gameOf = arg["game_of"] ? Get(arg, "game_of") : nullptr;
+    if (arg["game_of"] && !gameOf) return false;
+    return a && DownloadLog(*a, arg["row"] ? arg["row"].as<int>() : -1, gameOf);
   }
   if (verb == "settle") return Settle();
   if (verb == "snapshot") {
@@ -718,6 +810,12 @@ StepText DescribeStep(const YAML::Node& step) {
     t.kind = "when";
     t.apps.push_back(Scalar(arg));
     t.text = "Reload the page (the socket drops, back to the splash)";
+  } else if (verb == "download_log") {
+    t.kind = "when";
+    appOf();
+    t.text = "Click \"Download log\"";
+    if (arg["row"]) t.text += " on row " + std::to_string(arg["row"].as<int>() + 1);
+    if (arg["game_of"]) t.text += " for " + arg["game_of"].as<std::string>() + "'s game";
   } else if (verb == "settle") {
     t.kind = "when";
     t.text = "Wait for the network to settle";
@@ -747,6 +845,11 @@ StepText DescribeStep(const YAML::Node& step) {
       else if (key == "game_id_differs_from") checks.push_back("a different game than " + value + "'s");
       else if (key == "games_total") checks.push_back("My games lists " + value);
       else if (key == "thumbnails_rendered") checks.push_back(value + " thumbnails drawn so far");
+      else if (key == "bundle_server") checks.push_back(yes ? "the log has the server's half" : "the log is client-only");
+      else if (key == "bundle_server_missing") checks.push_back("the log says why: " + value);
+      else if (key == "bundle_game") checks.push_back("the log is for " + value + "'s game");
+      else if (key == "bundle_rounds") checks.push_back("the log records " + value + " rounds");
+      else if (key == "bundle_replays") checks.push_back(yes ? "the log replays cleanly" : "the log replay flags a desync");
       else if (key.rfind("games_", 0) == 0) checks.push_back(value + " " + key.substr(6));
       else checks.push_back(key + " is " + value);
     }

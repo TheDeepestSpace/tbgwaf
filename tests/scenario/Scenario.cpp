@@ -16,6 +16,8 @@
 #include "game/ActionChain.h"
 #include "game/GameLogic.h"
 #include "game/TurnTimeline.h"
+#include "gfx/Ragdoll.h"
+#include "RagdollBodyCheck.h"
 
 namespace tactics::scenario {
 namespace {
@@ -379,6 +381,13 @@ ScenarioAssertion ParseAssertion(const YAML::Node& node) {
     if (!assertion.debrisInsideCircle) {
       throw std::runtime_error("assert.debris_inside_circle only takes 'true'");
     }
+  }
+  if (node["ragdoll_clear_of_rails"]) {
+    assertion.ragdollClearOfRails = node["ragdoll_clear_of_rails"].as<bool>();
+    if (!assertion.ragdollClearOfRails) {
+      throw std::runtime_error("assert.ragdoll_clear_of_rails only takes 'true'");
+    }
+    if (!assertion.unit) throw std::runtime_error("assert.ragdoll_clear_of_rails needs 'unit'");
   }
   if (node["no_floating"]) {
     assertion.noFloating = node["no_floating"].as<bool>();
@@ -886,6 +895,29 @@ void CheckAssertionImpl(const GameLogic& game, const ScenarioAssertion& a, int s
       if (a.alive && unit->alive != *a.alive) {
         Fail("unit " + std::to_string(*a.unit) + " expected alive=" +
              (*a.alive ? "true" : "false") + " but was " + (unit->alive ? "true" : "false"));
+      }
+      if (a.ragdollClearOfRails) {
+        if (unit->alive || !gfx::RagdollActive(*unit)) {
+          Fail("unit " + std::to_string(*a.unit) + " 'ragdoll_clear_of_rails': not a fallen ragdoll");
+        } else {
+          // Same colliders as SceneRenderer::RenderPane sets each frame.
+          const Scene& scene = game.GetScene();
+          gfx::SetRagdollObstacles(scene.obstacles);
+          gfx::SetRagdollRails(scene.massing);
+          gfx::SetRagdollGround(scene.walkSurfaces, scene.ground);
+          std::vector<gfx::RagdollFigureCollider> figures;
+          for (const Unit& u : scene.units) {
+            if (u.alive) figures.push_back({u.position, 0.30f, 1.75f});
+          }
+          gfx::SetRagdollFigures(figures);
+          const ragdoll_check::Penetration p =
+              ragdoll_check::DeepestBodyPenetration(*unit, ragdoll_check::Rails(scene.massing));
+          if (p.depth > a.tolerance) {
+            Fail("unit " + std::to_string(*a.unit) + " 'ragdoll_clear_of_rails': body is " +
+                 std::to_string(p.depth) + " deep inside a rail at " + ToString(p.at) +
+                 " in fall frame " + std::to_string(p.step));
+          }
+        }
       }
       if (a.grenades && unit->grenades != *a.grenades) {
         Fail("unit " + std::to_string(*a.unit) + " expected grenades=" +

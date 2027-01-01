@@ -146,6 +146,27 @@ void main() {
     }
     // Start clear of the receiver's own surface voxel.
     vec3 start = p + normal * (uVoxelSizeWorld * 0.75);
+    // Box membership alone is too coarse a stand-in for "revealed by the
+    // cutaway": a building's volume is the union of its parts, so for an
+    // L-shaped block it covers open street, and every receiver in it went
+    // flat-bright with a hard edge at the box boundary (the rectangular
+    // haloes reported on PR #407). Only a receiver the ghost actually
+    // covers -- solid occupancy overhead inside the box: interior floors
+    // and ceilings, the ground under the shell -- is shown by the cutaway
+    // as if the shell were gone; open ground inside the box keeps the
+    // ghost's shade like the rest of the street.
+    if (fadedMask != 0) {
+      bool covered = false;
+      vec3 q = start;
+      for (int s = 0; s < 32 && !covered; ++s) {
+        q.y += uVoxelSizeWorld;
+        if (!InFadedVolume(fadedMask, q, uVoxelSizeWorld)) break;
+        vec3 uvw = (q - uVoxelOrigin) * uVoxelInvExtent;
+        if (any(lessThan(uvw, vec3(0.0))) || any(greaterThan(uvw, vec3(1.0)))) break;
+        covered = texture(uVoxels, uvw).r > 0.55;
+      }
+      if (!covered) fadedMask = 0;
+    }
     float stepLength = uVoxelSizeWorld * 0.75;
     float sum = 0.0;
     for (int i = 0; i < uVoxelRays; ++i) {

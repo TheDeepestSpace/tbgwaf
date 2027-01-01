@@ -5,6 +5,7 @@
 #include <cmath>
 #include <vector>
 
+#include <glm/gtc/constants.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 
 #include "game/Geometry.h"
@@ -23,6 +24,8 @@ constexpr float kLaunchSpeed = 3.4f;      // Shot impulse on the head/shoulders,
 constexpr float kLaunchLift = 1.1f;
 constexpr int kConstraintIterations = 6;
 constexpr float kSleepSpeed = 0.05f;      // Units/s; below this a step counts as still.
+constexpr float kStaticSpeed = 0.15f;     // Units/s; slower floor contacts stick (no sliding)...
+constexpr float kStickBreak = 0.02f;      // ...unless pushed further than this in one step.
 constexpr int kSleepSteps = 6;
 constexpr int kMaxSimSteps = kRagdollSteps;  // Hard cap on simulated steps.
 static_assert(kMaxSimSteps * kRagdollStep >= tactics::constants::kKnockdownMaxSeconds - 1e-3f,
@@ -519,6 +522,549 @@ const std::vector<Link>& Links() {
   return links;
 }
 
+// ---------------------------------------------------------------------------
+// Soft joint limits (issue #558).
+//
+// The skeleton is bare particles, so each limit is an angle of the pose in
+// the torso frame (the same frame FigureRig transports the drawn bones with):
+//  - Planar: the bone's heading about a torso axis `n`, zero along `z`.
+//  - Elevation: asin of the bone's component along `n` (out of a plane).
+//  - Cone: the bone's angle from the axis `n` (ball joints).
+//  - Hinge bend / twist: elbows and knees. The hinge axis is the rest axis
+//    `z` (at parent bone direction `n`) swung onto the parent bone by the
+//    shortest rotation, as AimBone swings the drawn bone; bend is the angle
+//    about it (flexion positive, one way only), twist the out-of-plane part.
+// A violation is corrected by rotating the distal chain about the pivot,
+// which changes exactly that angle.
+
+struct TorsoFrame {
+  glm::vec3 front{1.0f, 0.0f, 0.0f}, up{0.0f, 1.0f, 0.0f}, right{0.0f, 0.0f, 1.0f};
+  glm::vec3 World(const glm::vec3& l) const { return front * l.x + up * l.y + right * l.z; }
+  glm::vec3 Local(const glm::vec3& w) const {
+    return glm::vec3(glm::dot(w, front), glm::dot(w, up), glm::dot(w, right));
+  }
+};
+
+TorsoFrame FrameOf(const RagdollPose& p) {
+  TorsoFrame f;
+  const glm::vec3 up = p[kRagNeck] - p[kRagPelvis];
+  const float ul = glm::length(up);
+  if (ul > 1e-6f) f.up = up / ul;
+  glm::vec3 front = glm::cross(f.up, p[kRagShoulderR] - p[kRagShoulderL]);
+  float fl = glm::length(front);
+  if (fl < 1e-6f) {
+    front = glm::cross(f.up, glm::vec3(0.0f, 0.0f, 1.0f));
+    fl = glm::length(front);
+    if (fl < 1e-6f) { front = glm::vec3(1.0f, 0.0f, 0.0f); fl = 1.0f; }
+  }
+  f.front = front / fl;
+  f.right = glm::cross(f.front, f.up);
+  return f;
+}
+
+// Shortest rotation taking unit `from` onto unit `to`.
+glm::quat Swing(const glm::vec3& from, const glm::vec3& to) {
+  const float c = glm::dot(from, to);
+  if (c < -0.99999f) {
+    glm::vec3 axis = glm::cross(from, glm::vec3(1.0f, 0.0f, 0.0f));
+    if (glm::dot(axis, axis) < 1e-6f) axis = glm::cross(from, glm::vec3(0.0f, 0.0f, 1.0f));
+    return glm::angleAxis(glm::pi<float>(), glm::normalize(axis));
+  }
+  return glm::normalize(glm::quat(1.0f + c, glm::cross(from, to)));
+}
+
+enum class LimitKind { Planar, Elevation, Cone, HingeBend, HingeTwist };
+
+struct LimitDef {
+  const char* name;
+  LimitKind kind;
+  int parent, pivot, child;  // Bone = child - pivot; hinges also use pivot - parent.
+  glm::vec3 n, z;            // Torso-local, see above.
+  float lo, hi;              // Radians.
+  std::array<int, 2> chain;  // Particles rotated to correct it (-1 = none).
+};
+
+constexpr float kDeg = glm::pi<float>() / 180.0f;
+// Width of the soft zone at each end of a range, where the approach is damped.
+constexpr float kSoftZone = 20.0f * kDeg;
+constexpr float kHingeStraightZone = 5.0f * kDeg;
+// A start pose already past a limit (the animated pose at the hit) is not
+// snapped back: that end of the range relaxes to its value at this rate.
+constexpr float kLimitRelax = 2.5f;  // rad/s.
+constexpr float kMaxLimitFix = 0.08f;  // rad per constraint pass.
+constexpr float kHeadShare = 0.6f;  // Of a neck correction, the head's part (the torso turns the rest).
+
+glm::vec3 ArmAxis(float side) { return glm::normalize(glm::vec3(0.5f, 0.1f, 0.6f * side)); }
+const glm::vec3 kThighAxis = glm::normalize(glm::vec3(0.7071f, -0.7071f, 0.0f));  // 45 deg flexed.
+// Elbow hinge at the arm cone axis: the hanging arm's (right, flexion forward).
+glm::vec3 ElbowHinge(float side) {
+  return Swing(glm::vec3(0.0f, -1.0f, 0.0f), ArmAxis(side)) * glm::vec3(0.0f, 0.0f, 1.0f);
+}
+
+const std::vector<LimitDef>& Limits() {
+  static const std::vector<LimitDef> limits = [] {
+    const glm::vec3 up(0, 1, 0), down(0, -1, 0), right(0, 0, 1), left(0, 0, -1);
+    std::vector<LimitDef> l;
+    // Neck: head forward (chin down) / back, and side tilt.
+    l.push_back({"neck_flex", LimitKind::Planar, -1, kRagNeck, kRagHead, left, up,
+                 -60 * kDeg, 50 * kDeg, {kRagHead, -1}});
+    l.push_back({"neck_tilt", LimitKind::Elevation, -1, kRagNeck, kRagHead, right, {},
+                 -35 * kDeg, 35 * kDeg, {kRagHead, -1}});
+    const int shoulder[2] = {kRagShoulderL, kRagShoulderR}, elbow[2] = {kRagElbowL, kRagElbowR},
+              hand[2] = {kRagHandL, kRagHandR}, hip[2] = {kRagHipL, kRagHipR},
+              knee[2] = {kRagKneeL, kRagKneeR}, foot[2] = {kRagFootL, kRagFootR};
+    const char* names[2][8] = {
+        {"shoulder_l", "elbow_l_bend", "elbow_l_twist", "hip_l_flex", "hip_l_abduct",
+         "knee_l_bend", "knee_l_twist", ""},
+        {"shoulder_r", "elbow_r_bend", "elbow_r_twist", "hip_r_flex", "hip_r_abduct",
+         "knee_r_bend", "knee_r_twist", ""}};
+    for (int s = 0; s < 2; ++s) {
+      const float side = s == 0 ? -1.0f : 1.0f;
+      const glm::vec3 out(0, 0, side);
+      // Shoulder: a wide cone out and forward; excludes the arm reaching far
+      // behind the back or across/into the chest.
+      l.push_back({names[s][0], LimitKind::Cone, -1, shoulder[s], elbow[s], ArmAxis(side), {},
+                   -1.0f, 125 * kDeg, {elbow[s], hand[s]}});
+      l.push_back({names[s][1], LimitKind::HingeBend, shoulder[s], elbow[s], hand[s],
+                   ArmAxis(side), ElbowHinge(side), -10 * kDeg, 145 * kDeg, {hand[s], -1}});
+      l.push_back({names[s][2], LimitKind::HingeTwist, shoulder[s], elbow[s], hand[s],
+                   ArmAxis(side), ElbowHinge(side), -65 * kDeg, 65 * kDeg, {hand[s], -1}});
+      // Hip: flexion (thigh forward) / extension, abduction (outward) /
+      // adduction across the other leg. The torso is one rigid segment, so
+      // these also carry the lower back's share: hip plus lumbar range.
+      l.push_back({names[s][3], LimitKind::Planar, -1, hip[s], knee[s], right, down,
+                   -55 * kDeg, 140 * kDeg, {knee[s], foot[s]}});
+      l.push_back({names[s][4], LimitKind::Elevation, -1, hip[s], knee[s], out, {},
+                   -40 * kDeg, 60 * kDeg, {knee[s], foot[s]}});
+      // Knee: folds backward only, little sideways give.
+      l.push_back({names[s][5], LimitKind::HingeBend, hip[s], knee[s], foot[s], kThighAxis, left,
+                   -5 * kDeg, 150 * kDeg, {foot[s], -1}});
+      l.push_back({names[s][6], LimitKind::HingeTwist, hip[s], knee[s], foot[s], kThighAxis, left,
+                   -25 * kDeg, 25 * kDeg, {foot[s], -1}});
+    }
+    // Spine/pelvis: the hip line against the shoulder line (twist about the
+    // spine, and tilt out of the plane square to it). The torso links make
+    // this a rigid frame, so these are monitored, not enforced: they only
+    // read how far the solver lets the frame give under load.
+    l.push_back({"spine_twist", LimitKind::Planar, -1, kRagHipL, kRagHipR, up, right,
+                 -30 * kDeg, 30 * kDeg, {-1, -1}});
+    l.push_back({"spine_tilt", LimitKind::Elevation, -1, kRagHipL, kRagHipR, up, {},
+                 -25 * kDeg, 25 * kDeg, {-1, -1}});
+    return l;
+  }();
+  return limits;
+}
+
+// The limit's angle in `p` (frame `f`), and the world axis about the pivot
+// along which rotating the chain by +delta raises the angle by delta (zero
+// when degenerate).
+float MeasureLimit(const LimitDef& l, const RagdollPose& p, const TorsoFrame& f, glm::vec3* axis) {
+  *axis = glm::vec3(0.0f);
+  glm::vec3 d = p[l.child] - p[l.pivot];
+  const float dl = glm::length(d);
+  if (dl < 1e-6f) return 0.0f;
+  d /= dl;
+  switch (l.kind) {
+    case LimitKind::Planar: {
+      const glm::vec3 n = f.World(l.n), z = f.World(l.z), y = glm::cross(n, z);
+      *axis = n;
+      return std::atan2(glm::dot(d, y), glm::dot(d, z));
+    }
+    case LimitKind::Elevation: {
+      const glm::vec3 n = f.World(l.n);
+      const glm::vec3 k = glm::cross(d, n);
+      const float kl = glm::length(k);
+      if (kl > 1e-5f) *axis = k / kl;
+      return std::asin(glm::clamp(glm::dot(d, n), -1.0f, 1.0f));
+    }
+    case LimitKind::Cone: {
+      const glm::vec3 c = f.World(l.n);
+      const glm::vec3 k = glm::cross(c, d);
+      const float kl = glm::length(k);
+      if (kl > 1e-5f) *axis = k / kl;
+      return std::acos(glm::clamp(glm::dot(d, c), -1.0f, 1.0f));
+    }
+    case LimitKind::HingeBend:
+    case LimitKind::HingeTwist: {
+      glm::vec3 a = p[l.pivot] - p[l.parent];
+      const float al = glm::length(a);
+      if (al < 1e-6f) return 0.0f;
+      a /= al;
+      const glm::vec3 h = f.World(Swing(l.n, f.Local(a)) * l.z);
+      if (l.kind == LimitKind::HingeBend) {
+        *axis = h;
+        return std::atan2(glm::dot(d, glm::cross(h, a)), glm::dot(d, a));
+      }
+      const glm::vec3 k = glm::cross(d, h);
+      const float kl = glm::length(k);
+      if (kl > 1e-5f) *axis = k / kl;
+      return std::asin(glm::clamp(glm::dot(d, h), -1.0f, 1.0f));
+    }
+  }
+  return 0.0f;
+}
+
+// Turns the limit's chain rigidly about its pivot by `delta`.
+void RotateChain(const LimitDef& l, RagdollPose& p, const glm::vec3& axis, float delta) {
+  const glm::quat q = glm::angleAxis(delta, axis);
+  const glm::vec3 pivot = p[l.pivot];
+  for (const int j : l.chain) {
+    if (j >= 0) p[j] = pivot + q * (p[j] - pivot);
+  }
+}
+
+// Turns the torso about the limit's pivot by `delta`: the other side of the
+// neck joint (the chain, the head, is left to RotateChain).
+void RotateTorso(const LimitDef& l, RagdollPose& p, const glm::vec3& axis, float delta) {
+  static const int kTorso[] = {kRagHead, kRagNeck, kRagPelvis, kRagShoulderL, kRagShoulderR, kRagHipL, kRagHipR};
+  const glm::quat q = glm::angleAxis(delta, axis);
+  const glm::vec3 pivot = p[l.pivot];
+  for (const int j : kTorso) {
+    if (j != l.pivot && j != l.chain[0] && j != l.chain[1]) p[j] = pivot + q * (p[j] - pivot);
+  }
+}
+
+float WrapAngle(float a) {
+  const float tau = 2.0f * glm::pi<float>();
+  while (a > glm::pi<float>()) a -= tau;
+  while (a < -glm::pi<float>()) a += tau;
+  return a;
+}
+
+// Effective range of each limit in one fall (widened to the start pose).
+struct LimitRange {
+  float lo, hi;
+};
+
+// Hard stop: any enforced angle past its range is rotated back onto it.
+// Position only (prev turns along): the stop never throws the limb back.
+// The swing into the limit is killed by DampLimits, whose brake is total at
+// the limit, so the stop is inelastic; a joint pressed over by a contact (a
+// foot wedged in a curb, a head on its own forearm) is turned back without
+// the correction turning into velocity.
+void ProjectLimits(RagdollPose& pos, RagdollPose& prev, const std::vector<LimitRange>& range) {
+  const std::vector<LimitDef>& limits = Limits();
+  // A chain never holds a frame joint (neck, pelvis, shoulders): only the
+  // neck's torso turn changes the frames.
+  TorsoFrame f = FrameOf(pos), fp = FrameOf(prev);
+  for (size_t i = 0; i < limits.size(); ++i) {
+    const LimitDef& l = limits[i];
+    if (l.chain[0] < 0) continue;
+    glm::vec3 axis;
+    const float x = MeasureLimit(l, pos, f, &axis);
+    if (axis == glm::vec3(0.0f)) continue;
+    if (x <= range[i].hi && x >= range[i].lo) continue;
+    // Back to the nearer end of the range, going round the circle for the
+    // atan2 angles (a knee folded past its end reads as hyperextended).
+    float delta = x > range[i].hi ? range[i].hi - x : range[i].lo - x;
+    if (l.kind == LimitKind::Planar || l.kind == LimitKind::HingeBend) {
+      const float toHi = WrapAngle(range[i].hi - x), toLo = WrapAngle(range[i].lo - x);
+      delta = std::fabs(toHi) < std::fabs(toLo) ? toHi : toLo;
+    }
+    // Bounded per pass, so a limb forced far over (a foot wedged in a curb)
+    // swings back over a few steps instead of teleporting.
+    delta = glm::clamp(delta, -kMaxLimitFix, kMaxLimitFix);
+    // The limb end turns back, position only (its swing into the limit is
+    // braked by DampLimits). At the neck the torso also turns the other way:
+    // a body landing head first is stopped by its pinned head instead of
+    // folding the neck past its range.
+    const float share = l.pivot == kRagNeck ? kHeadShare : 1.0f;
+    RotateChain(l, pos, axis, delta * share);
+    glm::vec3 axisPrev;
+    MeasureLimit(l, prev, fp, &axisPrev);
+    if (axisPrev != glm::vec3(0.0f)) RotateChain(l, prev, axisPrev, delta * share);
+    if (share < 1.0f) {
+      RotateTorso(l, pos, axis, -delta * (1.0f - share));
+      if (axisPrev != glm::vec3(0.0f)) RotateTorso(l, prev, axisPrev, -delta * (1.0f - share));
+      f = FrameOf(pos);
+      fp = FrameOf(prev);
+    }
+  }
+}
+
+// Soft stop, once per step after the constraints: in the last kSoftZone of
+// a range, the joint's angular speed toward that end is cut by a share that
+// ramps from 0 to 1 at the limit (Verlet: the chain's previous positions
+// turn toward the current ones), so the limb slows into the limit and stops
+// there.
+void DampLimits(const RagdollPose& pos, RagdollPose& prev, const std::vector<LimitRange>& range) {
+  const std::vector<LimitDef>& limits = Limits();
+  const TorsoFrame f = FrameOf(pos), fp = FrameOf(prev);
+  for (size_t i = 0; i < limits.size(); ++i) {
+    const LimitDef& l = limits[i];
+    if (l.chain[0] < 0) continue;
+    glm::vec3 axis, axisPrev;
+    const float x = MeasureLimit(l, pos, f, &axis);
+    const float xp = MeasureLimit(l, prev, fp, &axisPrev);
+    if (axisPrev == glm::vec3(0.0f)) continue;
+    const float w = WrapAngle(x - xp);
+    if (std::fabs(w) > 0.5f) continue;  // Measurement jump (degenerate frame), not a swing.
+    const float zone = std::min(kSoftZone, 0.3f * (range[i].hi - range[i].lo));
+    // A straight elbow/knee is the common state: only its last few degrees
+    // toward hyperextension are soft.
+    const float zoneLo = l.kind == LimitKind::HingeBend ? kHingeStraightZone : zone;
+    float s = 0.0f;
+    if (w > 0.0f) s = (x - (range[i].hi - zone)) / zone;
+    else if (w < 0.0f) s = ((range[i].lo + zoneLo) - x) / zoneLo;
+    if (s <= 0.0f) continue;
+    s = std::min(s, 1.0f);
+    s = s * s * (3.0f - 2.0f * s);
+    RotateChain(l, prev, axisPrev, w * s);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Self-collision (issue #558): the body's own parts as capsules sized to the
+// drawn skin (FigureSkin.cpp, FigureDimensions.h).
+
+enum class VolumeKind { Bone, Torso };
+struct VolumeDef {
+  VolumeKind kind;
+  int a, b;      // Joints (a == b: a ball at the joint).
+  float side;    // Torso: which of the two capsules (-1 left, +1 right).
+  float radius;
+  float mass;    // Share of a push each side takes.
+};
+
+// The torso ellipsoid (half depth 0.23, half width 0.31, y 0.386..1.024 in
+// the bind pose) as two upright capsules side by side.
+constexpr float kTorsoCapRadius = 0.21f;
+constexpr float kTorsoCapSide = 0.10f;
+constexpr float kTorsoCapLo = 0.176f, kTorsoCapHi = 0.394f;  // Above the pelvis.
+const int kTorsoJoints[] = {kRagNeck, kRagPelvis, kRagShoulderL, kRagShoulderR, kRagHipL, kRagHipR};
+
+enum {
+  kVolHead, kVolTorsoL, kVolTorsoR, kVolUpperArmL, kVolUpperArmR, kVolForearmL, kVolForearmR,
+  kVolThighL, kVolThighR, kVolShinL, kVolShinR, kVolElbowL, kVolElbowR, kVolKneeL, kVolKneeR,
+  kVolCount,
+};
+const VolumeDef kVolumes[kVolCount] = {
+    {VolumeKind::Bone, kRagHead, kRagHead, 0, 0.36f, 2.0f},  // kHeadRadius.
+    {VolumeKind::Torso, -1, -1, -1.0f, kTorsoCapRadius, 3.0f},
+    {VolumeKind::Torso, -1, -1, 1.0f, kTorsoCapRadius, 3.0f},
+    {VolumeKind::Bone, kRagShoulderL, kRagElbowL, 0, 0.11f, 1.0f},  // kArmRadius.
+    {VolumeKind::Bone, kRagShoulderR, kRagElbowR, 0, 0.11f, 1.0f},
+    {VolumeKind::Bone, kRagElbowL, kRagHandL, 0, 0.10f, 1.0f},  // 0.92x, capped at the hand.
+    {VolumeKind::Bone, kRagElbowR, kRagHandR, 0, 0.10f, 1.0f},
+    {VolumeKind::Bone, kRagHipL, kRagKneeL, 0, 0.14f, 1.0f},  // kLegRadius.
+    {VolumeKind::Bone, kRagHipR, kRagKneeR, 0, 0.14f, 1.0f},
+    {VolumeKind::Bone, kRagKneeL, kRagFootL, 0, 0.13f, 1.0f},  // 0.94x, to the foot.
+    {VolumeKind::Bone, kRagKneeR, kRagFootR, 0, 0.13f, 1.0f},
+    // Elbow and knee balls: the ends of the upper arms and thighs, which
+    // collide with the torso (the rest of those bones shares the shoulder /
+    // hip with it).
+    {VolumeKind::Bone, kRagElbowL, kRagElbowL, 0, 0.11f, 1.0f},
+    {VolumeKind::Bone, kRagElbowR, kRagElbowR, 0, 0.11f, 1.0f},
+    {VolumeKind::Bone, kRagKneeL, kRagKneeL, 0, 0.14f, 1.0f},
+    {VolumeKind::Bone, kRagKneeR, kRagKneeR, 0, 0.14f, 1.0f},
+};
+
+void VolumeEnds(const VolumeDef& v, const RagdollPose& p, const TorsoFrame& f, glm::vec3* a,
+                glm::vec3* b) {
+  switch (v.kind) {
+    case VolumeKind::Bone:
+      *a = p[v.a];
+      *b = p[v.b];
+      return;
+    case VolumeKind::Torso: {
+      const glm::vec3 base = p[kRagPelvis] + f.right * (kTorsoCapSide * v.side);
+      *a = base + f.up * kTorsoCapLo;
+      *b = base + f.up * kTorsoCapHi;
+      return;
+    }
+  }
+}
+
+// Closest points between segments p1-q1 and p2-q2 (Ericson, RTCD 5.1.9).
+void ClosestSegments(const glm::vec3& p1, const glm::vec3& q1, const glm::vec3& p2,
+                     const glm::vec3& q2, float* s, float* t) {
+  const glm::vec3 d1 = q1 - p1, d2 = q2 - p2, r = p1 - p2;
+  const float a = glm::dot(d1, d1), e = glm::dot(d2, d2), f = glm::dot(d2, r);
+  if (a <= 1e-10f && e <= 1e-10f) { *s = *t = 0.0f; return; }
+  if (a <= 1e-10f) { *s = 0.0f; *t = glm::clamp(f / e, 0.0f, 1.0f); return; }
+  const float c = glm::dot(d1, r);
+  if (e <= 1e-10f) { *t = 0.0f; *s = glm::clamp(-c / a, 0.0f, 1.0f); return; }
+  const float b = glm::dot(d1, d2), denom = a * e - b * b;
+  *s = denom > 1e-10f ? glm::clamp((b * f - c * e) / denom, 0.0f, 1.0f) : 0.0f;
+  *t = (b * *s + f) / e;
+  if (*t < 0.0f) { *t = 0.0f; *s = glm::clamp(-c / a, 0.0f, 1.0f); }
+  else if (*t > 1.0f) { *t = 1.0f; *s = glm::clamp((b - c) / a, 0.0f, 1.0f); }
+}
+
+// How far volumes i and j overlap in `p` (0 = apart), and the unit direction
+// from j to i.
+float VolumeOverlap(int i, int j, const RagdollPose& p, const TorsoFrame& f, float* si, float* sj,
+                    glm::vec3* dir) {
+  glm::vec3 a1, b1, a2, b2;
+  VolumeEnds(kVolumes[i], p, f, &a1, &b1);
+  VolumeEnds(kVolumes[j], p, f, &a2, &b2);
+  ClosestSegments(a1, b1, a2, b2, si, sj);
+  const glm::vec3 d = (a1 + (b1 - a1) * *si) - (a2 + (b2 - a2) * *sj);
+  const float len = glm::length(d);
+  *dir = len > 1e-6f ? d / len : glm::vec3(0.0f);
+  return std::max(0.0f, kVolumes[i].radius + kVolumes[j].radius - len);
+}
+
+// Moves the point at parameter `s` of volume `v` by `delta`.
+void MoveVolume(const VolumeDef& v, float s, const glm::vec3& delta, RagdollPose& p) {
+  if (v.kind == VolumeKind::Torso) {
+    for (const int j : kTorsoJoints) p[j] += delta;
+    return;
+  }
+  if (v.a == v.b) {
+    p[v.a] += delta;
+    return;
+  }
+  const float t = s;
+  const float u = 1.0f - t;
+  const float k = 1.0f / (u * u + t * t);
+  p[v.a] += delta * (u * k);
+  p[v.b] += delta * (t * k);
+}
+
+bool SharesJoint(int i, int j) {
+  auto joints = [](int v, int out[6]) {
+    const VolumeDef& d = kVolumes[v];
+    if (d.kind == VolumeKind::Torso) {
+      for (int k = 0; k < 6; ++k) out[k] = kTorsoJoints[k];
+      return 6;
+    }
+    out[0] = d.a;
+    out[1] = d.b;
+    return d.a == d.b ? 1 : 2;
+  };
+  int a[6], b[6];
+  const int na = joints(i, a), nb = joints(j, b);
+  for (int x = 0; x < na; ++x)
+    for (int y = 0; y < nb; ++y)
+      if (a[x] == b[y]) return true;
+  return false;
+}
+
+constexpr float kHeadArmRadius = 0.22f;
+
+const std::vector<RagdollVolumePair>& SelfPairs() {
+  static const std::vector<RagdollVolumePair> pairs = [] {
+    const RagdollPose bind = JointPositions(FigureBindPose().World());
+    const TorsoFrame f = FrameOf(bind);
+    std::vector<RagdollVolumePair> out;
+    for (int i = 0; i < kVolCount; ++i) {
+      for (int j = i + 1; j < kVolCount; ++j) {
+        const bool torsoI = kVolumes[i].kind == VolumeKind::Torso;
+        const bool torsoJ = kVolumes[j].kind == VolumeKind::Torso;
+        if (torsoI && torsoJ) continue;  // One body part.
+        // The elbow/knee balls stand in for their bone against the torso only.
+        const bool ballI = i >= kVolElbowL, ballJ = j >= kVolElbowL;
+        if ((ballI || ballJ) && !(torsoI || torsoJ)) continue;
+        // The head sits on the torso through the neck, whose limits keep it
+        // out of the chest.
+        if ((i == kVolHead && torsoJ) || (j == kVolHead && torsoI)) continue;
+        if (SharesJoint(i, j)) continue;
+        float si, sj;
+        glm::vec3 dir;
+        float slack = VolumeOverlap(i, j, bind, f, &si, &sj, &dir);
+        // Against the arms the head collides as its core (kHeadArmRadius),
+        // not the full drawn sphere: a head propped on its forearm by the
+        // whole sphere sits beyond the neck's range, and the neck limit and
+        // the contact then push each other round every step -- the body
+        // crawls across the floor and never sleeps.
+        if (i == kVolHead && j >= kVolUpperArmL && j <= kVolForearmR) {
+          slack = std::max(slack, kVolumes[kVolHead].radius - kHeadArmRadius);
+        }
+        out.push_back({i, j, slack});
+      }
+    }
+    return out;
+  }();
+  return pairs;
+}
+
+// Pushes every overlapping pair apart (beyond its allowance), split by mass.
+// While a pair is still easing out of an overlap it started in, the push is
+// position only (prev moves along): the part is slid out, not thrown.
+void SolveSelfCollision(RagdollPose& pos, RagdollPose& prev, const std::vector<float>& allowance,
+                        const std::array<glm::vec3, kRagJointCount>& wallNormal) {
+  // A part braced on a wall does not give (as for the limits): the other
+  // part takes the whole push.
+  const auto braced = [&](const VolumeDef& v) {
+    if (v.kind == VolumeKind::Torso) return false;
+    return wallNormal[v.a] != glm::vec3(0.0f) || wallNormal[v.b] != glm::vec3(0.0f);
+  };
+  constexpr float kMaxSelfPush = 0.015f;  // Per pair per pass (as the wall push-out, kMaxPushPerIter).
+  const std::vector<RagdollVolumePair>& pairs = SelfPairs();
+  // The torso frame and a bounding sphere per volume, refreshed only after a
+  // push moves the pose (most pairs are apart).
+  TorsoFrame f;
+  std::array<glm::vec3, kVolCount> centre;
+  std::array<float, kVolCount> reach;
+  bool stale = true;
+  const auto refresh = [&] {
+    f = FrameOf(pos);
+    for (int v = 0; v < kVolCount; ++v) {
+      glm::vec3 a, b;
+      VolumeEnds(kVolumes[v], pos, f, &a, &b);
+      centre[v] = (a + b) * 0.5f;
+      reach[v] = glm::length(b - a) * 0.5f + kVolumes[v].radius;
+    }
+    stale = false;
+  };
+  for (size_t k = 0; k < pairs.size(); ++k) {
+    const int i = pairs[k].p, j = pairs[k].q;
+    if (stale) refresh();
+    // Clearly apart (with margin, so the exact test below would agree).
+    if (glm::length(centre[i] - centre[j]) > reach[i] + reach[j] + 1e-3f) continue;
+    float si, sj;
+    glm::vec3 dir;
+    const float overlap = VolumeOverlap(i, j, pos, f, &si, &sj, &dir);
+    const float push = std::min(overlap - allowance[k], kMaxSelfPush);
+    if (push <= 0.0f) continue;
+    if (dir == glm::vec3(0.0f)) {
+      // Axes crossing: separate along last step's offset, else sideways.
+      float a, b;
+      VolumeOverlap(i, j, prev, FrameOf(prev), &a, &b, &dir);
+      if (dir == glm::vec3(0.0f)) dir = f.right;
+    }
+    bool bi = braced(kVolumes[i]), bj = braced(kVolumes[j]);
+    if (bi && bj) {
+      // Both pinned to a wall (an arm between the head and the wall): they
+      // part along the wall, never into it.
+      const VolumeDef& v = kVolumes[i];
+      const glm::vec3 n = wallNormal[v.a] != glm::vec3(0.0f) ? wallNormal[v.a] : wallNormal[v.b];
+      dir -= glm::dot(dir, n) * n;
+      const float len = glm::length(dir);
+      if (len < 0.3f) continue;
+      dir /= len;
+      bi = bj = false;
+    }
+    const float mi = bi ? 1e6f : kVolumes[i].mass, mj = bj ? 1e6f : kVolumes[j].mass;
+    const glm::vec3 di = dir * (push * mj / (mi + mj)), dj = -dir * (push * mi / (mi + mj));
+    // Only the share of the push that undoes this step's approach may turn
+    // into (separating) velocity; the rest -- an overlap the parts started
+    // in, or one other constraints pressed them into (a limb between the
+    // torso and the floor) -- is position only, or resting contact jitters.
+    float still = push;
+    if (allowance[k] <= pairs[k].slack) {
+      glm::vec3 a1, b1, a2, b2, pa1, pb1, pa2, pb2;
+      const TorsoFrame fp = FrameOf(prev);
+      VolumeEnds(kVolumes[i], pos, f, &a1, &b1);
+      VolumeEnds(kVolumes[j], pos, f, &a2, &b2);
+      VolumeEnds(kVolumes[i], prev, fp, &pa1, &pb1);
+      VolumeEnds(kVolumes[j], prev, fp, &pa2, &pb2);
+      const glm::vec3 rel = (glm::mix(a1, b1, si) - glm::mix(pa1, pb1, si)) -
+                            (glm::mix(a2, b2, sj) - glm::mix(pa2, pb2, sj));
+      still = std::max(0.0f, push - std::max(0.0f, -glm::dot(rel, dir)));
+    }
+    MoveVolume(kVolumes[i], si, di, pos);
+    MoveVolume(kVolumes[j], sj, dj, pos);
+    stale = true;
+    if (still > 0.0f) {
+      const float share = still / push;
+      MoveVolume(kVolumes[i], si, di * share, prev);
+      MoveVolume(kVolumes[j], sj, dj * share, prev);
+    }
+  }
+}
+
 struct Trajectory {
   int id = 0;
   glm::vec3 position{0.0f};
@@ -619,6 +1165,38 @@ Trajectory Simulate(const Unit& unit) {
   traj.frames.reserve(kRagdollSteps + 1);
   traj.frames.push_back(pos);
 
+  // Joint limits and self-collision (#558) start from the pose as drawn: a
+  // joint already past a limit, or parts already overlapping deeper than in
+  // the bind pose, are eased back over the first steps instead of snapped.
+  const std::vector<LimitDef>& limits = Limits();
+  std::vector<float> startAngle(limits.size());
+  {
+    const TorsoFrame f = FrameOf(pos);
+    glm::vec3 axis;
+    for (size_t i = 0; i < limits.size(); ++i) startAngle[i] = MeasureLimit(limits[i], pos, f, &axis);
+  }
+  std::vector<LimitRange> range(limits.size());
+  const std::vector<RagdollVolumePair>& selfPairs = SelfPairs();
+  std::vector<float> startOverlap(selfPairs.size()), allowance(selfPairs.size());
+  {
+    const TorsoFrame f = FrameOf(pos);
+    for (size_t k = 0; k < selfPairs.size(); ++k) {
+      float si, sj;
+      glm::vec3 dir;
+      startOverlap[k] = VolumeOverlap(selfPairs[k].p, selfPairs[k].q, pos, f, &si, &sj, &dir);
+    }
+  }
+  const auto easeIn = [&](int step) {
+    const float t = static_cast<float>(step + 1) * kRagdollStep;
+    for (size_t i = 0; i < limits.size(); ++i) {
+      range[i].lo = std::min(limits[i].lo, startAngle[i] + kLimitRelax * t);
+      range[i].hi = std::max(limits[i].hi, startAngle[i] - kLimitRelax * t);
+    }
+    for (size_t k = 0; k < selfPairs.size(); ++k) {
+      allowance[k] = std::max(selfPairs[k].slack, startOverlap[k] - kRagdollSelfSlackDecay * t);
+    }
+  };
+
   // A released gun inherits the animated grip and the hand velocity.
   const bool drops = DropsWeapon(unit.id);
   glm::vec3 gunPos(start[Weapon][3]);
@@ -664,6 +1242,9 @@ Trajectory Simulate(const Unit& unit) {
   if (unit.traversal.Active()) groundY = 0.0f;
   int still = 0;
   std::array<bool, kRagJointCount> onFloor{};
+  // Each joint's wall contact normal from the latest constraint pass (zero
+  // when free); carried across steps so the first pass knows it too.
+  std::array<glm::vec3, kRagJointCount> wallNormal{};
   // Later hits on the falling body, in time order, applied as extra shoves.
   std::vector<Unit::KnockdownImpact> impacts = unit.knockdownImpacts;
   std::stable_sort(impacts.begin(), impacts.end(),
@@ -754,11 +1335,24 @@ Trajectory Simulate(const Unit& unit) {
       traj.guns.push_back(gunFrame());
       continue;
     }
+    // Static friction: a joint resting on the floor and barely sliding holds
+    // its place this step. The limits and self-collision can disagree with
+    // the floor at rest (a head resting on its own forearm at full neck
+    // extension); without this the solver settles that by sliding the whole
+    // body a little every step, and it never comes to rest.
+    std::array<bool, kRagJointCount> stick{};
+    std::array<glm::vec2, kRagJointCount> anchor{};
+    for (int i = 0; i < kRagJointCount; ++i) {
+      const glm::vec2 slide(pos[i].x - prev[i].x, pos[i].z - prev[i].z);
+      stick[i] = onFloor[i] && glm::length(slide) < kStaticSpeed * kRagdollStep;
+      anchor[i] = glm::vec2(pos[i].x, pos[i].z);
+    }
     for (int i = 0; i < kRagJointCount; ++i) {
       const glm::vec3 vel = (pos[i] - prev[i]) * kAirDamping;
       prev[i] = pos[i];
       pos[i] += vel + glm::vec3(0.0f, -kGravity, 0.0f) * (kRagdollStep * kRagdollStep);
     }
+    easeIn(step);
     for (int it = 0; it < kConstraintIterations; ++it) {
       for (const Link& l : Links()) {
         glm::vec3 d = pos[l.b] - pos[l.a];
@@ -768,6 +1362,8 @@ Trajectory Simulate(const Unit& unit) {
         pos[l.a] += d * diff;
         pos[l.b] -= d * diff;
       }
+      ProjectLimits(pos, prev, range);
+      SolveSelfCollision(pos, prev, allowance, wallNormal);
       // Rails collide with the body's capsules, not its joints (#522).
       std::array<bool, kRagJointCount> onRail{};
       for (const BodyCapsule& cap : kBodyCapsules) {
@@ -791,6 +1387,7 @@ Trajectory Simulate(const Unit& unit) {
         const float r = kGroundOffset[i];
         const float refY = prev[i].y;
         const glm::vec3 n = PushOutOfWalls(pos[i], refY, r);
+        wallNormal[i] = n;
         if (n != glm::vec3(0.0f)) {
           // Kill the velocity into the wall (Verlet: move prev onto pos along n).
           const float into = glm::dot(pos[i] - prev[i], n);
@@ -804,8 +1401,27 @@ Trajectory Simulate(const Unit& unit) {
         }
         const float floorY = FloorAt(pos[i].x, pos[i].z, refY, r, groundY) + r;
         if (pos[i].y < floorY) pos[i].y = floorY;
-        onFloor[i] = pos[i].y <= floorY + 1e-3f || onRail[i];
+        const bool onGround = pos[i].y <= floorY + 1e-3f;
+        if (stick[i] && onGround) {
+          // Static friction has a limit: pushed further than this within a
+          // step (a limb swung by a joint stop, a shove), the joint slides.
+          if (glm::length(glm::vec2(pos[i].x, pos[i].z) - anchor[i]) < kStickBreak) {
+            pos[i].x = anchor[i].x;
+            pos[i].z = anchor[i].y;
+          } else {
+            stick[i] = false;
+          }
+        }
+        onFloor[i] = onGround || onRail[i];
       }
+    }
+    DampLimits(pos, prev, range);
+    for (int i = 0; i < kRagJointCount; ++i) {
+      // The brake turned velocities; keep a joint against a wall from
+      // being turned back into it.
+      if (wallNormal[i] == glm::vec3(0.0f)) continue;
+      const float into = glm::dot(pos[i] - prev[i], wallNormal[i]);
+      if (into < 0.0f) prev[i] += into * wallNormal[i];
     }
     float maxSpeed = 0.0f;
     for (int i = 0; i < kRagJointCount; ++i) {
@@ -994,6 +1610,29 @@ int CurrentStep(const Unit& unit) {
 }  // namespace
 
 RagdollPose SampleRagdoll(const Unit& unit) { return SampleRagdollStep(unit, CurrentStep(unit)); }
+
+int RagdollJointLimitCount() { return static_cast<int>(Limits().size()); }
+
+RagdollJointLimit RagdollJointLimitInfo(int index) {
+  const LimitDef& l = Limits()[static_cast<size_t>(index)];
+  return {l.name, l.lo, l.hi, l.chain[0] >= 0};
+}
+
+float RagdollJointAngle(const RagdollPose& pose, int index) {
+  glm::vec3 axis;
+  return MeasureLimit(Limits()[static_cast<size_t>(index)], pose, FrameOf(pose), &axis);
+}
+
+int RagdollVolumeCount() { return kVolCount; }
+
+RagdollVolume RagdollVolumeAt(const RagdollPose& pose, int index) {
+  RagdollVolume v;
+  VolumeEnds(kVolumes[index], pose, FrameOf(pose), &v.a, &v.b);
+  v.radius = kVolumes[index].radius;
+  return v;
+}
+
+const std::vector<RagdollVolumePair>& RagdollSelfCollisionPairs() { return SelfPairs(); }
 
 RagdollGun SampleRagdollGun(const Unit& unit) {
   return SampleRagdollGunStep(unit, CurrentStep(unit));

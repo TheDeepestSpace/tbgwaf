@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
+#include <vector>
 
 #include "game/BlastModel.h"
 #include "game/Types.h"
@@ -491,6 +493,245 @@ void TestViolentJerkNextToWallStaysStable() {
   gfx::SetRagdollObstacles({});
 }
 
+
+// ---------------------------------------------------------------------------
+// Issue #558: soft joint limits and self-collision.
+
+// The fall setups the limit / self-collision checks sweep: flat ground (shot
+// from every side), face-down onto the arms (shot in the back), off a ledge
+// and into a wall. Each calls `visit` with a downed unit, colliders set.
+template <typename Visit>
+void ForEachFallSetup(Visit visit) {
+  tactics::HeightField none;
+  gfx::SetRagdollKeepInFlight(false);
+  gfx::SetRagdollGround({}, none);
+  gfx::SetRagdollRails({});
+  gfx::SetRagdollObstacles({});
+  // Flat ground, seeded shot directions and facings, bullets and blasts.
+  for (int id = 1; id <= 24; ++id) {
+    tactics::Unit u = Downed(id, 0.0f);
+    const float a = static_cast<float>(id) * 2.399963f;  // Golden angle.
+    u.facingYaw = static_cast<float>(id) * 0.7f;
+    u.knockdownAxis = glm::vec3(std::sin(a), 0.0f, -std::cos(a));
+    if (id % 4 == 0) u.knockdownAxis *= tactics::BlastAxisLength(0.6f);
+    if (id % 3 == 0) u.knockdownImpacts.push_back({0.35f, glm::vec3(std::cos(a), 0.0f, std::sin(a))});
+    visit(u, "flat");
+  }
+  // Face down onto the arms: shot in the back, so the body falls forward
+  // onto the rifle carried across the chest.
+  for (int id = 1; id <= 12; ++id) {
+    tactics::Unit u = Downed(id, 0.0f);
+    u.facingYaw = 0.0f;  // Faces +X; the shot travels +X too.
+    visit(u, "face-down");
+  }
+  // Off a ledge: shot off the edge of a 1.6 m block to the ground below.
+  tactics::Obstacle block;
+  block.bounds = tactics::AABB{glm::vec3(-10.0f, 0.0f, -10.0f), glm::vec3(3.5f, 1.6f, 10.0f)};
+  gfx::SetRagdollObstacles({block});
+  for (int id = 1; id <= 12; ++id) {
+    tactics::Unit u = Downed(id, 0.0f);
+    u.position = glm::vec3(3.1f, 1.6f, 0.0f);
+    u.facingYaw = static_cast<float>(id) * 0.5f;
+    visit(u, "ledge");
+  }
+  // Into a wall just ahead of the figure.
+  tactics::Obstacle wall;
+  wall.bounds = tactics::AABB{glm::vec3(0.5f, 0.0f, -4.0f), glm::vec3(0.8f, 3.0f, 4.0f)};
+  gfx::SetRagdollObstacles({wall});
+  for (int id = 1; id <= 12; ++id) {
+    tactics::Unit u = Downed(id, 0.0f);
+    u.position = glm::vec3(0.0f, 0.0f, 0.0f);
+    u.facingYaw = static_cast<float>(id) * 0.5f;
+    visit(u, "wall");
+  }
+  gfx::SetRagdollObstacles({});
+}
+
+// Joints stay inside their anatomical range -- elbows and knees never fold
+// backwards. The limits are soft and share each step with the wall, floor
+// and self-collision pushes, so a hard impact (a wall or a ledge lip
+// folding the body) can force a joint briefly past its stop; the solver
+// then brings it back within a few frames. Checked here:
+//  - at rest every joint is inside its range (small tolerance);
+//  - falls on open ground stay within a modest bound every frame;
+//  - no fall goes past the transient bound, and no excursion beyond the
+//    tolerance lasts longer than kMaxExcursionFrames.
+void TestJointsStayInRange() {
+  constexpr float kDegToRad = 3.14159265f / 180.0f;
+  constexpr float kTolerance = 3.0f * kDegToRad;
+  constexpr float kOpenGroundBound = 15.0f * kDegToRad;
+  constexpr float kImpactBound = 40.0f * kDegToRad;
+  constexpr int kMaxExcursionFrames = 15;  // 1/4 s.
+  const int n = gfx::RagdollJointLimitCount();
+  float worstRest = 0.0f, worstOpen = 0.0f, worstAny = 0.0f, worstSpine = 0.0f;
+  int longest = 0;
+  ForEachFallSetup([&](tactics::Unit u, const char* setup) {
+    const bool open = std::strcmp(setup, "flat") == 0 || std::strcmp(setup, "face-down") == 0;
+    std::vector<int> run(static_cast<size_t>(n), 0);
+    for (int s = 0; s <= gfx::kRagdollSteps; ++s) {
+      const gfx::RagdollPose pose = gfx::SampleRagdollStep(u, s);
+      for (int i = 0; i < n; ++i) {
+        const gfx::RagdollJointLimit limit = gfx::RagdollJointLimitInfo(i);
+        const float a = gfx::RagdollJointAngle(pose, i);
+        const float over = std::max(a - limit.hi, limit.lo - a);
+        if (!limit.enforced) {
+          // The spine has no joint of its own (the torso is one rigid
+          // block); it only twists as far as the solver gives under load.
+          worstSpine = std::max(worstSpine, over);
+          continue;
+        }
+        worstAny = std::max(worstAny, over);
+        if (open) worstOpen = std::max(worstOpen, over);
+        if (s == gfx::kRagdollSteps) worstRest = std::max(worstRest, over);
+        int& r = run[static_cast<size_t>(i)];
+        r = over > kTolerance ? r + 1 : 0;
+        longest = std::max(longest, r);
+        if (over > kImpactBound || r > kMaxExcursionFrames ||
+            (s == gfx::kRagdollSteps && over > kTolerance)) {
+          std::fprintf(stderr, "  %s id %d frame %d: %s %.1f deg outside [%.0f, %.0f]\n", setup,
+                       u.id, s, limit.name, a / kDegToRad, limit.lo / kDegToRad,
+                       limit.hi / kDegToRad);
+        }
+      }
+    }
+  });
+  std::printf(
+      "TestJointsStayInRange: past the stop at rest %.2f deg, open ground %.2f deg, any fall "
+      "%.2f deg, longest excursion %d frames; spine %.2f deg\n",
+      worstRest / kDegToRad, worstOpen / kDegToRad, worstAny / kDegToRad, longest,
+      worstSpine / kDegToRad);
+  CHECK(worstSpine <= kTolerance);
+  CHECK(worstRest <= kTolerance);
+  CHECK(worstOpen <= kOpenGroundBound);
+  CHECK(worstAny <= kImpactBound);
+  CHECK(longest <= kMaxExcursionFrames);
+}
+
+float SegmentDistance(const glm::vec3& p1, const glm::vec3& q1, const glm::vec3& p2,
+                      const glm::vec3& q2) {
+  // Dense sampling is plenty for a test (independent of the solver's
+  // closed-form closest points).
+  float best = 1e30f;
+  for (int i = 0; i <= 32; ++i) {
+    const glm::vec3 a = p1 + (q1 - p1) * (static_cast<float>(i) / 32.0f);
+    for (int j = 0; j <= 32; ++j) {
+      const glm::vec3 b = p2 + (q2 - p2) * (static_cast<float>(j) / 32.0f);
+      best = std::min(best, glm::length(a - b));
+    }
+  }
+  return best;
+}
+
+float PairOverlap(const gfx::RagdollPose& pose, const gfx::RagdollVolumePair& pair) {
+  const gfx::RagdollVolume a = gfx::RagdollVolumeAt(pose, pair.p);
+  const gfx::RagdollVolume b = gfx::RagdollVolumeAt(pose, pair.q);
+  return std::max(0.0f, a.radius + b.radius - SegmentDistance(a.a, a.b, b.a, b.b));
+}
+
+// No two body-part capsules (that share no joint) overlap beyond tolerance:
+// a hand or arm never ends up inside the torso, a leg never through the
+// other, etc. The allowance is the pair's bind-pose overlap (the doll's arms
+// hang partly inside its torso shell; the head meets the arms as its core),
+// or the overlap the fall started in while it eases out. At rest the bound
+// is tight; mid-fall, parts crushed together by a hard landing (a ledge lip,
+// a wall) may briefly go a little deeper before they are pushed apart.
+void TestBodyPartsDoNotInterpenetrate() {
+  constexpr float kTolerance = 0.02f;
+  constexpr float kImpactTolerance = 0.05f;
+  const std::vector<gfx::RagdollVolumePair>& pairs = gfx::RagdollSelfCollisionPairs();
+  CHECK(!pairs.empty());
+  float worst = 0.0f, worstRest = 0.0f;
+  ForEachFallSetup([&](tactics::Unit u, const char* setup) {
+    const gfx::RagdollPose start = gfx::SampleRagdollStep(u, 0);
+    for (int s = 0; s <= gfx::kRagdollSteps; ++s) {
+      const gfx::RagdollPose pose = gfx::SampleRagdollStep(u, s);
+      const float t = static_cast<float>(s) * gfx::kRagdollStep;
+      for (const gfx::RagdollVolumePair& pair : pairs) {
+        const float allowed =
+            std::max(pair.slack, PairOverlap(start, pair) - gfx::kRagdollSelfSlackDecay * t);
+        const float excess = PairOverlap(pose, pair) - allowed;
+        worst = std::max(worst, excess);
+        if (excess > kImpactTolerance) {
+          std::fprintf(stderr, "  %s id %d frame %d: volumes %d/%d overlap %.3f m too deep\n",
+                       setup, u.id, s, pair.p, pair.q, excess);
+        }
+      }
+    }
+    // At rest the start overlap has long eased out: only the bind slack.
+    const gfx::RagdollPose rest = gfx::SampleRagdollStep(u, gfx::kRagdollSteps);
+    for (const gfx::RagdollVolumePair& pair : pairs) {
+      worstRest = std::max(worstRest, PairOverlap(rest, pair) - pair.slack);
+    }
+  });
+  std::printf("TestBodyPartsDoNotInterpenetrate: worst excess overlap at rest %.4f m, in a fall "
+              "%.4f m\n", worstRest, worst);
+  CHECK(worstRest <= kTolerance);
+  CHECK(worst <= kImpactTolerance);
+}
+
+// The pairs: volumes sharing a joint are skipped, and in the bind pose only
+// parts that hang against each other (arms and hands beside the torso and
+// hips) overlap at all -- plus the head against the arms, which it meets
+// as its core (0.14 m inside the drawn sphere).
+void TestSelfCollisionPairs() {
+  const std::vector<gfx::RagdollVolumePair>& pairs = gfx::RagdollSelfCollisionPairs();
+  for (const gfx::RagdollVolumePair& pair : pairs) {
+    CHECK(pair.p != pair.q);
+    CHECK(pair.slack >= 0.0f && pair.slack < 0.15f);
+  }
+  // The torso collides with both forearms and both shins; the forearms
+  // collide with each other and with the head.
+  const auto has = [&](int count) { return static_cast<int>(pairs.size()) >= count; };
+  CHECK(has(30));
+}
+
+// Soft limits: a joint swinging into the end of its range slows down over
+// the last stretch instead of stopping dead at the limit. Find joints that
+// run into a limit in the falls and compare the angular speed entering the
+// soft zone with the speed just before the limit. A joint slammed across
+// the whole zone in one step (an impact) has no speed in between to
+// compare, and one driven on by a contact (a foot wedged against a wall)
+// may not slow at all, so most -- not all -- approaches must slow, and the
+// average must drop clearly.
+void TestSoftLimitSlowsApproach() {
+  const int n = gfx::RagdollJointLimitCount();
+  int episodes = 0, slowed = 0;
+  float ratioSum = 0.0f;
+  ForEachFallSetup([&](tactics::Unit u, const char*) {
+    // Per limit, track the angle series and look for approaches.
+    std::vector<std::vector<float>> series(static_cast<size_t>(n));
+    for (int s = 0; s <= gfx::kRagdollSteps; ++s) {
+      const gfx::RagdollPose pose = gfx::SampleRagdollStep(u, s);
+      for (int i = 0; i < n; ++i) series[static_cast<size_t>(i)].push_back(gfx::RagdollJointAngle(pose, i));
+    }
+    for (int i = 0; i < n; ++i) {
+      const gfx::RagdollJointLimit limit = gfx::RagdollJointLimitInfo(i);
+      if (!limit.enforced) continue;
+      const std::vector<float>& a = series[static_cast<size_t>(i)];
+      const float zone = std::min(20.0f / 57.2958f, 0.3f * (limit.hi - limit.lo));
+      // Upper end: an approach enters the zone fast (> 2 deg/step) and gets
+      // within 1 deg of the limit.
+      for (int s = 1; s + 1 < static_cast<int>(a.size()); ++s) {
+        const float entry = a[s] - a[s - 1];
+        if (!(a[s - 1] < limit.hi - zone && a[s] >= limit.hi - zone && entry > 2.0f / 57.2958f)) continue;
+        int k = s;
+        while (k + 1 < static_cast<int>(a.size()) && a[k + 1] > a[k] && a[k] < limit.hi - 1.0f / 57.2958f) ++k;
+        if (a[k] < limit.hi - 1.0f / 57.2958f) continue;  // Turned back before the limit.
+        if (k == s) continue;  // Crossed the zone in one step.
+        const float last = a[k] - a[k - 1];
+        ++episodes;
+        ratioSum += last / entry;
+        if (last < 0.7f * entry) ++slowed;
+      }
+    }
+  });
+  std::printf("TestSoftLimitSlowsApproach: %d approaches, %d slowed, mean end/entry speed %.2f\n",
+              episodes, slowed, episodes ? ratioSum / episodes : 0.0f);
+  CHECK(episodes >= 10);
+  CHECK(slowed * 10 >= episodes * 7);  // Most slow down into the limit...
+  CHECK(ratioSum <= 0.7f * static_cast<float>(episodes));  // ...and on average clearly.
+}
+
 }  // namespace
 
 // The fall begins from the pose held at the hit: a unit caught mid-stride
@@ -631,6 +872,10 @@ void TestFallsOffBalconyOfRotatedBuilding() {
 }
 
 int main() {
+  TestSelfCollisionPairs();
+  TestJointsStayInRange();
+  TestBodyPartsDoNotInterpenetrate();
+  TestSoftLimitSlowsApproach();
   TestBlastKnockdownAwayAndFalloff();
   TestFallsOffBalconyOfRotatedBuilding();
   TestViolentJerkNextToWallStaysStable();

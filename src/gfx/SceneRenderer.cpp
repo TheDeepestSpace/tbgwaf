@@ -8333,6 +8333,24 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     glDisable(GL_BLEND);
   }
 
+  // Diorama (issue #563): tracers and blast spikes blend without writing
+  // depth, so each of their pixels would blur like the world behind it.
+  // Their segments are collected here and replayed depth-only just before
+  // the composite (below), so the blur follows each line's own distance --
+  // varying along a long tracer -- without changing how any later overlay
+  // depth-tests. Sighting and plan ghosts already write their own depth
+  // (DrawGhostFigure's prepass); the see-through blast sphere keeps the
+  // depth of what it shows.
+  std::vector<glm::vec3> ownDepthLines;
+  // Below this opacity a line is mostly the world behind it: leave that
+  // world's blur alone instead of a sharp 1-px stripe of background.
+  constexpr float kOwnDepthMinAlpha = 0.15f;
+  const auto ownDepthLine = [&](const glm::vec3& a, const glm::vec3& b, float alpha) {
+    if (!diorama || alpha < kOwnDepthMinAlpha) return;
+    ownDepthLines.push_back(a);
+    ownDepthLines.push_back(b);
+  };
+
   // Bullet tracers: a team-colored dotted path from the muzzle to where the
   // shot ended, fading out within 0.5 s of its shot.  A new
   // shot briefly overlays the dots with a full white-hot line.
@@ -8363,6 +8381,9 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       unlitShader_.SetMat4("uMVP", viewProj);
       unlitShader_.SetVec4("uColor", glm::vec4(teamColor, life * kTracerMaxAlpha));
       pathLine_.DrawSegments();
+      for (size_t i = 0; i + 1 < dots.size(); i += 2) {
+        ownDepthLine(dots[i], dots[i + 1], life * kTracerMaxAlpha);
+      }
 
       // Each shot of a burst still pops as a full white-hot line, but that
       // continuous overlay disappears quickly and leaves only the dots.
@@ -8372,6 +8393,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
         pathLine_.SetPoints({tracer.from, tracer.to});
         unlitShader_.SetVec4("uColor", glm::vec4(1.0f, 0.97f, 0.8f, flash));
         pathLine_.Draw();
+        ownDepthLine(tracer.from, tracer.to, flash);
       }
     }
     // Grenade blasts (issue #349): a translucent sphere expanding to the blast radius that
@@ -8393,11 +8415,12 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       unlitShader_.SetMat4("uMVP", viewProj);
       const float flash = glm::clamp(1.0f - explosion.age / 0.3f, 0.0f, 1.0f);
       if (flash > 0.0f) {
-        pathLine_.SetPoints(
-            {explosion.position,
-             explosion.position + glm::vec3(0.0f, 0.5f + 2.5f * flash, 0.0f)});
+        const glm::vec3 spikeTop =
+            explosion.position + glm::vec3(0.0f, 0.5f + 2.5f * flash, 0.0f);
+        pathLine_.SetPoints({explosion.position, spikeTop});
         unlitShader_.SetVec4("uColor", glm::vec4(1.0f, 0.95f, 0.75f, flash));
         pathLine_.Draw();
+        ownDepthLine(explosion.position, spikeTop, flash);
       }
     }
     glDepthMask(GL_TRUE);
@@ -8674,6 +8697,19 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       // target's torso (plus the "+" marker) is the whole preview, same as
       // a planned free-aim shot.
     }
+  }
+  if (diorama && !ownDepthLines.empty()) {
+    // Depth only: colour and the blur mask stay as drawn. Depth-tested, so
+    // a line hidden behind geometry keeps that geometry's blur.
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LESS);
+    glDepthMask(GL_TRUE);
+    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+    unlitShader_.Use();
+    unlitShader_.SetMat4("uMVP", viewProj);
+    pathLine_.SetPoints(ownDepthLines);
+    pathLine_.DrawSegments();
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
   }
   if (diorama) {
     thermalOcclusion_.CompositeDiorama(targetFramebuffer, x, y, proj,

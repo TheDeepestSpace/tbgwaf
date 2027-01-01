@@ -739,6 +739,7 @@ else()
         ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;SDL_VIDEODRIVER=x11"
       )
       add_executable(tactics_diorama_render_tests tests/visual/diorama_render_tests.cpp)
+      target_include_directories(tactics_diorama_render_tests PRIVATE tests ${stb_SOURCE_DIR})
       target_link_libraries(tactics_diorama_render_tests PRIVATE tactics_gfx PkgConfig::SDL2
                                                                PkgConfig::EGL)
       add_test(NAME diorama_render_tests

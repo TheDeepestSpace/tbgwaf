@@ -385,6 +385,15 @@ way). Free-aim area fire does not trigger it. Scenarios: `cover_peek_left`, `cov
 `cover_take_cover_on_fire`; playbook YAML keys `take_cover_on_fire`,
 protocol playbook list element 6.
 
+Terrain level faces count as cover walls too (issue #561): a figure at the
+foot of a cliff leans on it, and where the face ends -- beside a ramp cut, a
+stair's landing end -- it can peek around the corner. The rule is the same
+as for buildings, computed on the unseen cliff nav walls (kind
+`TerrainCliff`); other nav-only walls stay no cover. The high side gives no
+cover, and a step shorter than cover height gives none. Scenarios:
+`city_terrain_cover_lean_face`, `city_terrain_cover_peek_ramp`,
+`city_terrain_cover_peek_stair`.
+
 ### Builder
 
 Game Mode → **Builder** shows one card per scene you have built (a rendered

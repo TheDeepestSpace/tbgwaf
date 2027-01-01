@@ -4768,7 +4768,11 @@ void EmitTerrainCliffs(Scene* scene, const CityPlan& city, const MapGeneratorCon
       // holes in the cliff line (and the flag lands on the wrong obstacle).
       const int wall = AddPolygonBuilding(scene, footprint, 0.0f, top - base, -1,
                                           [base](float, float) { return base; }, 1e-4f);
-      if (wall >= 0) scene->obstacles[wall].navOnly = true;
+      if (wall >= 0) {
+        scene->obstacles[wall].navOnly = true;
+        // A level face is a wall to take cover against (issue #561).
+        scene->obstacles[wall].kind = ObstacleKind::TerrainCliff;
+      }
     }
   };
 

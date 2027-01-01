@@ -317,6 +317,60 @@ int main() {
     CHECK(low.kind != CoverKind::None && low.crouch);
   }
 
+  // Terrain level faces (issue #561): the unseen 0.3-thin nav walls along a
+  // cliff (navOnly, kind TerrainCliff) are cover walls on the low side;
+  // other nav-only walls (boundary ring, tree stand-ins) stay no cover.
+  {
+    // A face along x in [0, 8] (z in [0, 0.3]), rising `rise` from the
+    // ground on its -z (low) side, in two collinear pieces like the
+    // generator's; the level is at z > 0.3.
+    const auto cliff = [](float rise) {
+      std::vector<Obstacle> pieces = {Box(0, 0, 4, 0.3f, rise), Box(4, 0, 8, 0.3f, rise)};
+      for (Obstacle& o : pieces) {
+        o.bounds.min.y = -0.15f;
+        o.navOnly = true;
+        o.kind = ObstacleKind::TerrainCliff;
+      }
+      return pieces;
+    };
+    const std::vector<Obstacle> face = cliff(4.7f);
+    // Foot of the face: lean (standing) cover, including across the joint.
+    const CoverTile lean = ClassifyCover(face, {2, 0, -0.4f});
+    CHECK(lean.kind == CoverKind::Flat && !lean.crouch && (lean.dirMask & (1u << 2)));
+    CHECK(ClassifyCover(face, {4, 0, -0.4f}).kind == CoverKind::Flat);
+    CHECK(PeekOptions(face, {4, 0, -0.4f}).empty());
+    CHECK(!CoverZoneRects(face, 0.0f, 0.7f).empty());
+    // End of the face: tactical, peek around it (left and right ends).
+    CHECK(ClassifyCover(face, {7.6f, 0, -0.3f}).kind == CoverKind::Tactical);
+    const std::vector<PeekOption> right = PeekOptions(face, {7.6f, 0, -0.3f});
+    CHECK(right.size() == 1 && right[0].side != kPeekOver && right[0].spot.x > 8.0f);
+    const std::vector<PeekOption> left = PeekOptions(face, {0.4f, 0, -0.3f});
+    CHECK(left.size() == 1 && left[0].spot.x < 0.0f && left[0].side != right[0].side);
+    // A ramp or stair beside the face: the face ends where the ramp's side
+    // wall turns up the level, so the foot beside it is still a corner.
+    std::vector<Obstacle> withRamp = face;
+    Obstacle rampSide = Box(7.85f, 0.15f, 8.15f, 6.0f, 4.7f);
+    rampSide.bounds.min.y = -0.15f;
+    rampSide.navOnly = true;
+    rampSide.kind = ObstacleKind::TerrainCliff;
+    withRamp.push_back(rampSide);
+    CHECK(PeekOptions(withRamp, {7.6f, 0, -0.3f}).size() == 1);
+    // The high side, at the brink: no wall behind the figure.
+    CHECK(ClassifyCover(face, {2, 4.7f, 0.7f}).kind == CoverKind::None);
+    CHECK(PeekOptions(face, {7.6f, 4.7f, 0.6f}).empty());
+    // A short step: crouch cover between cover and standing height, none
+    // below cover height (it only hides the legs) -- the low-cover rules.
+    const CoverTile step = ClassifyCover(cliff(1.0f), {2, 0, -0.4f});
+    CHECK(step.kind == CoverKind::Flat && step.crouch);
+    CHECK(ClassifyCover(cliff(kCoverMinHeight - 0.2f), {2, 0, -0.4f}).kind == CoverKind::None);
+    // Any other nav-only wall is still no cover.
+    std::vector<Obstacle> unseen = face;
+    for (Obstacle& o : unseen) o.kind = ObstacleKind::Generic;
+    CHECK(ClassifyCover(unseen, {2, 0, -0.4f}).kind == CoverKind::None);
+    CHECK(PeekOptions(unseen, {7.6f, 0, -0.3f}).empty());
+    CHECK(CoverZoneRects(unseen, 0.0f, 0.7f).empty());
+  }
+
   if (gFailures) return 1;
   std::puts("cover_tests passed");
   return 0;

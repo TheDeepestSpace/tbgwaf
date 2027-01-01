@@ -14,10 +14,20 @@ constexpr int kDirs = 8;
 constexpr float kCoverEdgeProbeOut = 0.3f;
 constexpr float kCoverEdgeProbeIn = 0.1f;
 
+// Whether an obstacle can give cover at all. Nav-only walls are unseen
+// (boundary ring, tree stand-ins, deck guards) and never do -- except the
+// walls along terrain level faces, which stand exactly on the visible cliff
+// and act like a building wall for a figure at their foot (issue #561). The
+// height rules below keep the high side (no wall above the feet) and short
+// steps (below kCoverMinHeight) out.
+bool CoverCandidate(const Obstacle& o) {
+  return !o.navOnly || o.kind == ObstacleKind::TerrainCliff;
+}
+
 // Height of the blocker above the feet at `p`, or a negative value if none.
 float BlockHeight(const std::vector<Obstacle>& obstacles, const glm::vec2& p, float feetY) {
   for (const Obstacle& o : obstacles) {
-    if (o.navOnly) continue;
+    if (!CoverCandidate(o)) continue;
     const AABB& b = o.bounds;
     // Must stand on the feet's level (not a crown overhead) and be tall enough.
     if (b.max.y < feetY + kCoverMinHeight || b.min.y > feetY + 0.3f) continue;
@@ -32,7 +42,8 @@ float BlockHeight(const std::vector<Obstacle>& obstacles, const glm::vec2& p, fl
 // the polygon's extent across that edge). Thin props -- street poles, lamps --
 // are narrower than a figure and cannot hide one (issue #292).
 bool WideEnoughForCover(const Obstacle& ob) {
-  if (ob.kind == ObstacleKind::Wall) return true;  // Thin wall pieces of buildings stay cover.
+  // Thin wall pieces of buildings and the thin walls along level faces stay cover.
+  if (ob.kind == ObstacleKind::Wall || ob.kind == ObstacleKind::TerrainCliff) return true;
   const AABB& b = ob.bounds;
   std::vector<glm::vec2> poly;
   if (!ob.footprint.empty()) {
@@ -81,7 +92,7 @@ std::vector<Wall> CollectWalls(const std::vector<Obstacle>& obstacles, const glm
   std::vector<Wall> walls;
   std::vector<glm::vec2> poly;
   for (const Obstacle& ob : obstacles) {
-    if (ob.navOnly) continue;
+    if (!CoverCandidate(ob)) continue;
     const AABB& b = ob.bounds;
     if (b.max.y < feetY + kCoverMinHeight || b.min.y > feetY + 0.3f) continue;
     if (c.x < b.min.x - band || c.x > b.max.x + band || c.y < b.min.z - band ||
@@ -226,7 +237,7 @@ std::vector<PeekOption> PeekOptions(const std::vector<Obstacle>& obstacles,
   if (Blocked(obstacles, c, feet.y)) return options;
   std::vector<glm::vec2> poly;
   for (const Obstacle& ob : obstacles) {
-    if (ob.navOnly) continue;
+    if (!CoverCandidate(ob)) continue;
     const AABB& b = ob.bounds;
     if (b.max.y < feet.y + kCoverMinHeight || b.min.y > feet.y + 0.3f) continue;
     const float band = kCoverProbeDistance;
@@ -319,7 +330,7 @@ std::vector<CoverZoneRect> CoverZoneRects(const std::vector<Obstacle>& obstacles
   std::vector<CoverZoneRect> rects;
   std::vector<glm::vec2> poly;
   for (const Obstacle& ob : obstacles) {
-    if (ob.navOnly) continue;
+    if (!CoverCandidate(ob)) continue;
     const AABB& b = ob.bounds;
     if (b.max.y < feetY + kCoverMinHeight || b.min.y > feetY + 0.3f) continue;
     if (!WideEnoughForCover(ob)) continue;

@@ -1,0 +1,44 @@
+# Peeking beside a level walk-up (issue #561). The stair's landing end stands
+# out of the level face like a wall. Blue 0 walks to its foot (the planned
+# move ends on a peek spot) and then peeks to its right around the stair's
+# outer corner. Red 1 waits past the corner along the flight, out of sight
+# of the whole move, and fires at what it sees (every roll hits): the lean
+# exposes Blue exactly as a building corner would, and it is shot.
+name: city_terrain_cover_peek_stair
+tags: [cover, city-terrain]
+map:
+  generate:
+    type: urban
+    seed: 7
+    elevated: false
+    features: {terrain: on}
+    terrain_levels: -1
+    extra_arteries: 0
+playbook:
+  blue: {stationary_seen: do_nothing, stationary_unseen: do_nothing, moving_seen: continue}
+  red: {stationary_seen: shoot}
+shot_rolls: [0.0]
+units:
+  - {id: 0, team: blue, position: [-31, 2.378, -40.2], facing_degrees: 180}
+  - {id: 1, team: red, position: [-40, 2.378, -45], facing_degrees: 25}
+  - {id: 2, team: blue, position: [-65, 7.058, 10], facing_degrees: 0}  # Keeps the match going.
+camera:
+  target: [-33.5, -42.5]
+  zoom: -160
+script:
+  - assert: {unit: 0, visible_to: red, visible: false, comment: The stair hides Blue from Red}
+  - action: move
+    actor: 0
+    destination: [-32.72, 2.378, -41.48]
+  - action: peek
+    description: Then peek around the stair's outer corner.
+    actor: 0
+    then: true
+    side: right
+  - action: pass
+    actor: 1
+  - action: pass
+    actor: 2
+  - action: commit
+  - assert: {unit: 0, alive: false, comment: Shot while leaned out past the corner}
+  - assert: {unit: 1, alive: true}

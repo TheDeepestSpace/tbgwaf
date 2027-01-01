@@ -43,7 +43,10 @@ struct AABB {
 // building (Obstacle::building names it). Gameplay treats it like Generic;
 // the see-through view hides it with the building's plain translucent shell
 // and draws it with the floors once a figure or plan is inside.
-enum class ObstacleKind { Generic, StreetFurniture, Pier, Cover, Wall, Rubble, Interior };
+// TerrainCliff tags the unseen (navOnly) walls along terrain level faces
+// (EmitTerrainCliffs): unlike other nav-only walls they count as cover walls
+// for figures at their foot (issue #561).
+enum class ObstacleKind { Generic, StreetFurniture, Pier, Cover, Wall, Rubble, Interior, TerrainCliff };
 
 // Street fixtures the renderer batches as static geometry: post-sized furniture
 // and cover-sized street items (parked cars, planters, dumpsters, ...).
@@ -110,7 +113,8 @@ struct Obstacle {
   // renderer reads the building's facade style through it.
   int building = -1;
   // Blocks movement and LOS but is never drawn: the unseen wall along a
-  // terrain cliff edge, whose face the terrain mesh itself renders.
+  // terrain cliff edge, whose face the terrain mesh itself renders. Cover
+  // ignores nav-only walls except those of kind TerrainCliff.
   bool navOnly = false;
   // Low edge a figure can rest its elbows on (issue #369): a window sill or a
   // deck railing. Standing beside one (see ClassifyAttackPosition) is an

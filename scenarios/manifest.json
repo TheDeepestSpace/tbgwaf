@@ -1,5 +1,5 @@
 {
-  "commit": "c5b189b44ac5fd1fad221666a093438a9efa03c8",
+  "commit": "f9e52b2a420d48639eed92931c4c5f2b01c20233",
   "scenarios": {
     "tests/scenarios/balcony_walk_through_doorway.yaml": {
       "stem": "balcony_walk_through_doorway",
@@ -331,6 +331,11 @@
       "ok": true,
       "have_video": true
     },
+    "tests/scenarios/grenade_airburst.yaml": {
+      "stem": "grenade_airburst",
+      "ok": true,
+      "have_video": true
+    },
     "tests/scenarios/grenade_blast_cover.yaml": {
       "stem": "grenade_blast_cover",
       "ok": true,
@@ -338,6 +343,21 @@
     },
     "tests/scenarios/grenade_bounce_off_wall.yaml": {
       "stem": "grenade_bounce_off_wall",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/grenade_chain_move_throw_move.yaml": {
+      "stem": "grenade_chain_move_throw_move",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/grenade_chain_next_turn.yaml": {
+      "stem": "grenade_chain_next_turn",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/grenade_clamp_rooftop.yaml": {
+      "stem": "grenade_clamp_rooftop",
       "ok": true,
       "have_video": true
     },
@@ -608,6 +628,11 @@
     },
     "tests/scenarios/ragdoll_shot_off_wall.yaml": {
       "stem": "ragdoll_shot_off_wall",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/roof_parapet_lean_and_fall.yaml": {
+      "stem": "roof_parapet_lean_and_fall",
       "ok": true,
       "have_video": true
     },

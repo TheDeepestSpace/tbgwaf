@@ -68,12 +68,16 @@ bool ClipParametric(glm::vec2 origin, glm::vec2 direction,
 
 }  // namespace
 
-float PolygonSignedArea(const std::vector<glm::vec2>& polygon) {
+float PolygonSignedArea(const glm::vec2* polygon, size_t count) {
   float twice = 0.0f;
-  for (size_t i = 0; i < polygon.size(); ++i) {
-    twice += Cross(polygon[i], polygon[(i + 1) % polygon.size()]);
+  for (size_t i = 0; i < count; ++i) {
+    twice += Cross(polygon[i], polygon[(i + 1) % count]);
   }
   return 0.5f * twice;
+}
+
+float PolygonSignedArea(const std::vector<glm::vec2>& polygon) {
+  return PolygonSignedArea(polygon.data(), polygon.size());
 }
 
 float PolygonArea(const std::vector<glm::vec2>& polygon) {

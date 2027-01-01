@@ -297,6 +297,24 @@ void TestNavMeshObstacleOverloadStillRoutesAroundBox() {
   for (const auto& p : path) CHECK(std::fabs(p.y) < 1e-3f);  // Never leaves ground level.
 }
 
+// The in-place PolygonSignedArea (used by MapGenerator's allocation-free
+// PolygonsOverlap) is the vector overload's exact sum: same value bit for bit,
+// over a buffer prefix, for either winding and for degenerate inputs.
+void TestPolygonSignedAreaInPlace() {
+  const std::vector<glm::vec2> ccw = {
+      {103.7f, -41.2f}, {131.05f, -39.9f}, {128.4f, -12.3f}, {110.15f, -7.75f}, {99.3f, -25.6f}};
+  const std::vector<glm::vec2> cw(ccw.rbegin(), ccw.rend());
+  for (const std::vector<glm::vec2>& polygon : {ccw, cw}) {
+    std::vector<glm::vec2> buffer = polygon;
+    buffer.push_back({1e6f, 1e6f});  // Past `count`: must not be read.
+    CHECK(PolygonSignedArea(buffer.data(), polygon.size()) == PolygonSignedArea(polygon));
+  }
+  CHECK(PolygonSignedArea(ccw) > 0.0f);
+  CHECK(PolygonSignedArea(cw) < 0.0f);
+  CHECK(PolygonSignedArea(ccw.data(), 0) == 0.0f);
+  CHECK(PolygonSignedArea(ccw.data(), 2) == PolygonSignedArea({ccw[0], ccw[1]}));
+}
+
 // Roadmap 5.4: non-convex floor plans are split into convex pieces joined by
 // seam links, each piece made only of the input's own vertices.
 void TestDecomposeToConvex() {
@@ -7415,6 +7433,7 @@ int main() {
   TestNavMeshPathIsTight();
   TestNavMeshClimbsOntoCrateOverRamp();
   TestNavMeshObstacleOverloadStillRoutesAroundBox();
+  TestPolygonSignedAreaInPlace();
   TestDecomposeToConvex();
   TestRaycastLineOfSight();
   TestElevatedEyePositionSeesOverObstacle();

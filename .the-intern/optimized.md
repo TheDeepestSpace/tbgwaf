@@ -3,6 +3,37 @@
 Past optimizations, plus ideas that were examined and rejected, so later runs
 don't repeat them. Newest first.
 
+## 2027-01-01 — Allocation-free `PolygonsOverlap` (map generation)
+
+- **Hotspot:** `PolygonsOverlap` in `src/game/MapGenerator.cpp`, the
+  clip-based overlap test behind `EmitCoverItems`, `EmitFacades`, `EmitTrees`
+  and most other placement checks. It copied `a`, then ran `KeepSide` once
+  per edge of `b`, and each call returned a fresh `std::vector` grown by
+  `push_back`. Sampling profile (gprofng, urban-elevated): `KeepSide` +
+  `PolygonsOverlap` + malloc/free/realloc were ~35–40% of map build time.
+- **Change:** the clip arithmetic moved into `KeepSideInto` (pointer in/out,
+  one copy of the code). `KeepSide` calls it. `PolygonsOverlap` ping-pongs
+  between two 64-point stack buffers (heap only past that; never hit on
+  seeds 1–12) and returns early once the clip is empty. The final area uses a
+  new `PolygonSignedArea(const glm::vec2*, size_t)`, which the vector
+  overload now calls. Same clip sequence, same float ops, so same answers.
+- **Win (x86-64 container, 4 vCPU, GCC 15, Release `-O3`; alternating runs of
+  seeds 1–5, per-map mean):** `urban-elevated` 1987 → 1491 ms median
+  (−25.0%; ranges 1978–2000 vs 1465–1500, 7 runs each). `urban` 166.5 →
+  132.4 ms (−20.5%; 165.9–167.1 vs 131.6–134.1, 5 runs each).
+- **Determinism:** field-by-field scene hash (obstacles, walk surfaces,
+  massing, facade openings, ziplines, props, trees, units, roads, sidewalks,
+  beams) identical for seeds 1–12 on urban-elevated, urban, hills and oil-rig
+  at -O3, and on urban-elevated and urban at -O2 (-O2 also matches -O3).
+  All 24 ctest suites pass (non-GL build), including the pinned fingerprints.
+
+### Examined, not landed
+
+- **Bounding-box reject before the clip:** not exactly equivalent.
+  A degenerate (collinear) `b` keeps a whole line, not its bounds, and
+  float interpolation can leave a sliver whose shoelace area isn't exactly
+  0. Rejected in favour of the allocation-free clip.
+
 ## 2026-12-31 — Zipline deck clearance pre-check (map generation)
 
 - **Hotspot:** `PlaceZiplines` → `clear()` in `src/game/MapGenerator.cpp`.

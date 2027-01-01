@@ -1,25 +1,32 @@
 #!/usr/bin/env python3
-"""Route one beta-tester L1 run: dedup, record, publish, file (no LLM).
+"""Route one beta-tester L1 run: dedup, publish, file (no LLM).
 
   beta_route.py --run-dir beta-out --pages-dir GH_PAGES_CHECKOUT
-                [--log .the-intern/beta-findings.md] [--base-url URL]
+                [--decisions beta-out/decisions.json] [--base-url URL]
                 [--visual-tests build/tactics_visual_tests] [--server build/tbgwaf_server_testctl]
-                [--agent-cost TEXT] [--file-issues] [--max-issues 3] [--repo OWNER/NAME]
-                [--gh gh] [--push]
+                [--agent-cost TEXT] [--file-issues] [--max-issues 10] [--repo OWNER/NAME]
+                [--owner LOGIN] [--gh gh] [--push]
 
 Reads `tactics_beta_play`'s output (summary.json + findings/f*/), then:
-  * dedups every finding against the signatures already in the findings log;
   * copies each finding's scenario.yaml / repro.jsonl (and, with
     --visual-tests, a `tactics_visual_tests --video` recording of the
     scenario) to <pages>/beta/l1/<run>/<finding>/;
-  * crash-class findings (crash, assert, hang, desync) go to
-    file_beta_issue.py (label beta-tester, signature dedup), at most
-    --max-issues new issues per run; without --file-issues nothing is filed;
-  * triage-class findings (gameplay, rule, exploit) are only listed on the
-    page as "needs triage" -- the owner promotes them;
+  * files one GitHub issue per distinct finding of any kind through
+    file_beta_issue.py (labels beta-tester-l1 + beta-tester, plus
+    needs-triage for gameplay / rule / exploit; assigned to --owner).
+    GitHub issues are the record: a signature already in an open or closed
+    issue is linked, never refiled or reopened;
+  * honours the agent's decisions file (a JSON list of
+    {"signature", "action": "duplicate" | "skip", "issue": N}) for findings
+    it matched to an existing issue under another signature;
+  * files at most --max-issues new issues per run. Findings over the cap
+    (and unfiled ones of earlier runs in runs.json) stay listed on the page
+    as "not filed" and are filed first by the next run;
+  * without --file-issues nothing is created: the report's "dry_run" list
+    shows the title, labels, assignee and body of every issue it would file;
   * renders the "L1 agent" section of <pages>/beta/index.html (between the
     beta-l1 markers, so the rest of the page stays owned by L0) with per-run
-    cost, and appends one line per new finding to the log.
+    cost, each finding linked to its issue.
 Prints a JSON report of what it did.
 """
 import argparse
@@ -39,15 +46,6 @@ import file_beta_issue  # noqa: E402
 BEGIN = "<!-- beta-l1:begin -->"
 END = "<!-- beta-l1:end -->"
 MAX_RUNS = 30
-LOG_HEADER = """# Beta tester L1: findings log
-
-One line per distinct finding of the `beta-tester-l1` job (the signature is
-the dedup key; the job skips anything already listed):
-`| date | signature | kind | title | issue or needs-triage |`
-
-| date | signature | kind | title | route |
-|---|---|---|---|---|
-"""
 PAGE_SKELETON = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>tbgwaf beta tester</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -60,16 +58,6 @@ code{font-size:12px}video{max-width:22rem}
 </style></head><body>
 <h1>tbgwaf beta tester</h1>
 """ + BEGIN + "\n" + END + "\n</body></html>\n"
-
-
-def known_signatures(log_path):
-    known = {}
-    if log_path.exists():
-        for line in log_path.read_text().splitlines():
-            cells = [c.strip() for c in line.strip().strip("|").split("|")]
-            if len(cells) >= 5 and "-" in cells[1] and cells[1] != "signature" and not cells[1].startswith("---"):
-                known[cells[1].strip("`")] = cells[4]
-    return known
 
 
 def record_video(visual_tests, server, scenario, out_dir):
@@ -99,14 +87,15 @@ def render_section(runs, base):
     out = [BEGIN, '<section id="l1-agent"><h2>L1 agent</h2>',
            "<p>An LLM agent plays through the structured play API "
            "(<code>tactics_beta_play</code>) every few days, probing exploits and rule edge cases. "
-           "Crash-class findings (crash, assert, hang, desync) are filed automatically with the "
-           "<code>beta-tester</code> label; gameplay/rule findings stay here as "
-           "<b>needs triage</b> until the owner promotes them.</p>"]
-    triage = [(r, f) for r in runs for f in r["findings"] if f["class"] == "triage" and f["status"] == "new"]
-    out.append(f"<h3>Needs triage ({len(triage)})</h3>")
-    if triage:
+           "Every distinct finding is filed as a GitHub issue labelled <code>beta-tester-l1</code> "
+           "(plus <code>needs-triage</code> for gameplay/rule/exploit judgement calls) and linked "
+           "below; a signature that already has an issue, open or closed, is never refiled.</p>"]
+    unfiled = [(r, f) for r in runs for f in r["findings"] if f["status"] == "new" and not f.get("issue_url")]
+    out.append(f"<h3>Not filed yet ({len(unfiled)})</h3>")
+    if unfiled:
+        out.append("<p>Over the per-run issue cap (or a dry run); the next run files them first.</p>")
         out.append("<table><tr><th>Run</th><th>Kind</th><th>Finding</th><th>Repro</th></tr>")
-        for r, f in triage:
+        for r, f in unfiled:
             out.append(finding_row(r, f, base, with_run=True))
         out.append("</table>")
     else:
@@ -176,19 +165,114 @@ def push(pages_dir, run_id):
     return "push failed"
 
 
+def load_decisions(path):
+    """The agent's per-signature calls for findings it matched to an existing issue."""
+    if not path or not Path(path).exists():
+        return {}
+    out = {}
+    for d in json.loads(Path(path).read_text()):
+        if d.get("action") in ("duplicate", "skip") and d.get("signature") and d.get("issue"):
+            out[d["signature"]] = d
+    return out
+
+
+class Router:
+    def __init__(self, a, base, report):
+        self.a = a
+        self.base = base
+        self.report = report
+        self.left = a.max_issues
+        self.decisions = load_decisions(a.decisions)
+        self.resolved = {}  # signature -> (route, issue_url) decided this run
+
+    def lookup(self, sig):
+        try:
+            return file_beta_issue.existing_issue(self.a.gh, self.a.repo, sig)
+        except (OSError, RuntimeError):
+            if self.a.file_issues:
+                raise
+            return None  # Dry run without a usable gh: assume nothing is filed yet.
+
+    def resolve(self, entry, run_id, src=None):
+        """Links `entry` to its issue, filing one if needed. Returns True if it was already filed."""
+        sig = entry["signature"]
+        if sig in self.resolved:
+            entry["route"], url = self.resolved[sig]
+            if url:
+                entry["issue_url"] = url
+            return True
+        d = self.decisions.get(sig)
+        if d:
+            number = int(str(d["issue"]).lstrip("#"))
+            entry["route"] = f"#{number} ({d['action']})"
+            entry["issue_url"] = f"https://github.com/{self.a.repo}/issues/{number}"
+            self.report["decided"].append({"signature": sig, "action": d["action"], "number": number})
+            self.resolved[sig] = (entry["route"], entry["issue_url"])
+            return True
+        found = self.lookup(sig)
+        if found:
+            closed = str(found.get("state", "")).upper() == "CLOSED"
+            entry["route"] = f"#{found['number']}" + (" (closed)" if closed else "")
+            entry["issue_url"] = found["url"]
+            self.report["known"].append({"signature": sig, "number": found["number"],
+                                         "state": found.get("state")})
+            self.resolved[sig] = (entry["route"], entry["issue_url"])
+            return True
+        entry.pop("issue_url", None)
+        if self.left <= 0:
+            entry["route"] = "not filed (issue cap)"
+            self.report["skipped_cap"].append(sig)
+            return False
+        self.left -= 1
+        art_dir = f"l1/{run_id}/{entry['id']}/"
+        if src is not None and self.a.visual_tests and (src / "scenario.yaml").exists():
+            entry["videos"] = record_video(self.a.visual_tests, self.a.server, src / "scenario.yaml",
+                                           Path(self.a.pages_dir) / "beta" / art_dir)
+        scenario = Path(self.a.pages_dir) / "beta" / art_dir / "scenario.yaml"
+        video = f"{self.base}{art_dir}{entry['videos'][0]}" if entry.get("videos") else ""
+        finding = dict(entry, source="L1 agent")
+        issue = file_beta_issue.create_issue(
+            finding, self.a.repo, f"{self.base}#run-{run_id}", self.base + art_dir, video, self.a.gh,
+            dry_run=not self.a.file_issues,
+            scenario_text=scenario.read_text() if scenario.exists() else "", owner=self.a.owner)
+        if not self.a.file_issues:
+            entry["route"] = "not filed (dry run)"
+            self.report["dry_run"].append({"signature": sig, **issue})
+            self.resolved[sig] = (entry["route"], None)
+            return False
+        entry["route"] = f"#{issue['number']}" if issue.get("number") else "filed"
+        entry["issue_url"] = issue["url"]
+        self.report["filed"].append({"signature": sig, **issue})
+        self.resolved[sig] = (entry["route"], entry["issue_url"])
+        return False
+
+
 def route(a):
     run_dir = Path(a.run_dir)
     pages = Path(a.pages_dir)
-    log_path = Path(a.log)
     summary = json.loads((run_dir / "summary.json").read_text())
     run_id = summary["run"]
     date = datetime.date.today().isoformat()
-    known = known_signatures(log_path)
     base = a.base_url.rstrip("/") + "/beta/"
-    report = {"run": run_id, "filed": [], "known": [], "triage": [], "skipped_cap": [], "dry_run": []}
+    if a.decisions is None:
+        a.decisions = str(run_dir / "decisions.json")
+    report = {"run": run_id, "filed": [], "known": [], "decided": [], "backlog": [],
+              "skipped_cap": [], "dry_run": []}
+    router = Router(a, base, report)
+    runs_path = pages / "beta" / "l1" / "runs.json"
+    runs = json.loads(runs_path.read_text()) if runs_path.exists() else []
+    runs = [r for r in runs if r["run"] != run_id]
+
+    # Backlog first: earlier runs' findings that never got an issue (over the
+    # cap, a dry run, or listed as "needs triage" before every finding was filed).
+    for r in reversed(runs):
+        for f in r["findings"]:
+            if f.get("status") == "new" and not f.get("issue_url"):
+                router.resolve(f, r["run"])
+                report["backlog"].append({"run": r["run"], "signature": f["signature"], "route": f["route"]})
+
     run_out = pages / "beta" / "l1" / run_id
     findings = []
-    new_issues = 0
     seen = set()
     for f in summary.get("findings", []):
         sig = f["signature"]
@@ -203,38 +287,12 @@ def route(a):
             if (src / name).exists():
                 shutil.copy(src / name, dst / name)
                 files.append(name)
-        entry = dict(f, files=files, status="known" if sig in known else "new", videos=[])
-        if a.visual_tests and (src / "scenario.yaml").exists() and entry["status"] == "new":
-            entry["videos"] = record_video(a.visual_tests, a.server, src / "scenario.yaml", dst)
-        page_url = f"{base}#run-{run_id}"
-        if entry["status"] == "known":
-            entry["route"] = known[sig]
-            if known[sig].startswith("http"):
-                entry["issue_url"] = known[sig]
-            report["known"].append(sig)
-        elif f["class"] == "triage":
-            entry["route"] = "needs triage"
-            report["triage"].append(sig)
-        elif new_issues >= a.max_issues:
-            entry["route"] = "not filed (issue cap)"
-            report["skipped_cap"].append(sig)
-        elif not a.file_issues:
-            entry["route"] = "not filed (dry run)"
-            report["dry_run"].append(sig)
-        else:
-            video = f"{base}l1/{run_id}/{f['id']}/{entry['videos'][0]}" if entry["videos"] else ""
-            issue = file_beta_issue.file_issue(dict(f, source="L1 agent"), a.repo, page_url,
-                                               f"{base}l1/{run_id}/{f['id']}/", video, a.gh)
-            entry["route"] = f"#{issue['number']}" if issue.get("number") else "filed"
-            entry["issue_url"] = issue["url"]
-            if issue["new"]:
-                new_issues += 1
-            report["filed"].append({"signature": sig, **issue})
+        entry = dict(f, files=files, videos=[])
+        entry.setdefault("date", date)
+        known = router.resolve(entry, run_id, src)
+        entry["status"] = "known" if known else "new"
         findings.append(entry)
 
-    runs_path = pages / "beta" / "l1" / "runs.json"
-    runs = json.loads(runs_path.read_text()) if runs_path.exists() else []
-    runs = [r for r in runs if r["run"] != run_id]
     runs.insert(0, {
         "run": run_id, "date": date, "games": len(summary.get("games", [])),
         "rounds": summary.get("rounds", 0), "calls": summary.get("calls", 0),
@@ -245,21 +303,6 @@ def route(a):
     runs_path.parent.mkdir(parents=True, exist_ok=True)
     runs_path.write_text(json.dumps(runs, indent=1) + "\n")
     report["page"] = str(write_page(pages, runs, base))
-
-    new_lines = []
-    for f in findings:
-        if f["status"] != "new" or f["route"].startswith("not filed"):
-            continue  # Unfiled crashes stay unlogged, so the next run files them.
-        route_cell = f.get("issue_url") or f["route"]
-        title = f["title"].replace("|", "/")
-        new_lines.append(f"| {date} | `{f['signature']}` | {f['kind']} | {title} | {route_cell} |")
-    if new_lines:
-        text = log_path.read_text() if log_path.exists() else LOG_HEADER
-        if not text.endswith("\n"):
-            text += "\n"
-        log_path.parent.mkdir(parents=True, exist_ok=True)
-        log_path.write_text(text + "\n".join(new_lines) + "\n")
-    report["logged"] = len(new_lines)
     if a.push:
         report["push"] = push(pages, run_id)
     return report
@@ -269,14 +312,15 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--run-dir", required=True)
     ap.add_argument("--pages-dir", required=True)
-    ap.add_argument("--log", default=".the-intern/beta-findings.md")
+    ap.add_argument("--decisions", default=None, help="default: RUN_DIR/decisions.json")
     ap.add_argument("--base-url", default="https://thedeepestspace.github.io/tbgwaf")
     ap.add_argument("--visual-tests", default="")
     ap.add_argument("--server", default="")
     ap.add_argument("--agent-cost", default="")
     ap.add_argument("--file-issues", action="store_true")
-    ap.add_argument("--max-issues", type=int, default=3)
+    ap.add_argument("--max-issues", type=int, default=10)
     ap.add_argument("--repo", default="TheDeepestSpace/tbgwaf")
+    ap.add_argument("--owner", default=file_beta_issue.OWNER)
     ap.add_argument("--gh", default="gh")
     ap.add_argument("--push", action="store_true")
     a = ap.parse_args(argv)

@@ -543,8 +543,10 @@ over the test-control server with the tools `new_game`, `get_state`,
 `list_candidates`, `act`, `commit_turn` and `get_events`. The scheduled
 `beta-tester-l1` job uses it to let an LLM agent play both teams and probe
 exploits. Desyncs against an in-process oracle, crashes and hangs are
-detected and filed automatically. Gameplay findings go to the beta page for
-triage. See [docs/beta-tester.md](docs/beta-tester.md).
+detected automatically. Every distinct finding, including gameplay, rule and
+exploit judgement calls, is filed as a `beta-tester-l1` issue (`needs-triage`
+for judgement calls) assigned to the owner and linked from the beta page.
+See [docs/beta-tester.md](docs/beta-tester.md).
 
 ### Weapons & the asset/animation gallery
 

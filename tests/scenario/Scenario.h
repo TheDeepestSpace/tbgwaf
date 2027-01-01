@@ -25,7 +25,10 @@
 // is given.
 //
 // See tests/scenarios/*.yaml for the file format by example, and
-// tests/scenario_tests.cpp for how these are run in CI.
+// tests/scenario_tests.cpp for how these are run in CI. CI also requires
+// every scenario to render a review-page Script breakdown: check locally with
+// `python3 scripts/generate_scenario_review_page.py --check-breakdowns`
+// (quote flow-mapping strings containing ", ").
 
 #include <functional>
 #include <optional>
@@ -251,6 +254,12 @@ struct ScenarioAssertion {
   // `no_orphan_openings: true` (issue #437): every live window/door frame and
   // awning has standing wall material against it -- nothing hangs in air.
   bool noOrphanOpenings = false;
+  // Paired with `unit`, `ragdoll_clear_of_rails: true` (issue #522): the
+  // downed figure's drawn body (head, torso, limbs) stays out of every live
+  // deck rail / roof parapet in every frame of its ragdoll fall, within
+  // `tolerance` (deepest sample, metres). Colliders are set from the scene the
+  // same way the renderer sets them.
+  bool ragdollClearOfRails = false;
 };
 
 struct ScenarioStep {

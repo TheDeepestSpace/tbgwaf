@@ -21,13 +21,15 @@ using tbgwaf_flow::State;
 std::optional<Event> DrawMenu(State state, int windowWidth, int windowHeight,
                                   uint32_t* mapSeed, bool onlineAvailable, RoomForm* room,
                                   BuilderMenu* builder, GamesMenu* games, SquadMenu* squad,
-                                  MenuLayout* layout) {
+                                  MenuLayout* layout, LogButton* log) {
   if (layout) layout->buttons.clear();
   if (games) {
     games->openIndex = -1;
     games->deleteIndex = -1;
+    games->downloadLogIndex = -1;
   }
   if (squad) squad->changedFigure = -1;
+  if (log) log->pressed = false;
   if (builder) {
     builder->openIndex = -1;
     builder->newScene = false;
@@ -139,6 +141,7 @@ std::optional<Event> DrawMenu(State state, int windowWidth, int windowHeight,
       constexpr float kThumbHeight = 135.0f;
       constexpr float kCardGap = 16.0f;
       constexpr float kDeleteWidth = 70.0f;
+      constexpr float kLogWidth = 44.0f;
       const float kTitleHeight = ImGui::GetTextLineHeight() * 2.0f;  // Two wrapped lines.
       const int cardsPerRow = std::max(
           1, std::min(4, static_cast<int>((windowWidth - 60.0f + kCardGap) / (kCardWidth + kCardGap))));
@@ -186,10 +189,13 @@ std::optional<Event> DrawMenu(State state, int windowWidth, int windowHeight,
             if (Button("Cancel", ImVec2(half, 32.0f))) games->confirmDeleteId.clear();
           } else {
             if (Button(row.finished ? "Replay" : "Resume",
-                       ImVec2(kCardWidth - kDeleteWidth - spacing, 32.0f))) {
+                       ImVec2(kCardWidth - kDeleteWidth - kLogWidth - 2.0f * spacing, 32.0f))) {
               fired = Event::OpenGame;
               games->openIndex = i;
             }
+            ImGui::SameLine();
+            if (Button("Log", ImVec2(kLogWidth, 32.0f))) games->downloadLogIndex = i;
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Download this game's debug log");
             ImGui::SameLine();
             if (Button("Delete", ImVec2(kDeleteWidth, 32.0f))) games->confirmDeleteId = row.id;
           }
@@ -358,6 +364,22 @@ std::optional<Event> DrawMenu(State state, int windowWidth, int windowHeight,
     if (Button(kButtonOilRig, button)) fired = Event::SelectOilRig;
     ImGui::Spacing();
     if (Button(kButtonBack, ImVec2(100.0f, 0.0f))) fired = Event::Back;
+    ImGui::End();
+  }
+  if (log) {
+    // Debug bundle (issue #532), on every menu: bottom-right, out of the way.
+    ImGui::SetNextWindowPos(ImVec2(windowWidth - 10.0f, windowHeight - 10.0f), ImGuiCond_Always,
+                            ImVec2(1.0f, 1.0f));
+    ImGui::SetNextWindowBgAlpha(0.6f);
+    ImGui::Begin("##menulog", nullptr,
+                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+                     ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove);
+    if (!log->status.empty()) {
+      ImGui::TextUnformatted(log->status.c_str());
+      ImGui::SameLine();
+    }
+    if (Button("Download log")) log->pressed = true;
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Save a debug log to send to the developers");
     ImGui::End();
   }
   return fired;

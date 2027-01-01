@@ -50,6 +50,16 @@ struct GamesMenu {
   // Cancel instead (kept across frames, cleared when the list changes).
   std::string confirmDeleteId;
   int deleteIndex = -1;      // Output: row whose deletion was confirmed; reset every frame.
+  // Output: row whose "Log" (download its debug bundle, issue #532) was
+  // pressed; reset every frame.
+  int downloadLogIndex = -1;
+};
+
+// The "Download log" button every menu screen shows when set (online play
+// available): saves a debug bundle of what the client has right now.
+struct LogButton {
+  std::string status;    // Shown next to it (e.g. "Saved debug-....json").
+  bool pressed = false;  // Output, reset every frame.
 };
 
 // The Squad screen: the squad being edited, the preview of it (a GL texture
@@ -112,12 +122,15 @@ struct MenuLayout {
 // OpenBuilderScene and sets `openIndex`; New Scene fires it with `newScene`
 // set (the caller appends the scene); Back fires ExitBuilder. Gameplay and the
 // Builder editor draw no menu. `layout`, when set, receives the button positions.
+// My games cards each have a "Log" button (GamesMenu::downloadLogIndex); with
+// `log`, every screen also ends in a "Download log" button.
 std::optional<tbgwaf_flow::Event> DrawMenu(tbgwaf_flow::State state, int windowWidth,
                                            int windowHeight, uint32_t* mapSeed,
                                            bool onlineAvailable = false, RoomForm* room = nullptr,
                                            BuilderMenu* builder = nullptr,
                                            GamesMenu* games = nullptr, SquadMenu* squad = nullptr,
-                                           MenuLayout* layout = nullptr);
+                                           MenuLayout* layout = nullptr,
+                                           LogButton* log = nullptr);
 
 // Shown after Resume / Replay until the server's state is in, instead of the
 // scene: the card's thumbnail (0 = plain backdrop) and `message`. True when

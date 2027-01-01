@@ -11,6 +11,7 @@
 #include <cstdio>
 
 #include "game/MapGenerator.h"
+#include "game/ReproLog.h"
 #include "net/ActionApply.h"
 #include "net/SceneSpec.h"
 #include "net/SquadCodec.h"
@@ -55,7 +56,41 @@ std::string Signature(const Action& a) {
 
 RemoteClient::RemoteClient(tactics::GameLogic* game, std::string room, std::string intent,
                            bool spectate)
-    : game_(game), room_(std::move(room)), intent_(std::move(intent)), spectate_(spectate) {}
+    : game_(game), room_(std::move(room)), intent_(std::move(intent)), spectate_(spectate) {
+  previousRecorder_ = game_->GetInputRecorder();
+  game_->SetInputRecorder(&debug_);
+}
+
+RemoteClient::~RemoteClient() {
+  if (game_->GetInputRecorder() == &debug_) game_->SetInputRecorder(previousRecorder_);
+}
+
+Json RemoteClient::DebugJson() const {
+  static const char* kStatus[] = {"connecting", "waiting", "playing",
+                                  "opponent_left", "disconnected", "rejected"};
+  Json out = debug_.ToJson();
+  Json status;
+  status.Set("status", kStatus[static_cast<int>(status_)]);
+  status.Set("text", StatusText());
+  status.Set("room", room_);
+  status.Set("game", gameId_);
+  status.Set("spectator", Json(spectate_));
+  if (team_ && !spectate_) status.Set("team", TeamName(*team_));
+  status.Set("round", game_->RoundNumber());
+  status.Set("synced", Json(synced_));
+  status.Set("world_out_of_sync", Json(worldOutOfSync_));
+  status.Set("world_count", static_cast<double>(game_->WorldLog().size()));
+  status.Set("state_hash", tactics::HashToHex(game_->StateHash()));
+  status.Set("self_ready", Json(selfReady_));
+  status.Set("peer_ready", Json(peerReady_));
+  status.Set("peer_away", Json(peerAway_));
+  status.Set("playing_back", Json(playback_.has_value()));
+  status.Set("last_error", lastError_);
+  if (!botMode_.empty()) status.Set("bot_mode", botMode_);
+  if (!botError_.empty()) status.Set("bot_error", botError_);
+  out.Set("status", std::move(status));
+  return out;
+}
 
 std::vector<std::string> RemoteClient::TakeOutgoing() {
   std::vector<std::string> out;
@@ -97,6 +132,7 @@ void RemoteClient::SetMemoryWatch(bool on) {
 
 void RemoteClient::OnClose() {
   socketOpen_ = false;
+  debug_.NoteLine("INFO", "socket closed");
   if (status_ != Status::OpponentLeft && status_ != Status::Rejected) status_ = Status::Disconnected;
   playback_.reset();
 }
@@ -126,8 +162,13 @@ std::string RemoteClient::StatusText() const {
 }
 
 void RemoteClient::OnMessage(const std::string& text) {
+  debug_.NoteMessage(false, text);
   Json m;
-  if (!Json::Parse(text, &m) || !m["t"].IsString()) return;
+  if (!Json::Parse(text, &m) || !m["t"].IsString()) {
+    debug_.NoteLine("WARN", "unparsable frame from the server (" + std::to_string(text.size()) +
+                                " bytes)");
+    return;
+  }
   const std::string& type = m["t"].AsString();
   if (type == "waiting") {
     status_ = Status::Waiting;
@@ -157,6 +198,7 @@ void RemoteClient::OnMessage(const std::string& text) {
     if (seq > lastAckedSeq_ && seq <= lastSentSeq_) lastAckedSeq_ = seq;
     const bool ok = m["ok"].AsBool(true);
     lastError_ = ok ? "" : m["error"].AsString();
+    if (!ok) debug_.NoteLine("WARN", "action " + std::to_string(seq) + " refused: " + lastError_);
     if (!ok && seq == commitSeq_) commitPending_ = false;  // Commit refused: unlock planning.
   } else if (type == "opponent_away") {
     peerAway_ = true;
@@ -171,6 +213,7 @@ void RemoteClient::OnMessage(const std::string& text) {
     playback_.reset();
   } else if (type == "error") {
     lastError_ = m["error"].AsString();
+    debug_.NoteLine("ERROR", "server error: " + lastError_);
     // Errors carry no seq; don't let an unacked action wedge the plans window.
     lastAckedSeq_ = lastSentSeq_;
     if (status_ == Status::Connecting) status_ = Status::Rejected;  // The join was refused.
@@ -202,6 +245,22 @@ void RemoteClient::HandleStart(const Json& m) {
     scene.flag.enabled = m["ctf"].IsBool() && m["ctf"].AsBool();
     ApplySquadsFrom(m["squads"], &scene);  // Each team's chosen guns (default if absent).
     game_->Reset(scene);
+  }
+  {
+    Json match;
+    match.Set("game", gameId_);
+    match.Set("room", room_);
+    match.Set("team", spectate_ ? "spectator" : TeamName(*team));
+    match.Set("seed", m["seed"]);
+    if (m["map"].IsString()) match.Set("map", m["map"]);
+    match.Set("ctf", Json(m["ctf"].IsBool() && m["ctf"].AsBool()));
+    if (m.Has("scene")) match.Set("scene", m["scene"]);
+    match.Set("server_protocol", m["protocol"]);
+    match.Set("resumed", Json(m["resumed"].AsBool()));
+    match.Set("finished", Json(gameFinished_));
+    match.Set("map_fingerprint", MapFingerprint(game_->GetScene()));
+    match.Set("started_ms", static_cast<double>(debug_.NowMs()));
+    debug_.SetMatch(std::move(match));
   }
   synced_ = false;
   finishedStart_.reset();
@@ -278,28 +337,51 @@ void RemoteClient::ApplyPlans(const Json& m) {
 void RemoteClient::ApplyWorldList(const Json& list) {
   for (const Json& entry : list.AsArray()) {
     tactics::WorldChange change;
-    if (!DecodeWorldChange(entry, &change) || !game_->AcceptWorldChange(change)) {
-      NoteWorldRejected(entry["id"].IsNumber() ? static_cast<int>(entry["id"].AsNumber()) : -1);
+    const bool decoded = DecodeWorldChange(entry, &change);
+    if (!decoded) {
+      change.id = entry["id"].IsNumber() ? static_cast<int>(entry["id"].AsNumber()) : -1;
+      change.kind = static_cast<tactics::WorldChangeKind>(static_cast<int>(entry["kind"].AsNumber(-1)));
     }
+    AcceptChange(change, decoded, &entry);
   }
+}
+
+bool RemoteClient::AcceptChange(const tactics::WorldChange& change, bool decoded, const Json* raw) {
+  // A state message repeats the whole log: only changes new to this mirror count.
+  const bool fresh = change.id >= static_cast<int>(game_->WorldLog().size());
+  if (decoded && game_->AcceptWorldChange(change)) {
+    if (fresh) debug_.NoteWorld(change, true, "");
+    return true;
+  }
+  const std::string reason = WorldRejectionReason(*game_, change, decoded);
+  std::string data;
+  if (raw && (*raw)["data"].IsString()) {
+    data = (*raw)["data"].AsString();
+  } else if (decoded) {
+    data = EncodeWorldChange(change)["data"].AsString();
+  }
+  debug_.NoteWorld(change, false, reason, data);
+  NoteWorldRejected(change.id, reason);
+  return false;
 }
 
 // A change this mirror cannot apply means its map is not the server's (the
 // log is gapless, so every later change is refused too). Say so instead of
 // quietly showing a world that stopped changing.
-void RemoteClient::NoteWorldRejected(int id) {
+void RemoteClient::NoteWorldRejected(int id, const std::string& reason) {
   if (!worldOutOfSync_) {
-    std::fprintf(stderr, "world change %d does not apply to this client's map; "
-                         "later world changes are not shown\n", id);
+    const std::string line = "world change " + std::to_string(id) +
+                             " does not apply to this client's map (" + reason +
+                             "); later world changes are not shown";
+    ClientLogLine("WARN", line);
+    debug_.NoteLine("WARN", line);
   }
   worldOutOfSync_ = true;
 }
 
 void RemoteClient::ApplyWorldUpTo(Playback* pb, float clock) {
   while (pb->worldApplied < pb->world.size() && pb->world[pb->worldApplied].at <= clock) {
-    if (!game_->AcceptWorldChange(pb->world[pb->worldApplied])) {
-      NoteWorldRejected(pb->world[pb->worldApplied].id);
-    }
+    AcceptChange(pb->world[pb->worldApplied], true, nullptr);
     ++pb->worldApplied;
   }
 }
@@ -392,6 +474,7 @@ void RemoteClient::ApplyState(const Json& state, bool roundEnded) {
   if (roundEnded) game_->AdvancePlansPastRound(&snap);
   game_->ImportState(snap);
   NormalizeEnemyPlans();
+  if (roundEnded) debug_.NoteRound(game_->RoundNumber(), game_->StateHash(), game_->WorldLog().size());
   if (roundEnded && team_ && !spectate_) {
     // That is what the server holds now too (its "plans" echo follows and
     // corrects any difference); there is nothing to send for it.
@@ -478,6 +561,20 @@ RemoteClient::Playback RemoteClient::ParseRound(const Json& m) const {
     if (const auto team = ParseTeamName(xj["team"].AsString())) x.team = *team;
     pb.explosions.push_back(x);
   }
+  // A grenade already away from its thrower's hand in the very first frame
+  // left in an earlier round (issue #513); a fresh t = 0 throw starts there.
+  if (!pb.frames.empty()) {
+    const Frame& first = pb.frames.front();
+    for (const GameSnapshot::Grenade& g : first.grenades) {
+      bool fresh = false;
+      for (const Sample& u : first.units) {
+        if (u.id != g.thrower) continue;
+        const glm::vec3 hand = u.pos + glm::vec3(0.0f, constants::kThrowReleaseHeight, 0.0f);
+        fresh = glm::distance(hand, g.position) < 0.5f;
+      }
+      if (!fresh) pb.carriedThrowers.push_back(g.thrower);
+    }
+  }
   return pb;
 }
 
@@ -504,6 +601,13 @@ void RemoteClient::AdvancePlayback(float dt) {
   ApplyWorldUpTo(&pb, pb.clock);
   if (pb.clock >= pb.frames.back().t) {
     ApplyWorldUpTo(&pb, std::numeric_limits<float>::infinity());
+    // Grenades still in flight at the 5 s mark hang there through planning
+    // and fly on next round (issue #513): hold them at the last frame.
+    {
+      GameSnapshot held = game_->ExportState();
+      held.grenades = pb.frames.back().grenades;
+      game_->ImportState(held);
+    }
     const Json finalState = pb.finalState;
     playback_.reset();
     ApplyState(finalState, /*roundEnded=*/true);
@@ -644,8 +748,10 @@ void RemoteClient::PosePlayback(GameSnapshot* snapOut, const Playback& pb, float
     // Throw beat: a visible grenade of ours early in the round means a throw.
     u.throwElapsed = -1.0f;
     if (pb.clock < constants::kThrowAnimDuration) {
+      const bool carried = std::find(pb.carriedThrowers.begin(), pb.carriedThrowers.end(),
+                                     u.id) != pb.carriedThrowers.end();
       for (const GameSnapshot::Grenade& g : a.grenades) {
-        if (g.thrower == u.id) u.throwElapsed = pb.clock;
+        if (g.thrower == u.id && !carried) u.throwElapsed = pb.clock;
       }
     }
     for (const Shot& shot : pb.shots) {
@@ -890,6 +996,24 @@ void RemoteClient::RequestNewMatch() {
   Action a;
   a.kind = ActionKind::NewMatch;
   QueueAction(a);
+}
+
+Json DebugClientHalf(const RemoteClient* remote, Json context) {
+  Json half = remote ? remote->DebugJson() : Json();
+  if (!remote && context["row"].IsObject()) {
+    const Json& row = context["row"];
+    Json match;
+    match.Set("game", row["id"]);
+    match.Set("room", row["room"]);
+    match.Set("team", row["team"]);
+    match.Set("seed", row["seed"]);
+    match.Set("map", row["map"]);
+    match.Set("ctf", Json(row["ctf"].AsBool()));
+    match.Set("from", "my games row (no match open)");
+    half.Set("match", std::move(match));
+  }
+  half.Set("context", std::move(context));
+  return ClientContext(std::move(half));
 }
 
 }  // namespace tactics::net

@@ -17,6 +17,7 @@
 
 #include "NetRig.h"
 #include "game/GameLogic.h"
+#include "net/DebugBundle.h"
 #include "net/GamesClient.h"
 #include "net/RemoteClient.h"
 #include "net/SquadCodec.h"
@@ -98,6 +99,9 @@ struct App {
   std::string resumeMap;
   // WebSocket payload bytes this app sent / received so far (all sockets).
   uint64_t bytesOut = 0, bytesIn = 0;
+  // Debug bundle download in flight (`download_log`), and the last bundle saved.
+  std::unique_ptr<net::DebugBundleRequest> bundleRequest;
+  Json bundle;
 
   App(std::string n, std::string t) : name(std::move(n)), token(std::move(t)), games(token), squad(token) {}
   net::RemoteClient* client() { return remote.get(); }
@@ -192,6 +196,9 @@ class Runner {
   bool SquadShown(App& a);
   bool StartMatchClient(App& a, std::unique_ptr<net::RemoteClient> client, bool waitForMatch);
   bool Reload(App& a);
+  // "Download log": in a match, on a menu, or for My games row `row`.
+  // `gameOf` set: ask for that app's game instead (with `a`'s own token).
+  bool DownloadLog(App& a, int row, App* gameOf = nullptr);
   Snapshot Take(App& a);
   bool Assert(const YAML::Node& node);
   bool Step(const YAML::Node& step);

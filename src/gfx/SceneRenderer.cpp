@@ -318,6 +318,8 @@ uniform vec3 uLightDir;  // Direction the light travels; surfaces face -uLightDi
 uniform vec3 uViewPos;
 uniform sampler2D uShadowMap;
 uniform int uDisableShadows;
+uniform float uShadowDepthRange;   // World units spanned by light depth 0..1.
+uniform float uShadowTexelMeters;  // World size of one shadow-map texel.
 uniform int uMonochrome;
 uniform int uThermal;
 uniform int uThermalBlackHot;  // 1 = hot reads dark (the review reference), 0 = white-hot.
@@ -519,13 +521,32 @@ vec3 BevelNormal(vec3 n) {
 
 float ComputeShadow(vec3 normal) {
   if (uDisableShadows != 0) return 0.0;
+  // A face turned away from the sun is in its own shadow whatever the map
+  // says. The slope-scaled bias below is at its largest there, so the map
+  // alone left such walls lit within a bias of their roof line and corners
+  // (the AO view shades by this value without an N.L term). Ramp in over
+  // the last few degrees before the terminator.
+  float facing = dot(normal, -uLightDir);
+  float selfShadow = 1.0 - smoothstep(0.0, 0.08, facing);
+  if (selfShadow >= 1.0) return 1.0;
   vec3 proj = vLightSpacePos.xyz / vLightSpacePos.w;
   proj = proj * 0.5 + 0.5;
   if (proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0 || proj.z > 1.0) {
-    return 0.0;  // Outside the light's frustum: treat as unshadowed.
+    return selfShadow;  // Outside the light's frustum: no cast shadow.
   }
   float currentDepth = proj.z;
-  float bias = max(0.003 * (1.0 - max(dot(normal, -uLightDir), 0.0)), 0.0008);
+  // Bias in world units (issue #519), converted to normalized light depth.
+  // The texel term is one texel of constant slack plus the depth the
+  // receiver's own slope spans across the 3x3 PCF footprint; the floor
+  // (5-20 cm, steeper for grazing surfaces) absorbs the gap between drawn
+  // surfaces and their simplified shadow casters (solid walls behind
+  // recessed facades, prop depth proxies). Neither depends on the map's
+  // size or the light depth range.
+  float cosTheta = clamp(facing, 0.0, 1.0);
+  float tanTheta = min(sqrt(1.0 - cosTheta * cosTheta) / max(cosTheta, 1e-3), 6.0);
+  float biasMeters = max(uShadowTexelMeters * (1.0 + 1.5 * tanTheta),
+                         0.05 + 0.15 * (1.0 - cosTheta));
+  float bias = biasMeters / uShadowDepthRange;
   vec2 texelSize = 1.0 / vec2(textureSize(uShadowMap, 0));
   float shadow = 0.0;
   for (int x = -1; x <= 1; ++x) {
@@ -534,7 +555,7 @@ float ComputeShadow(vec3 normal) {
       shadow += (currentDepth - bias) > sampledDepth ? 1.0 : 0.0;
     }
   }
-  return shadow / 9.0;
+  return max(shadow / 9.0, selfShadow);
 }
 
 float FadedAoShade() {
@@ -627,7 +648,7 @@ void main() {
   vec3 bumped = BrickRelief(face, normal, cavity);
 
   float diffuse = max(dot(uNpr != 0 ? normal : bumped, -uLightDir), 0.0);
-  float shadow = ComputeShadow(normal);
+  float shadow = ComputeShadow(face);
   const float kAmbient = 0.35;
   float lit = kAmbient + (1.0 - shadow) * diffuse * 0.65;
   // Masonry finishes (FacadeColor) or the flat colour, plus water streaks.
@@ -677,7 +698,7 @@ void main() {
       return;
     }
     // Optional sun shadows (debug sliders; 0 skips the shadow-map lookup).
-    float shadowAtten = uThermalShadow > 0.0 ? ComputeShadow(normal) * uThermalShadow : 0.0;
+    float shadowAtten = uThermalShadow > 0.0 ? ComputeShadow(face) * uThermalShadow : 0.0;
     float sunShade = (1.0 - shadowAtten) * FadedAoShade();
     float heat;
     float skyFacing = clamp(bumped.y, 0.0, 1.0);
@@ -2070,6 +2091,67 @@ void BuildTreeMesh(const std::vector<tactics::TreeDecoration>& trees,
     AppendTreeMesh(tree, &vertices, &indices);
   }
   mesh->SetChunkedMesh(vertices, indices, kCullGridCells);
+}
+
+// One static batch per finish. The edging and plaza inlay share edges with
+// the brickwork so the whole park can lie in one plane without z-fighting.
+void BuildParkMeshes(const std::vector<tactics::UrbanPark>& parks, LitTriangleMesh* lawns,
+                     LitTriangleMesh* paths, LitTriangleMesh* stone) {
+  struct Batch {
+    LitVertices vertices;
+    std::vector<GLuint> indices;
+    void Add(const std::vector<glm::vec2>& polygon, float y) {
+      const GLuint base = static_cast<GLuint>(vertices.size());
+      for (glm::vec2 p : polygon) vertices.push_back({{p.x, y, p.y}, {0, 1, 0}});
+      for (GLuint i = 2; i < polygon.size(); ++i) {
+        indices.insert(indices.end(), {base, base + i, base + i - 1});
+      }
+    }
+  } grass, brick, trim;
+  for (const auto& park : parks) {
+    // Just above the ground, below the movement overlays and the sidewalk.
+    const float y = park.center.y + 0.025f;
+    const auto band = [&](const auto& outer, const auto& inner, Batch& batch) {
+      for (size_t i = 0; i < outer.size(); ++i) {
+        const size_t j = (i + 1) % outer.size();
+        batch.Add({outer[i], outer[j], inner[j], inner[i]}, y);
+      }
+    };
+    for (const auto& lawn : park.lawns) grass.Add(lawn, y);
+    for (const auto& path : park.paths) {
+      // Scale about an interior point so even a path clipped to a tiny
+      // extra edge at a street corner has a continuous border. Long paths
+      // get broader stone landings at either end.
+      glm::vec2 middle(0.0f);
+      for (glm::vec2 p : path) middle += p;
+      middle /= static_cast<float>(path.size());
+      auto inset = path;
+      for (auto& p : inset) p = glm::mix(middle, p, 0.89f);
+      band(path, inset, trim);
+      brick.Add(inset, y);
+    }
+    // Subdivide the octagon's sides for a round inlay at the crossing.
+    const glm::vec2 center(park.center.x, park.center.z);
+    std::vector<glm::vec2> edge, rim, outer, inner;
+    for (size_t i = 0; i < park.plaza.size(); ++i) {
+      const glm::vec2 a = park.plaza[i], b = park.plaza[(i + 1) % park.plaza.size()];
+      for (int j = 0; j < 3; ++j) {
+        const glm::vec2 p = glm::mix(a, b, j / 3.0f);
+        const glm::vec2 radial = glm::normalize(p - center) * glm::distance(center, a);
+        edge.push_back(p);
+        rim.push_back(glm::mix(center, p, 0.94f));
+        outer.push_back(center + radial * 0.50f);
+        inner.push_back(center + radial * 0.42f);
+      }
+    }
+    band(edge, rim, trim);
+    band(rim, outer, brick);
+    band(outer, inner, trim);
+    brick.Add(inner, y);
+  }
+  lawns->SetChunkedMesh(grass.vertices, grass.indices, kCullGridCells);
+  paths->SetChunkedMesh(brick.vertices, brick.indices, kCullGridCells);
+  stone->SetChunkedMesh(trim.vertices, trim.indices, kCullGridCells);
 }
 
 // The distant-city prisms (issues #397/#398) baked into static lit meshes,
@@ -4588,6 +4670,9 @@ bool SceneRenderer::Init() {
   fovSceneMesh_.Init();
   fovPavementMesh_.Init();
   treeMesh_.Init();
+  lawnMesh_.Init();
+  pathMesh_.Init();
+  parkStoneMesh_.Init();
   for (LitTriangleMesh& mesh : distantCityMeshes_) mesh.Init();
   massingMesh_.Init();
   facadeMesh_.Init();
@@ -4690,6 +4775,10 @@ void SceneRenderer::Destroy() {
   fovSceneMesh_.Destroy();
   fovPavementMesh_.Destroy();
   treeMesh_.Destroy();
+  lawnMesh_.Destroy();
+  pathMesh_.Destroy();
+  parkStoneMesh_.Destroy();
+  parkKey_.clear();
   for (LitTriangleMesh& mesh : distantCityMeshes_) mesh.Destroy();
   treeKey_.clear();
   fovSceneKey_ = 0;
@@ -5006,6 +5095,11 @@ void SceneRenderer::DrawFovMasks(const std::vector<FovMask>& masks, const glm::v
     // is in the depth maps, so self-occlusion works the regular way (only
     // when drawn -- tinting undrawn trees would paint mid-air ghosts).
     if (drawTrees && treeMesh_.HasGeometry()) drawReceiver(treeMesh_);
+    if (drawTrees && lawnMesh_.HasGeometry()) {
+      drawReceiver(lawnMesh_);
+      drawReceiver(pathMesh_);
+      drawReceiver(parkStoneMesh_);
+    }
   }
   glDepthFunc(GL_LESS);
 }
@@ -5213,6 +5307,10 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     BuildTreeMesh(game.GetScene().trees, &treeMesh_);
     treeKey_ = game.GetScene().trees;
   }
+  if (game.GetScene().parks != parkKey_) {
+    BuildParkMeshes(game.GetScene().parks, &lawnMesh_, &pathMesh_, &parkStoneMesh_);
+    parkKey_ = game.GetScene().parks;
+  }
   const auto& obstacles = game.GetScene().obstacles;
   UpdateDebris(game);
   // World changes append to the log: keep in-flight falls on their original
@@ -5327,32 +5425,6 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     streetPropKey_ = streetProps;
   }
 
-  // Fit the light frustum to the camera's current zoom instead of spreading
-  // the shadow map over the whole scene. Cap it at the previous whole-map
-  // coverage so zoomed-out views retain the same bounds.
-  const float cameraDistance = glm::distance(camera.Position(), camera.target);
-  const float orthoHalfExtent = std::min(mapHalfExtent * 1.5f, cameraDistance);
-  const float shadowTexelWorldSize = orthoHalfExtent * 2.0f / kShadowMapSize;
-
-  // Keep the shadow texel grid fixed in world space while panning. Snap in
-  // the light's X/Y basis (rather than world X/Z), since those are the axes
-  // that map onto the shadow texture.
-  const float lightDistance = mapHalfExtent * 3.0f;
-  const glm::mat4 lightBasis = glm::lookAt(-lightDir_, glm::vec3(0.0f),
-                                           glm::vec3(0.0f, 1.0f, 0.0f));
-  glm::vec4 centerInLightSpace = lightBasis * glm::vec4(camera.target, 1.0f);
-  centerInLightSpace.x = std::round(centerInLightSpace.x / shadowTexelWorldSize) *
-                         shadowTexelWorldSize;
-  centerInLightSpace.y = std::round(centerInLightSpace.y / shadowTexelWorldSize) *
-                         shadowTexelWorldSize;
-  const glm::vec3 snappedCenter = glm::vec3(glm::inverse(lightBasis) * centerInLightSpace);
-  const glm::mat4 lightView =
-      glm::lookAt(snappedCenter - lightDir_ * lightDistance, snappedCenter,
-                  glm::vec3(0.0f, 1.0f, 0.0f));
-  lightSpaceMatrix_ = glm::ortho(-orthoHalfExtent, orthoHalfExtent, -orthoHalfExtent,
-                                 orthoHalfExtent, 0.1f, lightDistance * 2.0f) *
-                      lightView;
-
   // Building massing (visual only), rebuilt when the scene's records change.
   {
     const unsigned long long massingKey = MassingFingerprint(game.GetScene());
@@ -5406,6 +5478,43 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   if (surfaceBuildingKey_ != (deckKey_ ^ obstacleKey_)) {
     surfaceBuilding_ = RoofBuildings(game.GetScene());
     surfaceBuildingKey_ = deckKey_ ^ obstacleKey_;
+  }
+
+  // Fit the light frustum to the camera's current zoom instead of spreading
+  // the shadow map over the whole scene. Cap it at the previous whole-map
+  // coverage so zoomed-out views retain the same bounds. Its depth range
+  // covers the height band of everything that casts (issue #519).
+  {
+    const float cameraDistance = glm::distance(camera.Position(), camera.target);
+    const float orthoHalfExtent = std::min(mapHalfExtent * 1.5f, cameraDistance);
+    float casterMinY = 0.0f, casterMaxY = 0.0f;
+    const auto include = [&](const LitTriangleMesh& mesh) {
+      glm::vec3 lo, hi;
+      if (!mesh.Bounds(&lo, &hi)) return;
+      casterMinY = std::min(casterMinY, lo.y);
+      casterMaxY = std::max(casterMaxY, hi.y);
+    };
+    for (const LitTriangleMesh* mesh :
+         {&terrainMesh_, &terrainRaisedMesh_, &tunnelRoofMesh_, &terrainStairMesh_,
+          &obstacleCasterMesh_, &streetFurnitureMesh_, &streetPropDepthMesh_, &massingMesh_,
+          &deckMesh_, &debrisMesh_, &treeMesh_}) {
+      include(*mesh);
+    }
+    for (const auto& mesh : beamMeshes_) include(mesh);
+    // Figures and planted flags stand on that geometry; ragdolls and
+    // thrown figures can briefly rise above it.
+    constexpr float kFigureHeadroom = 4.0f;
+    casterMaxY += kFigureHeadroom;
+    for (const Unit& unit : game.GetScene().units) {
+      if (!IsUnitVisibleForRender(unit, team, fogActive, visibility, game.GetScene())) continue;
+      casterMinY = std::min(casterMinY, unit.position.y - 1.0f);
+      casterMaxY = std::max(casterMaxY, unit.position.y + kFigureHeadroom);
+    }
+    const SunShadowFit fit = FitSunShadow(lightDir_, camera.target, orthoHalfExtent, casterMinY,
+                                          casterMaxY, kShadowMapSize);
+    lightSpaceMatrix_ = fit.lightSpace;
+    shadowDepthRange_ = fit.depthRange;
+    shadowTexelMeters_ = fit.texelMeters;
   }
 
   // Shadow pass: only casters this team can currently see.
@@ -5811,6 +5920,17 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       for (size_t i = 0; i < massing.size(); ++i) {
         const tactics::MassingDetail& d = massing[i];
         if (d.dead || d.footprint.size() < 3 || d.y1 <= d.y0) continue;
+        // Issue #514: a parapet around a held roof (see roofHeld) never fades
+        // on its own. It is a waist-high wall right beside the figures up
+        // there: one leaning on it (an attack position) or standing behind it
+        // always has its low body probes hidden by it from outside, which
+        // used to cut a see-through hole where the figure rests its elbows.
+        // The figure's head and torso stay above it; the parapet still fades
+        // with its building when the building as a whole must (below).
+        if (d.kind == tactics::MassingDetail::Kind::Parapet && d.building >= 0 &&
+            d.building < static_cast<int>(roofHeld.size()) && roofHeld[d.building]) {
+          continue;
+        }
         tactics::Obstacle prism;
         prism.footprint = d.footprint;
         prism.bounds.min = glm::vec3(std::numeric_limits<float>::infinity(), d.y0,
@@ -5995,6 +6115,8 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     shader.SetVec3("uViewPos", camera.Position());
     shader.SetInt("uShadowMap", 0);
     shader.SetInt("uDisableShadows", sunShadows ? 0 : 1);
+    shader.SetFloat("uShadowDepthRange", shadowDepthRange_);
+    shader.SetFloat("uShadowTexelMeters", shadowTexelMeters_);
     shader.SetInt("uMonochrome", debug.monochrome ? 1 : 0);
     shader.SetInt("uThermal", debug.thermal ? 1 : 0);
     shader.SetInt("uNpr", nprActive ? 1 : 0);
@@ -6312,6 +6434,17 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     }
   }
 
+  if (!debug.disableTrees && lawnMesh_.HasGeometry()) {
+    thermalMaterial(ThermalMaterial::Ground);
+    DrawLitVisible(litShader_, lawnMesh_, viewProj, lightSpaceMatrix_,
+                   glm::vec4(0.34f, 0.45f, 0.28f, 1.0f), onScreen);
+    thermalMaterial(ThermalMaterial::Asphalt);
+    DrawLitVisible(litShader_, pathMesh_, viewProj, lightSpaceMatrix_,
+                   glm::vec4(0.64f, 0.41f, 0.30f, 1.0f), onScreen);
+    thermalMaterial(ThermalMaterial::Concrete);
+    DrawLitVisible(litShader_, parkStoneMesh_, viewProj, lightSpaceMatrix_,
+                   glm::vec4(0.82f, 0.76f, 0.61f, 1.0f), onScreen);
+  }
   // Trees, as a regular static mesh in the building color (issue #270).
   if (!debug.disableTrees && treeMesh_.HasGeometry()) {
     thermalMaterial(ThermalMaterial::Building);
@@ -8357,23 +8490,98 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
                   glm::vec4(0.9f, 0.15f, 0.15f, 1.0f));
   }
   // Throw arc + blast radius ring; a ring is a flat polyline at the landing
-  // height, drawn with the same line routine as move paths.
-  const auto drawThrow = [&](const tactics::ThrowPreview& throwPreview, float alpha) {
-    static const std::vector<tactics::PathRide> kNoThrowRides;
-    const glm::vec4 color(pathGreen, alpha);
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    drawMovePath(throwPreview.arc, kNoThrowRides, color);
+  // height, drawn with the same line routine as move paths. Whatever of the
+  // flight falls past this round's 5 s mark (arc, bounce marks, blast ring)
+  // is drawn dotted: that part plays out next turn (issue #513). A small
+  // ball marks where the grenade goes off -- on the ground, or mid-air for
+  // an airburst.
+  static const std::vector<tactics::PathRide> kNoThrowRides;
+  const auto drawDashed = [&](const std::vector<glm::vec3>& line, const glm::vec4& color) {
+    constexpr float kDash = 0.35f;
+    constexpr float kGap = 0.3f;
+    if (line.size() < 2) return;
+    std::vector<glm::vec3> dash{line.front()};
+    bool on = true;
+    float left = kDash;  // Of the current dash / gap.
+    for (size_t i = 0; i + 1 < line.size(); ++i) {
+      const glm::vec3 a = line[i];
+      const glm::vec3 b = line[i + 1];
+      const float len = glm::distance(a, b);
+      float pos = 0.0f;
+      while (len - pos > left) {
+        pos += left;
+        const glm::vec3 p = glm::mix(a, b, pos / len);
+        if (on) {
+          dash.push_back(p);
+          drawMovePath(dash, kNoThrowRides, color);
+          dash.clear();
+        } else {
+          dash.assign(1, p);
+        }
+        on = !on;
+        left = on ? kDash : kGap;
+      }
+      left -= len - pos;
+      if (on) dash.push_back(b);
+    }
+    if (on && dash.size() >= 2) drawMovePath(dash, kNoThrowRides, color);
+  };
+  const auto ringAround = [](const glm::vec3& centre, float radius) {
     std::vector<glm::vec3> ring;
     constexpr int kRingSegments = 32;
     for (int i = 0; i <= kRingSegments; ++i) {
       const float a = 6.2831853f * static_cast<float>(i) / static_cast<float>(kRingSegments);
-      ring.push_back(throwPreview.landing + glm::vec3(std::cos(a), 0.05f, std::sin(a)) *
-                                                glm::vec3(throwPreview.blastRadius, 1.0f,
-                                                          throwPreview.blastRadius));
+      ring.push_back(centre + glm::vec3(std::cos(a) * radius, 0.05f, std::sin(a) * radius));
     }
-    drawMovePath(ring, kNoThrowRides, color);
-    for (const glm::vec3& b : throwPreview.bounces) DrawHighlightOnSurface(b, color);
+    return ring;
+  };
+  const auto drawThrow = [&](const tactics::ThrowPreview& throwPreview, float alpha) {
+    if (throwPreview.arc.empty()) return;
+    const glm::vec4 color(pathGreen, alpha);
+    unlitShader_.Use();
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    // Seconds after release at which the next turn begins.
+    const float split = tactics::constants::kRoundDuration - throwPreview.releaseAt;
+    if (split >= throwPreview.fuse) {
+      drawMovePath(throwPreview.arc, kNoThrowRides, color);
+    } else {
+      const float dt = tactics::constants::kSimStepSeconds;
+      const glm::vec3 cut = tactics::ThrowPositionAt(throwPreview, std::max(split, 0.0f));
+      const size_t last = throwPreview.arc.size() - 1;
+      const size_t k = split <= 0.0f ? 0 : std::min(last, static_cast<size_t>(split / dt));
+      if (split > 0.0f) {
+        std::vector<glm::vec3> now(throwPreview.arc.begin(), throwPreview.arc.begin() + k + 1);
+        now.push_back(cut);
+        drawMovePath(now, kNoThrowRides, color);
+      }
+      std::vector<glm::vec3> next{cut};
+      next.insert(next.end(), throwPreview.arc.begin() + std::min(last, k + 1),
+                  throwPreview.arc.end());
+      drawDashed(next, color);
+    }
+    const std::vector<glm::vec3> ring = ringAround(throwPreview.landing, throwPreview.blastRadius);
+    if (throwPreview.fuse > split) {
+      drawDashed(ring, color);
+    } else {
+      drawMovePath(ring, kNoThrowRides, color);
+    }
+    for (size_t i = 0; i < throwPreview.bounces.size(); ++i) {
+      const float at = i < throwPreview.bounceTimes.size() ? throwPreview.bounceTimes[i] : 0.0f;
+      if (at > split) {
+        drawDashed(ringAround(throwPreview.bounces[i], 0.35f), color);
+      } else {
+        DrawHighlightOnSurface(throwPreview.bounces[i], color);
+      }
+    }
+    // The blast point.
+    unlitShader_.Use();
+    unlitShader_.SetMat4("uMVP", viewProj *
+                                     glm::translate(glm::mat4(1.0f), throwPreview.landing) *
+                                     glm::scale(glm::mat4(1.0f), glm::vec3(0.2f)));
+    unlitShader_.SetVec4("uColor", color);
+    sphereMesh_.Draw();
+    unlitShader_.SetMat4("uMVP", viewProj);
     glDisable(GL_BLEND);
   };
   if (overlays.throwPreview) drawThrow(*overlays.throwPreview, 1.0f);
@@ -8458,8 +8666,9 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
         }
         glDisable(GL_BLEND);
       }
-      if (unit.plan.type == tactics::PlannedActionType::Throw && unit.plan.hasAimPoint) {
-        drawThrow(game.CachedThrowFor(unit, unit.plan.aimPoint), 1.0f);
+      // Every throw of the chain, from where the chain leaves the figure.
+      for (const tactics::ThrowPreview& planned : game.PlannedThrowsFor(unit)) {
+        drawThrow(planned, 1.0f);
       }
       // Planned locked shots draw no line here: the shot cone aimed at the
       // target's torso (plus the "+" marker) is the whole preview, same as
@@ -8472,6 +8681,50 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
                                        debug.dioramaSettings);
   }
   glDisable(GL_SCISSOR_TEST);
+}
+
+SunShadowFit FitSunShadow(const glm::vec3& lightDir, const glm::vec3& focus,
+                          float windowHalfExtent, float casterMinY, float casterMaxY,
+                          int mapSize) {
+  SunShadowFit fit;
+  const glm::vec3 light = glm::normalize(lightDir);
+  const glm::vec3 up(0.0f, 1.0f, 0.0f);
+  fit.texelMeters = windowHalfExtent * 2.0f / float(mapSize);
+  // Keep the shadow texel grid fixed in world space while panning. Snap in
+  // the light's X/Y basis (rather than world X/Z), since those are the axes
+  // that map onto the shadow texture.
+  const glm::mat4 lightBasis = glm::lookAt(-light, glm::vec3(0.0f), up);
+  glm::vec4 center = lightBasis * glm::vec4(focus, 1.0f);
+  center.x = std::round(center.x / fit.texelMeters) * fit.texelMeters;
+  center.y = std::round(center.y / fit.texelMeters) * fit.texelMeters;
+  const glm::vec3 snapped = glm::vec3(glm::inverse(lightBasis) * center);
+  const glm::mat4 lightView = glm::lookAt(snapped - light, snapped, up);
+  // World point at light-view (a, b) and depth d: eye + a*right + b*upAxis +
+  // d*light. Solving its height for the band's two ends at the window's four
+  // corners bounds the depth of anything in the band that maps into the
+  // window (the sun must come from above: light.y < 0).
+  const glm::mat4 toWorld = glm::inverse(lightView);
+  const glm::vec3 eye(toWorld[3]), right(toWorld[0]), upAxis(toWorld[1]);
+  const float lightY = std::min(light.y, -0.05f);
+  float nearDepth = INFINITY, farDepth = -INFINITY;
+  for (float y : {casterMinY, casterMaxY}) {
+    for (float a : {-windowHalfExtent, windowHalfExtent}) {
+      for (float b : {-windowHalfExtent, windowHalfExtent}) {
+        const float d = (y - eye.y - a * right.y - b * upAxis.y) / lightY;
+        nearDepth = std::min(nearDepth, d);
+        farDepth = std::max(farDepth, d);
+      }
+    }
+  }
+  // Margin so geometry exactly on the band's ends is never clipped.
+  constexpr float kDepthMargin = 1.0f;
+  nearDepth -= kDepthMargin;
+  farDepth += kDepthMargin;
+  fit.depthRange = farDepth - nearDepth;
+  fit.lightSpace = glm::ortho(-windowHalfExtent, windowHalfExtent, -windowHalfExtent,
+                              windowHalfExtent, nearDepth, farDepth) *
+                   lightView;
+  return fit;
 }
 
 }  // namespace gfx

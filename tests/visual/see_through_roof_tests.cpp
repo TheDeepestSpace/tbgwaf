@@ -32,6 +32,8 @@ struct Capture {
   bool interiorShown = false;  // Faded with its storeys drawn, not as a plain shell.
   bool roofFaded = false;      // Every roof walk piece of the building.
   bool engagedFrontier = false;  // Move frontier up when captured.
+  bool parapetFaded = false;     // Any of the building's parapet pieces (issue #514).
+  bool blueLeaning = false;      // Blue0 alive at an attack position.
 };
 
 // Runs `scenario`, rendering Blue's pane after the initial state and each
@@ -72,6 +74,14 @@ std::vector<Capture> Run(const tactics::scenario::Scenario& scenario, int b) {
     for (int s : game.GetScene().buildings[b].roofSurfaces) {
       c.roofFaded &= s < static_cast<int>(surfaces.size()) && surfaces[s];
     }
+    const std::vector<char>& massing = renderer.FadedMassing(team);
+    const std::vector<tactics::MassingDetail>& details = game.GetScene().massing;
+    for (size_t i = 0; i < details.size() && i < massing.size(); ++i) {
+      c.parapetFaded |= massing[i] && details[i].building == b &&
+                        details[i].kind == tactics::MassingDetail::Kind::Parapet;
+    }
+    const tactics::Unit& blue = game.GetScene().units[0];
+    c.blueLeaning = blue.alive && blue.coverKind == 3;  // Attack pose.
     captures.push_back(c);
   };
   const tactics::scenario::ScenarioResult result = tactics::scenario::RunScenario(scenario, hooks);
@@ -115,6 +125,26 @@ void CheckRoofFigureMoveMode() {
   Require(ground[1].engagedFrontier && ground[1].buildingFaded && ground[1].interiorShown,
           "Building next to a ground-level figure did not fade in move mode");
 }
+// Issue #514: a figure leaning on its roof's parapet (attack position) seen
+// from outside past that parapet. The parapet hides the figure's low body
+// probes, which used to fade it on its own around the figure; it stays
+// solid now, and so does the building.
+void CheckParapetLeanStaysSolid() {
+  const tactics::scenario::Scenario scenario = tactics::scenario::LoadScenarioFromFile(
+      "tests/scenarios/roof_parapet_lean_and_fall.yaml");
+  const tactics::Scene& scene = scenario.scene;
+  const int b = tactics::BuildingRoofUnder(scene, scene.units[0].position);
+  Require(b >= 0, "Blue's figure does not stand on a walkable roof");
+  const std::vector<Capture> captures = Run(scenario, b);
+  bool leaned = false;
+  for (const Capture& c : captures) {
+    if (!c.blueLeaning) continue;
+    leaned = true;
+    Require(!c.parapetFaded, "Parapet faded around the figure leaning on it");
+    Require(!c.buildingFaded, "Building faded under the figure leaning on its parapet");
+  }
+  Require(leaned, "Blue never leaned on the parapet");
+}
 }  // namespace
 
 int main() {
@@ -136,6 +166,8 @@ int main() {
   try {
     CheckRoofFigureMoveMode();
     std::puts("PASS see-through: roof-standing figure's building fades in move mode");
+    CheckParapetLeanStaysSolid();
+    std::puts("PASS see-through: parapet stays solid under a figure leaning on it");
   } catch (const std::exception& e) {
     std::fprintf(stderr, "FAIL see-through: %s\n", e.what());
     result = 1;

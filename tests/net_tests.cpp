@@ -8,7 +8,9 @@
 #include "game/Scene.h"
 #include "net/GamesClient.h"
 #include "ui/ThumbnailCache.h"
+#include "game/MapGenerator.h"
 #include "net/ActionApply.h"
+#include "net/DebugBundle.h"
 #include "net/Json.h"
 #include "net/Protocol.h"
 #include "net/RemoteClient.h"
@@ -147,12 +149,39 @@ void TestThrowAction() {
   const Action back = net::PlanToAction(*game.FindUnit(0));
   CHECK(back.kind == ActionKind::Throw && back.aimPoint && glm::distance(*back.aimPoint, *t.aimPoint) < 1e-5f);
 
-  // Rejections are atomic: the earlier throw plan survives.
+  // Airburst fuse (issue #513): on the wire, applied, echoed back.
+  {
+    Action burst = t;
+    burst.fuse = 1.0f;
+    Json bj;
+    CHECK(Json::Parse(net::EncodeAction(burst).Dump(), &bj));
+    Action parsed;
+    CHECK(net::ParseAction(bj, &parsed, &err) && parsed.fuse && *parsed.fuse == 1.0f);
+    CHECK(net::ApplyPlanAction(game, Team::Blue, parsed, &err));
+    CHECK(std::fabs(game.FindUnit(0)->plan.throwFuse - 1.0f) < 1e-4f);
+    const Action echo = net::PlanToAction(*game.FindUnit(0));
+    CHECK(echo.fuse && std::fabs(*echo.fuse - 1.0f) < 1e-4f);
+    // Old messages carry no fuse: the full one.
+    CHECK(net::ApplyPlanAction(game, Team::Blue, t, &err));
+    CHECK(game.FindUnit(0)->plan.throwFuse == 0.0f);
+    CHECK(!net::PlanToAction(*game.FindUnit(0)).fuse);
+    Json badFuse;
+    CHECK(Json::Parse(R"({"t":"throw","unit":0,"aim":[1,0,1],"fuse":-1})", &badFuse));
+    CHECK(!net::ParseAction(badFuse, &parsed, &err));
+  }
+
+  // Past the range (issue #513): clamped to the farthest point that way, not nacked.
   Action far = Make(ActionKind::Throw, 0);
   far.aimPoint = base + glm::vec3(constants::kThrowRange + 5.0f, 0.0f, 0.0f);
-  CHECK(!net::ApplyPlanAction(game, Team::Blue, far, &err));
+  CHECK(net::ApplyPlanAction(game, Team::Blue, far, &err));
   CHECK(game.FindUnit(0)->plan.type == PlannedActionType::Throw);
-  CHECK(game.FindUnit(0)->plan.aimPoint == *t.aimPoint);
+  {
+    const glm::vec3 aim = game.FindUnit(0)->plan.aimPoint;
+    CHECK(std::fabs(glm::length(glm::vec2(aim.x - base.x, aim.z - base.z)) -
+                    constants::kThrowRange) < 0.01f);
+  }
+  // Rejections are atomic: the earlier throw plan survives.
+  CHECK(net::ApplyPlanAction(game, Team::Blue, t, &err));
   game.FindUnit(1)->grenades = 0;
   Action dry = Make(ActionKind::Throw, 1);
   dry.aimPoint = game.FindUnit(1)->position + glm::vec3(5.0f, 0.0f, 0.0f);
@@ -315,6 +344,212 @@ void TestGamesDeleteIsOptimisticAndKeepsThumbnails() {
   CHECK(draw(10) == 4);  // A new round is redrawn.
 }
 
+// ---- Debug bundles (issue #532) ----
+
+// A client half as RemoteClient would record it for a match on `seed`.
+Json SampleClientHalf(uint32_t seed, const Scene& scene) {
+  net::ClientDebugLog log;
+  Json match;
+  match.Set("game", "gabc");
+  match.Set("seed", static_cast<double>(seed));
+  match.Set("map", "urban");
+  match.Set("ctf", Json(false));
+  match.Set("map_fingerprint", net::MapFingerprint(scene));
+  log.SetMatch(match);
+  log.NoteMessage(false, R"({"t":"start","team":"blue","seed":7})");
+  log.NoteMessage(true, R"({"t":"commit","seq":1})");
+  log.NoteLine("WARN", "something odd");
+  return net::DebugClientHalf(nullptr, Json(Json::Object{{"screen", Json("gameplay")}}))
+      .Set("match", log.ToJson()["match"])
+      .Set("messages", log.ToJson()["messages"]);
+}
+
+Scene ClientScene(uint32_t seed) {
+  Scene scene = GenerateMapByKind(seed, "urban");
+  ApplySpawnHints(&scene);
+  return scene;
+}
+
+void TestDebugBundleRoundTrip() {
+  net::ClearClientLog();
+  net::ClientLogLine("WARN", "world change 3 does not apply");
+  const Scene scene = ClientScene(7);
+  const Json client = SampleClientHalf(7, scene);
+  Json server;
+  server.Set("build", "abc1234");
+  server.Set("world", Json(Json::Array{}));
+  const Json bundle = net::MakeDebugBundle(client, server, "", "2026-12-31T10:00:00Z");
+  Json back;
+  std::string error;
+  CHECK(net::ParseDebugBundle(bundle.Dump(true), &back, &error));
+  CHECK(back["format"].AsString() == net::kDebugBundleFormat);
+  CHECK(back["version"].AsNumber() == net::kDebugBundleVersion);
+  CHECK(back["client"]["match"]["game"].AsString() == "gabc");
+  CHECK(back["client"]["messages"].AsArray().size() == 2);
+  CHECK(back["client"]["messages"].AsArray()[1]["dir"].AsString() == "out");
+  CHECK(back["client"]["messages"].AsArray()[1]["t"].AsString() == "commit");
+  CHECK(back["client"]["client_log"].AsArray().size() == 1);
+  CHECK(!back["client"]["build"].AsString().empty());
+  CHECK(back["server"]["build"].AsString() == "abc1234");
+  CHECK(!back.Has("server_missing"));
+
+  // Client only: the reason is recorded.
+  const Json alone = net::MakeDebugBundle(client, Json(), "server unreachable", "t");
+  CHECK(net::ParseDebugBundle(alone.Dump(), &back, &error));
+  CHECK(back["server"].IsNull() && back["server_missing"].AsString() == "server unreachable");
+
+  // Not a bundle / unknown version.
+  CHECK(!net::ParseDebugBundle("{}", &back, &error));
+  Json future = bundle;
+  future.Set("version", 99);
+  CHECK(!net::ParseDebugBundle(future.Dump(), &back, &error) && error.find("99") != std::string::npos);
+
+  CHECK(net::DebugBundleFilename("g12ab", "20261231-100000") == "debug-g12ab-20261231-100000.json");
+  CHECK(net::DebugBundleFilename("", "x/y") == "debug-nogame-x-y.json");
+}
+
+void TestDebugBundleRequestOutcomes() {
+  const Json client = Json(Json::Object{{"build", Json("b")}});
+  {  // The server answers.
+    net::DebugBundleRequest req(client, "g1", 1000);
+    Json frame;
+    CHECK(Json::Parse(req.RequestFrame("device-token-0123456789"), &frame));
+    CHECK(frame["t"].AsString() == "debug_bundle" && frame["game"].AsString() == "g1");
+    CHECK(!req.OnMessage(R"({"t":"plans","ready":false})"));  // Passed on to the host.
+    Json reply;
+    reply.Set("t", "debug_bundle");
+    reply.Set("req", frame["req"]);
+    reply.Set("ok", Json(true));
+    reply.Set("server", Json(Json::Object{{"seed", Json(7)}}));
+    Json other = reply;
+    other.Set("req", frame["req"].AsNumber() + 1);
+    CHECK(!req.OnMessage(other.Dump()));  // Someone else's request.
+    CHECK(req.OnMessage(reply.Dump()));
+    CHECK(req.Poll(1001) && req.hasServer());
+    CHECK(req.Bundle("t")["server"]["seed"].AsNumber() == 7);
+  }
+  {  // Refused.
+    net::DebugBundleRequest req(client, "g1", 0);
+    Json frame;
+    Json::Parse(req.RequestFrame("tok"), &frame);
+    CHECK(req.OnMessage(R"({"t":"debug_bundle","req":)" + std::to_string(int(frame["req"].AsNumber())) +
+                        R"(,"ok":false,"error":"no such game"})"));
+    CHECK(req.done() && !req.hasServer() && req.serverMissing().find("no such game") != std::string::npos);
+  }
+  {  // Times out: still a bundle, client only.
+    net::DebugBundleRequest req(client, "g1", 0, 4000);
+    req.RequestFrame("tok");
+    CHECK(!req.Poll(3999));
+    CHECK(req.Poll(4000) && req.serverMissing().find("did not answer") != std::string::npos);
+    Json back;
+    std::string error;
+    CHECK(net::ParseDebugBundle(req.Text("t"), &back, &error) && back["client"]["build"].AsString() == "b");
+  }
+  {  // The socket closes first / there is none.
+    net::DebugBundleRequest req(client, "g1", 0);
+    req.RequestFrame("tok");
+    req.OnClose();
+    CHECK(req.done() && req.serverMissing().find("closed") != std::string::npos);
+    net::DebugBundleRequest none(client, "", 0);
+    none.ServerUnavailable("not connected");
+    CHECK(none.Poll(0) && none.Bundle("t")["server_missing"].AsString() == "not connected");
+  }
+}
+
+void TestClientDebugLogCaps() {
+  {  // Device tokens never reach a bundle.
+    net::ClientDebugLog redact;
+    Json join;
+    join.Set("t", "join").Set("room", "AB").Set("token", "device-token-secret-0123");
+    redact.NoteMessage(true, join.Dump());
+    redact.NoteMessage(true, R"({"t":"my_games","token":"another-secret-token-99"})");
+    const std::string dumped = redact.ToJson().Dump();
+    CHECK(dumped.find("secret") == std::string::npos);
+    const std::string body = redact.ToJson()["messages"].AsArray()[0]["body"].AsString();
+    CHECK(body.find("\"token\":\"<redacted>\"") != std::string::npos);
+    CHECK(body.find("\"room\":\"AB\"") != std::string::npos);
+  }
+  net::ClientDebugLog log;
+  const std::string big(net::ClientDebugLog::kMaxMessageBodyBytes + 10, 'x');
+  log.NoteMessage(false, R"({"t":"round","pad":")" + big + R"("})");
+  Json j = log.ToJson();
+  CHECK(j["messages"].AsArray()[0]["t"].AsString() == "round");
+  CHECK(j["messages"].AsArray()[0].Has("body_truncated") && !j["messages"].AsArray()[0].Has("body"));
+  for (size_t i = 0; i < net::ClientDebugLog::kMaxMessages + 5; ++i) log.NoteMessage(true, R"({"t":"pass"})");
+  CHECK(log.messageCount() == net::ClientDebugLog::kMaxMessages);
+  CHECK(log.ToJson()["dropped"]["messages"].AsNumber() == 6);
+  // The byte budget strips the oldest bodies but keeps the entries.
+  net::ClientDebugLog small;
+  const std::string chunk(60 * 1024, 'y');
+  const size_t n = net::ClientDebugLog::kMaxTotalBodyBytes / chunk.size() + 4;
+  for (size_t i = 0; i < n; ++i) small.NoteMessage(false, R"({"t":"state","p":")" + chunk + R"("})");
+  const Json sj = small.ToJson();
+  CHECK(sj["messages"].AsArray().size() == n);
+  CHECK(sj["messages"].AsArray()[0]["body_dropped"].AsBool());
+  CHECK(sj["messages"].AsArray()[n - 1].Has("body"));
+  CHECK(sj["dropped"]["message_bodies"].AsNumber() > 0);
+}
+
+// The replay helper: the client's map rebuilt from the bundle + the server's
+// world log; an untampered log applies whole, a seeded mismatch is reported
+// at the first change that does not apply, with the reason.
+void TestDebugBundleReplayFlagsMismatch() {
+  const uint32_t seed = 7;
+  const Scene scene = ClientScene(seed);
+  GameLogic authority(scene);
+  int idx = -1;
+  for (size_t i = 0; i < scene.obstacles.size() && idx < 0; ++i) {
+    if (!scene.obstacles[i].dead && scene.obstacles[i].building < 0) idx = static_cast<int>(i);
+  }
+  CHECK(idx >= 0);
+  CHECK(authority.DebugRemoveObstacle(idx));
+  CHECK(authority.WorldLog().size() == 1);
+  Json world{Json::Array{}};
+  world.Push(net::EncodeWorldChange(authority.WorldLog()[0]));
+
+  const Json client = SampleClientHalf(seed, scene);
+  Json server;
+  server.Set("world", world);
+  server.Set("map_fingerprint", net::MapFingerprint(scene));
+  net::DebugReplayReport ok = net::ReplayDebugBundle(net::MakeDebugBundle(client, server, "", "t"));
+  CHECK(ok.error.empty());
+  CHECK(ok.ok && ok.changes == 1 && ok.applied == 1 && ok.firstRejected < 0);
+  CHECK(ok.mapFingerprint == ok.serverFingerprint && ok.mapFingerprint == ok.clientFingerprint);
+
+  // Seeded mismatch: the server's change 1 cuts a roof detail this map lacks.
+  WorldChange bad;
+  bad.id = 1;
+  bad.kind = WorldChangeKind::MassingCut;
+  bad.target = static_cast<int>(scene.massing.size()) + 5;
+  bad.rect = glm::vec4(-1.0f, -1.0f, 1.0f, 1.0f);
+  world.Push(net::EncodeWorldChange(bad));
+  server.Set("world", world);
+  const net::DebugReplayReport r = net::ReplayDebugBundle(net::MakeDebugBundle(client, server, "", "t"));
+  CHECK(!r.ok && r.changes == 2 && r.applied == 1 && r.firstRejected == 1);
+  CHECK(r.kind == "MassingCut");
+  CHECK(r.reason.find("does not exist on this map") != std::string::npos);
+  CHECK(r.Summary().find("first rejected: id 1") != std::string::npos);
+
+  // A map generated from another seed: the fingerprints say so.
+  Json wrong = server;
+  wrong.Set("map_fingerprint", net::MapFingerprint(ClientScene(seed + 1)));
+  const net::DebugReplayReport f = net::ReplayDebugBundle(net::MakeDebugBundle(client, wrong, "", "t"));
+  CHECK(f.serverFingerprint != f.mapFingerprint);
+  CHECK(f.Summary().find("differs from the server's") != std::string::npos);
+
+  // No server half: the world changes in the client's kept frames are used.
+  Json withFrames = client;
+  Json frames{Json::Array{}};
+  Json msg;
+  msg.Set("t", "world");
+  msg.Set("world", world);
+  frames.Push(Json(Json::Object{{"dir", Json("in")}, {"t", Json("world")}, {"body", Json(msg.Dump())}}));
+  withFrames.Set("messages", frames);
+  const net::DebugReplayReport c =
+      net::ReplayDebugBundle(net::MakeDebugBundle(withFrames, Json(), "server down", "t"));
+  CHECK(c.source == "client-messages" && c.changes == 2 && c.firstRejected == 1);
+}
+
 }  // namespace
 
 int main() {
@@ -326,6 +561,10 @@ int main() {
   TestThrowAction();
   TestPlansEchoKeepsActionMenuOpen();
   TestGamesDeleteIsOptimisticAndKeepsThumbnails();
+  TestDebugBundleRoundTrip();
+  TestDebugBundleRequestOutcomes();
+  TestClientDebugLogCaps();
+  TestDebugBundleReplayFlagsMismatch();
   if (g_failures == 0) {
     std::printf("All net tests passed.\n");
     return 0;

@@ -10,6 +10,7 @@
 #include <sstream>
 #include <vector>
 
+#include "game/ActionChain.h"
 #include "game/BuilderScene.h"
 #include "game/Collapse.h"
 #include "game/Destruction.h"
@@ -4563,6 +4564,254 @@ void TestGrenadeFlightBouncesOffWalls() {
   }
 }
 
+// Issue #513 repro: a throw chained after a long move. Before the fix the
+// throw slot refused every point once the move left < fuse seconds of the
+// round (CanPlanThrowAt's start + fuse <= 5 s gate): no preview, nothing
+// placeable. Now the preview is there (releaseAt = when the move ends), the
+// plan is accepted, the grenade flies from the move's end, is still in the
+// air at the 5 s mark, hangs there through planning (snapshots/followers
+// see it), and goes off early in the next round, killing the exposed figure.
+void TestChainedThrowAfterMoveBlastsNextTurn() {
+  GameLogic game(GrenadeScene());
+  game.SetPlaybook(Team::Blue, SquadPlaybook::Passive());
+  game.SetPlaybook(Team::Red, SquadPlaybook::Passive());
+  game.SetFriendlyFireEnabled(false);
+  const glm::vec3 moveTo(0.0f, 0.0f, -14.0f);  // 14 units at run speed 4: 3.5 s.
+  game.ClickUnit(0, Team::Blue);
+  game.ChooseMove();
+  game.ClickGround(moveTo, Team::Blue);
+  game.FinishMovePlan();
+  CHECK(game.FindUnit(0)->plan.type == PlannedActionType::Move);
+  const float moveSeconds = ChainSeconds(*game.FindUnit(0));
+  CHECK(moveSeconds > constants::kRoundDuration - constants::kGrenadeFuseSeconds + 0.2f);
+
+  game.ClickUnit(0, Team::Blue);
+  game.ChooseThen();
+  game.ChooseThrow();
+  CHECK(game.Mode() == InputMode::AwaitingThrowTarget);
+  const glm::vec3 aim(18.0f, 0.0f, 0.0f);
+  const auto preview = game.PreviewThrow(aim);
+  CHECK(preview.has_value());
+  if (!preview) return;
+  CHECK(std::fabs(preview->releaseAt - moveSeconds) < 1e-3f);
+  CHECK(preview->releaseAt + preview->fuse > constants::kRoundDuration);  // Blasts next turn.
+  CHECK(glm::distance(glm::vec2(preview->arc.front().x, preview->arc.front().z),
+                      glm::vec2(moveTo.x, moveTo.z)) < 0.05f);  // From the move's end.
+  game.PlaceThrowPoint(aim, Team::Blue);
+  CHECK(game.GetAimPreview().has_value());
+  game.ConfirmThrow(Team::Blue);
+  CHECK(game.Mode() == InputMode::AwaitingSelection);
+  const Unit& thrower = *game.FindUnit(0);
+  CHECK(thrower.plan.type == PlannedActionType::Throw);
+  CHECK(thrower.planPrefix.size() == 1);
+  const std::vector<ThrowPreview> planned = game.PlannedThrowsFor(thrower);
+  CHECK(planned.size() == 1);
+  CHECK(!planned.empty() && std::fabs(planned[0].releaseAt - moveSeconds) < 1e-3f);
+  CHECK(!planned.empty() && planned[0].landing == preview->landing);
+
+  PlanPass(game, 3, Team::Blue);
+  PlanPass(game, 1, Team::Red);
+  PlanPass(game, 2, Team::Red);
+  CHECK(game.CanCommitRound());
+  game.CommitRound();
+  RunRoundToEnd(game);
+  CHECK(game.FindUnit(0)->grenades == constants::kStartingGrenades - 1);  // Thrown.
+  CHECK(game.Explosions().empty());
+  CHECK(game.Grenades().size() == 1);  // Frozen in flight at the mark.
+  CHECK(game.FindUnit(1)->alive);
+  const glm::vec3 frozen = game.Grenades().empty() ? glm::vec3(0.0f) : game.Grenades()[0].position;
+  CHECK(glm::distance(frozen, ThrowPositionAt(*preview, constants::kRoundDuration - moveSeconds)) <
+        0.05f);
+  {
+    // The planning-phase snapshot carries it: a follower shows it hanging there.
+    GameSnapshot decoded;
+    CHECK(DeserializeSnapshot(SerializeSnapshot(game.ExportState()), &decoded));
+    GameLogic follower(GrenadeScene());
+    CHECK(follower.ImportState(decoded));
+    CHECK(follower.Grenades().size() == 1);
+  }
+  game.Update(0.5f);  // Planning: the round clock is stopped, so is the grenade.
+  CHECK(game.Grenades().size() == 1 && game.Grenades()[0].position == frozen);
+
+  for (int id : {0, 3}) PlanPass(game, id, Team::Blue);
+  for (int id : {1, 2}) PlanPass(game, id, Team::Red);
+  CHECK(game.CanCommitRound());
+  game.CommitRound();
+  CHECK(game.Grenades().size() == 1 && glm::distance(game.Grenades()[0].position, frozen) < 1e-3f);
+  RunRoundToEnd(game);
+  CHECK(game.Grenades().empty());
+  CHECK(game.Explosions().size() == 1);
+  if (!game.Explosions().empty()) {
+    const Explosion& blast = game.Explosions()[0];
+    CHECK(std::fabs(blast.at - (moveSeconds + constants::kGrenadeFuseSeconds -
+                                constants::kRoundDuration)) < 0.02f);
+    CHECK(glm::distance(blast.position, preview->landing) < 1e-3f);
+  }
+  CHECK(!game.FindUnit(1)->alive);  // Exposed in the radius.
+  CHECK(game.FindUnit(2)->alive);   // Behind the wall.
+  CHECK(game.FindUnit(0)->grenades == constants::kStartingGrenades - 1);  // Spent once.
+}
+
+// Airburst (issue #513): the aim's fuse slides the blast point back along
+// the arc. It is normalized (whole 30 Hz steps, min kMinThrowFuseSeconds,
+// the full fuse = 0), team-gated, folded into the plan on confirm, survives
+// the snapshot (and its legacy form), and the grenade goes off mid-air at it.
+void TestThrowAirburstFuse() {
+  CHECK(NormalizeThrowFuse(0.0f) == 0.0f);
+  CHECK(NormalizeThrowFuse(-1.0f) == 0.0f);
+  CHECK(NormalizeThrowFuse(std::nanf("")) == 0.0f);
+  CHECK(NormalizeThrowFuse(constants::kGrenadeFuseSeconds) == 0.0f);
+  CHECK(NormalizeThrowFuse(9.0f) == 0.0f);
+  CHECK(std::fabs(NormalizeThrowFuse(0.01f) - 9.0f * constants::kSimStepSeconds) < 1e-5f);
+  CHECK(std::fabs(NormalizeThrowFuse(1.01f) - 30.0f * constants::kSimStepSeconds) < 1e-5f);
+
+  GameLogic game(GrenadeScene());
+  game.SetPlaybook(Team::Blue, SquadPlaybook::Passive());
+  game.SetPlaybook(Team::Red, SquadPlaybook::Passive());
+  game.SetFriendlyFireEnabled(false);
+  const glm::vec3 aim(18.0f, 0.0f, 0.0f);
+  game.SetThrowFuse(1.0f, Team::Blue);  // Not aiming: ignored.
+  game.ClickUnit(0, Team::Blue);
+  game.ChooseThrow();
+  CHECK(game.ThrowAimFuse() == constants::kGrenadeFuseSeconds);
+  const ThrowPreview full = *game.PreviewThrow(aim);
+  game.SetThrowFuse(1.0f, Team::Red);  // Wrong team: ignored.
+  CHECK(game.ThrowAimFuse() == constants::kGrenadeFuseSeconds);
+  game.SetThrowFuse(1.0f, Team::Blue);
+  CHECK(std::fabs(game.ThrowAimFuse() - 1.0f) < 1e-5f);
+  const auto burst = game.PreviewThrow(aim);
+  CHECK(burst.has_value());
+  if (!burst) return;
+  CHECK(std::fabs(burst->fuse - 1.0f) < 1e-5f);
+  CHECK(burst->arc.size() == 31);
+  // The same flight, cut short: the blast point sits on the full arc, in the air.
+  CHECK(glm::distance(burst->landing, full.arc[30]) < 1e-5f);
+  CHECK(burst->landing.y > 0.5f);
+  game.SetThrowFuse(100.0f, Team::Blue);
+  CHECK(game.ThrowAimFuse() == constants::kGrenadeFuseSeconds);
+  game.SetThrowFuse(1.0f, Team::Blue);
+  game.PlaceThrowPoint(aim, Team::Blue);
+  game.ConfirmThrow(Team::Blue);
+  CHECK(std::fabs(game.FindUnit(0)->plan.throwFuse - 1.0f) < 1e-5f);
+  // The next aim starts from the full fuse again.
+  game.ClickUnit(3, Team::Blue);
+  game.ChooseThrow();
+  CHECK(game.ThrowAimFuse() == constants::kGrenadeFuseSeconds);
+  game.CancelAction();
+  game.CancelAction();
+
+  // Snapshot: an optional tagged trailer; peers get the fuse (normalized).
+  const std::string text = SerializeSnapshot(game.ExportState());
+  CHECK(text.find(" fuse ") != std::string::npos);
+  GameSnapshot decoded;
+  CHECK(DeserializeSnapshot(text, &decoded));
+  GameLogic peer(GrenadeScene());
+  CHECK(peer.ImportTeamPlans(decoded, Team::Blue));
+  CHECK(std::fabs(peer.FindUnit(0)->plan.throwFuse - 1.0f) < 1e-5f);
+  // Chained/carried throws carry it in their action lists ("F" lists).
+  {
+    std::vector<PlannedAction> list(2);
+    list[0].type = PlannedActionType::Move;
+    list[1].type = PlannedActionType::Throw;
+    list[1].hasAimPoint = true;
+    list[1].throwFuse = 0.5f;
+    std::ostringstream out;
+    WriteActionList(out, list);
+    CHECK(out.str().find(" F2 ") == 0);
+    std::istringstream in(out.str());
+    std::vector<PlannedAction> back;
+    CHECK(ReadActionList(in, &back) && back.size() == 2 && back[1].throwFuse == 0.5f &&
+          back[0].throwFuse == 0.0f);
+    list[1].throwFuse = 0.0f;
+    std::ostringstream legacy;
+    WriteActionList(legacy, list);
+    CHECK(legacy.str().find(" 2 ") == 0);  // Historical text without a fuse.
+    std::istringstream legacyIn(legacy.str());
+    CHECK(ReadActionList(legacyIn, &back) && back.size() == 2 && back[1].throwFuse == 0.0f);
+  }
+
+  PlanPass(game, 3, Team::Blue);
+  PlanPass(game, 1, Team::Red);
+  PlanPass(game, 2, Team::Red);
+  game.CommitRound();
+  RunRoundToEnd(game);
+  CHECK(game.Explosions().size() == 1);
+  if (!game.Explosions().empty()) {
+    CHECK(std::fabs(game.Explosions()[0].at - 1.0f) < 1e-4f);
+    CHECK(glm::distance(game.Explosions()[0].position, burst->landing) < 1e-4f);
+    CHECK(game.Explosions()[0].position.y > 0.5f);  // Mid-air.
+  }
+  CHECK(!game.FindUnit(1)->alive);
+}
+
+// Out-of-range clamp (issue #513): the aim locks to kThrowRange in the
+// cursor's direction, on the topmost surface there (a rooftop), and the real
+// arc ends wherever it goes from there (short, off a wall in the way). A ray
+// into the sky still resolves to a direction, so the preview never vanishes.
+void TestThrowClampAgainstBuildings() {
+  tactics::Scene scene;
+  scene.mapHalfExtent = 60.0f;
+  tactics::Obstacle building;  // Across the 25 m mark east of the thrower: 6 m roof.
+  building.bounds = tactics::AABB{glm::vec3(22.0f, 0.0f, -4.0f), glm::vec3(30.0f, 6.0f, 4.0f)};
+  scene.obstacles.push_back(building);
+  tactics::Obstacle wall;  // North: a tall wall well short of the range.
+  wall.bounds = tactics::AABB{glm::vec3(-6.0f, 0.0f, 10.0f), glm::vec3(6.0f, 12.0f, 10.6f)};
+  scene.obstacles.push_back(wall);
+  tactics::Unit u;
+  u.id = 0;
+  u.team = Team::Blue;
+  scene.units.push_back(u);
+  u.id = 1;
+  u.team = Team::Red;
+  u.position = glm::vec3(-40.0f, 0.0f, -40.0f);
+  scene.units.push_back(u);
+  GameLogic game(scene);
+  const Unit& thrower = *game.FindUnit(0);
+
+  // Within range: unchanged.
+  const glm::vec3 near(10.0f, 0.0f, 0.0f);
+  CHECK(game.ClampThrowPoint(thrower, near) == near);
+  // Past it toward the building: the rooftop at 25 m.
+  const glm::vec3 roof = game.ClampThrowPoint(thrower, glm::vec3(60.0f, 0.0f, 0.0f));
+  CHECK(std::fabs(ThrowDistance(thrower, roof) - constants::kThrowRange) < 0.01f);
+  CHECK(std::fabs(roof.y - 6.0f) < 0.01f);
+  CHECK(std::fabs(roof.z) < 1e-4f);
+  CHECK(CanThrowAt(thrower, roof));
+
+  game.ClickUnit(0, Team::Blue);
+  game.ChooseThrow();
+  const auto onRoof = game.PreviewThrow(glm::vec3(60.0f, 0.0f, 0.0f));
+  CHECK(onRoof.has_value());
+  if (onRoof) {
+    CHECK(onRoof->landing.y > 5.5f);  // Comes to rest up there.
+    CHECK(onRoof->landing.x > 22.0f);
+  }
+  // Past it to the north, through the wall: the aim sits on the ground at
+  // 25 m, but the real arc ends against the wall's near side.
+  const glm::vec3 north = game.ClampThrowPoint(thrower, glm::vec3(0.0f, 0.0f, 80.0f));
+  CHECK(std::fabs(north.z - constants::kThrowRange) < 0.01f && std::fabs(north.y) < 0.01f);
+  const auto blocked = game.PreviewThrow(glm::vec3(0.0f, 0.0f, 80.0f));
+  CHECK(blocked.has_value());
+  if (blocked) {
+    CHECK(blocked->landing.z < 10.0f);
+    CHECK(!blocked->bounces.empty());
+  }
+  // Placing past the range stores the clamped point.
+  game.PlaceThrowPoint(glm::vec3(60.0f, 0.0f, 0.0f), Team::Blue);
+  CHECK(game.GetAimPreview().has_value() && game.GetAimPreview()->point == roof);
+  // A ray into the sky (no surface) still follows the cursor's direction.
+  const auto sky = game.ResolveThrowRay(glm::vec3(0.0f, 20.0f, -10.0f),
+                                        glm::vec3(1.0f, 0.3f, 0.0f));
+  CHECK(sky.has_value());
+  if (sky) {
+    const glm::vec3 clamped = game.ClampThrowPoint(thrower, *sky);
+    CHECK(clamped.x > 24.0f && std::fabs(clamped.z) < 1.0f);
+    CHECK(game.PreviewThrow(*sky).has_value());
+  }
+  game.ClickThrowRay(glm::vec3(0.0f, 20.0f, -10.0f), glm::vec3(1.0f, 0.3f, 0.0f), Team::Blue);
+  CHECK(game.GetAimPreview().has_value() && game.GetAimPreview()->point.x > 24.0f);
+}
+
 // Throw planning (grenades): range + supply gates, arc shape, cancel, and the
 // snapshot round trip (including a peer-shipped out-of-range throw).
 void TestThrowPlanningRangeSupplyAndPreview() {
@@ -4575,18 +4824,27 @@ void TestThrowPlanningRangeSupplyAndPreview() {
   game.ChooseThrow();
   CHECK(game.Mode() == InputMode::AwaitingThrowTarget);
 
-  // Out of range: ignored. Wrong team: ignored. Confirm with nothing: no-op.
-  game.PlaceThrowPoint(far, Team::Blue);
-  CHECK(!game.GetAimPreview().has_value());
+  // Wrong team: ignored. Confirm with nothing: no-op.
   game.ConfirmThrow(Team::Blue);
   CHECK(game.Mode() == InputMode::AwaitingThrowTarget);
   game.PlaceThrowPoint(near, Team::Red);
   CHECK(!game.GetAimPreview().has_value());
+  // Out of range (issue #513): clamped to the farthest reachable point that
+  // way instead of being ignored -- the preview never disappears.
+  game.PlaceThrowPoint(far, Team::Blue);
+  CHECK(game.GetAimPreview().has_value());
+  {
+    const glm::vec3 p = game.GetAimPreview()->point;
+    CHECK(std::fabs(ThrowDistance(*thrower, p) - constants::kThrowRange) < 0.01f);
+    CHECK(std::fabs(p.z - thrower->position.z) < 1e-3f);  // Same direction.
+  }
+  CHECK(game.PreviewThrow(far).has_value());
+  game.CancelAction();
+  game.ChooseThrow();
 
   // Preview: the full simulated flight -- one 30 Hz sample per step from the
   // hand to the fixed fuse, rising above both ends, bouncing/settling near
   // the aim point (the detonation spot is `landing`).
-  CHECK(!game.PreviewThrow(far).has_value());
   const auto preview = game.PreviewThrow(near);
   CHECK(preview.has_value());
   const int fuseSteps = static_cast<int>(
@@ -7391,6 +7649,9 @@ void TestFacadeTrimShedsAsChunks() {
 
 int main() {
   TestThrowPlanningRangeSupplyAndPreview();
+  TestChainedThrowAfterMoveBlastsNextTurn();
+  TestThrowAirburstFuse();
+  TestThrowClampAgainstBuildings();
   TestThrowClickIgnoresNavOnlyWalls();
   TestGrenadeBlastKillsCoverAndSupply();
   TestGrenadeBlastFriendlyFire();

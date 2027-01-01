@@ -436,6 +436,14 @@ Json GameSession::DumpState() const {
     units.Push(std::move(j));
   }
   dump.Set("units", std::move(units));
+  // Grenades in flight, unfogged [thrower,x,y,z] (issue #513: one still in
+  // the air at the 5 s mark hangs there through planning).
+  Json grenades{Json::Array{}};
+  for (const auto& g : game_.Grenades()) {
+    grenades.Push(Json(Json::Array{Num(g.thrower), Num(g.position.x), Num(g.position.y),
+                                   Num(g.position.z)}));
+  }
+  dump.Set("grenades", std::move(grenades));
   const FlagState& flag = game_.Flag();
   if (flag.enabled) {
     Json f;

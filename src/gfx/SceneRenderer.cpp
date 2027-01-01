@@ -6588,25 +6588,107 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     // re-uploads only the chunks around the changed primitives.
     VoxelAoBinding voxelBinding;
     const VoxelAoBinding* voxelGrid = nullptr;
+    // The crossfade composite's variant of the binding (issue #405): the
+    // same grid, minus the faded volumes of the mid-transition pieces it
+    // re-draws opaque into its G-buffer.
+    VoxelAoBinding crossfadeBinding;
     if (debug.voxelAo.enabled) {
       VoxelAoGrid& grid = voxelAoGrids_[team == Team::Blue ? 0 : 1];
-      // This pane's see-through geometry is dropped from the bake: the
-      // screen-space term already treats faded geometry as absent (the
-      // opaque pass skips it), and a still-sealed voxel interior would
-      // darken everything seen through the ghost to the occlusion cap,
-      // which read as angle-dependent dark patches on the cutaway's floors
-      // (PR #448 review).
-      tactics::VoxelOccupancy::FadeMask fadeMask;
-      fadeMask.obstacles = &fadeObstacle;
-      fadeMask.massing = &fadeMassing;
-      fadeMask.surfaces = &fadeSurface;
-      if (grid.Update(game.GetScene(), game.SightRevision(), debug.voxelAo.voxelSize,
-                      &fadeMask)) {
+      if (grid.Update(game.GetScene(), game.SightRevision(), debug.voxelAo.voxelSize)) {
         voxelBinding.texture = grid.Texture();
         voxelBinding.origin = grid.Origin();
         voxelBinding.invExtent = grid.InvExtent();
         voxelBinding.voxelSize = grid.VoxelSize();
         voxelGrid = &voxelBinding;
+        crossfadeBinding = voxelBinding;
+        // Camera-faded volumes (PR #407 review): see-through geometry stays
+        // in the bake, so a ghost keeps shading its surroundings like the
+        // standing building it still is -- fading must not lift the AO off
+        // the wall next door. Instead, receivers inside one of these boxes
+        // skip occupancy hits inside that box (the cutaway shows the shell
+        // as gone, so its shading must read that way too; the screen-space
+        // term already does, the opaque pass skipping faded geometry --
+        // PR #448 review). One box per faded building (the union of its
+        // standing parts) and one per free-standing faded obstacle: the
+        // volumes whose inside the cutaway can show. Thin faded slabs and
+        // massing details (overpass decks, rails, piers) hold no visible
+        // receivers and need no box.
+        struct FadedVolume {
+          glm::vec3 lo, hi;
+          bool steady;  // Fade level 1: absent from the crossfade G-buffer too.
+        };
+        std::vector<FadedVolume> volumes;
+        std::vector<int> buildingVolume(fadeBuilding.size(), -1);
+        const auto levelOf = [](const std::vector<float>& levels, size_t i) {
+          return i < levels.size() ? levels[i] : 1.0f;
+        };
+        const auto extend = [&](int b, const glm::vec3& lo, const glm::vec3& hi) {
+          int& slot = buildingVolume[b];
+          if (slot < 0) {
+            slot = static_cast<int>(volumes.size());
+            volumes.push_back({lo, hi, levelOf(fadeLevels.building, b) >= 1.0f});
+          } else {
+            volumes[slot].lo = glm::min(volumes[slot].lo, lo);
+            volumes[slot].hi = glm::max(volumes[slot].hi, hi);
+          }
+        };
+        for (size_t i = 0; i < obstacles.size(); ++i) {
+          if (!fadeObstacle[i] || obstacles[i].dead) continue;
+          const int b = obstacles[i].building;
+          if (b >= 0 && b < static_cast<int>(buildingVolume.size()) && fadeBuilding[b]) {
+            extend(b, obstacles[i].bounds.min, obstacles[i].bounds.max);
+          } else if (b < 0 && obstacles[i].kind != tactics::ObstacleKind::Pier) {
+            volumes.push_back({obstacles[i].bounds.min, obstacles[i].bounds.max,
+                               levelOf(fadeLevels.obstacle, i) >= 1.0f});
+          }
+        }
+        for (size_t i = 0; i < walkSurfaces.size(); ++i) {
+          const int b = i < surfaceBuilding_.size() ? surfaceBuilding_[i] : -1;
+          if (!fadeSurface[i] || walkSurfaces[i].dead || b < 0 ||
+              b >= static_cast<int>(buildingVolume.size()) || !fadeBuilding[b]) {
+            continue;
+          }
+          glm::vec3 lo(std::numeric_limits<float>::max());
+          glm::vec3 hi(-std::numeric_limits<float>::max());
+          for (const glm::vec3& v : walkSurfaces[i].vertices) {
+            lo = glm::min(lo, v);
+            hi = glm::max(hi, v);
+          }
+          lo.y -= kDeckThickness;
+          extend(b, lo, hi);
+        }
+        for (size_t i = 0; i < massing.size(); ++i) {
+          const int b = massing[i].building;
+          if (!fadeMassing[i] || massing[i].dead || massing[i].footprint.empty() || b < 0 ||
+              b >= static_cast<int>(buildingVolume.size()) || !fadeBuilding[b]) {
+            continue;
+          }
+          glm::vec2 lo(std::numeric_limits<float>::max());
+          glm::vec2 hi(-std::numeric_limits<float>::max());
+          for (const glm::vec2& v : massing[i].footprint) {
+            lo = glm::min(lo, v);
+            hi = glm::max(hi, v);
+          }
+          extend(b, glm::vec3(lo.x, massing[i].y0, lo.y), glm::vec3(hi.x, massing[i].y1, hi.y));
+        }
+        // The shader holds kMaxFadedVolumes; keep the volumes nearest the
+        // camera, the ones whose inside the pane can actually show.
+        if (volumes.size() > static_cast<size_t>(VoxelAoBinding::kMaxFadedVolumes)) {
+          const glm::vec3 cameraPos = camera.Position();
+          const auto distanceSq = [&](const FadedVolume& v) {
+            const glm::vec3 d = glm::clamp(cameraPos, v.lo, v.hi) - cameraPos;
+            return glm::dot(d, d);
+          };
+          std::sort(volumes.begin(), volumes.end(),
+                    [&](const FadedVolume& a, const FadedVolume& b) {
+                      return distanceSq(a) < distanceSq(b);
+                    });
+          volumes.resize(VoxelAoBinding::kMaxFadedVolumes);
+        }
+        for (const FadedVolume& v : volumes) {
+          voxelBinding.fadedVolumes.push_back({v.lo, v.hi});
+          if (v.steady) crossfadeBinding.fadedVolumes.push_back({v.lo, v.hi});
+        }
       }
     }
     // Coloured bounce sources (PR #448 follow-up): the saturated objects of
@@ -6682,12 +6764,13 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
         thermalMaterial(t.material);
         t.draw(1.0f);
       }
+      const VoxelAoBinding* crossfadeGrid = voxelGrid ? &crossfadeBinding : nullptr;
       if (nprActive) {
         thermalOcclusion_.CompositeNpr(crossfadeColorFbo_, 0, 0, view, proj, debug.nprSettings,
-                                       &debug.voxelAo, voxelGrid);
+                                       &debug.voxelAo, crossfadeGrid);
       } else {
         thermalOcclusion_.Composite(crossfadeColorFbo_, 0, 0, view, proj, debug.thermalBlackHot,
-                                    debug.thermalAo, &debug.voxelAo, voxelGrid,
+                                    debug.thermalAo, &debug.voxelAo, crossfadeGrid,
                                     debug.npr ? &debug.nprSettings : nullptr, &lighting,
                                     &bounceLights);
       }

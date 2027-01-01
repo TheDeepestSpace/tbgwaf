@@ -278,6 +278,99 @@ void CheckRenderer() {
   glDeleteTextures(1, &color);
   glDeleteFramebuffers(1, &fbo);
 }
+
+// PR #407 review: the see-through mechanic must not change the voxel AO of
+// the surrounding world -- a ghost building is still standing and keeps
+// shading its neighbours; only what the cutaway reveals (receivers inside
+// the faded volume) reads the shell as gone. A block between the camera and
+// a blue figure fades; pixels on a separate wall across the street (clear of
+// the ghost on screen) must not change at all.
+void CheckFadedVolumes() {
+  constexpr int width = 320, height = 192;
+  GLuint fbo = 0, color = 0, depth = 0;
+  glGenFramebuffers(1, &fbo);
+  glGenTextures(1, &color);
+  glBindTexture(GL_TEXTURE_2D, color);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+  glGenRenderbuffers(1, &depth);
+  glBindRenderbuffer(GL_RENDERBUFFER, depth);
+  glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, width, height);
+  glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, color, 0);
+  glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, depth);
+  Require(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE,
+          "Offscreen framebuffer incomplete");
+
+  tactics::Scene scene;
+  scene.mapHalfExtent = 12.0f;
+  const auto slab = [](glm::vec3 lo, glm::vec3 hi) {
+    tactics::Obstacle o;
+    o.bounds = {lo, hi};
+    o.footprint = {{lo.x, lo.z}, {hi.x, lo.z}, {hi.x, hi.z}, {lo.x, hi.z}};
+    return o;
+  };
+  // The default orbit camera sits toward +x/-z; this block straddles its
+  // sightline to a figure at the origin, so it fades. The wall sits to the
+  // camera's screen-right, across the street, within the voxel term's reach
+  // of the block.
+  scene.obstacles.push_back(slab({1.0f, 0.0f, -5.0f}, {4.0f, 8.0f, -1.0f}));
+  scene.obstacles.push_back(slab({-8.0f, 0.0f, -7.0f}, {-5.0f, 8.0f, -3.0f}));
+  tactics::Unit probe;
+  probe.id = 3;
+  probe.team = tactics::Team::Blue;
+  probe.position = glm::vec3(0.0f, 0.0f, 0.0f);
+  scene.units.push_back(probe);
+  tactics::GameLogic game(scene);
+  gfx::OrbitCamera camera;
+  camera.FitToExtent(scene.mapHalfExtent);
+  gfx::SceneRenderer renderer;
+  Require(renderer.Init(), "Renderer initialization failed");
+
+  gfx::RenderDebugOptions options;
+  options.disableFov = true;
+  options.thermal = true;
+  gfx::ApplyAoQualityPreset(gfx::AoQualityPreset::Desktop, &options.voxelAo);
+  options.voxelAo.bounce = false;
+  // A short screen-space radius keeps the SSAO term's samples around the
+  // ghost's silhouette well clear of the compared wall region.
+  options.thermalAo.radius = 2.0f;
+  auto render = [&]() {
+    renderer.RenderPane(game, tactics::Team::Blue, false, {}, camera, 0, 0, width, height, {},
+                        fbo, options);
+    return Capture(0, 0, width, height);
+  };
+
+  options.disableOcclusionFade = true;
+  const auto solid = render();
+  Dump("faded_volume_solid", solid, width, height);
+  options.disableOcclusionFade = false;
+  const auto faded = render();
+  Dump("faded_volume_faded", faded, width, height);
+  Require(faded != solid, "The block between camera and figure did not fade");
+  Require(render() == faded, "Faded render is not deterministic");
+
+  // The right 30% of the pane (the wall and the street around it, clear of
+  // the ghost): fading the block must leave it bit-identical.
+  const auto rightRegion = [&](const std::vector<unsigned char>& px) {
+    std::vector<unsigned char> out;
+    for (int row = 0; row < height; ++row) {
+      const int first = width * 7 / 10;
+      out.insert(out.end(), px.begin() + (row * width + first) * 4,
+                 px.begin() + (row + 1) * width * 4);
+    }
+    return out;
+  };
+  Require(rightRegion(faded) == rightRegion(solid),
+          "Fading a block changed the shading of the world beside it");
+
+  renderer.Destroy();
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  glDeleteRenderbuffers(1, &depth);
+  glDeleteTextures(1, &color);
+  glDeleteFramebuffers(1, &fbo);
+}
 }  // namespace
 
 int main() {
@@ -298,8 +391,9 @@ int main() {
   int result = 0;
   try {
     CheckRenderer();
+    CheckFadedVolumes();
     std::puts(
-        "PASS voxel AO renderer: hybrid combine, voxel-only, bounce tint, half-res, re-bake, soft lighting");
+        "PASS voxel AO renderer: hybrid combine, voxel-only, bounce tint, half-res, re-bake, soft lighting, faded volumes");
   } catch (const std::exception& e) {
     std::fprintf(stderr, "FAIL voxel AO renderer: %s\n", e.what());
     result = 1;

@@ -15,6 +15,20 @@ struct VoxelAoBinding {
   glm::vec3 origin{0.0f};
   glm::vec3 invExtent{0.0f};  // 1 / (dims * voxelSize).
   float voxelSize = 1.0f;     // Effective world units per voxel.
+  // Camera-faded (see-through) volumes (PR #407 review). The bake keeps
+  // faded geometry, so a ghost building shades its surroundings exactly like
+  // the standing building it still is; only a receiver inside one of these
+  // boxes skips occupancy hits inside that box, so the cutaway it reveals
+  // (interior floors, the ground under the ghost) reads as if the shell were
+  // gone -- the screen-space term already sees the world that way because
+  // the opaque pass skips faded geometry. Boxes past kMaxFadedVolumes are
+  // ignored by the occlusion pass.
+  static constexpr int kMaxFadedVolumes = 16;
+  struct FadedVolume {
+    glm::vec3 min{0.0f};
+    glm::vec3 max{0.0f};
+  };
+  std::vector<FadedVolume> fadedVolumes;
 };
 
 // Debug-panel tunables for the thermal contact shading (PR #178 review asked

@@ -46,6 +46,27 @@ uniform float uVoxelSizeWorld;  // World units per voxel.
 uniform int uVoxelRays;
 uniform float uVoxelMaxDistance;
 uniform float uVoxelStrength;
+// Camera-faded (see-through) volumes (PR #407 review): the bake keeps faded
+// geometry so the ghost still shades its surroundings, and only a receiver
+// inside one of these boxes ignores occupancy inside that same box -- the
+// cutaway it is part of shows the shell as gone, so its shading must too.
+uniform int uFadedCount;
+uniform vec3 uFadedMin[16];
+uniform vec3 uFadedMax[16];
+
+// Whether `q` lies in a faded volume the receiver also lies in (`mask`),
+// padded by `pad` world units: the rasterisation is conservative and the
+// occupancy texture trilinear, so a shell's voxels read solid up to about a
+// voxel outside the shell's true bounds.
+bool InFadedVolume(int mask, vec3 q, float pad) {
+  for (int b = 0; b < uFadedCount; ++b) {
+    if ((mask & (1 << b)) != 0 && all(greaterThanEqual(q, uFadedMin[b] - vec3(pad))) &&
+        all(lessThanEqual(q, uFadedMax[b] + vec3(pad)))) {
+      return true;
+    }
+  }
+  return false;
+}
 // Reduced-resolution pass only (uAoSnap != 0): world units of one AO
 // fragment in full-res pane pixels. A half-res fragment's interpolated vUV
 // lands exactly on a full-res texel boundary, where NEAREST depth/normal
@@ -113,6 +134,16 @@ void main() {
     vec3 tangent = normalize(abs(normal.y) < 0.9 ? cross(vec3(0.0, 1.0, 0.0), normal)
                                                  : cross(vec3(1.0, 0.0, 0.0), normal));
     vec3 bitangent = cross(normal, tangent);
+    // Faded volumes this receiver sits in (a small pad catches the ground
+    // plane and wall faces lying exactly on a volume's boundary).
+    int fadedMask = 0;
+    float receiverPad = uVoxelSizeWorld * 0.25;
+    for (int b = 0; b < uFadedCount; ++b) {
+      if (all(greaterThanEqual(p, uFadedMin[b] - vec3(receiverPad))) &&
+          all(lessThanEqual(p, uFadedMax[b] + vec3(receiverPad)))) {
+        fadedMask |= 1 << b;
+      }
+    }
     // Start clear of the receiver's own surface voxel.
     vec3 start = p + normal * (uVoxelSizeWorld * 0.75);
     float stepLength = uVoxelSizeWorld * 0.75;
@@ -129,6 +160,7 @@ void main() {
         // Outside the grid there is nothing left to hit.
         if (any(lessThan(uvw, vec3(0.0))) || any(greaterThan(uvw, vec3(1.0)))) break;
         if (texture(uVoxels, uvw).r > 0.55) {
+          if (fadedMask != 0 && InFadedVolume(fadedMask, q, uVoxelSizeWorld)) continue;
           float f = d / uVoxelMaxDistance;
           sum += 1.0 - f * f;
           break;
@@ -644,6 +676,16 @@ bool SetVoxelUniforms(const Shader& shader, const VoxelAoSettings* voxel,
   shader.SetFloat("uVoxelSizeWorld", std::max(grid->voxelSize, 0.01f));
   shader.SetFloat("uVoxelMaxDistance", std::max(voxel->maxDistance, grid->voxelSize));
   shader.SetFloat("uVoxelStrength", std::max(voxel->strength, 0.0f));
+  const int fadedCount = std::min(static_cast<int>(grid->fadedVolumes.size()),
+                                  VoxelAoBinding::kMaxFadedVolumes);
+  shader.SetInt("uFadedCount", fadedCount);
+  for (int i = 0; i < fadedCount; ++i) {
+    char name[20];
+    std::snprintf(name, sizeof(name), "uFadedMin[%d]", i);
+    shader.SetVec3(name, grid->fadedVolumes[i].min);
+    std::snprintf(name, sizeof(name), "uFadedMax[%d]", i);
+    shader.SetVec3(name, grid->fadedVolumes[i].max);
+  }
   return true;
 }
 

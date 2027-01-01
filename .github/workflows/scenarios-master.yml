@@ -49,7 +49,23 @@ jobs:
         run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 
       - name: Build visual scenario runner
-        run: cmake --build build --target tactics_visual_tests tbgwaf_server_testctl
+        run: cmake --build build --target tactics_visual_tests tbgwaf_server_testctl tactics_scenario_tests tactics_net_scenario_tests
+
+      # Local / Network pills on the page; failures are shown there, not fatal here.
+      - name: Run local and network scenario passes
+        run: |
+          mkdir -p pass-results
+          build/tactics_scenario_tests tests/scenarios --results-json pass-results/local.json || true
+          build/tactics_net_scenario_tests build/tbgwaf_server_testctl tests/scenarios \
+            --results-json pass-results/network.json || true
+
+      - name: Upload pass results
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: scenario-pass-results
+          path: pass-results
+          if-no-files-found: warn
+          retention-days: 1
 
       - name: Upload runner
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -161,6 +177,14 @@ jobs:
           path: site/scenarios
           merge-multiple: true
 
+      # Missing (e.g. build_runner failed) => those pills read "not run".
+      - name: Download pass results
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: scenario-pass-results
+          path: pass-results
+
       - name: Generate scenario review page
         run: |
           mkdir -p site/scenarios
@@ -170,6 +194,8 @@ jobs:
             --out site/scenarios \
             --collect \
             --allow-missing \
+            --local-results pass-results/local.json \
+            --network-results pass-results/network.json \
             --performance-url ../performance/
           rm -f site/scenarios/shard-*.json
 

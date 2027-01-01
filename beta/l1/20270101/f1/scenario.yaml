@@ -1,0 +1,49 @@
+# Beta tester L1 (issue #459) game g3 of run 20270101: arena seed 7, recorded by tactics_beta_play.
+# Replays through scenario_tests / net_scenario_tests / tactics_visual_tests --video.
+name: beta_l1_20270101_g3
+tags: [beta-l1]
+map: {"half_extent":16,"obstacles":[{"center":[1.38,9.41],"half_extent":[2,0.5],"height":1},{"center":[-2.57,-5.21],"half_extent":[2,0.5],"height":2.5},{"center":[-2.56,-5.3],"half_extent":[0.5,2],"height":2.5},{"center":[3.13,-8.21],"half_extent":[2,0.5],"height":1},{"center":[-5.9,-6.79],"half_extent":[0.5,2],"height":2.5},{"center":[5.16,3.98],"half_extent":[0.5,2],"height":2.5}]}
+units:
+  - {"facing_degrees":0,"id":0,"position":[-12,0,-6],"team":"blue"}
+  - {"facing_degrees":0,"id":1,"position":[-12,0,0],"team":"blue"}
+  - {"facing_degrees":0,"id":2,"position":[-12,0,6],"team":"blue"}
+  - {"facing_degrees":180,"id":3,"position":[12,0,-6],"team":"red"}
+  - {"facing_degrees":180,"id":4,"position":[12,0,0],"team":"red"}
+  - {"facing_degrees":180,"id":5,"position":[12,0,6],"team":"red"}
+playbook:
+  blue: {stationary_unseen: do_nothing, stationary_seen: shoot, moving_unseen: continue, moving_seen: shoot_continue, ignore_idle: false, take_cover_on_fire: false}
+  red: {stationary_unseen: do_nothing, stationary_seen: shoot, moving_unseen: continue, moving_seen: shoot_continue, ignore_idle: false, take_cover_on_fire: false}
+shot_rolls: [0.166,0.106,0.67,0.787,0.264,0.656,0.997,0.392,0.615,0.323,0.552,0.548,0.29,0.104,0.599,0.268,0.247,0.226,0.376,0.481,0.617,0.289,0.23,0.663,0.658,0.121,0.475,0.78,0.902,0.445,0.037,0.127,0.865,0.304,0.047,0.225,0.121,0.821,0.142,0.943,0.845,0.052,0.81,0.909,0.836,0.499,0.383,0.905,0.326,0.669,0.497,0.095,0.884,0.929,0.221,0.204,0.561,0.494,0.245,0.963,0.513,0.294,0.772,0.879]
+script:
+  - {"action":"move","actor":1,"destination":[-12,0,10]}
+  - {"action":"move","actor":0,"destination":[-12,0,3]}
+  - {"action":"pass","actor":1}
+  - {"action":"pass","actor":2}
+  - {"action":"pass","actor":3}
+  - {"action":"pass","actor":4}
+  - {"action":"pass","actor":5}
+  # raw (blue, accepted): {"t":"commit"}
+  # raw (red, accepted): {"t":"commit"}
+  # raw (blue, accepted): {"t":"reaction","table":["none","none","none","none",true,false]}
+  # raw (red, accepted): {"t":"reaction","table":["none","none","none","none",true,false]}
+  - {"action":"pass","actor":0}
+  # rejected by client: {"action":"move","actor":3,"destination":[-4,0,-6]}
+  - {"action": "commit"}
+  - {"action":"pass","actor":0}
+  # rejected by client: {"action":"move","actor":3,"destination":[-1,0,-6]}
+  - {"action":"pass","actor":3}
+  - {"action":"pass","actor":5}
+  - {"action": "commit"}
+  - {"action":"move","actor":0,"destination":[-12,0,-13]}
+  # rejected by client: {"action":"move","actor":3,"destination":[-15,0,-6]}
+  - {"action":"pass","actor":0}
+  - {"action":"move","actor":3,"destination":[-4.64,0,-9.07]}
+  - {"action":"pass","actor":5}
+  - {"action": "commit"}
+  - {"action":"move","actor":0,"destination":[-12,0,3]}
+  - {"action":"move","actor":3,"destination":[-14.4,0,-5]}
+  - {"action":"pass","actor":0}
+  - {"action":"pass","actor":5}
+  - {"action": "commit"}
+  - {"action": "commit"}
+# finding f1 (exploit): Online round silently does not run after both commits when a re-plan makes an opposing move overlap a figure (match stalls) -- at step 24, round 4

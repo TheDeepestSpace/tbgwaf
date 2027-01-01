@@ -1,0 +1,67 @@
+name: roof_parapet_lean_and_fall
+tags: [visibility, see-through, physics, ragdoll, roof-shooter]
+description: >
+  Issue #514, on the walkable roof of roof_shooter_kills_then_is_killed's
+  building (seed 1, 1.1-high parapet). Blue0 walks to the east parapet and
+  leans on it (attack position), seen from outside the building past that
+  parapet: the parapet stays solid where the figure rests its elbows instead
+  of fading around it. Red1, behind Blue0 on the same roof, then shoots it
+  in the back, so the body is thrown east into the parapet: it stays on the
+  roof, slumped against the parapet, instead of falling through it to the
+  street. Blue1 walks on the street so the round runs long enough for the
+  fall to settle.
+
+map:
+  half_extent: 40
+  buildings:
+    - {seed: 1, center: [6, 0], half_extent: [5, 5]}
+
+shot_rolls: [0.0, 0.0, 0.0]
+
+units:
+  - {id: 0, team: blue, position: [8, 5.25, -1], facing_degrees: 0}
+  - {id: 1, team: blue, position: [20, 0, -10], facing_degrees: 90}
+  - {id: 2, team: red, position: [4, 5.25, -1], facing_degrees: 0}
+  - {id: 3, team: red, position: [-15, 0, 15], facing_degrees: 0}
+
+# Close in from the east, outside the building, looking west past the east
+# parapet at the figure leaning on it.
+camera:
+  target: [6, -1]
+  zoom: -74
+  yaw_degrees: 35
+  pitch_degrees: -8
+
+script:
+  - action: move
+    actor: 0
+    destination: [10.4, 5.25, -1]
+    comment: Blue0 walks up to the roof's east parapet and leans on it.
+  - action: pass
+    actor: 1
+  - action: pass
+    actor: 2
+  - action: pass
+    actor: 3
+  - action: commit
+  - assert: {unit: 0, position: [10.4, 5.25, -1], tolerance: 0.1}
+  - assert: {unit: 0, cover_pose: attack}
+
+  - action: shoot
+    actor: 2
+    target: 0
+    comment: Red1 shoots Blue0 in the back, throwing the body east into the parapet.
+  - action: move
+    actor: 1
+    destination: [20, 0, 4]
+    comment: Keeps the round running while the body falls.
+  - action: pass
+    actor: 0
+  - action: pass
+    actor: 3
+  - action: commit
+  - assert: {unit: 0, alive: false}
+  - assert: {unit: 1, alive: true}
+  # Issue #522: no drawn body part (head, torso, limbs) inside or through
+  # the parapet in any frame of the fall -- it drapes over or crumples.
+  - assert: {unit: 0, ragdoll_clear_of_rails: true, tolerance: 0.02}

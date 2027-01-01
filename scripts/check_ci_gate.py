@@ -107,7 +107,8 @@ def external_state(cfg, sha):
     return pending, failed
 
 
-def wait(timeout=int(os.environ.get("CI_GATE_TIMEOUT", "5400"))):
+# The pr-preview performance job alone takes up to ~2 h on slower runners.
+def wait(timeout=int(os.environ.get("CI_GATE_TIMEOUT", "9000"))):
     cfg = json.loads(Path(CONFIG).read_text())
     sha = os.environ["PR_HEAD_SHA"]
     deadline = time.time() + timeout

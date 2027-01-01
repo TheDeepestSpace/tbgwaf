@@ -5843,6 +5843,17 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       for (size_t i = 0; i < massing.size(); ++i) {
         const tactics::MassingDetail& d = massing[i];
         if (d.dead || d.footprint.size() < 3 || d.y1 <= d.y0) continue;
+        // Issue #514: a parapet around a held roof (see roofHeld) never fades
+        // on its own. It is a waist-high wall right beside the figures up
+        // there: one leaning on it (an attack position) or standing behind it
+        // always has its low body probes hidden by it from outside, which
+        // used to cut a see-through hole where the figure rests its elbows.
+        // The figure's head and torso stay above it; the parapet still fades
+        // with its building when the building as a whole must (below).
+        if (d.kind == tactics::MassingDetail::Kind::Parapet && d.building >= 0 &&
+            d.building < static_cast<int>(roofHeld.size()) && roofHeld[d.building]) {
+          continue;
+        }
         tactics::Obstacle prism;
         prism.footprint = d.footprint;
         prism.bounds.min = glm::vec3(std::numeric_limits<float>::infinity(), d.y0,

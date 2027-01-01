@@ -3,7 +3,7 @@
 
 Collects full recorded runs of every HUD test -- pass or fail -- into one
 static page published into the PR preview at pr-preview/pr-N/hud/, plus a
-short Markdown summary for the HUD sticky PR comment (pr-preview.yml):
+short Markdown summary for the HUD sticky PR comment (ci.yml publish_hud):
 
   * browser: the Playwright suite (web/tests/hud/), one entry per test x
     project (desktop mouse / mobile touch). Reads the JSON report and the

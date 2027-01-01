@@ -283,8 +283,8 @@ jobs:
         run: cmake --build build --target tactics_app tactics_hud_tests
 
       # Full runs recorded (video + taps, src/tools/HudTestDriver.cpp) and
-      # uploaded pass or fail; the PR preview publishes the same recordings
-      # on its HUD review page.
+      # uploaded pass or fail; publish_hud publishes these recordings on the
+      # PR's HUD review page.
       - name: Run HUD suite
         env:
           TBGWAF_HUD_TEST_RECORD: ${{ github.workspace }}/hud-native
@@ -303,11 +303,16 @@ jobs:
   # HUD browser input tests (PR #426): Playwright drives the WASM build in
   # headless Chromium -- real canvas taps (mobile touch emulation and desktop
   # mouse) at the probe-reported card/figure coordinates, with selection
-  # asserts and a frame-progress freeze check.
+  # asserts and a frame-progress freeze check. Its recordings also feed the
+  # PR's HUD review page (publish_hud).
   hud-browser-tests:
+    needs: dev_image
+    if: ${{ !cancelled() && needs.dev_image.result != 'failure' }}
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/thedeepestspace/tbgwaf-dev:latest
+      # This PR's dev image when dev_image built one (same-repo PRs), else
+      # :latest (push, forks).
+      image: ghcr.io/thedeepestspace/tbgwaf-dev:${{ needs.dev_image.result == 'success' && format('pr-{0}', github.event.pull_request.number) || 'latest' }}
       options: --user root
       credentials:
         username: ${{ github.actor }}
@@ -340,6 +345,870 @@ jobs:
           path: test-results
           if-no-files-found: warn
 
+  # --- PR preview and review pages (previously pr-preview.yml, folded in by
+  # issue #550 so ci-gate can gate them through needs: instead of polling).
+  # Same-repo PRs only: forks get a read-only token and no PR images. The
+  # build/test/record jobs are gated; the preview/publish_* jobs only deploy
+  # to GitHub Pages and are excluded in .github/ci-gate.json. Reuses ci_image
+  # above instead of building it twice. ---
+  dev_image:
+    needs: ci_image
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/docker-image.yml
+    with:
+      image-name: ghcr.io/thedeepestspace/tbgwaf-dev
+      dockerfile: ./Dockerfile
+      target: dev
+    secrets: inherit
+
+  # --- Gameplay scenario review page (issue #14 stage 3, #190): build the
+  # native runner once, record per-team WebM videos in parallel shards, and
+  # collect them into the page inside the preview job. ---
+  build_runner:
+    needs: dev_image
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/thedeepestspace/tbgwaf-dev:pr-${{ github.event.pull_request.number }}
+      options: --user root
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Configure (native)
+        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build visual scenario runner
+        run: cmake --build build --target tactics_visual_tests tactics_integration_visual tbgwaf_server_testctl tactics_scenario_tests tactics_net_scenario_tests
+
+      # Per-scenario results of the in-process and networked passes, for the
+      # review page's Local / Network pills (the Recording pill comes from the
+      # shards). Logic-only, so cheap; a failing scenario is shown on the page,
+      # it does not fail this job (build-and-test gates on these suites).
+      - name: Run local and network scenario passes
+        run: |
+          mkdir -p pass-results
+          build/tactics_scenario_tests tests/scenarios --results-json pass-results/local.json || true
+          build/tactics_net_scenario_tests build/tbgwaf_server_testctl tests/scenarios \
+            --results-json pass-results/network.json || true
+
+      - name: Upload pass results
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: scenario-pass-results
+          path: pass-results
+          if-no-files-found: warn
+          retention-days: 1
+
+      # The runner reads its assets from the checkout (cwd), so the binary
+      # alone is enough for the shards.
+      - name: Upload runner
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: visual-runner
+          path: |
+            build/tactics_visual_tests
+            build/tactics_integration_visual
+            build/tbgwaf_server_testctl
+          if-no-files-found: error
+          retention-days: 1
+
+  # Sizes the shard matrix from the count of scenarios that actually need
+  # recording (0 shards = skip recording entirely). Unchanged scenarios whose
+  # videos cannot differ from master's published ones (issue #474: the whole
+  # diff against master's recorded commit is on the script's known-safe list)
+  # are reused instead of re-recorded; the full decision is passed to the
+  # shard and publish jobs as the scenario-plan artifact, so those jobs need
+  # no git history. Apply the `preview-full-rerender` label and re-run the
+  # workflow to force recording everything.
+  plan_scenarios:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: read # live preview-full-rerender label check
+      pull-requests: read
+    env:
+      # Scenario recording shards: aim for this many scenarios per shard,
+      # never exceeding the cap. The only place these are configured.
+      SCENARIO_TARGET_PER_SHARD: "3"
+      SCENARIO_MAX_SHARDS: "18"
+    outputs:
+      count: ${{ steps.plan.outputs.count }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      integration_count: ${{ steps.plan_integration.outputs.count }}
+      integration_matrix: ${{ steps.plan_integration.outputs.matrix }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history: the base...head classification and the reuse
+          # decision (diff against master's recorded commit) run here, once,
+          # instead of in every shard.
+          fetch-depth: 0
+
+      - name: Plan shards
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          repo="${GITHUB_REPOSITORY#*/}"
+          master_url="https://${owner}.github.io/${repo}/scenarios"
+          reuse_args=()
+          # Live label check (not the event snapshot), so applying the label
+          # and re-running the workflow is enough to force a full re-render.
+          if gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/labels" --jq '.[].name' \
+              | grep -qx 'preview-full-rerender'; then
+            echo "full re-render forced by the preview-full-rerender label"
+          elif curl -fsS "${master_url}/manifest.json" -o /tmp/manifest.json; then
+            reuse_args=(--reuse-manifest /tmp/manifest.json --reuse-url "$master_url")
+          else
+            echo "no master manifest published yet; recording everything"
+          fi
+          matrix="$(python3 scripts/generate_scenario_review_page.py \
+            --base ${{ github.event.pull_request.base.sha }} \
+            --head ${{ github.event.pull_request.head.sha }} \
+            --plan \
+            --plan-out plan.json \
+            --target-per-shard "$SCENARIO_TARGET_PER_SHARD" \
+            --max-shards "$SCENARIO_MAX_SHARDS" \
+            "${reuse_args[@]}")"
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo "count=$(jq -r .count <<<"$matrix")" >> "$GITHUB_OUTPUT"
+          echo "$matrix"
+          jq -r '"Scenario recording plan: \(.recorded) to record across \(.count) shard(s), \(.reused) reused from master."' \
+            <<<"$matrix" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload plan
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: scenario-plan
+          path: plan.json
+          if-no-files-found: error
+          retention-days: 1
+
+      # One filming job per integration scenario (each films every actor).
+      - name: Plan integration videos
+        id: plan_integration
+        run: |
+          matrix="$(python3 scripts/generate_integration_review_page.py --plan)"
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo "count=$(jq -r .count <<<"$matrix")" >> "$GITHUB_OUTPUT"
+          echo "$matrix"
+
+  scenario_shard:
+    needs: [build_runner, plan_scenarios]
+    if: needs.plan_scenarios.outputs.count != '0'
+    runs-on: ubuntu-latest
+    # Keep in sync with scenario_shard in scenarios-master.yml (same timeout and SCENARIO_* knobs).
+    timeout-minutes: 120
+    container:
+      image: ghcr.io/thedeepestspace/tbgwaf-dev:pr-${{ github.event.pull_request.number }}
+      options: --user root
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: true
+      matrix:
+        # From plan_scenarios; strategy.job-total below is the shard count.
+        shard: ${{ fromJSON(needs.plan_scenarios.outputs.matrix).shard }}
+    steps:
+      # Shallow: the classification travels in the scenario-plan artifact, so
+      # shards don't pay the ~5 min full-history fetch (issue #474).
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download runner
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: visual-runner
+          path: build
+
+      - name: Download plan
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: scenario-plan
+          path: plan
+
+      - name: Record shard
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          SDL_VIDEODRIVER: x11
+        run: |
+          chmod +x build/tactics_visual_tests build/tbgwaf_server_testctl
+          xvfb-run --auto-servernum --server-args='-screen 0 1280x1024x24' \
+            python3 scripts/generate_scenario_review_page.py \
+              --plan-file plan/plan.json \
+              --runner build/tactics_visual_tests \
+              --server build/tbgwaf_server_testctl \
+              --out scenarios-out \
+              --shard ${{ matrix.shard }}/${{ strategy.job-total }}
+
+      - name: Upload shard
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: scenario-shard-${{ matrix.shard }}
+          path: scenarios-out
+          if-no-files-found: error
+          retention-days: 1
+
+  # --- Integration scenario review page: every tests/integration scenario
+  # filmed with one video per app (actor), plus FPS / memory / network
+  # samples, by tactics_integration_visual (same runner as integration_tests).
+  integration_video:
+    needs: [build_runner, plan_scenarios]
+    if: needs.plan_scenarios.outputs.integration_count != '0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    container:
+      image: ghcr.io/thedeepestspace/tbgwaf-dev:pr-${{ github.event.pull_request.number }}
+      options: --user root
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: ${{ fromJSON(needs.plan_scenarios.outputs.integration_matrix).scenario }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download runner
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: visual-runner
+          path: build
+
+      # A scenario that fails its checks is still filmed (and marked failed
+      # on the page), but --strict makes this step fail too, matching the
+      # integration_tests / integration_visual_tests gates in CI.
+      - name: Film ${{ matrix.scenario }}
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          SDL_VIDEODRIVER: x11
+        run: |
+          chmod +x build/tactics_integration_visual build/tbgwaf_server_testctl
+          xvfb-run --auto-servernum --server-args='-screen 0 1280x1024x24' \
+            build/tactics_integration_visual \
+              --server build/tbgwaf_server_testctl \
+              --out integration-out/media \
+              --strict \
+              --only "${{ matrix.scenario }}"
+
+      - name: Upload recording
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: integration-video-${{ matrix.scenario }}
+          path: integration-out
+          if-no-files-found: warn
+          retention-days: 1
+
+  build_preview:
+    needs: dev_image
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/thedeepestspace/tbgwaf-dev:pr-${{ github.event.pull_request.number }}
+      options: --user root
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # Shallow: this job only builds the WASM app and deploys it; the
+      # scenario classification lives in plan_scenarios/publish_scenarios now.
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Trust workspace for git
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Configure (Emscripten)
+        run: |
+          . /opt/emsdk/emsdk_env.sh > /dev/null
+          # Point the preview at this PR's backend (server-deploy.yml) when the PR has one.
+          server_url=""
+          [ -f server/Dockerfile ] && server_url="wss://tbgwaf-server-pr-${{ github.event.pull_request.number }}.fly.dev"
+          emcmake cmake -B build-web -G Ninja -DCMAKE_BUILD_TYPE=Release -DTBGWAF_SERVER_URL="$server_url"
+
+      - name: Build tactics_app (WASM/WebGL2)
+        run: |
+          . /opt/emsdk/emsdk_env.sh > /dev/null
+          cmake --build build-web
+
+      - name: Assemble Pages site
+        run: |
+          mkdir -p site site/gallery
+          cp build-web/index.html site/
+          cp build-web/tactics_app.js site/
+          cp build-web/tactics_app.wasm site/
+          cp build-web/jev-preview.js site/
+          cp build-web/maps.js site/
+          cp build-web/gallery.html site/gallery/index.html
+          cp build-web/tactics_gallery.js site/gallery/
+          cp build-web/tactics_gallery.wasm site/gallery/
+          cp build-web/map_seeds.js site/gallery/
+          cp -r build-web/map_goldens site/gallery/
+          cp build-web/blast_shots.js site/gallery/
+          cp -r build-web/blast_gallery site/gallery/
+
+      - name: Upload playable build
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: preview-site
+          path: site
+          if-no-files-found: error
+          retention-days: 1
+
+  # Requests deployment of the playable WASM build first; its request
+  # replaces the whole pr-preview/pr-N directory, so the publish_* jobs below
+  # wait for it and then overlay their results with requests of their own
+  # (the debounced publisher applies requests oldest-first, so the ordering
+  # holds). No job here pushes to gh-pages: gh-pages-publisher.yml batches
+  # every pending request into one push per quiet period (issue #496), so a
+  # burst of PR runs produces one Pages build.
+  preview:
+    needs: build_preview
+    runs-on: ubuntu-latest
+    # Dispatches gh-pages-publisher.yml and edits the shared PR comment.
+    permissions:
+      contents: read
+      packages: read
+      actions: write
+      pull-requests: write
+    timeout-minutes: 20
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download playable build
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: preview-site
+          path: site
+
+      - name: Stage publish request
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: scripts/request_gh_pages_publish.sh preview "pr-preview/pr-${PR_NUMBER}" site --replace
+
+      - name: Upload publish request
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: gh-pages-request-preview
+          path: ${{ runner.temp }}/gh-pages-request
+          if-no-files-found: error
+          include-hidden-files: true
+          # A re-run attempt replaces its earlier request (newest wins anyway).
+          overwrite: true
+          retention-days: 2
+
+      - name: Nudge the gh-pages publisher
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run gh-pages-publisher.yml --repo "$GITHUB_REPOSITORY" ||
+            echo "::warning::dispatch failed; the publisher's scheduled sweep will pick this request up"
+
+      # One sticky comment with direct links to the playable build and the
+      # review pages, so reviewers can click straight through.
+      - name: Link scenario review page on the PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          marker='<!-- gameplay-scenario-review -->'
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          repo="${GITHUB_REPOSITORY#*/}"
+          root_url="https://${owner}.github.io/${repo}/pr-preview/pr-${PR_NUMBER}/"
+          url="https://${owner}.github.io/${repo}/pr-preview/pr-${PR_NUMBER}/scenarios/"
+          gallery_url="https://${owner}.github.io/${repo}/pr-preview/pr-${PR_NUMBER}/gallery/"
+          integration_url="https://${owner}.github.io/${repo}/pr-preview/pr-${PR_NUMBER}/integration/"
+          performance_url="https://${owner}.github.io/${repo}/performance/"
+          pr_performance_url="https://${owner}.github.io/${repo}/pr-preview/pr-${PR_NUMBER}/performance/"
+          body="$(printf '%s\n%s\n\n%s\n\n%s' "$marker" "🕹️ [Playable preview](${root_url}) — the WASM build at commit \`${HEAD_SHA:0:7}\`. gh-pages publishing is batched (issue #496), so pages typically go live 15-45 minutes after their job finishes." "🎬 [Gameplay scenario review page](${url}) — per-team videos of every scenario, grouped by how this PR changes it, refreshed at commit \`${HEAD_SHA:0:7}\` (recorded after the playable build, so it lands in a later batch)." "🖼️ [Asset gallery](${gallery_url}) — browse models and animations, including this PR's changes.")"
+          body="$(printf '%s\n\n%s' "$body" "📈 [PR performance](${pr_performance_url}) — pinned-map rendering measurements at \`${HEAD_SHA:0:7}\` (also published after the build), compared with the master baselines when available.")"
+          body="$(printf '%s\n\n%s' "$body" "🧪 [Integration scenario review](${integration_url}) — every \`tests/integration\` scenario filmed per actor (menu flow, moves, server restarts) with a step sidebar and FPS / memory / network-per-second charts, at \`${HEAD_SHA:0:7}\` (published after the build).")"
+          # The master page only exists once the Performance suite has run on master.
+          if curl -fsSIo /dev/null "$performance_url"; then
+            body="$(printf '%s\n\n%s' "$body" "📊 [Master performance history](${performance_url})")"
+          fi
+          existing=$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
+            --paginate --jq ".[] | select(.body | startswith(\"${marker}\")) | .id" | head -n1)
+          if [ -n "$existing" ]; then
+            gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${existing}" -f body="$body" > /dev/null
+          else
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" -f body="$body" > /dev/null
+          fi
+
+  performance:
+    needs: dev_image
+    if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/thedeepestspace/tbgwaf-dev:pr-${{ github.event.pull_request.number }}
+      options: --user root
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # Shallow: this job never diffs history (it fetches gh-pages itself,
+      # depth 1, for the master baselines).
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Trust workspace for git
+        # Container runs as root but the workspace is owned by the runner user;
+        # without this git operations on the workspace fail.
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Configure (native)
+        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      # --- Per-PR performance: measure the PR head and compare against the
+      # master baselines preserved on gh-pages by the Performance suite. ---
+      - name: Build performance runner
+        run: cmake --build build --target tactics_performance_suite
+
+      - name: Measure PR performance
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          SDL_VIDEODRIVER: x11
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          mkdir -p performance-output site/performance
+          xvfb-run --auto-servernum --server-args='-screen 0 1280x1024x24' \
+            build/tactics_performance_suite \
+              --seeds tests/performance/seeds.txt \
+              --output performance-output/results.json \
+              --warmup-frames 30 \
+              --sample-frames 120 \
+              --commit "$HEAD_SHA" \
+              --target-ref "pr-${PR_NUMBER}" \
+              --run-id "pr-${PR_NUMBER}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
+              --timestamp "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          cp performance-output/results.json site/performance/results.json
+          # Master baselines live on gh-pages; absent until the Performance
+          # suite has run on master, in which case the page has no comparison.
+          mkdir -p master-history
+          if git fetch --depth=1 origin gh-pages 2>/dev/null; then
+            git archive FETCH_HEAD performance/history 2>/dev/null | tar -x -C master-history || true
+          fi
+          python3 scripts/generate_performance_report.py \
+            --current performance-output/results.json \
+            --history-dir master-history/performance/history \
+            --out site/performance \
+            --title "Performance suite · PR #${PR_NUMBER}" \
+            --history-url ../../../performance/history/ \
+            --hud-url ../hud/ \
+            --current-url results.json
+
+      - name: Upload performance site
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: performance-site
+          path: site/performance
+          if-no-files-found: error
+          retention-days: 1
+
+  # Publish jobs run after the preview request (whose replace of the whole
+  # pr-preview/pr-N directory is applied first, oldest-first) and overlay
+  # their files with requests of their own. They no longer push or take the
+  # gh-pages-deploy lock: the debounced publisher (gh-pages-publisher.yml,
+  # issue #496) batches every pending request into one push.
+  publish_scenarios:
+    needs: [preview, plan_scenarios, scenario_shard]
+    if: ${{ needs.preview.result == 'success' && (needs.scenario_shard.result == 'success' || (needs.scenario_shard.result == 'skipped' && needs.plan_scenarios.result == 'success')) }}
+    runs-on: ubuntu-latest
+    # Dispatches gh-pages-publisher.yml and edits the shared PR comment.
+    permissions:
+      contents: read
+      packages: read
+      actions: write
+      pull-requests: write
+    timeout-minutes: 20
+    container:
+      image: ghcr.io/thedeepestspace/tbgwaf-dev:pr-${{ github.event.pull_request.number }}
+      options: --user root
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # Shallow: the classification comes from the scenario-plan artifact.
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download scenario shards
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: scenario-shard-*
+          path: site/scenarios
+          merge-multiple: true
+
+      # Missing (e.g. no shards ran) => those pills read "not run".
+      - name: Download pass results
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: scenario-pass-results
+          path: pass-results
+
+      - name: Download plan
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: scenario-plan
+          path: plan
+
+      # Exit code 4 = a reuse audit mismatched: the page (with its warning
+      # banner) is still published below, then the job is failed loudly.
+      - name: Generate scenario review page
+        id: page
+        run: |
+          code=0
+          python3 scripts/generate_scenario_review_page.py \
+            --plan-file plan/plan.json \
+            --out site/scenarios \
+            --collect \
+            --local-results pass-results/local.json \
+            --network-results pass-results/network.json \
+            --baseline-url ../../../scenarios \
+            --performance-url ../../../performance/ \
+            --hud-url ../hud/ || code=$?
+          if [ "$code" -ne 0 ] && [ "$code" -ne 4 ]; then exit "$code"; fi
+          echo "audit-failed=$([ "$code" -eq 4 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          rm -f site/scenarios/shard-*.json
+
+      - name: Request publish into the PR preview
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: scripts/request_gh_pages_publish.sh scenarios "pr-preview/pr-${PR_NUMBER}" site
+
+      - name: Upload publish request
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: gh-pages-request-scenarios
+          path: ${{ runner.temp }}/gh-pages-request
+          if-no-files-found: error
+          include-hidden-files: true
+          # A re-run attempt replaces its earlier request (newest wins anyway).
+          overwrite: true
+          retention-days: 2
+
+      - name: Nudge the gh-pages publisher
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run gh-pages-publisher.yml --repo "$GITHUB_REPOSITORY" ||
+            echo "::warning::dispatch failed; the publisher's scheduled sweep will pick this request up"
+
+      # One idempotent line in the shared review comment (same pattern as the
+      # HUD link below): how much recording this push actually did.
+      - name: Report reuse counts on the PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          summary=site/scenarios/reuse-summary.json
+          [ -f "$summary" ] || exit 0
+          marker='<!-- gameplay-scenario-review -->'
+          line_tag='<!-- scenario-reuse-line -->'
+          recorded=$(jq -r .recorded "$summary")
+          reused=$(jq -r .reused "$summary")
+          audited=$(jq -r .audited "$summary")
+          failures=$(jq -r '.audit_failures | length' "$summary")
+          sha=$(jq -r '.commit[:7]' "$summary")
+          line="♻ Scenario videos: ${recorded} re-recorded, ${reused} reused from master"
+          if [ "$reused" -gt 0 ]; then
+            line="$line @ \`${sha}\` (${audited} audited"
+            [ "$failures" -gt 0 ] && line="$line, ${failures} MISMATCHED — see the page banner"
+            line="$line)"
+          fi
+          line="$line. ${line_tag}"
+          comments="repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments"
+          existing=$(gh api "$comments" --paginate \
+            --jq ".[] | select(.body | startswith(\"${marker}\")) | .id" | head -n1)
+          [ -z "$existing" ] && exit 0
+          current="$(gh api "repos/${GITHUB_REPOSITORY}/issues/comments/${existing}" --jq .body)"
+          body="$(printf '%s\n' "$current" | grep -vF "$line_tag")"
+          body="$(printf '%s\n\n%s' "$body" "$line")"
+          gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${existing}" -f body="$body" > /dev/null
+
+      - name: Fail on reuse audit mismatch
+        if: steps.page.outputs.audit-failed == 'true'
+        run: |
+          echo "::error::A reuse audit mismatched: reused videos may be stale. Fix the safe list in scripts/generate_scenario_review_page.py, or apply the preview-full-rerender label and re-run the workflow."
+          exit 1
+
+  publish_integration:
+    needs: [preview, plan_scenarios, integration_video]
+    if: ${{ !cancelled() && needs.preview.result == 'success' && needs.plan_scenarios.result == 'success' && needs.integration_video.result != 'cancelled' }}
+    runs-on: ubuntu-latest
+    # Dispatches gh-pages-publisher.yml.
+    permissions:
+      contents: read
+      packages: read
+      actions: write
+    timeout-minutes: 20
+    container:
+      image: ghcr.io/thedeepestspace/tbgwaf-dev:pr-${{ github.event.pull_request.number }}
+      options: --user root
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Download recordings
+        # Nothing to download when every filming job failed: still publish
+        # the page (it lists those scenarios as "not filmed").
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: integration-video-*
+          path: site/integration
+          merge-multiple: true
+
+      # Scenarios whose filming job failed are listed as "not filmed". The
+      # page is stamped with the head SHA and warns in the browser once the PR
+      # head moves on (issue #529: a stale page looked like a CI disagreement).
+      - name: Generate integration review page
+        run: |
+          python3 scripts/generate_integration_review_page.py \
+            --base ${{ github.event.pull_request.base.sha }} \
+            --head ${{ github.event.pull_request.head.sha }} \
+            --repo ${{ github.repository }} \
+            --pr ${{ github.event.pull_request.number }} \
+            --out site/integration
+
+      - name: Request publish into the PR preview
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: scripts/request_gh_pages_publish.sh integration "pr-preview/pr-${PR_NUMBER}" site
+
+      - name: Upload publish request
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: gh-pages-request-integration
+          path: ${{ runner.temp }}/gh-pages-request
+          if-no-files-found: error
+          include-hidden-files: true
+          # A re-run attempt replaces its earlier request (newest wins anyway).
+          overwrite: true
+          retention-days: 2
+
+      - name: Nudge the gh-pages publisher
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run gh-pages-publisher.yml --repo "$GITHUB_REPOSITORY" ||
+            echo "::warning::dispatch failed; the publisher's scheduled sweep will pick this request up"
+
+  publish_performance:
+    needs: [preview, performance]
+    if: ${{ needs.preview.result == 'success' && needs.performance.result == 'success' }}
+    runs-on: ubuntu-latest
+    # Dispatches gh-pages-publisher.yml.
+    permissions:
+      contents: read
+      packages: read
+      actions: write
+    timeout-minutes: 20
+    container:
+      image: ghcr.io/thedeepestspace/tbgwaf-dev:pr-${{ github.event.pull_request.number }}
+      options: --user root
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download performance site
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: performance-site
+          path: site/performance
+
+      - name: Request publish into the PR preview
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: scripts/request_gh_pages_publish.sh performance "pr-preview/pr-${PR_NUMBER}" site
+
+      - name: Upload publish request
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: gh-pages-request-performance
+          path: ${{ runner.temp }}/gh-pages-request
+          if-no-files-found: error
+          include-hidden-files: true
+          # A re-run attempt replaces its earlier request (newest wins anyway).
+          overwrite: true
+          retention-days: 2
+
+      - name: Nudge the gh-pages publisher
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run gh-pages-publisher.yml --repo "$GITHUB_REPOSITORY" ||
+            echo "::warning::dispatch failed; the publisher's scheduled sweep will pick this request up"
+
+  # HUD review page, linked from the shared <!-- gameplay-scenario-review -->
+  # comment (one idempotent line; needs `preview`, which creates that comment
+  # first), published whatever the HUD jobs' outcome: a missing artifact (e.g. the
+  # WASM build broke) is reported on the page instead. The recordings come
+  # from the gated hud-browser-tests / hud-native-tests jobs, which upload
+  # them pass or fail (they used to be recorded a second time here).
+  publish_hud:
+    needs: [preview, hud-browser-tests, hud-native-tests]
+    if: ${{ !cancelled() && needs.preview.result == 'success' }}
+    runs-on: ubuntu-latest
+    # Dispatches gh-pages-publisher.yml and edits the shared PR comment.
+    permissions:
+      contents: read
+      packages: read
+      actions: write
+      pull-requests: write
+    timeout-minutes: 20
+    container:
+      image: ghcr.io/thedeepestspace/tbgwaf-dev:pr-${{ github.event.pull_request.number }}
+      options: --user root
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download browser recordings
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: hud-browser-test-results
+          path: hud-review/browser
+
+      - name: Download native recordings
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: hud-native-test-results
+          path: hud-review/native
+
+      - name: Generate HUD review page
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          repo="${GITHUB_REPOSITORY#*/}"
+          python3 scripts/generate_hud_review_page.py \
+            --out site/hud \
+            --browser-results hud-review/browser \
+            --native-results hud-review/native \
+            --browser-job-result "${{ needs.hud-browser-tests.result }}" \
+            --native-job-result "${{ needs.hud-native-tests.result }}" \
+            --head "$HEAD_SHA" \
+            --reencode-videos \
+            --title "HUD test review · PR #${PR_NUMBER}" \
+            --performance-url ../performance/
+
+      - name: Request publish into the PR preview
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: scripts/request_gh_pages_publish.sh hud "pr-preview/pr-${PR_NUMBER}" site
+
+      - name: Upload publish request
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: gh-pages-request-hud
+          path: ${{ runner.temp }}/gh-pages-request
+          if-no-files-found: error
+          include-hidden-files: true
+          # A re-run attempt replaces its earlier request (newest wins anyway).
+          overwrite: true
+          retention-days: 2
+
+      - name: Nudge the gh-pages publisher
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run gh-pages-publisher.yml --repo "$GITHUB_REPOSITORY" ||
+            echo "::warning::dispatch failed; the publisher's scheduled sweep will pick this request up"
+
+      - name: Link HUD review page on the PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          marker='<!-- gameplay-scenario-review -->'
+          line_tag='<!-- hud-line -->'
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          repo="${GITHUB_REPOSITORY#*/}"
+          url="https://${owner}.github.io/${repo}/pr-preview/pr-${PR_NUMBER}/hud/"
+          counts="$(jq -r '[.counts | to_entries[] | "\(.value) \(.key)"] | join(", ")' site/hud/summary.json)"
+          line="🧪 [HUD test review page](${url}) — recorded runs of every HUD test at \`${HEAD_SHA:0:7}\`: ${counts:-no results}. ${line_tag}"
+          comments="repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments"
+          # Retire the standalone HUD comment older runs posted.
+          gh api "$comments" --paginate \
+            --jq '.[] | select(.body | startswith("<!-- hud-test-review -->")) | .id' |
+            while read -r old; do
+              gh api -X DELETE "repos/${GITHUB_REPOSITORY}/issues/comments/${old}" > /dev/null
+            done
+          # Edit only our line in the shared comment (the preview job owns the
+          # rest and rewrites it from scratch on every run, before this job).
+          existing=$(gh api "$comments" --paginate \
+            --jq ".[] | select(.body | startswith(\"${marker}\")) | .id" | head -n1)
+          if [ -z "$existing" ]; then
+            echo "::warning::shared review comment not found; skipping HUD link"
+            exit 0
+          fi
+          current="$(gh api "repos/${GITHUB_REPOSITORY}/issues/comments/${existing}" --jq .body)"
+          body="$(printf '%s\n' "$current" | grep -vF "$line_tag")"
+          body="$(printf '%s\n\n%s' "$body" "$line")"
+          gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${existing}" -f body="$body" > /dev/null
+
   # Drift check: every pull_request job must be gated or explicitly excluded
   # (.github/ci-gate.json). See docs/ci-gate.md.
   check-ci-gate:
@@ -352,15 +1221,14 @@ jobs:
       - run: python3 -B scripts/check_ci_gate.py check
 
   # The only required check: the shard matrix size is dynamic, so branch
-  # protection must not name individual shard jobs. Covers this workflow via
-  # needs: and the other pull_request workflows via the head-SHA wait below.
+  # protection must not name individual shard jobs. Every gated pull_request
+  # job lives in this workflow, so needs: alone covers them (issue #550: no
+  # more polling of other workflows). The preview/publish_* jobs deploy and
+  # are deliberately not needed (see .github/ci-gate.json).
   ci-gate:
     if: always()
-    needs: [check-ci-gate, browser-and-adapter-tests, ci_image, select_ci_image, plan-shards, test-shard, build-and-test, visual-test-shard, headless-build-and-test, hud-native-tests, hud-browser-tests]
+    needs: [check-ci-gate, browser-and-adapter-tests, ci_image, select_ci_image, plan-shards, test-shard, build-and-test, visual-test-shard, headless-build-and-test, hud-native-tests, hud-browser-tests, dev_image, build_runner, plan_scenarios, scenario_shard, integration_video, build_preview, performance]
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      actions: read
     steps:
       - name: Require all jobs to succeed (or be legitimately skipped)
         env:
@@ -371,14 +1239,3 @@ jobs:
           bad = {k: v["result"] for k, v in json.load(sys.stdin).items() if v["result"] not in ("success", "skipped")}
           print(bad or "all green")
           sys.exit(1 if bad else 0)'
-
-      - name: Checkout code
-        if: github.event_name == 'pull_request'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Wait for jobs in other pull_request workflows
-        if: github.event_name == 'pull_request'
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: python3 -B scripts/check_ci_gate.py wait

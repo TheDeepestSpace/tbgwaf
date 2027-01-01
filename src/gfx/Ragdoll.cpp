@@ -524,6 +524,7 @@ struct Trajectory {
   glm::vec3 position{0.0f};
   float yaw = 0.0f;
   glm::vec3 axis{0.0f};
+  glm::vec3 momentum{0.0f};
   Unit anim;  // Only the animation fields that set the starting pose are compared.
   std::vector<Unit::KnockdownImpact> impacts;
   unsigned long stamp = 0;
@@ -533,7 +534,9 @@ struct Trajectory {
 
 bool SameAnimation(const Unit& a, const Unit& b) {
   return a.walkPhase == b.walkPhase && a.walkBlend == b.walkBlend &&
-         a.climbBlend == b.climbBlend && a.turnLag == b.turnLag &&
+         a.climbBlend == b.climbBlend && a.traversal.link.kind == b.traversal.link.kind &&
+         a.traversal.phase == b.traversal.phase &&
+         a.turnLag == b.turnLag &&
          a.coverBlend == b.coverBlend && a.coverKind == b.coverKind && a.coverYaw == b.coverYaw &&
          a.facingPitch == b.facingPitch && a.peekElapsed == b.peekElapsed &&
          a.peekYaw == b.peekYaw && a.peekLean == b.peekLean && a.peekLegYaw == b.peekLegYaw &&
@@ -555,7 +558,7 @@ bool SameImpacts(const std::vector<Unit::KnockdownImpact>& a,
 
 bool SameKey(const Trajectory& t, const Unit& u) {
   return t.id == u.id && t.position == u.position && t.yaw == u.facingYaw &&
-         t.axis == u.knockdownAxis && t.anim.knockdownDrop == u.knockdownDrop && SameAnimation(t.anim, u) &&
+         t.axis == u.knockdownAxis && t.momentum == u.knockdownVelocity && t.anim.knockdownDrop == u.knockdownDrop && SameAnimation(t.anim, u) &&
          SameImpacts(t.impacts, u.knockdownImpacts);
 }
 
@@ -565,6 +568,7 @@ Trajectory Simulate(const Unit& unit) {
   traj.position = unit.position;
   traj.yaw = unit.facingYaw;
   traj.axis = unit.knockdownAxis;
+  traj.momentum = unit.knockdownVelocity;
   traj.anim = unit;
   traj.impacts = unit.knockdownImpacts;
 
@@ -596,7 +600,8 @@ Trajectory Simulate(const Unit& unit) {
   const BoneMatrices start = AnimatedFigurePose(unit).World();
   RagdollPose pos = JointPositions(start), prev;
   for (int i = 0; i < kRagJointCount; ++i) {
-    const glm::vec3 v = launchVelocity(unit.knockdownAxis, dir) * kLaunchWeight[i];
+    const glm::vec3 v =
+        launchVelocity(unit.knockdownAxis, dir) * kLaunchWeight[i] + unit.knockdownVelocity;
     prev[i] = pos[i] - v * kRagdollStep;
   }
   // The living pose may reach into a rail (a figure leaning on a parapet
@@ -654,6 +659,9 @@ Trajectory Simulate(const Unit& unit) {
       groundY = 0.0f;
     }
   }
+  // Killed in mid-crossing: nothing is underfoot, so only the real floor
+  // (and whatever FloorAt finds below) catches the body.
+  if (unit.traversal.Active()) groundY = 0.0f;
   int still = 0;
   std::array<bool, kRagJointCount> onFloor{};
   // Later hits on the falling body, in time order, applied as extra shoves.

@@ -163,13 +163,13 @@ constexpr float kOcclusionProbeSpacing = 1.0f;
 
 // Flat, unlit shader used for UI-ish overlays (selection highlights, the
 // move-path preview line) that should stay crisp regardless of shadowing.
-const char* kUnlitVertexShaderSrc = R"(#version 300 es
+const std::string kUnlitVertexShaderSrc = FigureVertexShader(R"(
 layout(location = 0) in vec3 aPos;
 uniform mat4 uMVP;
 void main() {
-  gl_Position = uMVP * vec4(aPos, 1.0);
+  gl_Position = uMVP * SkinPosition(aPos);
 }
-)";
+)");
 
 // Unlit shader with a per-vertex color, for gradient overlays.
 const char* kColorVertexShaderSrc = R"(#version 300 es
@@ -199,7 +199,7 @@ void main() {
 // Shot-cone footprint: drawn over world boxes (ground, slabs, obstacles); each
 // fragment is kept only if its world position lies inside the cone volume, so
 // the cone's true intersection with every surface shows up per pixel.
-const char* kConeSurfaceVertexShaderSrc = R"(#version 300 es
+const std::string kConeSurfaceVertexShaderSrc = FigureVertexShader(R"(
 layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec3 aNormal;
 uniform mat4 uMVP;
@@ -207,11 +207,14 @@ uniform mat4 uModel;
 out vec3 vWorld;
 out vec3 vWorldNormal;
 void main() {
-  vWorld = (uModel * vec4(aPos, 1.0)).xyz;
-  vWorldNormal = transpose(inverse(mat3(uModel))) * aNormal;
-  gl_Position = uMVP * vec4(aPos, 1.0);
+  vec4 position = vec4(aPos, 1.0);
+  vec3 normal = aNormal;
+  SkinVertex(position, normal);
+  vWorld = (uModel * position).xyz;
+  vWorldNormal = transpose(inverse(mat3(uModel))) * normal;
+  gl_Position = uMVP * position;
 }
-)";
+)");
 
 const char* kConeSurfaceFragmentShaderSrc = R"(#version 300 es
 precision highp float;
@@ -251,12 +254,9 @@ void main() {
 }
 )";
 
-// Lit shader used for the actual scene geometry (ground, obstacles,
-// figures): a single directional light with a basic shadow map, and a
-// vertex normals. CubeMesh duplicates its face vertices for hard edges while
-// SphereMesh shares smooth radial normals, so obstacles remain blocky and the
-// figures can have the soft silhouette of the concept sketch.
-const char* kLitVertexShaderSrc = R"(#version 300 es
+// Static geometry and skinned figures share the same directional light,
+// shadow map, and normal output for the AO composite.
+const char* kLitVertexShaderSrc = R"(
 layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec3 aNormal;
 // Block box of the soft edge bevel (issue #448), already in world space:
@@ -281,16 +281,19 @@ out vec4 vLightSpacePos;
 out vec4 vBevelA;
 out vec4 vBevelB;
 void main() {
-  vec4 world = uModel * vec4(aPos, 1.0);
+  vec4 position = vec4(aPos, 1.0);
+  vec3 normal = aNormal;
+  SkinVertex(position, normal);
+  vec4 world = uModel * position;
   vFinish = int(aFinish);
   vWallTangent = mat3(uModel) * aWallTangent;
   vWallUv = aWallUv;
   vWorldPos = world.xyz;
-  vWorldNormal = transpose(inverse(mat3(uModel))) * aNormal;
+  vWorldNormal = transpose(inverse(mat3(uModel))) * normal;
   vLightSpacePos = uLightSpaceMatrix * world;
   vBevelA = aBevelA;
   vBevelB = aBevelB;
-  gl_Position = uMVP * vec4(aPos, 1.0);
+  gl_Position = uMVP * position;
 }
 )";
 
@@ -803,11 +806,11 @@ void main() {
 )";
 
 // Depth-only shader for the shadow map pass.
-const char* kDepthVertexShaderSrc = R"(#version 300 es
+const char* kDepthVertexShaderSrc = R"(
 layout(location = 0) in vec3 aPos;
 uniform mat4 uLightMVP;
 void main() {
-  gl_Position = uLightMVP * vec4(aPos, 1.0);
+  gl_Position = uLightMVP * SkinPosition(aPos);
 }
 )";
 
@@ -2684,8 +2687,15 @@ bool PatchContainsXZ(const tactics::RoadSurface& patch, float x, float z) {
 }
 
 void DrawUnit(const Shader& shader, const CubeMesh& cube, const SphereMesh& sphere,
-              const glm::mat4& viewProj, const glm::mat4& lightSpaceMatrix, const Unit& unit) {
-  for (const FigurePart& part : BuildFigure(unit)) {
+              const FigureMesh& body, const glm::mat4& viewProj, const glm::mat4& lightSpaceMatrix,
+              const Unit& unit) {
+  const Figure figure = BuildFigure(unit);
+  shader.SetMat4("uModel", glm::mat4(1));
+  shader.SetMat4("uMVP", viewProj);
+  shader.SetMat4("uLightSpaceMatrix", lightSpaceMatrix);
+  shader.SetVec4("uColor", figure.color);
+  body.Draw(shader, figure.world);
+  for (const FigurePart& part : figure.attachments) {
     if (part.primitive == FigurePrimitive::Rounded) {
       DrawLitModel(shader, sphere, viewProj, lightSpaceMatrix, part.model, part.color);
     } else {
@@ -2920,16 +2930,19 @@ std::vector<ChainGhost> BuildChainGhosts(const GameLogic& game, const Unit& unit
   return out;
 }
 
-// Half-transparent solid stand-in for `unit`: the full figure in one flat
-// colour. A depth-only prepass first keeps just the nearest surface per pixel,
+// Translucent ghost with a wire grid over its front surfaces. A depth-only
+// prepass first keeps just the nearest surface per pixel,
 // so overlapping limbs/torso blend once instead of stacking darker. Expects
 // blending on and depth writes off (the caller's ghost state); restores both.
 void DrawGhostFigure(const Shader& shader, const CubeMesh& cube, const SphereMesh& sphere,
-                     const glm::mat4& viewProj, const Unit& unit, const glm::vec4& color) {
-  const std::vector<FigurePart> parts = BuildFigure(unit);
+                     const FigureMesh& body, const glm::mat4& viewProj, const Unit& unit,
+                     const glm::vec4& color) {
+  const Figure figure = BuildFigure(unit);
   shader.SetVec4("uColor", color);
   const auto drawParts = [&]() {
-    for (const FigurePart& part : parts) {
+    shader.SetMat4("uMVP", viewProj);
+    body.Draw(shader, figure.world);
+    for (const FigurePart& part : figure.attachments) {
       shader.SetMat4("uMVP", viewProj * part.model);
       if (part.primitive == FigurePrimitive::Rounded) {
         sphere.Draw();
@@ -2945,6 +2958,11 @@ void DrawGhostFigure(const Shader& shader, const CubeMesh& cube, const SphereMes
   glDepthMask(GL_FALSE);
   glDepthFunc(GL_LEQUAL);
   drawParts();
+  // Keep the translucent fill legible at distance. Only the front grid
+  // survives the depth prepass, including when an arm crosses the chest.
+  shader.SetMat4("uMVP", viewProj);
+  shader.SetVec4("uColor", glm::vec4(glm::vec3(color), color.a * 0.5f));
+  body.Draw(shader, figure.world, true);
   glDepthFunc(GL_LESS);
 }
 
@@ -3002,7 +3020,8 @@ void DrawAimGizmo(const Shader& shader, LineMesh& lines, const glm::mat4& viewPr
 // Faded, team-colored translucent figure of a remembered sighting plus a floor arrow
 // along its movement direction (if it was moving).
 void DrawSighting(const Shader& shader, LineMesh& lines, const CubeMesh& cube,
-                  const SphereMesh& sphere, const glm::mat4& viewProj, const Unit& sighted, const GameLogic::EnemySighting& s,
+                  const SphereMesh& sphere, const FigureMesh& body, const glm::mat4& viewProj,
+                  const Unit& sighted, const GameLogic::EnemySighting& s,
                   const std::vector<AABB>& sidewalks, float alpha,
                   const tactics::HeightField& terrain) {
   const glm::vec4 base = sighted.team == Team::Blue ? glm::vec4(0.2f, 0.45f, 0.95f, 1.0f)
@@ -3066,12 +3085,15 @@ void DrawSighting(const Shader& shader, LineMesh& lines, const CubeMesh& cube,
     shader.SetVec4("uColor", color);
     lines.Draw();
   }
-  DrawGhostFigure(shader, cube, sphere, viewProj, ghost, color);
+  DrawGhostFigure(shader, cube, sphere, body, viewProj, ghost, color);
 }
 
 void DrawUnitDepth(const Shader& shader, const CubeMesh& cube, const SphereMesh& sphere,
-                   const glm::mat4& lightSpaceMatrix, const Unit& unit) {
-  for (const FigurePart& part : BuildFigure(unit)) {
+                   const FigureMesh& body, const glm::mat4& lightSpaceMatrix, const Unit& unit) {
+  const Figure figure = BuildFigure(unit);
+  shader.SetMat4("uLightMVP", lightSpaceMatrix);
+  body.Draw(shader, figure.world);
+  for (const FigurePart& part : figure.attachments) {
     shader.SetMat4("uLightMVP", lightSpaceMatrix * part.model);
     if (part.primitive == FigurePrimitive::Rounded) {
       sphere.Draw();
@@ -4133,7 +4155,7 @@ inline float ShotConeFade(float u) {
 // Caller is responsible for blending, polygon offset and depth state.
 void DrawShotCone(const Shader& colorShader, const Shader& surfaceShader,
                   ColorTriangleMesh& mesh, const CubeMesh& cube, const SphereMesh& sphere,
-                  const glm::mat4& viewProj, const Unit& unit,
+                  const FigureMesh& body, const glm::mat4& viewProj, const Unit& unit,
                   const std::vector<const Unit*>& litUnits,
                   const std::vector<tactics::Obstacle>& obstacles,
                   const std::vector<AABB>& sidewalks, float mapHalfExtent,
@@ -4251,7 +4273,12 @@ void DrawShotCone(const Shader& colorShader, const Shader& surfaceShader,
     }
   }
   for (const Unit* lit : litUnits) {
-    for (const FigurePart& part : BuildFigure(*lit)) {
+    const Figure figure = BuildFigure(*lit);
+    surfaceShader.SetMat4("uModel", glm::mat4(1));
+    surfaceShader.SetMat4("uMVP", viewProj);
+    surfaceShader.SetInt("uRequireFacing", 1);
+    body.Draw(surfaceShader, figure.world);
+    for (const FigurePart& part : figure.attachments) {
       if (part.primitive == FigurePrimitive::Rounded) {
         drawModel(part.model, sphere, true);
       } else {
@@ -4417,7 +4444,7 @@ bool IsUnitVisibleForRender(const Unit& unit, Team viewingTeam, bool fogActive,
   if (RagdollActive(unit)) {
     // The body has left the spot the unit was shot at: see it only if some
     // part of it is in the viewing team's FOV with clear line of sight.
-    const RagdollPose pose = SampleRagdoll(unit);
+    const RagdollPose pose = JointPositions(BuildFigurePose(unit).World());
     for (const RagdollJoint joint : {kRagHead, kRagPelvis, kRagFootL, kRagFootR}) {
       if (IsPointVisibleToTeam(viewingTeam, pose[joint], scene.units, scene.obstacles,
                                scene.walkSurfaces, scene.ground)) {
@@ -4434,11 +4461,13 @@ bool SceneRenderer::Init() {
     std::fprintf(stderr, "Failed to compile the unlit shader\n");
     return false;
   }
-  if (!litShader_.Compile(kLitVertexShaderSrc, kLitFragmentShaderSrc)) {
+  if (!litShader_.Compile(RigidVertexShader(kLitVertexShaderSrc), kLitFragmentShaderSrc) ||
+      !figureLitShader_.Compile(FigureVertexShader(kLitVertexShaderSrc), kLitFragmentShaderSrc)) {
     std::fprintf(stderr, "Failed to compile the lit shader\n");
     return false;
   }
-  if (!depthShader_.Compile(kDepthVertexShaderSrc, kDepthFragmentShaderSrc)) {
+  if (!depthShader_.Compile(RigidVertexShader(kDepthVertexShaderSrc), kDepthFragmentShaderSrc) ||
+      !figureDepthShader_.Compile(FigureVertexShader(kDepthVertexShaderSrc), kDepthFragmentShaderSrc)) {
     std::fprintf(stderr, "Failed to compile the shadow depth shader\n");
     return false;
   }
@@ -4465,6 +4494,7 @@ bool SceneRenderer::Init() {
   }
   cubeMesh_.Init();
   sphereMesh_.Init();
+  figureMesh_.Init();
   frontierFill_.Init();
   frontierBorder_.Init();
   frontierBorderDim_.Init();
@@ -4609,6 +4639,7 @@ void SceneRenderer::Destroy() {
   deckKey_ = 0;
   terrainKey_ = tactics::HeightField{};
   highlightRing_.Destroy();
+  figureMesh_.Destroy();
   sphereMesh_.Destroy();
   cubeMesh_.Destroy();
   if (shadowDepthTex_) glDeleteTextures(1, &shadowDepthTex_);
@@ -5355,10 +5386,12 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       mesh.DrawVisible(inShadowMap);
     }
     glDisable(GL_POLYGON_OFFSET_FILL);
+    figureDepthShader_.Use();
     for (const Unit& unit : game.GetScene().units) {
       if (!IsUnitVisibleForRender(unit, team, fogActive, visibility, game.GetScene())) continue;
-      DrawUnitDepth(depthShader_, cubeMesh_, sphereMesh_, lightSpaceMatrix_, unit);
+      DrawUnitDepth(figureDepthShader_, cubeMesh_, sphereMesh_, figureMesh_, lightSpaceMatrix_, unit);
     }
+    depthShader_.Use();
     if (debrisHasGeometry_) {
       depthShader_.SetMat4("uLightMVP", lightSpaceMatrix_);
       debrisMesh_.Draw();
@@ -5858,14 +5891,20 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   // paths, ropes, FOV, cones) keep their in-game colors on top of it.
   // Uniform values stick to each program across Use() switches, so setting
   // them once per pane covers all later draws.
-  const int thermalFlag = debug.thermal ? 1 : 0;
-  litShader_.Use();
-  litShader_.SetVec3("uLightDir", lightDir_);
-  litShader_.SetVec3("uViewPos", camera.Position());
-  litShader_.SetInt("uShadowMap", 0);
-  litShader_.SetInt("uDisableShadows", sunShadows ? 0 : 1);
-  litShader_.SetInt("uMonochrome", debug.monochrome ? 1 : 0);
-  litShader_.SetInt("uThermal", thermalFlag);
+  const bool nprActive = npr && captured;
+  const auto bindLighting = [&](const Shader& shader) {
+    shader.Use();
+    shader.SetVec3("uLightDir", lightDir_);
+    shader.SetVec3("uViewPos", camera.Position());
+    shader.SetInt("uShadowMap", 0);
+    shader.SetInt("uDisableShadows", sunShadows ? 0 : 1);
+    shader.SetInt("uMonochrome", debug.monochrome ? 1 : 0);
+    shader.SetInt("uThermal", debug.thermal ? 1 : 0);
+    shader.SetInt("uNpr", nprActive ? 1 : 0);
+    shader.SetInt("uCelBands", std::clamp(debug.nprSettings.celBands, 2, 16));
+    shader.SetFloat("uCelSoftness", std::clamp(debug.nprSettings.celSoftness, 0.0f, 1.0f));
+  };
+  bindLighting(litShader_);
   litShader_.SetInt("uThermalBlackHot", debug.thermalBlackHot ? 1 : 0);
   litShader_.SetFloat("uThermalShadow", sunShadows ? thermalShadow : 0.0f);
   // Soft-lighting look (PR #448 follow-up): hemisphere ambient uniforms,
@@ -5910,10 +5949,6 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   litShader_.SetVec2("uSceneTone", glm::vec2(1.0f, 1.0f));
   litShader_.SetVec2("uWhiteHotTone", glm::vec2(debug.thermalWhiteHotGray,
                                                 std::max(debug.thermalWhiteHotContrast, 0.0f)));
-  const bool nprActive = npr && captured;
-  litShader_.SetInt("uNpr", nprActive ? 1 : 0);
-  litShader_.SetInt("uCelBands", std::clamp(debug.nprSettings.celBands, 2, 16));
-  litShader_.SetFloat("uCelSoftness", std::clamp(debug.nprSettings.celSoftness, 0.0f, 1.0f));
   // Issue #398: the round map's boundary line and the haze past it
   // (figures excepted, below).
   const glm::vec3 boundaryLine(game.GetScene().mapRadius, kBoundaryLineHalfWidth,
@@ -6198,14 +6233,18 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
                    glm::vec4(kObstacleColor * 0.82f, 1.0f));
     }
   }
+  // Figures, flags and grenades are diorama targets: they stay sharp.
   const bool diorama = captured && debug.diorama;
-  if (diorama) litShader_.SetInt("uSurfaceMark", 5);
-  thermalMaterial(ThermalMaterial::Figure);
-  litShader_.SetVec3("uBoundary", glm::vec3(0.0f));  // The line paints the world, not figures.
+  bindLighting(figureLitShader_);
+  figureLitShader_.SetInt("uThermalMaterial", static_cast<int>(ThermalMaterial::Figure));
+  figureLitShader_.SetInt("uSurfaceMark", diorama ? 5 : 0);
   for (const Unit& unit : game.GetScene().units) {
     if (!IsUnitVisibleForRender(unit, team, fogActive, visibility, game.GetScene())) continue;
-    DrawUnit(litShader_, cubeMesh_, sphereMesh_, viewProj, lightSpaceMatrix_, unit);
+    DrawUnit(figureLitShader_, cubeMesh_, sphereMesh_, figureMesh_, viewProj, lightSpaceMatrix_, unit);
   }
+  litShader_.Use();
+  if (diorama) litShader_.SetInt("uSurfaceMark", 5);
+  litShader_.SetVec3("uBoundary", glm::vec3(0.0f));  // The line paints the world, not figures.
   thermalMaterial(ThermalMaterial::Metal);
   DrawPlantedFlag(litShader_, cubeMesh_, sphereMesh_, viewProj, lightSpaceMatrix_, game);
   // In-flight grenades (issue #349): a solid team-coloured sphere. Fogged like a
@@ -7413,7 +7452,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
         // After a chained move the shot leaves from where the figure will
         // stand, not where it stands now.
         const Unit shooterAtStart = game.SlotStartUnit(*selected);
-        DrawShotCone(colorShader_, coneSurfaceShader_, shotConeMesh_, cubeMesh_, sphereMesh_,
+        DrawShotCone(colorShader_, coneSurfaceShader_, shotConeMesh_, cubeMesh_, sphereMesh_, figureMesh_,
                      viewProj, shooterAtStart, coneLitUnits(*selected), obstacles,
                      game.GetScene().sidewalks, game.GetScene().mapHalfExtent,
                      overlays.aimConeTarget ? &*overlays.aimConeTarget : nullptr);
@@ -7447,7 +7486,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       const Unit shooterAtStart = tactics::ChainStandIn(unit, before);
       glEnable(GL_DEPTH_TEST);
       glDepthFunc(GL_LEQUAL);
-      DrawShotCone(colorShader_, coneSurfaceShader_, shotConeMesh_, cubeMesh_, sphereMesh_,
+      DrawShotCone(colorShader_, coneSurfaceShader_, shotConeMesh_, cubeMesh_, sphereMesh_, figureMesh_,
                    viewProj, shooterAtStart, coneLitUnits(unit), obstacles,
                    game.GetScene().sidewalks, game.GetScene().mapHalfExtent,
                    coneAim ? &*coneAim : nullptr);
@@ -8055,7 +8094,8 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       for (const auto& s : game.Sightings(team, unit.id)) {
         const float life = game.GhostAlpha(s.at);
         if (life <= 0.0f) continue;
-        DrawSighting(unlitShader_, pathLine_, cubeMesh_, sphereMesh_, viewProj, unit, s, game.GetScene().sidewalks,
+        DrawSighting(unlitShader_, pathLine_, cubeMesh_, sphereMesh_, figureMesh_, viewProj,
+                     unit, s, game.GetScene().sidewalks,
                      life * kSightingMaxAlpha, terrain);
       }
     }
@@ -8257,7 +8297,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
           static const std::vector<tactics::PathRide> kNoPeekRides;
           drawMovePath({g.peekFrom, g.peekSpot}, kNoPeekRides, glm::vec4(pathGreen, 1.0f));
         }
-        DrawGhostFigure(unlitShader_, cubeMesh_, sphereMesh_, viewProj, g.figure,
+        DrawGhostFigure(unlitShader_, cubeMesh_, sphereMesh_, figureMesh_, viewProj, g.figure,
                         glm::vec4(ghostGreen, 0.5f));
         glDepthMask(GL_TRUE);
         glDisable(GL_BLEND);

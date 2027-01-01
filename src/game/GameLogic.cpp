@@ -594,7 +594,7 @@ GameSnapshot GameLogic::ExportState() const {
     u.idleElapsed = unit.idleElapsed;
     u.shootElapsed = unit.shootElapsed;
     u.shootAimYaw = unit.shootAimYaw;
-    u.rideTravel = unit.rideTravel;
+    u.rideTravel = unit.alive ? unit.rideTravel : unit.knockdownRideTravel;
     u.rideLength = unit.rideLength;
     u.rideSlope = unit.rideSlope;
     u.grabElapsed = unit.grabElapsed;
@@ -1153,7 +1153,8 @@ bool GameLogic::ImportState(const GameSnapshot& snap) {
     unit->idleElapsed = u.idleElapsed;
     unit->shootElapsed = u.shootElapsed;
     unit->shootAimYaw = u.shootAimYaw;
-    unit->rideTravel = u.rideTravel;
+    unit->rideTravel = u.alive ? u.rideTravel : -1.0f;
+    unit->knockdownRideTravel = u.alive ? -1.0f : u.rideTravel;
     unit->rideLength = u.rideLength;
     unit->rideSlope = u.rideSlope;
     unit->grabElapsed = u.grabElapsed;
@@ -1978,7 +1979,7 @@ void GameLogic::Update(float dtSeconds) {
 }
 
 // Cover pose state (issue #290): a figure standing still on a cover tile eases
-// into the pose; moving or downed figures ease out. Classification is redone
+// into the pose. Moving figures ease out. Classification is redone
 // only when the figure's position changes.
 //
 // Taking the pose defers to the fight (issue #292): cover that would not
@@ -1989,6 +1990,8 @@ void GameLogic::Update(float dtSeconds) {
 // protect from -- it takes the pose as normal.
 void GameLogic::UpdateCoverPoses(float dtSeconds) {
   for (Unit& unit : scene_.units) {
+    // Keep the same starting pose on every replay of the fall.
+    if (!unit.alive && unit.knockdownElapsed >= 0.0f) continue;
     // A peeking figure leaves its cover pose for the rig's peek beat.
     // An over-the-top peek (no lean) drops back into the crouch once its
     // hold ends, so the pull-back is the figure ducking behind the blocker.
@@ -3805,6 +3808,7 @@ void GameLogic::KnockDown(Unit& target, const glm::vec3& dir, bool blast, float 
   target.knockdownImpacts.clear();
   // Shot on the cable: leave the ride and fall to the ground below it.
   target.knockdownDrop = 0.0f;
+  target.knockdownRideTravel = target.rideTravel;
   if (target.rideTravel >= 0.0f) {
     target.knockdownDrop = std::max(
         0.0f, target.position.y - scene_.ground.HeightAt(target.position.x, target.position.z));

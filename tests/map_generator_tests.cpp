@@ -2148,6 +2148,86 @@ float MinSegmentSeparation(const Zipline& l, const Zipline& m) {
   return best;
 }
 
+// The zipline deck pre-check only ever skips a DistanceToPolygon call whose
+// answer it already knows (>= m), over well-formed and degenerate outlines
+// alike, so placement is unchanged; and it does fire for far points.
+void TestPolygonFarPrecheckNeverUnderstates() {
+  uint32_t state = 0x9e3779b9u;
+  auto unit = [&] {  // [0, 1), xorshift32.
+    state ^= state << 13;
+    state ^= state >> 17;
+    state ^= state << 5;
+    return static_cast<float>(state >> 8) / 16777216.0f;
+  };
+  auto range = [&](float lo, float hi) { return lo + (hi - lo) * unit(); };
+  std::vector<std::vector<glm::vec2>> polys = {
+      {},
+      {{3.0f, 4.0f}},
+      {{0.0f, 0.0f}, {5.0f, 0.0f}},                                   // Segment.
+      {{0.0f, 0.0f}, {2.0f, 0.0f}, {6.0f, 0.0f}},                     // Collinear.
+      {{0.0f, 0.0f}, {40.0f, 0.0f}, {40.0f, 1.0e-4f}},                // Sliver.
+      {{0.0f, 0.0f}, {4.0f, 4.0f}, {4.0f, 0.0f}, {0.0f, 4.0f}},       // Bow tie.
+      {{0.0f, 0.0f}, {4.0f, 0.0f}, {1.0f, 1.0f}, {0.0f, 4.0f}},       // Concave.
+      {{0.0f, 0.0f}, {4.0f, 0.0f}, {4.0f, 4.0f}, {4.0f, 4.0f}, {0.0f, 4.0f}},  // Repeated vertex.
+  };
+  std::vector<glm::vec2> pentagram;  // Winds twice.
+  for (int k = 0; k < 5; ++k) {
+    const float t = 6.2831853f * static_cast<float>(2 * k) / 5.0f;
+    pentagram.emplace_back(10.0f * std::cos(t), 10.0f * std::sin(t));
+  }
+  polys.push_back(pentagram);
+  for (int n = 0; n < 300; ++n) {  // Random convex outlines, both windings, map-sized offsets.
+    const int count = 3 + static_cast<int>(unit() * 6.0f);
+    const glm::vec2 centre(range(-300.0f, 300.0f), range(-300.0f, 300.0f));
+    const float radius = range(0.05f, 30.0f), squash = range(0.01f, 1.0f), spin = range(0.0f, 6.3f);
+    std::vector<glm::vec2> poly;
+    for (int i = 0; i < count; ++i) {
+      const float t = 6.2831853f * static_cast<float>(i) / count;
+      const glm::vec2 local(radius * std::cos(t), radius * squash * std::sin(t));
+      poly.push_back(centre + glm::vec2(local.x * std::cos(spin) - local.y * std::sin(spin),
+                                        local.x * std::sin(spin) + local.y * std::cos(spin)));
+    }
+    if (unit() < 0.5f) std::reverse(poly.begin(), poly.end());
+    polys.push_back(poly);
+  }
+  std::vector<std::vector<glm::vec2>> shifted;  // The fixed shapes far from the origin too.
+  for (size_t i = 0; i < 14 && i < polys.size(); ++i) {
+    std::vector<glm::vec2> poly = polys[i];
+    for (glm::vec2& v : poly) v += glm::vec2(-287.3f, 412.9f);
+    shifted.push_back(poly);
+  }
+  polys.insert(polys.end(), shifted.begin(), shifted.end());
+
+  int certain = 0;
+  for (const std::vector<glm::vec2>& poly : polys) {
+    const PolygonBounds bounds = BoundsOf(poly);
+    glm::vec2 centre(0.0f);
+    for (const glm::vec2& v : poly) centre += v;
+    if (!poly.empty()) centre /= static_cast<float>(poly.size());
+    for (int s = 0; s < 400; ++s) {
+      // Mostly near the outline (where the bounds test is tight), some far.
+      const float reach = s % 4 == 0 ? 200.0f : 3.0f + 0.5f * glm::length(bounds.hi - bounds.lo);
+      const glm::vec2 p = centre + glm::vec2(range(-reach, reach), range(-reach, reach));
+      for (const float m : {0.5f, 0.7f}) {
+        if (!PolygonCertainlyFartherThan(p, poly, bounds, m)) continue;
+        ++certain;
+        CHECK(DistanceToPolygon(p, poly) >= m);
+      }
+    }
+  }
+  CHECK(certain > 10000);  // Not vacuous.
+
+  const std::vector<glm::vec2> square = {{0.0f, 0.0f}, {4.0f, 0.0f}, {4.0f, 4.0f}, {0.0f, 4.0f}};
+  const PolygonBounds bounds = BoundsOf(square);
+  CHECK(PolygonCertainlyFartherThan({10.0f, 2.0f}, square, bounds, 0.5f));
+  CHECK(!PolygonCertainlyFartherThan({2.0f, 2.0f}, square, bounds, 0.5f));    // Inside.
+  CHECK(!PolygonCertainlyFartherThan({4.4f, 2.0f}, square, bounds, 0.5f));    // Within m.
+  CHECK(!PolygonCertainlyFartherThan({10.0f, 2.0f}, {}, BoundsOf({}), 0.5f));  // Empty: 0.
+  CHECK(DistanceToPolygon({10.0f, 2.0f}, {}) == 0.0f);
+  PolygonBounds nan = BoundsOf({{0.0f, 0.0f}, {std::nanf(""), 1.0f}, {1.0f, 1.0f}});
+  CHECK(!nan.finite);
+}
+
 void TestZiplinesAreDeterministicBoundedAndValid() {
   for (const bool legacy : {false, true}) {
     for (uint32_t seed : kSeeds) {
@@ -4371,6 +4451,7 @@ int main(int argc, char** argv) {
       TBG_TEST(TestDistantCityContinuation),
       TBG_TEST(TestCircleSplitsDetail),
       TBG_TEST(TestCutBuildingInsideStaysEnterable),
+      TBG_TEST(TestPolygonFarPrecheckNeverUnderstates),
       TBG_TEST(TestZiplinesAreDeterministicBoundedAndValid),
       TBG_TEST(TestZiplineStreetEndsReachableRoofsOnlyByLine),
       TBG_TEST(TestPinnedSeedFingerprints),

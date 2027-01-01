@@ -4073,9 +4073,11 @@ bool SpansTouchAtSameHeight(const WalkSurface& a, const WalkSurface& b) {
                    SurfaceHeightAt(b, probe.x, probe.y)) < 0.6f;
 }
 
+}  // namespace
+
 // --- Ziplines (issue #166) -------------------------------------------------
 
-// Distance from `p` to a convex polygon of either winding (0 inside).
+// Declared in MapGenerator.h (exposed for tests).
 float DistanceToPolygon(glm::vec2 p, const std::vector<glm::vec2>& poly) {
   bool allLeft = true, allRight = true;
   float best = std::numeric_limits<float>::infinity();
@@ -4089,6 +4091,38 @@ float DistanceToPolygon(glm::vec2 p, const std::vector<glm::vec2>& poly) {
   }
   return allLeft || allRight ? 0.0f : best;
 }
+
+PolygonBounds BoundsOf(const std::vector<glm::vec2>& poly) {
+  PolygonBounds bounds;
+  for (const glm::vec2& v : poly) {
+    bounds.finite &= std::isfinite(v.x) && std::isfinite(v.y);
+    bounds.lo = glm::min(bounds.lo, v);
+    bounds.hi = glm::max(bounds.hi, v);
+  }
+  return bounds;
+}
+
+bool PolygonCertainlyFartherThan(glm::vec2 p, const std::vector<glm::vec2>& poly,
+                                 const PolygonBounds& bounds, float m) {
+  if (!bounds.finite) return false;
+  const float pad = m + 0.01f;
+  if (p.x > bounds.lo.x - pad && p.x < bounds.hi.x + pad && p.y > bounds.lo.y - pad &&
+      p.y < bounds.hi.y + pad) {
+    return false;
+  }
+  bool someNegative = false, somePositive = false;
+  for (size_t i = 0; i < poly.size(); ++i) {
+    const glm::vec2 a = poly[i], b = poly[(i + 1) % poly.size()];
+    const glm::vec2 e = b - a, r = p - a;
+    const float cross = e.x * r.y - e.y * r.x;
+    someNegative |= cross < 0.0f;  // DistanceToPolygon's allLeft is then false.
+    somePositive |= cross > 0.0f;  // ... and its allRight.
+    if (someNegative && somePositive) return true;
+  }
+  return false;
+}
+
+namespace {
 
 // Closest approach of two XZ segments (0 if they cross).
 float SegmentSegmentDistance(glm::vec2 a0, glm::vec2 a1, glm::vec2 b0, glm::vec2 b1) {
@@ -4148,6 +4182,13 @@ void PlaceZiplines(Scene* scene, const std::vector<UrbanBlock>& blocks, uint32_t
   // Existing decks and ramps (the roof slabs added below come after): the
   // cable and street anchor must stay clear of them.
   const size_t deckCount = scene->walkSurfaces.size();
+  // Their XZ outlines, built once: every candidate line tests every deck.
+  std::vector<std::vector<glm::vec2>> deckOutlines(deckCount);
+  std::vector<PolygonBounds> deckBounds(deckCount);
+  for (size_t i = 0; i < deckCount; ++i) {
+    for (const glm::vec3& v : scene->walkSurfaces[i].vertices) deckOutlines[i].emplace_back(v.x, v.z);
+    deckBounds[i] = BoundsOf(deckOutlines[i]);
+  }
 
   // The street anchor keeps clear of every obstacle; the cable (post tops)
   // stays out of every obstacle's footprint+margin unless it is above it.
@@ -4156,15 +4197,22 @@ void PlaceZiplines(Scene* scene, const std::vector<UrbanBlock>& blocks, uint32_t
     const glm::vec2 g(ground.x, ground.z);
     for (size_t i = 0; i < deckCount; ++i) {
       const WalkSurface& deck = scene->walkSurfaces[i];
-      std::vector<glm::vec2> deckXZ;
-      for (const glm::vec3& v : deck.vertices) deckXZ.emplace_back(v.x, v.z);
-      if (DistanceToPolygon(g, deckXZ) < kClearance) return false;
+      const std::vector<glm::vec2>& deckXZ = deckOutlines[i];
+      // Most decks are far away: the certain-distance test settles them
+      // without the full distance (same answers, see PolygonCertainlyFartherThan).
+      if (!PolygonCertainlyFartherThan(g, deckXZ, deckBounds[i], kClearance) &&
+          DistanceToPolygon(g, deckXZ) < kClearance) {
+        return false;
+      }
       const glm::vec3 t0 = roof + glm::vec3(0.0f, post, 0.0f);
       const glm::vec3 t1 = ground + glm::vec3(0.0f, post, 0.0f);
       for (int s = 0; s <= 40; ++s) {
         const glm::vec3 p = glm::mix(t0, t1, static_cast<float>(s) / 40.0f);
         const glm::vec2 pxz(p.x, p.z);
-        if (DistanceToPolygon(pxz, deckXZ) >= kCableClearance) continue;
+        if (PolygonCertainlyFartherThan(pxz, deckXZ, deckBounds[i], kCableClearance) ||
+            DistanceToPolygon(pxz, deckXZ) >= kCableClearance) {
+          continue;
+        }
         const float deckY = SurfaceHeightAt(deck, p.x, p.z);
         // Fine only if it passes beneath the slab's underside.
         if (p.y > deckY - c.highwayThickness - 0.2f) return false;

@@ -4066,9 +4066,11 @@ bool SpansTouchAtSameHeight(const WalkSurface& a, const WalkSurface& b) {
                    SurfaceHeightAt(b, probe.x, probe.y)) < 0.6f;
 }
 
+}  // namespace
+
 // --- Ziplines (issue #166) -------------------------------------------------
 
-// Distance from `p` to a convex polygon of either winding (0 inside).
+// Declared in MapGenerator.h (exposed for tests).
 float DistanceToPolygon(glm::vec2 p, const std::vector<glm::vec2>& poly) {
   bool allLeft = true, allRight = true;
   float best = std::numeric_limits<float>::infinity();
@@ -4082,6 +4084,38 @@ float DistanceToPolygon(glm::vec2 p, const std::vector<glm::vec2>& poly) {
   }
   return allLeft || allRight ? 0.0f : best;
 }
+
+PolygonBounds BoundsOf(const std::vector<glm::vec2>& poly) {
+  PolygonBounds bounds;
+  for (const glm::vec2& v : poly) {
+    bounds.finite &= std::isfinite(v.x) && std::isfinite(v.y);
+    bounds.lo = glm::min(bounds.lo, v);
+    bounds.hi = glm::max(bounds.hi, v);
+  }
+  return bounds;
+}
+
+bool PolygonCertainlyFartherThan(glm::vec2 p, const std::vector<glm::vec2>& poly,
+                                 const PolygonBounds& bounds, float m) {
+  if (!bounds.finite) return false;
+  const float pad = m + 0.01f;
+  if (p.x > bounds.lo.x - pad && p.x < bounds.hi.x + pad && p.y > bounds.lo.y - pad &&
+      p.y < bounds.hi.y + pad) {
+    return false;
+  }
+  bool someNegative = false, somePositive = false;
+  for (size_t i = 0; i < poly.size(); ++i) {
+    const glm::vec2 a = poly[i], b = poly[(i + 1) % poly.size()];
+    const glm::vec2 e = b - a, r = p - a;
+    const float cross = e.x * r.y - e.y * r.x;
+    someNegative |= cross < 0.0f;  // DistanceToPolygon's allLeft is then false.
+    somePositive |= cross > 0.0f;  // ... and its allRight.
+    if (someNegative && somePositive) return true;
+  }
+  return false;
+}
+
+namespace {
 
 // Closest approach of two XZ segments (0 if they cross).
 float SegmentSegmentDistance(glm::vec2 a0, glm::vec2 a1, glm::vec2 b0, glm::vec2 b1) {
@@ -4141,6 +4175,13 @@ void PlaceZiplines(Scene* scene, const std::vector<UrbanBlock>& blocks, uint32_t
   // Existing decks and ramps (the roof slabs added below come after): the
   // cable and street anchor must stay clear of them.
   const size_t deckCount = scene->walkSurfaces.size();
+  // Their XZ outlines, built once: every candidate line tests every deck.
+  std::vector<std::vector<glm::vec2>> deckOutlines(deckCount);
+  std::vector<PolygonBounds> deckBounds(deckCount);
+  for (size_t i = 0; i < deckCount; ++i) {
+    for (const glm::vec3& v : scene->walkSurfaces[i].vertices) deckOutlines[i].emplace_back(v.x, v.z);
+    deckBounds[i] = BoundsOf(deckOutlines[i]);
+  }
 
   // The street anchor keeps clear of every obstacle; the cable (post tops)
   // stays out of every obstacle's footprint+margin unless it is above it.
@@ -4149,15 +4190,22 @@ void PlaceZiplines(Scene* scene, const std::vector<UrbanBlock>& blocks, uint32_t
     const glm::vec2 g(ground.x, ground.z);
     for (size_t i = 0; i < deckCount; ++i) {
       const WalkSurface& deck = scene->walkSurfaces[i];
-      std::vector<glm::vec2> deckXZ;
-      for (const glm::vec3& v : deck.vertices) deckXZ.emplace_back(v.x, v.z);
-      if (DistanceToPolygon(g, deckXZ) < kClearance) return false;
+      const std::vector<glm::vec2>& deckXZ = deckOutlines[i];
+      // Most decks are far away: the certain-distance test settles them
+      // without the full distance (same answers, see PolygonCertainlyFartherThan).
+      if (!PolygonCertainlyFartherThan(g, deckXZ, deckBounds[i], kClearance) &&
+          DistanceToPolygon(g, deckXZ) < kClearance) {
+        return false;
+      }
       const glm::vec3 t0 = roof + glm::vec3(0.0f, post, 0.0f);
       const glm::vec3 t1 = ground + glm::vec3(0.0f, post, 0.0f);
       for (int s = 0; s <= 40; ++s) {
         const glm::vec3 p = glm::mix(t0, t1, static_cast<float>(s) / 40.0f);
         const glm::vec2 pxz(p.x, p.z);
-        if (DistanceToPolygon(pxz, deckXZ) >= kCableClearance) continue;
+        if (PolygonCertainlyFartherThan(pxz, deckXZ, deckBounds[i], kCableClearance) ||
+            DistanceToPolygon(pxz, deckXZ) >= kCableClearance) {
+          continue;
+        }
         const float deckY = SurfaceHeightAt(deck, p.x, p.z);
         // Fine only if it passes beneath the slab's underside.
         if (p.y > deckY - c.highwayThickness - 0.2f) return false;
@@ -6742,6 +6790,39 @@ void EmitBuildings(Scene* scene, const CityPlan& city, const std::vector<Parcel>
   for (PlainPiece& piece : cutPieces) addPlain(std::move(piece.building), piece.footprint);
 }
 
+// Jump-only roofs: every roof without stairs up to it (single-storey and
+// solid buildings, roof access off) gets a lone walk slab, like a zipline
+// roof's, so figures can jump, climb or drop onto it from a neighbouring
+// roof (NavMesh::GenerateLinks). Runs after the ziplines, which pick their
+// roofs first and lay their own slabs, and before the massing, whose
+// parapets and furniture become the slab's blockers.
+void EmitRoofSlabs(Scene* scene, size_t firstBuilding = 0) {
+  for (size_t bi = firstBuilding; bi < scene->buildings.size(); ++bi) {
+    const Building& b = scene->buildings[bi];
+    if (b.simplified || b.dead || !b.roofSurfaces.empty()) continue;
+    const int prism = b.upperObstacle >= 0 ? b.upperObstacle : b.obstacle;
+    if (prism < 0 || prism >= static_cast<int>(scene->obstacles.size())) continue;
+    const Obstacle& roof = scene->obstacles[prism];
+    if (roof.dead || roof.footprint.size() < 3) continue;
+    const float y = roof.bounds.max.y + 0.05f;
+    glm::vec2 centre(0.0f);
+    for (const glm::vec2& v : roof.footprint) centre += v / static_cast<float>(roof.footprint.size());
+    const bool slabbed = std::any_of(
+        scene->walkSurfaces.begin(), scene->walkSurfaces.end(), [&](const WalkSurface& w) {
+          return !w.vertices.empty() && std::fabs(w.vertices.front().y - y) < 0.1f &&
+                 SurfaceContainsXZ(w, centre.x, centre.y);
+        });
+    if (slabbed) continue;
+    WalkSurface slab;
+    for (const glm::vec2& v : roof.footprint) slab.vertices.emplace_back(v.x, y, v.y);
+    if (PolygonSignedArea(roof.footprint) < 0.0f) {
+      std::reverse(slab.vertices.begin(), slab.vertices.end());
+    }
+    slab.building = static_cast<int>(bi);
+    scene->walkSurfaces.push_back(std::move(slab));
+  }
+}
+
 // --- Massing details (issue #151, roadmap 3.3) ------------------------------
 
 // Parapets, roof furniture and awnings (sight-blocking, not collision). Every
@@ -8987,6 +9068,7 @@ Scene GenerateArterialUrbanMap(uint32_t seed, const MapGeneratorConfig& c) {
   EmitTrafficControl(&scene, city, c, seed, groundY);
   EmitCoverItems(&scene, city, parcels, c, seed, blockGroundY);
   PlaceZiplines(&scene, city.blocks, seed, c, roofCount);
+  EmitRoofSlabs(&scene);
   EmitMassing(&scene, parcels, seed);
   EmitTrees(&scene, city.blocks, seed, c);
   return scene;
@@ -9030,6 +9112,7 @@ bool AppendGeneratedBuilding(Scene* scene, const GeneratedBuildingSpec& spec) {
   if (scene->mapRadius > 0.0f) SplitParcelsAtCircle(&parcels, scene->mapRadius);
   EmitBuildings(scene, city, parcels, std::move(planned), c, groundY, spec.seed);
   EmitFacades(scene, city, parcels, spec.seed, c, groundY, first);
+  EmitRoofSlabs(scene, first);
   EmitMassing(scene, parcels, spec.seed, first);
   return scene->buildings.size() > first;
 }

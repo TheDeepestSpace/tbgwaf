@@ -187,6 +187,7 @@ bool InsidePlayableArea(const Scene& scene, float x, float z, float margin) {
 }
 
 bool IsFreeSpot(const Scene& scene, float x, float z) {
+  if (scene.ground.HasWater() && scene.ground.Depth(x, z) > 0.0f) return false;
   if (!InsidePlayableArea(scene, x, z)) return false;
   const float m = constants::kAgentRadius;
   for (const Obstacle& o : scene.obstacles) {

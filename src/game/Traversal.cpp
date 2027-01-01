@@ -73,8 +73,19 @@ const PathRide* RideAtSegment(const std::vector<PathRide>& rides, size_t segment
   return nullptr;
 }
 
+void MarkWading(const HeightField& ground, const std::vector<glm::vec3>& path,
+                std::vector<PathRide>* rides) {
+  if (!ground.HasWater()) return;
+  for (size_t i = 0; i + 1 < path.size(); ++i) {
+    if (WalkFactor(ground.waterLevel, path[i].y, path[i + 1].y) > 1.0f &&
+        !RideAtSegment(*rides, i))
+      rides->push_back({static_cast<int>(i), PathRide::kWade});
+  }
+}
+
 float SegmentCost(float length, const PathRide* ride, float speed) {
   if (!ride) return length;
+  if (ride->Wading()) return length * kWadeCostFactor;
   if (ride->traversal.Active()) {
     return TraversalCost(ride->traversal.link, speed, ride->traversal.phase);
   }
@@ -137,7 +148,7 @@ void WriteRide(std::ostream& out, const PathRide& ride) {
 
 bool ReadRide(std::istream& in, PathRide* ride) {
   if (!(in >> ride->segment >> ride->zipline) || ride->segment < 0) return false;
-  return ride->zipline >= 0 || (ride->zipline == -1 && ReadTraversal(in, &ride->traversal));
+  return ride->Wading() || ride->zipline >= 0 || (ride->zipline == -1 && ReadTraversal(in, &ride->traversal));
 }
 
 namespace {
@@ -251,6 +262,7 @@ void NavMesh::GenerateLinks(const std::vector<Obstacle>& obstacles) {
   auto standable = [&](glm::vec3 p) {
     if (p.x < region_.xMin || p.x > region_.xMax || p.z < region_.zMin || p.z > region_.zMax)
       return false;
+    if (ground_.TooDeep(p.y)) return false;
     const int s = FindWalkSurfaceContaining(p.x, p.z, p.y);
     return s < 0 ? IsWalkable(p.x, p.z) : !SurfaceBlocked(s, p.x, p.z);
   };
@@ -592,7 +604,8 @@ bool NavMesh::LinkApproach(glm::vec3 from, glm::vec3 to, std::vector<glm::vec3>*
     // The rectangular mesh also has a cheap funnel route around corners.
     return !polygonMode_ && FindGroundPath(from, to, path);
   }
-  to.y = ground_.HeightAt(to.x, to.z);
+  to.y = WalkHeight(to.x, to.z);
+  if (ground_.HasWater()) from.y = to.y = 0.0f;  // Lift the whole ground hop, including wading.
   *path = {from, to};
   LiftGroundPathOntoTerrain(path);
   return true;
@@ -639,7 +652,9 @@ void NavMesh::PrepareTraversals(const std::vector<Obstacle>& obstacles, glm::vec
           if (span.fromA == span.fromB) break;
           continue;
         }
-        const float arrival = cost + MovePathCost(walk, {}, speed);
+        float approach = 0.0f;
+        for (size_t k = 1; k < walk.size(); ++k) approach += WalkCost(ground_, walk[k - 1], walk[k]);
+        const float arrival = cost + approach;
         if (arrival + price > budget || arrival + price >= routes[i].cost) break;
         auto& route = routes[i];
         route = index >= 0 ? linkRoutes_[done] : LinkRoute{};
@@ -790,6 +805,7 @@ bool NavMesh::WalkSlid(const SlidRoute& slid, glm::vec3 goal, float* cost,
     for (size_t i = 0; i < n; ++i) u[i] = glm::mix(feasible[i], slid.u[i], lo);
     if (!walkAll(u, path, rides)) return false;
   }
+  MarkWading(ground_, *path, rides);
   *cost = MovePathCost(*path, *rides, routeSpeed_);
   // Where a walk bends round something, pull each take-off against the
   // bends next to it, as the walk paths are string-pulled.
@@ -802,6 +818,7 @@ bool NavMesh::WalkSlid(const SlidRoute& slid, glm::vec3 goal, float* cost,
     std::vector<glm::vec3> trial;
     std::vector<PathRide> trialRides;
     if (next == u || !walkAll(next, &trial, &trialRides)) break;
+    MarkWading(ground_, trial, &trialRides);
     const float trialCost = MovePathCost(trial, trialRides, routeSpeed_);
     if (trialCost >= *cost - 1e-4f) break;
     *cost = trialCost;
@@ -832,7 +849,9 @@ std::vector<NavMesh::Landing> NavMesh::LandingsWithin(float budget) const {
       // Priced as the planner prices the same leg: the walk plus the ride.
       walk.push_back(link.to);
       const PathRide ride{static_cast<int>(walk.size()) - 2, -1, {link}};
-      const float cost = walked + MovePathCost(walk, {ride}, routeSpeed_);
+      std::vector<PathRide> steps{ride};
+      MarkWading(ground_, walk, &steps);
+      const float cost = walked + MovePathCost(walk, steps, routeSpeed_);
       if (cost > budget) continue;
       landings.push_back({link.to, FindWalkSurfaceContaining(link.to.x, link.to.z, link.to.y), cost});
     }
@@ -847,8 +866,20 @@ bool NavMesh::FindMovePath(glm::vec3 start, glm::vec3 goal, float budget,
   rides->clear();
   float best = std::numeric_limits<float>::infinity();
   if (FindPath(start, goal, path)) {
-    const float cost = MovePathCost(*path, {}, routeSpeed_);
-    if (cost <= budget) best = cost;
+    MarkWading(ground_, *path, rides);
+    const float cost = MovePathCost(*path, *rides, routeSpeed_);
+    if (cost <= budget) {
+      best = cost;
+    } else if (!rides->empty() && FindWalkSurfaceContaining(start.x, start.z, start.y) < 0 &&
+               FindWalkSurfaceContaining(goal.x, goal.z, goal.y) < 0 &&
+               FindSlopeAwareGroundPath(start, goal, path, budget + 1e-3f)) {
+      // The reach field may have reached this point along the dry bank
+      // even though the direct walk through the shallows runs out of time.
+      rides->clear();
+      MarkWading(ground_, *path, rides);
+      const float detour = MovePathCost(*path, *rides, routeSpeed_);
+      if (detour <= budget) best = detour;
+    }
   }
   if (TraversalsFrom(start)) {
     std::vector<SlidRoute> slid;
@@ -883,6 +914,7 @@ bool NavMesh::FindMovePath(glm::vec3 start, glm::vec3 goal, float budget,
     }
   }
   if (std::isfinite(best)) return true;
+  rides->clear();
   path->clear();
   return false;
 }

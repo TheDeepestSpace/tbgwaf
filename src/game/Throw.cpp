@@ -227,7 +227,11 @@ ThrowPreview SimulateThrow(const Unit& unit, const glm::vec3& point,
   out.arc.push_back(pos);
   for (int i = 1; i <= steps; ++i) {
     if (!resting) {
-      velocity.y -= gravity * dt;
+      if (pos.y < terrain.waterLevel) {
+        velocity = glm::mix(velocity, glm::vec3(0, -1.6f, 0), 0.6f);
+      } else {
+        velocity.y -= gravity * dt;
+      }
       const glm::vec3 delta = velocity * dt;
       const float length = glm::length(delta);
       SegmentHit hit;
@@ -241,6 +245,11 @@ ThrowPreview SimulateThrow(const Unit& unit, const glm::vec3& point,
         // damped. The step ends at the impact (the sliver of travel left in
         // this 1/30 s is negligible), keeping samples time-uniform.
         pos = hit.point + hit.normal * kSkin;
+        if (hit.point.y < terrain.waterLevel) {
+          resting = true;
+          out.arc.push_back(pos);
+          continue;
+        }
         const float vn = glm::dot(velocity, hit.normal);
         const glm::vec3 tangent = velocity - hit.normal * vn;
         velocity = tangent * constants::kGrenadeFriction -
@@ -302,7 +311,8 @@ ThrowPreview SimulateDebugGrenade(const glm::vec3& origin, const glm::vec3& dire
   arc.reserve(static_cast<size_t>(steps) + 1);
   arc.push_back(pos);
   for (int i = 1; i <= steps; ++i) {
-    velocity.y -= constants::kThrowGravity * dt;
+    if (pos.y < terrain.waterLevel) velocity = glm::mix(velocity, glm::vec3(0, -1.6f, 0), 0.6f);
+    else velocity.y -= constants::kThrowGravity * dt;
     const glm::vec3 delta = velocity * dt;
     const float length = glm::length(delta);
     SegmentHit hit;

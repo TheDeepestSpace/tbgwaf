@@ -11,6 +11,7 @@
 
 #include "game/Geometry.h"
 #include "game/NavMesh.h"
+#include "game/Water.h"
 
 namespace tactics {
 namespace {
@@ -9196,6 +9197,8 @@ float UrbanMapHalfExtent(const MapGeneratorConfig& c) {
   // Arterial cities play on the disc inscribed in this square (issue #398,
   // Scene::mapRadius). Its radius is chosen so the disc has the area the
   // block grid's square used to: pi r^2 = (2 square)^2, r = 2 square / sqrt(pi).
+  // Even the smallest waterfront needs a dry city block by the bank.
+  if (c.waterfront != Waterfront::None) return std::max(32.0f, square);
   if (c.arteryCount > 0) return square * 1.1283792f;
   return square;
 }
@@ -9849,6 +9852,7 @@ Scene GenerateUrbanMapImpl(uint32_t seed, const MapGeneratorConfig& c) {
 }  // namespace
 
 Scene GenerateUrbanMap(uint32_t seed, const MapGeneratorConfig& c) {
+  if (c.waterfront != Waterfront::None) return GenerateWaterfront(seed, c);
   Scene scene = GenerateUrbanMapImpl(seed, c);
   if (c.arteryCount == 0 && c.features.trees.mode != FeatureMode::Off) {
     std::vector<UrbanBlock> emptyBlocks;
@@ -9986,7 +9990,9 @@ Scene GenerateMapByKind(uint32_t seed, const std::string& kind) {
   if (kind == "hills") return GenerateHillyMap(seed);
   if (kind == "oil-rig") return GenerateOilRigMap(seed);
   MapGeneratorConfig config;
-  if (kind == "urban") {
+  if (kind == "river") config.waterfront = Waterfront::River;
+  if (kind == "shore") config.waterfront = Waterfront::Shore;
+  if (kind == "urban" || config.waterfront != Waterfront::None) {
     config.blocksX = 4;
     config.blocksZ = 4;
   }
@@ -9995,7 +10001,7 @@ Scene GenerateMapByKind(uint32_t seed, const std::string& kind) {
 
 std::vector<DistantPrism> BuildDistantCityByKind(uint32_t seed, const std::string& kind,
                                                  float mapHalfExtent) {
-  if (kind == "hills" || kind == "oil-rig") return {};
+  if (kind == "hills" || kind == "oil-rig" || kind == "river" || kind == "shore") return {};
   MapGeneratorConfig config;
   if (kind == "urban") {
     config.blocksX = 4;

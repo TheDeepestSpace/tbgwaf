@@ -111,8 +111,10 @@ glm::mat4 DebrisPose(const DebrisFlight& flight, float t);
 // round clock alone: 0 on the frame it goes off, the same age for the same
 // clock (so a paused replay holds the chunks still), frozen at the turn's end
 // and carried on through the turns that follow. Negative for a change made
-// outside a round (`at` is exactly 0 only then): no round clock covers it.
-float DebrisRoundAge(const WorldChange& change, int round, bool executing, float elapsed);
+// outside a round, unless the scene holds these changes for the next
+// execution too (waterfronts start their debug blasts at time zero).
+float DebrisRoundAge(const WorldChange& change, int round, bool executing, float elapsed,
+                     bool startWithRound = false);
 
 // The rubble obstacle a settled chunk becomes: its body at rest, with the
 // footprint / bounds of its vertical envelope. Used by both the planner and

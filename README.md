@@ -56,6 +56,15 @@ two or three in all; they run parallel to it, so they never cross its deck,
 and each always ramps through the levels it meets. Press **N** in-game to toggle a debug
 overlay of the navmesh's walkable-cell boundaries.
 
+Try **Urban River** or **Urban Shore** on the web with
+`?map=river&seed=7` or `?map=shore&seed=7`. Native debug maps use
+`TBGWAF_MAP=river` or `TBGWAF_MAP=shore` with `TBGWAF_MAP_SEED=7`.
+**N** shows depth bands every 0.5 m. Figures wade at half speed in up to
+1 m of water. Deeper water is lethal and excluded from routes. A final
+step off the shelf or a bridge collapse can still drop a figure in.
+Waves and sinking debris advance during execution and pause between turns.
+The settled level stays fixed when a bridge or wall collapses.
+
 Choose **Oil Rig** in Map Select, use `?map=oil-rig&seed=7` on the web,
 or set `TBGWAF_MAP=oil-rig` for native play. Scenarios use
 `map.generate: {type: oil-rig, seed: 7}`. Both squads start on the process

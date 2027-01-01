@@ -60,7 +60,11 @@ struct TraversalState {
 // Special segment of a resolved move. Non-negative indices are scene
 // ziplines. A generated traversal keeps its original endpoints even when
 // the first point of a carried path is partway along the arc.
+// -1 carries a traversal. -2 is an ordinary stride at half speed, recorded
+// with the path so chain duration, overlap sweeps and replay need no scene.
 struct PathRide {
+  static constexpr int kWade = -2;
+  bool Wading() const { return zipline == kWade; }
   int segment = 0;
   int zipline = 0;
   TraversalState traversal;
@@ -71,6 +75,15 @@ struct PathRide {
 };
 
 const PathRide* RideAtSegment(const std::vector<PathRide>& rides, size_t segment);
+constexpr float kWadeCostFactor = 2.0f;
+inline float WalkFactor(float waterLevel, float fromY, float toY) {
+  return (fromY + toY) * 0.5f < waterLevel ? kWadeCostFactor : 1.0f;
+}
+inline float WalkCost(const HeightField& ground, glm::vec3 a, glm::vec3 b) {
+  return glm::distance(a, b) * WalkFactor(ground.waterLevel, a.y, b.y);
+}
+void MarkWading(const HeightField& ground, const std::vector<glm::vec3>& path,
+                std::vector<PathRide>* rides);
 float SegmentCost(float length, const PathRide* ride, float speed);
 float MovePathCost(const std::vector<glm::vec3>& path, const std::vector<PathRide>& rides,
                    float speed);

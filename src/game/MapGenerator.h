@@ -80,6 +80,8 @@ bool ParseFeatureMode(const std::string& text, FeatureMode* mode);
 enum class BlockCharacter { Auto, Mixed, Downtown, Residential, Industrial };
 bool ParseBlockCharacter(const std::string& text, BlockCharacter* character);
 
+enum class Waterfront { None, River, Shore };
+
 // Tuning for GenerateUrbanMap. Defaults give an 8x8 city of ~26-unit average
 // blocks (~288 units across, ~9.6x the default scene's 30). The overall
 // extent is fixed by (blocks, blockSize, streetWidth); per-seed variation
@@ -177,6 +179,8 @@ struct MapGeneratorConfig {
   // seed; 0 keeps the city flat. Legacy arteryCount=0 stays flat.
   int terrainLevelCount = -1;
   UrbanFeatures features;
+  // Opt-in flat, square city grid with quays, in place of the arterial layout.
+  Waterfront waterfront = Waterfront::None;
 };
 
 // A block's footprint, street edge to street edge. The bounds are retained
@@ -409,7 +413,7 @@ Scene GenerateHillyMap(uint32_t seed, const HillyMapConfig& config = {});
 // heights, so ApplySpawnHints leaves them on the process deck.
 Scene GenerateOilRigMap(uint32_t seed);
 
-// Splash/protocol maps: "urban" (4x4 blocks), "hills", "oil-rig", anything
+// Splash/protocol maps: "urban" (4x4 blocks), "river", "shore", "hills", "oil-rig", anything
 // else (including "" and "urban-x4") the default 8x8 city. Server and clients
 // both build matches through this so they agree on the map.
 Scene GenerateMapByKind(uint32_t seed, const std::string& kind);

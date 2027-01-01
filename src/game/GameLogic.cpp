@@ -16,10 +16,10 @@ namespace tactics {
 
 namespace {
 
-float PathLength(const std::vector<glm::vec3>& path) {
+float PathLength(const HeightField& ground, const std::vector<glm::vec3>& path) {
   float length = 0.0f;
   for (size_t i = 0; i + 1 < path.size(); ++i) {
-    length += glm::distance(path[i], path[i + 1]);
+    length += WalkCost(ground, path[i], path[i + 1]);
   }
   return length;
 }
@@ -244,6 +244,12 @@ void GameLogic::Reset(Scene scene) {
       // ground is not collapsed onto the heightfield during Reset/import.
       if (std::fabs(unit.position.y) < 1e-4f) {
         unit.position.y = scene_.ground.HeightAt(unit.position.x, unit.position.z);
+        if (scene_.ground.HasWater()) {
+          for (const WalkSurface& deck : scene_.walkSurfaces) {
+            if (deck.overpass && !deck.dead && SurfaceContainsXZ(deck, unit.position.x, unit.position.z))
+              unit.position.y = SurfaceHeightAt(deck, unit.position.x, unit.position.z);
+          }
+        }
       }
     }
   }
@@ -708,7 +714,7 @@ void GameLogic::RefreshRubbleState() {
 
 double GameLogic::ExecutionClock() const {
   return static_cast<double>(roundNumber_ - 1) * constants::kRoundDuration +
-         (mode_ == InputMode::Executing ? executionElapsed_ : 0.0f);
+         ((mode_ == InputMode::Executing || mode_ == InputMode::GameOver) ? executionElapsed_ : 0.0f);
 }
 
 bool GameLogic::ApplyWorldChange(WorldChange change) {
@@ -936,14 +942,14 @@ void GameLogic::RecheckActiveMoves() {
       EnsureNavMeshFor(*mover, mover->position);
       std::vector<glm::vec3> path;
       if (navMesh_.FindPath(mover->position, dest, &path) && path.size() >= 2) {
-        float cost = 0.0f;
-        for (size_t i = 0; i + 1 < path.size(); ++i) cost += glm::distance(path[i], path[i + 1]);
+        const float cost = PathLength(scene_.ground, path);
         const float budget =
             (constants::kRoundDuration - executionElapsed_) * mover->runSpeed;
         if (cost <= budget) {
           move.path = std::move(path);
           move.segment = 0;
           move.rides.clear();
+          MarkWading(scene_.ground, move.path, &move.rides);
           move.ridingZipline = -1;
           rerouted = true;
         }
@@ -989,6 +995,16 @@ void GameLogic::DropFiguresThroughHole(const WorldChange& c, const std::vector<i
       if (s.dead || s.vertices.size() < 3 || !SurfaceContainsXZ(s, p.x, p.z)) continue;
       const float y = SurfaceHeightAt(s, p.x, p.z);
       if (y < p.y - 0.5f) support = std::max(support, y);
+    }
+    // A short fall into the shallows leaves a wader. Deep water follows
+    // the ordinary lethal fall and ragdoll path.
+    if (support < scene_.ground.waterLevel && !scene_.ground.TooDeep(support)) {
+      unit.position.y = support;
+      unit.plan = {};
+      for (auto& move : activeMoves_) {
+        if (move.unitId == unit.id) move.segment = move.path.size();
+      }
+      continue;
     }
     // A blast that broke the floor from below throws the figure like any
     // blast victim (away + up at the blast's push, BlastModel.h) -- the slab
@@ -1800,6 +1816,14 @@ MovingBlockers GameLogic::BuildMovingBlockers(const Unit& mover, const glm::vec3
 bool GameLogic::PathBlockedByRubble(const std::vector<glm::vec3>& path,
                                     const std::vector<PathRide>& rides) const {
   if (path.size() < 2) return false;
+  // An auto-armed leg can cross a bridge lost in the preceding turn,
+  // before any of its rubble reaches the bed.
+  if (scene_.ground.HasWater()) {
+    for (const auto& p : path) {
+      if (scene_.ground.TooDeep(scene_.ground.HeightAt(p.x, p.z)) && !PointSupported(p))
+        return true;
+    }
+  }
   std::vector<Obstacle> rubble;
   for (const Obstacle& o : scene_.obstacles) {
     if (!o.dead && o.kind == ObstacleKind::Rubble && RubbleAtRestNow(o)) rubble.push_back(o);
@@ -1810,7 +1834,7 @@ bool GameLogic::PathBlockedByRubble(const std::vector<glm::vec3>& path,
              &scene_.walkSurfaces, &scene_.terrainTunnels);
   for (size_t i = 0; i + 1 < path.size(); ++i) {
     const bool ride = std::any_of(rides.begin(), rides.end(),
-                                  [i](const PathRide& r) { return r.segment == static_cast<int>(i); });
+                                  [i](const PathRide& r) { return !r.Wading() && r.segment == static_cast<int>(i); });
     if (ride) continue;
     // Elevated segments (decks) are not blocked by rubble lying on the ground.
     const float g0 = scene_.ground.HeightAt(path[i].x, path[i].z);
@@ -2051,7 +2075,7 @@ bool GameLogic::HasActiveKnockdown() const {
   if (!KnockdownsAdvance()) return false;
   for (const Unit& unit : scene_.units) {
     if (!unit.alive && unit.knockdownElapsed >= 0.0f &&
-        unit.knockdownElapsed < constants::kKnockdownMaxSeconds) {
+        unit.knockdownElapsed < constants::FallWindow(scene_.ground)) {
       return true;
     }
   }
@@ -2067,7 +2091,18 @@ void GameLogic::Update(float dtSeconds) {
     InputEvent e{InputEvent::Op::Update};
     e.value = dtSeconds;
     RecordScope record(this, std::move(e));
-    UpdateUnrecorded(dtSeconds);
+    // Fast-forward water interactions in the same steps as the server.
+    // Otherwise a single long frame can skip a fall, or spend planning
+    // time advancing a body that was still sinking at the turn boundary.
+    if (scene_.ground.HasWater() && mode_ == InputMode::Executing &&
+        dtSeconds > constants::kSimStepSeconds) {
+      const float end = std::min(executionElapsed_ + dtSeconds, constants::kRoundDuration);
+      while (mode_ == InputMode::Executing && executionElapsed_ < end) {
+        UpdateUnrecorded(std::min(constants::kSimStepSeconds, end - executionElapsed_));
+      }
+    } else {
+      UpdateUnrecorded(dtSeconds);
+    }
   }
 }
 
@@ -2193,7 +2228,7 @@ void GameLogic::UpdateUnrecorded(float dtSeconds) {
     }
     if (!unit.alive && unit.knockdownElapsed >= 0.0f && KnockdownsAdvance()) {
       unit.knockdownElapsed =
-          std::min(unit.knockdownElapsed + dtSeconds, constants::kKnockdownMaxSeconds);
+          std::min(unit.knockdownElapsed + dtSeconds, constants::FallWindow(scene_.ground));
     }
     if (unit.shootElapsed >= 0.0f && !falling) {
       unit.shootElapsed += dtSeconds;
@@ -2347,6 +2382,8 @@ void GameLogic::AdvanceExecutingTick(float dtSeconds) {
         }
         continue;
       }
+      const float costScale = SegmentCost(1.0f, ride, mover->runSpeed);
+      if (ride && ride->Wading()) ride = nullptr;  // Ordinary stride, charged above.
       if (ride && (ride->zipline < 0 ||
                    ride->zipline >= static_cast<int>(scene_.ziplines.size()) ||
                    scene_.ziplines[ride->zipline].dead)) {
@@ -2364,7 +2401,6 @@ void GameLogic::AdvanceExecutingTick(float dtSeconds) {
         if (occupied) break;
         move.ridingZipline = ride->zipline;
       }
-      const float costScale = ride ? constants::kZiplineCostFactor : 1.0f;
 
       const glm::vec3 segDelta = segEnd - segStart;
       if (glm::length(glm::vec2(segDelta.x, segDelta.z)) > 1e-4f) {
@@ -2427,6 +2463,17 @@ void GameLogic::AdvanceExecutingTick(float dtSeconds) {
       // The exact moment the path ran out (the unspent rest of the slice).
       if (move.finishedAt < 0.0f) {
         move.finishedAt = executionElapsed_ - std::max(0.0f, remaining) / mover->runSpeed;
+      }
+    }
+  }
+
+  // Feet below the wading limit are fatal, including a landing or a
+  // displaced figure. A live bridge keeps its occupants at bank height.
+  if (scene_.ground.HasWater()) {
+    for (Unit& u : scene_.units) {
+      if (u.alive && scene_.ground.TooDeep(u.position.y)) {
+        KnockDown(u, u.FacingDirection());
+        u.plan = {};
       }
     }
   }
@@ -2593,15 +2640,15 @@ void GameLogic::CrushFiguresUnderDebris() {
   // agent -- brushing past a chunk is survival, overlapping it is not.
   constexpr float kFigureRadius = 0.3f;
   for (const WorldChange& c : worldLog_) {
-    if (c.kind != WorldChangeKind::Debris || !(c.at > 0.0f)) continue;
+    if (c.kind != WorldChangeKind::Debris) continue;
     if (c.pieces.size() != c.flights.size()) continue;
-    const float age = DebrisRoundAge(c, roundNumber_, true, executionElapsed_);
+    const float age = DebrisRoundAge(c, roundNumber_, true, executionElapsed_, scene_.ground.HasWater());
     if (age < 0.0f) continue;
     // Chunks already at rest when this round began are plain rubble: the
     // navmesh routed every legal plan around them, so only chunks still
     // moving this round (or freshly landed within it, which a path planned
     // earlier may still cross) can crush anyone.
-    const float roundStartAge = DebrisRoundAge(c, roundNumber_, true, 0.0f);
+    const float roundStartAge = DebrisRoundAge(c, roundNumber_, true, 0.0f, scene_.ground.HasWater());
     for (size_t i = 0; i < c.flights.size(); ++i) {
       const DebrisFlight& flight = c.flights[i];
       if (flight.keys.size() < 2) continue;
@@ -2697,9 +2744,11 @@ bool GameLogic::StopForVisibleDebris(ActiveMove& move, Unit& mover) {
     const float stepDist = kSampleDt * mover.runSpeed;
     for (float tau = kSampleDt; tau <= horizon + 1e-4f; tau += kSampleDt) {
       float need = stepDist;
-      while (need > 0.0f && seg + 1 < move.path.size() && !RideAtSegment(move.rides, seg)) {
+      while (need > 0.0f && seg + 1 < move.path.size()) {
+        const PathRide* ride = RideAtSegment(move.rides, seg);
+        if (ride && !ride->Wading()) break;
         const glm::vec3& end = move.path[seg + 1];
-        const float d = glm::distance(pos, end);
+        const float d = SegmentCost(glm::distance(pos, end), ride, mover.runSpeed);
         if (d <= need) {
           pos = end;
           need -= d;
@@ -2726,15 +2775,15 @@ bool GameLogic::StopForVisibleDebris(ActiveMove& move, Unit& mover) {
   const glm::vec3 eye = viewer.EyePosition();
 
   for (const WorldChange& c : worldLog_) {
-    if (c.kind != WorldChangeKind::Debris || !(c.at > 0.0f)) continue;
+    if (c.kind != WorldChangeKind::Debris) continue;
     if (c.pieces.size() != c.flights.size()) continue;
     // Not thrown yet (DebrisRoundAge holds 0 until the blast): nothing to see.
     if (c.round >= roundNumber_ && executionElapsed_ < c.at) continue;
-    const float age = DebrisRoundAge(c, roundNumber_, true, executionElapsed_);
+    const float age = DebrisRoundAge(c, roundNumber_, true, executionElapsed_, scene_.ground.HasWater());
     if (age < 0.0f) continue;
     // Chunks at rest since before this round are rubble the plan was
     // already routed around (as in CrushFiguresUnderDebris).
-    const float roundStartAge = DebrisRoundAge(c, roundNumber_, true, 0.0f);
+    const float roundStartAge = DebrisRoundAge(c, roundNumber_, true, 0.0f, scene_.ground.HasWater());
     for (size_t i = 0; i < c.flights.size(); ++i) {
       const DebrisFlight& flight = c.flights[i];
       // Litter never becomes an obstacle: walk on through it.
@@ -2758,7 +2807,8 @@ bool GameLogic::StopForVisibleDebris(ActiveMove& move, Unit& mover) {
       // point the figure would reach over the lookahead?
       bool inPath = false;
       for (const Sample& s : samples) {
-        const float future = DebrisRoundAge(c, roundNumber_, true, executionElapsed_ + s.tau);
+        const float future = DebrisRoundAge(c, roundNumber_, true, executionElapsed_ + s.tau,
+                                            scene_.ground.HasWater());
         const glm::mat4 track = DebrisPose(flight, std::min(future, duration));
         const glm::vec3 centre(track * glm::vec4(com, 1.0f));
         const glm::vec2 foot(s.foot.x, s.foot.z);
@@ -2880,7 +2930,9 @@ bool GameLogic::DivertToNearestCover(Unit& unit, float budget) {
                                     [&](const ActiveMove& move) { return move.unitId == unit.id; }),
                      activeMoves_.end());
   if (unit.rideTravel >= 0.0f) unit.rideTravel = -1.0f;
-  activeMoves_.push_back(ActiveMove{unit.id, std::move(path), 0, facing, 0.0f, {}, -1});
+  std::vector<PathRide> strides;
+  MarkWading(scene_.ground, path, &strides);
+  activeMoves_.push_back(ActiveMove{unit.id, std::move(path), 0, facing, 0.0f, std::move(strides), -1});
   return true;
 }
 
@@ -3115,7 +3167,7 @@ void GameLogic::BuildZiplineFrontiers(const Unit& mover, const glm::vec3& origin
       if (glm::distance(origin, entry) - 2.0f + rideCost > budget) continue;
       std::vector<glm::vec3> walk;
       if (!navMesh_.FindPath(origin, entry, &walk)) continue;
-      const float walkCost = PathLength(walk);
+      const float walkCost = PathLength(scene_.ground, walk);
       const float remaining = budget - walkCost - rideCost;
       if (remaining < 0.0f) continue;
 
@@ -3131,6 +3183,7 @@ void GameLogic::BuildZiplineFrontiers(const Unit& mover, const glm::vec3& origin
         prefix.push_back(exit);
         std::vector<PathRide> prefixRides{
             PathRide{static_cast<int>(prefix.size()) - 2, static_cast<int>(i)}};
+        MarkWading(scene_.ground, prefix, &prefixRides);
         const int lastStep = static_cast<int>(
             std::ceil((walkCost + rideCost) / std::max(mover.runSpeed, 1e-3f) / kOverlapStep));
         // Blocker samples count from the round start; the leg from its slot.
@@ -3189,6 +3242,26 @@ bool GameLogic::PlanLeg(const Unit& mover, const glm::vec3& from, const glm::vec
   rides->clear();
   if (budget <= 0.0f) return false;
   EnsureNavMeshFor(mover, from);
+  // Deep water is never a routing node. Allow a deliberate last step
+  // just off the shelf, pricing it from a reachable shallow point. A
+  // click across the channel must still find a live bridge.
+  if (scene_.ground.HasWater()) {
+    const float y = navMesh_.ResolveSurfaceY(goal.x, goal.z, goal.y);
+    if (scene_.ground.TooDeep(y)) {
+      const glm::vec2 back(from.x - goal.x, from.z - goal.z);
+      if (glm::length(back) < 1e-4f || !InsidePlayableArea(scene_, goal.x, goal.z)) return false;
+      const glm::vec2 step = glm::normalize(back) * std::min(glm::length(back), 0.35f);
+      glm::vec3 lip(goal.x + step.x, 0, goal.z + step.y);
+      lip.y = navMesh_.ResolveSurfaceY(lip.x, lip.z, 0);
+      const glm::vec3 end(goal.x, y, goal.z);
+      if (lip.y >= scene_.ground.waterLevel || scene_.ground.TooDeep(lip.y) ||
+          !navMesh_.FindMovePath(from, lip, budget - WalkCost(scene_.ground, lip, end), path, rides))
+        return false;
+      rides->push_back({static_cast<int>(path->size()) - 1, PathRide::kWade});
+      path->push_back(end);
+      return true;
+    }
+  }
   // Walking wins whenever it fits the budget; ziplines only extend reach.
   if (navMesh_.FindMovePath(from, goal, budget, path, rides)) return true;
   path->clear();
@@ -3201,7 +3274,7 @@ bool GameLogic::PlanLeg(const Unit& mover, const glm::vec3& from, const glm::vec
     const ZiplineFrontier& frontier = ziplineFrontiers_[i];
     std::vector<glm::vec3> walkIn, walkOut;
     if (!ziplineMeshes_[i].FindPath(frontier.exit, goal, &walkOut)) continue;
-    const float total = frontier.walkCost + frontier.rideCost + PathLength(walkOut);
+    const float total = frontier.walkCost + frontier.rideCost + PathLength(scene_.ground, walkOut);
     if (total > budget || total >= bestCost) continue;
     if (!navMesh_.FindPath(from, frontier.entry, &walkIn)) continue;
     bestCost = total;
@@ -3210,6 +3283,7 @@ bool GameLogic::PlanLeg(const Unit& mover, const glm::vec3& from, const glm::vec
     rides->assign(1, PathRide{static_cast<int>(walkIn.size()) - 1, frontier.zipline});
     *path = std::move(walkIn);
     path->insert(path->end(), walkOut.begin(), walkOut.end());
+    MarkWading(scene_.ground, *path, rides);
   }
   return std::isfinite(bestCost);
 }
@@ -3257,7 +3331,8 @@ GameLogic::LegFit GameLogic::FitLegAroundFigures(const Unit& mover, const glm::v
   // well (unreachable, not blocked by a figure). Judged where the leg
   // really ends: the click snapped onto its surface and off any padding.
   // (Off on the server, SetMoveRangeGate.)
-  if (!InsideMoveFrontier(mover, origin, roundsAhead, path->back())) {
+  const auto& lastSafe = scene_.ground.TooDeep(path->back().y) ? (*path)[path->size() - 2] : path->back();
+  if (!InsideMoveFrontier(mover, origin, roundsAhead, lastSafe)) {
     // Carved out of a frontier timed against the others' plans: still
     // "blocked by a figure" when the plain leg meets one.
     if (!moveFrontier_.endpointBlocked.empty() &&
@@ -3270,10 +3345,14 @@ GameLogic::LegFit GameLogic::FitLegAroundFigures(const Unit& mover, const glm::v
   }
   if (!LegOverlapsFigure(mover, *path, *rides, roundsAhead)) return LegFit::Clear;
   // Ziplines are not re-routed (a ride can't stop or swerve half-way).
-  if (!rides->empty()) return LegFit::Blocked;
+  if (scene_.ground.TooDeep(path->back().y) ||
+      std::any_of(rides->begin(), rides->end(), [](const PathRide& r) { return !r.Wading(); }))
+    return LegFit::Blocked;
   std::vector<glm::vec3> dodge;
   if (PlanDodgeLeg(mover, goal, *path, &dodge, roundsAhead)) {
     *path = std::move(dodge);
+    rides->clear();
+    MarkWading(scene_.ground, *path, rides);
     return LegFit::Dodged;
   }
   return LegFit::Blocked;
@@ -3394,9 +3473,10 @@ bool GameLogic::PlanDodgeLeg(const Unit& mover, const glm::vec3& goal,
                               : 0;
       path.insert(path.end(), climbTail.begin() + from, climbTail.end());
     }
-    float length = 0.0f;
-    for (size_t k = 0; k + 1 < path.size(); ++k) length += glm::distance(path[k], path[k + 1]);
-    if (length > budget + 1e-3f || LegOverlapsFigure(mover, path, {}, roundsAhead)) return false;
+    std::vector<PathRide> strides;
+    MarkWading(scene_.ground, path, &strides);
+    if (MovePathCost(path, strides, mover.runSpeed) > budget + 1e-3f ||
+        LegOverlapsFigure(mover, path, strides, roundsAhead)) return false;
     *outPath = std::move(path);
     return true;
   };
@@ -3663,7 +3743,7 @@ ThrowPreview GameLogic::PredictThrowFor(const Unit& thrower, const glm::vec3& po
                                         float fuse) const {
   ThrowPreview flight =
       SimulateThrow(thrower, point, sightObstacles_, scene_.walkSurfaces, scene_.ground, fuse);
-  flight.blastRadius = grenadeBlastRadius_;
+  flight.blastRadius = flight.landing.y < scene_.ground.waterLevel ? 0.0f : grenadeBlastRadius_;
   return flight;
 }
 
@@ -3712,7 +3792,8 @@ void GameLogic::DetonateGrenade(const ActiveGrenade& grenade) {
   Explosion explosion;
   explosion.team = grenade.team;
   explosion.position = grenade.flight.landing;
-  explosion.radius = grenade.flight.blastRadius;
+  const bool submerged = explosion.position.y < scene_.ground.waterLevel;
+  explosion.radius = submerged ? 0.45f : grenade.flight.blastRadius;
   // Stamped with the fixed fuse, not the tick that crossed it, so the wire
   // timing is identical however the frame loop slices the round.
   explosion.at = grenade.launchAt + grenade.flight.fuse;
@@ -3726,6 +3807,8 @@ void GameLogic::DetonateGrenade(const ActiveGrenade& grenade) {
                   explosion.radius, executionElapsed_, roundNumber_);
     LogSim(buf);
   }
+
+  if (submerged) return;  // Cosmetic pulse only, no kills or fracture.
 
   // Blast resolution: every figure whose torso is inside the radius dies,
   // unless cover blocks the line from the (slightly lifted) blast centre to
@@ -4054,9 +4137,9 @@ float SupportBelow(const Scene& scene, const glm::vec3& p) {
   return support;
 }
 
-bool GameLogic::IsFalling(const Unit& unit) {
+bool GameLogic::IsFalling(const Unit& unit) const {
   return !unit.alive && unit.knockdownElapsed >= 0.0f &&
-         unit.knockdownElapsed < constants::kKnockdownMaxSeconds;
+         unit.knockdownElapsed < constants::FallWindow(scene_.ground);
 }
 
 void GameLogic::KnockDown(Unit& target, const glm::vec3& dir, bool blast, float push) {

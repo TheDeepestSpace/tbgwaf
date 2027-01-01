@@ -74,7 +74,14 @@ struct DebrisTrack {
 
 std::vector<DebrisTrack> SimulateDebris(const DebrisWorldDesc& world,
                                         const std::vector<DebrisBodyDesc>& bodies,
-                                        float maxSeconds = 8.0f);
+                                        float maxSeconds);
+
+// Precompute one authoritative flight across turn boundaries. At 20 Hz
+// the extra time for water drag still fits the 400-key wire limit.
+inline std::vector<DebrisTrack> SimulateDebris(const DebrisWorldDesc& world,
+                                                const std::vector<DebrisBodyDesc>& bodies) {
+  return SimulateDebris(world, bodies, world.ground && world.ground->HasWater() ? 18.0f : 12.0f);
+}
 
 // Centre of mass (in the outline's own coordinates, z = 0) of a prism.
 glm::vec2 DebrisCentroid(const std::vector<glm::vec2>& outline);

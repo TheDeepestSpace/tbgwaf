@@ -25,8 +25,6 @@ constexpr size_t kMaxImpactCuts = 3;      // Secondary cuts sparked per wave.
 // the cap, and past that the smallest chunks are dropped (slivers only).
 constexpr size_t kMaxCollapseChunks = 160;
 constexpr float kCollapseCell = 1.1f;
-constexpr float kCollapseSimSeconds = 12.0f;
-constexpr size_t kMaxCollapseKeys = static_cast<size_t>(kCollapseSimSeconds * 20.0f) + 2;
 constexpr float kDropSpeed = 0.3f;        // Initial sag, m/s: clusters drop, not fly.
 constexpr float kToppleNudge = 0.35f;     // rad/s about the hinge edge.
 constexpr float kSolidChunkArea = 0.1f;   // Same rubble threshold as PlanExplosion.
@@ -758,7 +756,7 @@ void CollapseCluster(Scene* scratch, const SupportCluster& cluster, uint32_t see
   const glm::vec2 centerXZ(cluster.center.x, cluster.center.z);
   const DebrisWorldDesc world =
       DescribeDebrisWorld(*scratch, centerXZ, 45.0f, /*figurePosts=*/false);
-  const std::vector<DebrisTrack> tracks = SimulateDebris(world, bodies, kCollapseSimSeconds);
+  const std::vector<DebrisTrack> tracks = SimulateDebris(world, bodies);
 
   // --- Rubble: keep the largest settled chunks as cover prisms; the rest of
   // the pile inside the fallen building becomes a walkable mound. Chunks are
@@ -769,7 +767,6 @@ void CollapseCluster(Scene* scratch, const SupportCluster& cluster, uint32_t see
   std::vector<size_t> solidIdx;
   for (size_t i = 0; i < chunks.size(); ++i) {
     flights[i].keys = tracks[i].keys;
-    if (flights[i].keys.size() > kMaxCollapseKeys) flights[i].keys.resize(kMaxCollapseKeys);
     settle = std::max(settle, flights[i].Duration());
     bool solid = !chunks[i].litter && tracks[i].settled &&
                  PolygonArea(chunks[i].piece.footprint) >= kSolidChunkArea;
@@ -806,7 +803,7 @@ void CollapseCluster(Scene* scratch, const SupportCluster& cluster, uint32_t see
   // The mound: two nested height patches over where the demoted pile lies
   // (bilinear ground sampling rounds the steps into walkable slopes). Kept
   // clear of live figures and other buildings' standing prisms.
-  if (!scratch->ground.Empty() && demoted.size() >= 2) {
+  if (!scratch->ground.Empty() && !scratch->ground.HasWater() && demoted.size() >= 2) {
     glm::vec2 lo(1e30f), hi(-1e30f);
     for (const size_t i : demoted) {
       const Obstacle rest = DebrisRestObstacle(chunks[i].piece, flights[i]);
@@ -1005,7 +1002,7 @@ void RemoveOrphanOpenings(Scene* scratch, float delay, const BombSpec& bomb, uin
   if (bodies.empty()) return;
   centre /= static_cast<float>(bodies.size());
   const DebrisWorldDesc world = DescribeDebrisWorld(*scratch, centre, 45.0f, /*figurePosts=*/false);
-  const std::vector<DebrisTrack> tracks = SimulateDebris(world, bodies, kCollapseSimSeconds);
+  const std::vector<DebrisTrack> tracks = SimulateDebris(world, bodies);
   WorldChange debris;
   debris.kind = WorldChangeKind::Debris;
   debris.target = -1;
@@ -1019,7 +1016,6 @@ void RemoveOrphanOpenings(Scene* scratch, float delay, const BombSpec& bomb, uin
   for (size_t i = 0; i < pieces.size(); ++i) {
     DebrisFlight flight;
     flight.keys = tracks[i].keys;
-    if (flight.keys.size() > kMaxCollapseKeys) flight.keys.resize(kMaxCollapseKeys);
     if (flight.keys.size() < 2) continue;
     bool solid = tracks[i].settled && !bodies[i].light;
     if (solid) solid = !DebrisRestPinsFigure(*scratch, pieces[i], flight);
@@ -1085,7 +1081,7 @@ void CarryDeferred(Scene* scratch, std::vector<Deferred> deferred, const BombSpe
     centre /= static_cast<float>(bodies.size());
     const DebrisWorldDesc world =
         DescribeDebrisWorld(*scratch, centre, 45.0f, /*figurePosts=*/false);
-    const std::vector<DebrisTrack> tracks = SimulateDebris(world, bodies, kCollapseSimSeconds);
+    const std::vector<DebrisTrack> tracks = SimulateDebris(world, bodies);
     WorldChange debris;
     debris.kind = WorldChangeKind::Debris;
     debris.target = -1;
@@ -1093,7 +1089,6 @@ void CarryDeferred(Scene* scratch, std::vector<Deferred> deferred, const BombSpe
     for (size_t i = 0; i < shaped.size(); ++i) {
       DebrisFlight flight;
       flight.keys = tracks[i].keys;
-      if (flight.keys.size() > kMaxCollapseKeys) flight.keys.resize(kMaxCollapseKeys);
       if (flight.keys.empty()) continue;
       if (flight.keys.size() < 2) flight.keys.push_back(flight.keys.front());  // Stays put.
       bool solid = !shaped[i].litter && tracks[i].settled && !bodies[i].light;

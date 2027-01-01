@@ -27,7 +27,7 @@ enum class PlannedActionType { None, Move, Shoot, Pass, Throw, Peek };
 struct PlannedAction {
   PlannedActionType type = PlannedActionType::None;
   std::vector<glm::vec3> movePath;  // Resolved by NavMesh::FindMovePath.
-  std::vector<PathRide> moveRides;  // Zipline and traversal steps within movePath (usually empty).
+  std::vector<PathRide> moveRides;  // Zipline, traversal and wading steps within movePath.
   // Rides of queuedLegs[i]; may be shorter than queuedLegs (missing = walk only).
   std::vector<std::vector<PathRide>> queuedLegRides;
   // Further legs the player chained after movePath, one per later round.

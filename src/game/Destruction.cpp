@@ -39,8 +39,6 @@ constexpr float kFrameBar = 0.08f;        // Window-frame bar width / depth.
 constexpr float kAirborneSlack = 0.05f;
 constexpr float kUnitClearance = 0.45f;   // A figure's body radius, for chunks coming to rest.
 constexpr float kUnitBodyHeight = 1.9f;
-constexpr float kMaxDebrisSeconds = 12.0f;
-constexpr size_t kMaxDebrisKeys = 12 * 20 + 2;  // kMaxDebrisSeconds at kDebrisKeyDt, plus ends.
 
 // Same hand-drawn mt19937 draws as MapGenerator's Rng: fully specified by
 // the standard, so a seed fractures identically on every platform.
@@ -639,8 +637,12 @@ uint32_t ExplosionSeed(uint32_t matchSeed, int round, int bombId) {
   return h;
 }
 
-float DebrisRoundAge(const WorldChange& change, int round, bool executing, float elapsed) {
-  if (!(change.at > 0.0f)) return -1.0f;
+float DebrisRoundAge(const WorldChange& change, int round, bool executing, float elapsed,
+                     bool startWithRound) {
+  if (!(change.at > 0.0f)) {
+    if (!startWithRound) return -1.0f;
+    if (change.round >= round && !executing) return 0.0f;
+  }
   if (change.round >= round) return std::max(0.0f, elapsed - change.at);
   // The flight outlasts its turn: physics is frozen while a turn is over, so
   // the chunk holds its pose at the turn's end and carries on with the same
@@ -1501,8 +1503,8 @@ std::vector<WorldChange> PlanExplosion(const Scene& scene, const BombSpec& bomb)
       if (chunk.shaken) body.velocity = body.angularVelocity = glm::vec3(0.0f);
       bodies.push_back(std::move(body));
     }
-    const std::vector<DebrisTrack> tracks =
-        SimulateDebris(world.Describe(), bodies, kMaxDebrisSeconds);
+    const DebrisWorldDesc desc = world.Describe();
+    const std::vector<DebrisTrack> tracks = SimulateDebris(desc, bodies);
 
     WorldChange debris;
     debris.kind = WorldChangeKind::Debris;
@@ -1516,7 +1518,6 @@ std::vector<WorldChange> PlanExplosion(const Scene& scene, const BombSpec& bomb)
     for (size_t i = 0; i < chunks.size(); ++i) {
       DebrisFlight flight;
       flight.keys = tracks[i].keys;
-      if (flight.keys.size() > kMaxDebrisKeys) flight.keys.resize(kMaxDebrisKeys);
       // Solid only if it came to rest, is big enough to matter, and does not
       // lie over a figure (no figure is ever entombed in an obstacle) nor
       // pin one where it stands: the navmesh pads every blocking footprint

@@ -470,6 +470,7 @@ void NavMesh::Build(const std::vector<Obstacle>& allObstacles, const NavRegion& 
   // budget. Links to dropped surfaces go with them. This keeps the all-pairs
   // surface routing (see BuildSurfaceCaches) proportional to the window, not
   // to every building interior on the map.
+  bridges_.clear();
   walkSurfaces_.clear();
   if (walkSurfaces) {
     std::vector<int> remap(walkSurfaces->size(), -1);
@@ -488,6 +489,7 @@ void NavMesh::Build(const std::vector<Obstacle>& allObstacles, const NavRegion& 
         continue;
       }
       remap[i] = static_cast<int>(walkSurfaces_.size());
+      if (ground_.HasWater() && surface.overpass) bridges_.push_back(remap[i]);
       walkSurfaces_.push_back(surface);
       if (surface.furnished) {
         AddDeckBlockers(walkSurfaces_.back(), {xMin, xMax, zMin, zMax}, allObstacles, *walkSurfaces);
@@ -577,6 +579,10 @@ void NavMesh::BuildGroundMesh(const std::vector<Obstacle>& obstacles, const NavR
     xs.push_back(fp.xMin);
     xs.push_back(fp.xMax);
   }
+  if (ground_.HasWater()) {
+    for (float x = region.xMin + ground_.step; x < region.xMax; x += ground_.step)
+      xs.push_back(x);
+  }
   for (const PolyBox& box : polyBoxes) {
     for (const glm::vec2& p : *box.polygon) xs.push_back(std::clamp(p.x, region.xMin, region.xMax));
     for (float x = box.xMin + kPolygonStripStep; x < box.xMax; x += kPolygonStripStep) {
@@ -622,6 +628,15 @@ void NavMesh::BuildGroundMesh(const std::vector<Obstacle>& obstacles, const NavR
         }
       }
       if (hi > lo) blocked.push_back({std::max(lo, region.zMin), std::min(hi, region.zMax)});
+    }
+    // The debug cells and rectangular mesh omit the deep channel too.
+    // Polygon routing checks exact depth at each step independently.
+    if (ground_.HasWater()) {
+      for (float z = region.zMin; z < region.zMax; z += ground_.step) {
+        const float end = std::min(z + ground_.step, region.zMax);
+        if (ground_.TooDeep(WalkHeight(stripCenterX, (z + end) * 0.5f)))
+          blocked.push_back({z, end});
+      }
     }
     std::vector<ZInterval> merged = MergeIntervals(std::move(blocked));
 
@@ -833,10 +848,10 @@ bool ReachField::Admits(const glm::vec3& p, float layerTolerance) const {
     float estimate = inf;
     if (!wall) {
       for (const auto& m : kMoves) {
-        float unused = 0.0f;
-        const float d = reachedPrice(cx + m[0], cz + m[1], &unused);
-        estimate = std::min(estimate, d + step * std::hypot(static_cast<float>(m[0]),
-                                                            static_cast<float>(m[1])));
+        float fromY = 0.0f;
+        const float d = reachedPrice(cx + m[0], cz + m[1], &fromY);
+        const float run = step * std::hypot(static_cast<float>(m[0]), static_cast<float>(m[1]));
+        estimate = std::min(estimate, d + run * WalkFactor(waterLevel, fromY, surfaceY[node]));
       }
     }
     corner[k] = std::isfinite(estimate) ? std::max(estimate, std::nextafter(budget, inf)) : inf;
@@ -852,14 +867,15 @@ bool ReachField::Admits(const glm::vec3& p, float layerTolerance) const {
       float height = p.y;
       const float reached = reachedPrice(cx, cz, &height);
       if (!std::isfinite(reached)) continue;
-      fallback = std::min(fallback, reached + glm::distance(glm::vec3(at.x, height, at.y), p));
+      const float hop = glm::distance(glm::vec3(at.x, height, at.y), p);
+      fallback = std::min(fallback, reached + hop * WalkFactor(waterLevel, height, p.y));
     }
   }
   for (const glm::vec4& seed : seeds) {
     const glm::vec3 at(seed);
     if (std::fabs(at.y - p.y) > layerTolerance) continue;
     if (glm::length(glm::vec2(at.x - p.x, at.z - p.z)) > 1.5f * step) continue;
-    fallback = std::min(fallback, seed.w + glm::distance(at, p));
+    fallback = std::min(fallback, seed.w + glm::distance(at, p) * WalkFactor(waterLevel, at.y, p.y));
   }
   if (fallback <= budget) return true;
   if (!priced) return false;
@@ -873,6 +889,7 @@ ReachField NavMesh::ComputeReachField(const glm::vec3& start, float budget, floa
   ReachField field;
   field.step = step;
   field.budget = budget;
+  field.waterLevel = ground_.waterLevel;
   if (budget <= 0.0f || step <= 0.0f) return field;
   if (blockers && (blockers->trajectories.empty() || blockers->dt <= 0.0f ||
                    blockers->speed <= 0.0f)) {
@@ -922,7 +939,7 @@ ReachField NavMesh::ComputeReachField(const glm::vec3& start, float budget, floa
     for (int ix = 0; ix < field.nx; ++ix) {
       const float x = field.minX + ix * field.step;
       const float z = field.minZ + iz * field.step;
-      field.surfaceY[iz * field.nx + ix] = ground_.HeightAt(x, z);
+      field.surfaceY[iz * field.nx + ix] = WalkHeight(x, z);
     }
   }
 
@@ -1059,7 +1076,9 @@ ReachField NavMesh::ComputeReachField(const glm::vec3& start, float budget, floa
     char& w = field.walkable[iz * field.nx + ix];
     if (w < 0) {
       const glm::vec3 p = field.Node(ix, iz);
-      if (!polygonMode_) {
+      if (ground_.TooDeep(p.y)) {
+        w = 0;
+      } else if (!polygonMode_) {
         w = IsWalkable(p.x, p.z) ? 1 : 0;
       } else if (p.x < region_.xMin || p.x > region_.xMax || p.z < region_.zMin ||
                  p.z > region_.zMax) {
@@ -1080,7 +1099,7 @@ ReachField NavMesh::ComputeReachField(const glm::vec3& start, float budget, floa
   // component over hilly terrain, matching FindPath's terrain-lifted paths.
   auto nodeWorld = [&](int ix, int iz) {
     glm::vec3 p = field.Node(ix, iz);
-    p.y = ground_.HeightAt(p.x, p.z);
+    p.y = WalkHeight(p.x, p.z);
     return p;
   };
 
@@ -1130,7 +1149,7 @@ ReachField NavMesh::ComputeReachField(const glm::vec3& start, float budget, floa
       const int z = static_cast<int>(std::lround((exit.z - field.minZ) / step));
       if (x < 0 || z < 0 || x >= field.nx || z >= field.nz || !nodeWalkable(x, z)) continue;
       const int idx = z * field.nx + x;
-      const float d = landing.cost + glm::distance(exit, nodeWorld(x, z));
+      const float d = landing.cost + WalkCost(ground_, exit, nodeWorld(x, z));
       if (d > budget || d >= field.dist[idx]) continue;
       field.dist[idx] = d;
       open.push({d, idx});
@@ -1148,10 +1167,11 @@ ReachField NavMesh::ComputeReachField(const glm::vec3& start, float budget, floa
         const glm::vec3 to = nodeWorld(jx, jz);
         // Sheer faces (stair/ramp/level sides) are not walkable.
         const float run = std::hypot(to.x - from.x, to.z - from.z);
-        const float midY = ground_.HeightAt(0.5f * (from.x + to.x), 0.5f * (from.z + to.z));
+        const float midY = WalkHeight(0.5f * (from.x + to.x), 0.5f * (from.z + to.z));
         const float half = constants::kMaxWalkSlope * 0.5f * run + 1e-3f;
         if (std::fabs(midY - from.y) > half || std::fabs(to.y - midY) > half) continue;
-        const float nd = d + glm::distance(from, to);
+        if (ground_.TooDeep(midY)) continue;
+        const float nd = d + WalkCost(ground_, from, to);
         const int jdx = jz * field.nx + jx;
         if (nd > budget || nd >= field.dist[jdx]) continue;
         bool clear = true;
@@ -1217,7 +1237,9 @@ ReachField NavMesh::ComputeReachField(const glm::vec3& start, float budget, floa
           sawWalkable = true;
           const float d = field.dist[iz * field.nx + ix];
           if (d > budget) continue;
-          best = std::min(best, d + std::hypot(x - foot.x, z - foot.z));
+          const float hop = std::hypot(x - foot.x, z - foot.z);
+          const float y = field.surfaceY[iz * field.nx + ix];
+          best = std::min(best, d + hop * WalkFactor(ground_.waterLevel, y, foot.y));
         }
       }
       // Routing crosses the foot point itself, so it must also be passable
@@ -1229,7 +1251,7 @@ ReachField NavMesh::ComputeReachField(const glm::vec3& start, float budget, floa
     for (size_t entry = 0; entry < walkSurfaces_.size(); ++entry) {
       for (const glm::vec3& connection : GroundConnectionPoints(static_cast<int>(entry))) {
         glm::vec3 groundConnection = connection;
-        groundConnection.y = ground_.HeightAt(connection.x, connection.z);
+        groundConnection.y = WalkHeight(connection.x, connection.z);
         float length = timedGroundCost(groundConnection);
         if (std::isinf(length)) continue;  // Blocked in time; this foot is out.
         if (length < 0.0f) {
@@ -1237,7 +1259,7 @@ ReachField NavMesh::ComputeReachField(const glm::vec3& start, float budget, floa
           if (!FindGroundPath(start, groundConnection, &path)) continue;
           length = 0.0f;
           for (size_t i = 0; i + 1 < path.size(); ++i) {
-            length += glm::distance(path[i], path[i + 1]);
+            length += WalkCost(ground_, path[i], path[i + 1]);
           }
         }
         length += glm::distance(groundConnection, connection);
@@ -1556,7 +1578,16 @@ ReachField NavMesh::ComputeReachField(const glm::vec3& start, float budget, floa
   return field;
 }
 
+float NavMesh::WalkHeight(float x, float z) const {
+  for (int i : bridges_) {
+    const auto& deck = walkSurfaces_[i];
+    if (SurfaceContains(i, x, z)) return SurfaceHeightAt(deck, x, z);
+  }
+  return ground_.HeightAt(x, z);
+}
+
 bool NavMesh::IsWalkable(float x, float z) const {
+  if (ground_.HasWater() && ground_.TooDeep(WalkHeight(x, z))) return false;
   if (!polygonMode_) return FindCellContaining(x, z) >= 0;
   if (x < region_.xMin || x > region_.xMax || z < region_.zMin || z > region_.zMax) return false;
   for (const auto& polygon : paddedPolygons_) {
@@ -1574,8 +1605,9 @@ int NavMesh::FindCellContaining(float x, float z) const {
 
 int NavMesh::FindWalkSurfaceContaining(float x, float z, float yHint) const {
   int best = -1;
-  float bestDy = std::fabs(ground_.HeightAt(x, z) - yHint) + 1e-4f;
+  float bestDy = std::fabs(WalkHeight(x, z) - yHint) + 1e-4f;
   for (int i : SurfaceCandidates(x, z)) {
+    if (ground_.HasWater() && walkSurfaces_[i].overpass) continue;
     if (!SurfaceContains(i, x, z)) continue;
     const float dy = std::fabs(SurfaceHeightAt(walkSurfaces_[i], x, z) - yHint);
     if (dy <= bestDy) {
@@ -1588,7 +1620,7 @@ int NavMesh::FindWalkSurfaceContaining(float x, float z, float yHint) const {
 
 float NavMesh::ResolveSurfaceY(float x, float z, float yHint) const {
   const int surface = FindWalkSurfaceContaining(x, z, yHint);
-  return surface >= 0 ? SurfaceHeightAt(walkSurfaces_[surface], x, z) : ground_.HeightAt(x, z);
+  return surface >= 0 ? SurfaceHeightAt(walkSurfaces_[surface], x, z) : WalkHeight(x, z);
 }
 
 namespace {
@@ -1601,6 +1633,7 @@ std::vector<glm::vec3> NavMesh::GroundConnectionPoints(int surface,
   if (surface < 0 || static_cast<size_t>(surface) >= walkSurfaces_.size()) return {};
   const WalkSurface& patch = walkSurfaces_[surface];
   std::vector<glm::vec3> feet;
+  if (ground_.HasWater() && patch.overpass) return {};
   if (!patch.groundConnections.empty()) {
     feet = patch.groundConnections;
   } else if (patch.connectsToGround && !patch.vertices.empty()) {
@@ -1637,7 +1670,7 @@ std::vector<glm::vec3> NavMesh::GroundConnectionPoints(int surface,
   feet.erase(std::remove_if(feet.begin(), feet.end(),
                             [&](const glm::vec3& foot) {
                               return !ground_.Empty() &&
-                                     std::fabs(ground_.HeightAt(foot.x, foot.z) - foot.y) >
+                                     std::fabs(WalkHeight(foot.x, foot.z) - foot.y) >
                                          kFootOffGround;
                             }),
              feet.end());
@@ -2252,7 +2285,7 @@ bool NavMesh::FindPath(glm::vec3 start, glm::vec3 goal, std::vector<glm::vec3>* 
     for (const glm::vec3& connection :
          GroundConnectionPoints(static_cast<int>(entry), &endpoints)) {
       glm::vec3 groundConnection = connection;
-      groundConnection.y = ground_.HeightAt(connection.x, connection.z);
+      groundConnection.y = WalkHeight(connection.x, connection.z);
       std::vector<glm::vec3> groundPath, surfacePath, candidate;
       bool found = false;
       if (startSurface < 0) {
@@ -2271,7 +2304,7 @@ bool NavMesh::FindPath(glm::vec3 start, glm::vec3 goal, std::vector<glm::vec3>* 
       if (!found) continue;
       float length = 0.0f;
       for (size_t i = 0; i + 1 < candidate.size(); ++i) {
-        length += glm::distance(candidate[i], candidate[i + 1]);
+        length += WalkCost(ground_, candidate[i], candidate[i + 1]);
       }
       if (length < bestLength) {
         bestLength = length;
@@ -2297,10 +2330,10 @@ void NavMesh::AddLowDeckBlockers(float agentRadius) {
     // tier along its long sides: its corners read near-zero clearance while
     // the bore beneath was planned with full headroom. The clip below only
     // sees the corners and would block the whole road through the tunnel.
-    if (surface.terrain) continue;
+    if (surface.terrain || (ground_.HasWater() && surface.overpass)) continue;
     std::vector<glm::vec3> pts;
     for (const glm::vec3& v : surface.vertices) {
-      pts.emplace_back(v.x, v.z, v.y - ground_.HeightAt(v.x, v.z));  // (x, z, clearance)
+      pts.emplace_back(v.x, v.z, v.y - WalkHeight(v.x, v.z));  // (x, z, clearance)
     }
     // Sutherland-Hodgman against clearance >= lo, then clearance <= hi.
     auto clip = [](const std::vector<glm::vec3>& in, float level, bool keepAbove) {
@@ -2358,7 +2391,7 @@ bool NavMesh::GroundUnderLowDeck(float x, float z) const {
   // Below kFootSlack the deck is effectively at grade (a ramp foot or slab
   // edge), where the ground and the deck are the same place.
   constexpr float kFootSlack = 0.3f;
-  const float groundY = ground_.HeightAt(x, z);
+  const float groundY = WalkHeight(x, z);
   for (int i : SurfaceCandidates(x, z)) {
     if (!SurfaceContains(i, x, z)) continue;
     const float clearance = SurfaceHeightAt(walkSurfaces_[i], x, z) - groundY;
@@ -2515,10 +2548,12 @@ bool NavMesh::GroundSegmentWalkable(glm::vec2 a, glm::vec2 b) const {
   const float length = glm::distance(a, b);
   const int pieces = std::max(1, static_cast<int>(std::ceil(length / kSlopeSample)));
   const float ds = length / static_cast<float>(pieces);
-  float prev = ground_.HeightAt(a.x, a.y);
+  float prev = WalkHeight(a.x, a.y);
+  if (ground_.TooDeep(prev)) return false;
   for (int k = 1; k <= pieces; ++k) {
     const glm::vec2 p = a + (b - a) * (static_cast<float>(k) / static_cast<float>(pieces));
-    const float h = ground_.HeightAt(p.x, p.y);
+    const float h = WalkHeight(p.x, p.y);
+    if (ground_.TooDeep(h)) return false;
     if (std::fabs(h - prev) > constants::kMaxWalkSlope * ds + 1e-3f) return false;
     prev = h;
   }
@@ -2657,7 +2692,10 @@ bool NavMesh::FindSlopeAwareGroundPath(glm::vec3 start, glm::vec3 goal,
       if (jx < ix0 || jx > ix1 || jz < iz0 || jz > iz1) continue;
       const int jdx = indexOf(jx, jz);
       const glm::vec2 q = pointOf(jx, jz);
-      const float nd = dist[idx] + glm::distance(p, q);
+      const float edge = ground_.HasWater()
+          ? WalkCost(ground_, {p.x, WalkHeight(p.x, p.y), p.y}, {q.x, WalkHeight(q.x, q.y), q.y})
+          : glm::distance(p, q);
+      const float nd = dist[idx] + edge;
       if (nd >= dist[jdx]) continue;
       char& w = walkable[jdx];
       if (w < 0) w = pointWalkable(q) ? 1 : 0;
@@ -2678,12 +2716,13 @@ bool NavMesh::FindSlopeAwareGroundPath(glm::vec3 start, glm::vec3 goal,
   if (glm::distance(lattice.back(), g) > kEps) lattice.push_back(g);
 
   // Pull taut: from each kept point, jump to the farthest later point that is
-  // still a clear, walkable straight line.
-  constexpr size_t kLookahead = 48;
+  // still a clear, walkable straight line. On waterfront maps keep the
+  // weighted route: a shortcut through water can cost more than the detour.
+  const size_t lookahead = ground_.HasWater() ? 1 : 48;
   outPath->push_back(glm::vec3(s.x, 0.0f, s.y));
   size_t i = 0;
   while (i + 1 < lattice.size()) {
-    size_t j = std::min(lattice.size() - 1, i + kLookahead);
+    size_t j = std::min(lattice.size() - 1, i + lookahead);
     while (j > i + 1 && !(segmentClear(lattice[i], lattice[j]) &&
                           GroundSegmentWalkable(lattice[i], lattice[j]))) {
       --j;
@@ -2739,12 +2778,12 @@ bool NavMesh::FindGroundPath(glm::vec3 start, glm::vec3 goal,
 // linear interpolation between waypoints tracks the slope.
 void NavMesh::LiftGroundPathOntoTerrain(std::vector<glm::vec3>* outPath) const {
   if (ground_.Empty()) return;
-  constexpr float kTerrainPathStep = 1.0f;
+  const float kTerrainPathStep = ground_.HasWater() ? 0.25f : 1.0f;
   std::vector<glm::vec3> lifted;
   lifted.reserve(outPath->size() * 4);
   const auto isGroundLevel = [](const glm::vec3& p) { return std::fabs(p.y) < kEps; };
   const auto lift = [&](glm::vec3 p) {
-    if (isGroundLevel(p)) p.y = ground_.HeightAt(p.x, p.z);
+    if (isGroundLevel(p)) p.y = WalkHeight(p.x, p.z);
     return p;
   };
   for (size_t i = 0; i < outPath->size(); ++i) {
@@ -2758,7 +2797,7 @@ void NavMesh::LiftGroundPathOntoTerrain(std::vector<glm::vec3>* outPath) const {
     for (int k = 1; k < pieces; ++k) {
       const float t = static_cast<float>(k) / static_cast<float>(pieces);
       glm::vec3 p = a + (b - a) * t;
-      p.y = ground_.HeightAt(p.x, p.z);
+      p.y = WalkHeight(p.x, p.z);
       lifted.push_back(p);
     }
   }
@@ -2895,6 +2934,7 @@ std::vector<ReachField> SplitReachSheets(const ReachField& field) {
     ReachField sheet;
     sheet.step = field.step;
     sheet.budget = field.budget;
+    sheet.waterLevel = field.waterLevel;
     sheet.revision = field.revision;
     sheet.minX = field.minX + x0 * field.step;
     sheet.minZ = field.minZ + z0 * field.step;

@@ -171,6 +171,53 @@ void main() {
 }
 )");
 
+// Static bed samples supply depth. Only the draw pass sees the two
+// travelling waves (at most 3 cm combined), never the physics or nav.
+const char* kWaterVertex = R"(#version 300 es
+layout(location = 0) in vec3 aBed;
+uniform mat4 uVP;
+uniform float uLevel, uSeconds;
+out float depth;
+out vec2 xz;
+void main() {
+  xz = aBed.xz;
+  depth = uLevel - aBed.y;
+  float swell = 0.019 * sin(dot(xz, vec2(0.57, 1.9)) - 1.7 * uSeconds)
+              + 0.011 * sin(dot(xz, vec2(-1.2, 2.7)) - 2.1 * uSeconds);
+  float y = uLevel + swell * smoothstep(0.0, 0.35, depth);
+  gl_Position = uVP * vec4(aBed.x, y, aBed.z, 1.0);
+}
+)";
+
+const char* kWaterFragment = R"(#version 300 es
+precision highp float;
+in vec2 xz;
+in float depth;
+uniform float uSeconds, uWade;
+uniform int uDebug, uThermal;
+out vec4 color;
+void main() {
+  if (depth <= 0.0) discard;
+  if (uDebug != 0) {
+    // Half-metre depth contours, with the lethal edge in warm colours.
+    vec3 band = depth > uWade ? vec3(0.95, 0.28, 0.12) : vec3(0.05, 0.85, 0.9);
+    color = vec4(band * (0.6 + 0.4 * fract(2.0 * depth)), 0.85);
+    return;
+  }
+  vec2 p = xz - vec2(0.0, 0.66 * uSeconds);
+  float wave = sin(4.9 * p.y + 1.7 * sin(p.x * 1.8 + p.y + uSeconds * 0.3));
+  float crossWave = sin(dot(p, vec2(-2.7, 7.2)) + sin(p.x + 0.4 * uSeconds));
+  float crest = smoothstep(1.52, 2.0, wave + crossWave)
+              * (1.0 - smoothstep(0.08, 0.5, fwidth(p.y)));
+  float foam = 1.0 - smoothstep(0.015, 0.105, depth + 0.016 * wave);
+  float deep = smoothstep(0.0, 2.6, depth);
+  vec3 tint = mix(vec3(0.14, 0.62, 0.62), vec3(0.015, 0.19, 0.33), deep);
+  if (uThermal != 0) tint = vec3(0.48 - 0.16 * deep);
+  tint += vec3(0.024 * wave + 0.017 * crossWave + 0.21 * crest + 0.28 * foam);
+  color = vec4(tint, 0.45 + 0.28 * deep + 0.14 * foam);
+}
+)";
+
 // Unlit shader with a per-vertex color, for gradient overlays.
 const char* kColorVertexShaderSrc = R"(#version 300 es
 layout(location = 0) in vec3 aPos;
@@ -3473,6 +3520,33 @@ void BuildUrbanTierMeshes(const tactics::HeightField& hf,
   raised->SetChunkedMesh(raisedVertices, raisedIndices, kCullGridCells);
 }
 
+// Same diagonal as the ground. Keep the last partially wet triangle
+// and let the shader clip the exact shoreline at interpolated depth 0.
+void BuildWaterMesh(const tactics::HeightField& bed, LitTriangleMesh* mesh) {
+  std::vector<LitTriangleMesh::Vertex> vertices;
+  std::vector<GLuint> indices;
+  if (bed.HasWater()) {
+    std::vector<GLuint> index(bed.heights.size(), ~0u);
+    auto emit = [&](int i) {
+      if (index[i] == ~0u) {
+        index[i] = static_cast<GLuint>(vertices.size());
+        vertices.push_back({{bed.minX + (i % bed.nx) * bed.step, bed.heights[i],
+                             bed.minZ + (i / bed.nx) * bed.step}, {0, 1, 0}});
+      }
+      indices.push_back(index[i]);
+    };
+    for (int z = 1; z < bed.nz; ++z) {
+      for (int x = 1; x < bed.nx; ++x) {
+        int d = z * bed.nx + x, c = d - 1, b = d - bed.nx, a = b - 1;
+        if (std::min({bed.heights[a], bed.heights[b], bed.heights[c], bed.heights[d]})
+            >= bed.waterLevel) continue;
+        for (int i : {a, d, b, a, c, d}) emit(i);
+      }
+    }
+  }
+  mesh->SetMesh(vertices, indices);
+}
+
 // Triangulated terrain heightfield with central-difference normals, plus a
 // border skirt dropping below the lowest sample so the map edge reads as a
 // solid block instead of a paper-thin sheet. A city with levels is drawn
@@ -4619,6 +4693,7 @@ bool SceneRenderer::Init() {
     std::fprintf(stderr, "Failed to compile the shadow depth shader\n");
     return false;
   }
+  if (!waterShader_.Compile(kWaterVertex, kWaterFragment)) return false;
   if (!colorShader_.Compile(kColorVertexShaderSrc, kColorFragmentShaderSrc)) {
     std::fprintf(stderr, "Failed to compile the vertex-color shader\n");
     return false;
@@ -4653,6 +4728,7 @@ bool SceneRenderer::Init() {
   fovConeMesh_.Init();
   aimOverlayMesh_.Init();
   terrainMesh_.Init();
+  waterMesh_.Init();
   terrainRaisedMesh_.Init();
   tunnelRoofMesh_.Init();
   terrainRoadMesh_.Init();
@@ -4746,6 +4822,7 @@ void SceneRenderer::Destroy() {
   fovKeySidewalks_.clear();
   fovKeyMapHalfExtent_ = 0.0f;
   terrainMesh_.Destroy();
+  waterMesh_.Destroy();
   terrainRaisedMesh_.Destroy();
   tunnelRoofMesh_.Destroy();
   terrainRoadMesh_.Destroy();
@@ -5151,9 +5228,10 @@ void SceneRenderer::UpdateDebris(const tactics::GameLogic& game) {
     // A blast inside a round runs on the round clock alone, so it starts
     // from the launch pose on the frame it goes off, and a replay paused or
     // scrubbed anywhere -- that first frame included -- shows that moment.
-    float t = tactics::DebrisRoundAge(c, game.RoundNumber(),
-                                      game.Mode() == tactics::InputMode::Executing,
-                                      game.ExecutionElapsed());
+    const bool resolving = game.Mode() == tactics::InputMode::Executing ||
+                           game.Mode() == tactics::InputMode::GameOver;
+    float t = tactics::DebrisRoundAge(c, game.RoundNumber(), resolving, game.ExecutionElapsed(),
+                                      game.GetScene().ground.HasWater());
     if (t < 0.0f) {
       // Outside a round (debug detonation while planning): run the fall once
       // on a local clock from when this renderer first saw it.
@@ -5335,8 +5413,10 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   const bool terrainChanged =
       terrainKey_.heights != terrain.heights || terrainKey_.nx != terrain.nx ||
       terrainKey_.nz != terrain.nz || terrainKey_.minX != terrain.minX ||
-      terrainKey_.minZ != terrain.minZ || terrainKey_.step != terrain.step;
+      terrainKey_.minZ != terrain.minZ || terrainKey_.step != terrain.step ||
+      terrainKey_.waterLevel != terrain.waterLevel;
   if (terrainChanged) {
+    BuildWaterMesh(terrain, &waterMesh_);
     if (!terrain.Empty()) {
       BuildTerrainMesh(terrain, game.GetScene().terrainWalls, game.GetScene().terrainCutouts,
                        game.GetScene().terrainTunnels, &terrainMesh_, &terrainRaisedMesh_);
@@ -7486,6 +7566,24 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     }
   }
 
+  // Blend after solids, including submerged figures and rubble, before
+  // the overlays. The turn clock also works when scrubbing a server replay.
+  if (terrain.HasWater() && waterMesh_.HasGeometry()) {
+    waterShader_.Use();
+    waterShader_.SetMat4("uVP", viewProj);
+    waterShader_.SetFloat("uSeconds", static_cast<float>(game.ExecutionClock()));
+    waterShader_.SetFloat("uLevel", terrain.waterLevel);
+    waterShader_.SetFloat("uWade", tactics::HeightField::kWadeDepth);
+    waterShader_.SetInt("uDebug", overlays.navMeshDebug ? 1 : 0);
+    waterShader_.SetInt("uThermal", debug.thermal ? 1 : 0);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glDepthMask(GL_FALSE);
+    waterMesh_.Draw();
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
+  }
+
   if (debug.thermal) ApplyThermalSensor(sceneX, sceneY, width, height);
 
   // Navmesh boundary debug overlay (opaque lines, depth-tested like the
@@ -8452,6 +8550,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
               });
     size_t begin = 0;
     for (const tactics::PathRide& ride : sorted) {
+      if (ride.Wading()) continue;
       const size_t seg = static_cast<size_t>(std::max(ride.segment, 0));
       if (seg + 1 >= path.size() || seg < begin) continue;
       drawRange(begin, seg, walkColor);

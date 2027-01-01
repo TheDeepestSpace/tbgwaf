@@ -269,6 +269,7 @@ class SceneRenderer {
  private:
   Shader unlitShader_;
   Shader litShader_;
+  Shader waterShader_;
   Shader figureLitShader_;
   Shader colorShader_;
   Shader coneSurfaceShader_;
@@ -417,6 +418,7 @@ class SceneRenderer {
   // reuse the same storage address (e.g. stack-allocated GameLogic
   // instances), which an address key would mistake for "unchanged".
   LitTriangleMesh terrainMesh_;
+  LitTriangleMesh waterMesh_;
   LitTriangleMesh terrainRaisedMesh_;  // Concrete level tops and cliff faces of a city.
   // Slabs restoring the level over each tunnel bore (issue #156), grouped
   // by roof walk-surface index so the camera see-through pass can skip a

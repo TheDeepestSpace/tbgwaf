@@ -294,6 +294,7 @@
             fig.appendChild(cap);
             if (m) {
               var kind = /^oil_rig_/.test(m[1]) ? "oil-rig" : m[1] === "hilly" ? "hills"
+                         : m[1] === "water_shore" ? "shore" : /^water_/.test(m[1]) ? "river"
                          : /_x4$/.test(m[1]) ? "urban-x4" : "urban";
               fig.title = "Click to view in 3D";
               fig.onclick = function () {

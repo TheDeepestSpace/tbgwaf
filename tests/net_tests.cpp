@@ -149,12 +149,39 @@ void TestThrowAction() {
   const Action back = net::PlanToAction(*game.FindUnit(0));
   CHECK(back.kind == ActionKind::Throw && back.aimPoint && glm::distance(*back.aimPoint, *t.aimPoint) < 1e-5f);
 
-  // Rejections are atomic: the earlier throw plan survives.
+  // Airburst fuse (issue #513): on the wire, applied, echoed back.
+  {
+    Action burst = t;
+    burst.fuse = 1.0f;
+    Json bj;
+    CHECK(Json::Parse(net::EncodeAction(burst).Dump(), &bj));
+    Action parsed;
+    CHECK(net::ParseAction(bj, &parsed, &err) && parsed.fuse && *parsed.fuse == 1.0f);
+    CHECK(net::ApplyPlanAction(game, Team::Blue, parsed, &err));
+    CHECK(std::fabs(game.FindUnit(0)->plan.throwFuse - 1.0f) < 1e-4f);
+    const Action echo = net::PlanToAction(*game.FindUnit(0));
+    CHECK(echo.fuse && std::fabs(*echo.fuse - 1.0f) < 1e-4f);
+    // Old messages carry no fuse: the full one.
+    CHECK(net::ApplyPlanAction(game, Team::Blue, t, &err));
+    CHECK(game.FindUnit(0)->plan.throwFuse == 0.0f);
+    CHECK(!net::PlanToAction(*game.FindUnit(0)).fuse);
+    Json badFuse;
+    CHECK(Json::Parse(R"({"t":"throw","unit":0,"aim":[1,0,1],"fuse":-1})", &badFuse));
+    CHECK(!net::ParseAction(badFuse, &parsed, &err));
+  }
+
+  // Past the range (issue #513): clamped to the farthest point that way, not nacked.
   Action far = Make(ActionKind::Throw, 0);
   far.aimPoint = base + glm::vec3(constants::kThrowRange + 5.0f, 0.0f, 0.0f);
-  CHECK(!net::ApplyPlanAction(game, Team::Blue, far, &err));
+  CHECK(net::ApplyPlanAction(game, Team::Blue, far, &err));
   CHECK(game.FindUnit(0)->plan.type == PlannedActionType::Throw);
-  CHECK(game.FindUnit(0)->plan.aimPoint == *t.aimPoint);
+  {
+    const glm::vec3 aim = game.FindUnit(0)->plan.aimPoint;
+    CHECK(std::fabs(glm::length(glm::vec2(aim.x - base.x, aim.z - base.z)) -
+                    constants::kThrowRange) < 0.01f);
+  }
+  // Rejections are atomic: the earlier throw plan survives.
+  CHECK(net::ApplyPlanAction(game, Team::Blue, t, &err));
   game.FindUnit(1)->grenades = 0;
   Action dry = Make(ActionKind::Throw, 1);
   dry.aimPoint = game.FindUnit(1)->position + glm::vec3(5.0f, 0.0f, 0.0f);

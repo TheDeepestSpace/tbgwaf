@@ -8391,23 +8391,98 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
                   glm::vec4(0.9f, 0.15f, 0.15f, 1.0f));
   }
   // Throw arc + blast radius ring; a ring is a flat polyline at the landing
-  // height, drawn with the same line routine as move paths.
-  const auto drawThrow = [&](const tactics::ThrowPreview& throwPreview, float alpha) {
-    static const std::vector<tactics::PathRide> kNoThrowRides;
-    const glm::vec4 color(pathGreen, alpha);
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    drawMovePath(throwPreview.arc, kNoThrowRides, color);
+  // height, drawn with the same line routine as move paths. Whatever of the
+  // flight falls past this round's 5 s mark (arc, bounce marks, blast ring)
+  // is drawn dotted: that part plays out next turn (issue #513). A small
+  // ball marks where the grenade goes off -- on the ground, or mid-air for
+  // an airburst.
+  static const std::vector<tactics::PathRide> kNoThrowRides;
+  const auto drawDashed = [&](const std::vector<glm::vec3>& line, const glm::vec4& color) {
+    constexpr float kDash = 0.35f;
+    constexpr float kGap = 0.3f;
+    if (line.size() < 2) return;
+    std::vector<glm::vec3> dash{line.front()};
+    bool on = true;
+    float left = kDash;  // Of the current dash / gap.
+    for (size_t i = 0; i + 1 < line.size(); ++i) {
+      const glm::vec3 a = line[i];
+      const glm::vec3 b = line[i + 1];
+      const float len = glm::distance(a, b);
+      float pos = 0.0f;
+      while (len - pos > left) {
+        pos += left;
+        const glm::vec3 p = glm::mix(a, b, pos / len);
+        if (on) {
+          dash.push_back(p);
+          drawMovePath(dash, kNoThrowRides, color);
+          dash.clear();
+        } else {
+          dash.assign(1, p);
+        }
+        on = !on;
+        left = on ? kDash : kGap;
+      }
+      left -= len - pos;
+      if (on) dash.push_back(b);
+    }
+    if (on && dash.size() >= 2) drawMovePath(dash, kNoThrowRides, color);
+  };
+  const auto ringAround = [](const glm::vec3& centre, float radius) {
     std::vector<glm::vec3> ring;
     constexpr int kRingSegments = 32;
     for (int i = 0; i <= kRingSegments; ++i) {
       const float a = 6.2831853f * static_cast<float>(i) / static_cast<float>(kRingSegments);
-      ring.push_back(throwPreview.landing + glm::vec3(std::cos(a), 0.05f, std::sin(a)) *
-                                                glm::vec3(throwPreview.blastRadius, 1.0f,
-                                                          throwPreview.blastRadius));
+      ring.push_back(centre + glm::vec3(std::cos(a) * radius, 0.05f, std::sin(a) * radius));
     }
-    drawMovePath(ring, kNoThrowRides, color);
-    for (const glm::vec3& b : throwPreview.bounces) DrawHighlightOnSurface(b, color);
+    return ring;
+  };
+  const auto drawThrow = [&](const tactics::ThrowPreview& throwPreview, float alpha) {
+    if (throwPreview.arc.empty()) return;
+    const glm::vec4 color(pathGreen, alpha);
+    unlitShader_.Use();
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    // Seconds after release at which the next turn begins.
+    const float split = tactics::constants::kRoundDuration - throwPreview.releaseAt;
+    if (split >= throwPreview.fuse) {
+      drawMovePath(throwPreview.arc, kNoThrowRides, color);
+    } else {
+      const float dt = tactics::constants::kSimStepSeconds;
+      const glm::vec3 cut = tactics::ThrowPositionAt(throwPreview, std::max(split, 0.0f));
+      const size_t last = throwPreview.arc.size() - 1;
+      const size_t k = split <= 0.0f ? 0 : std::min(last, static_cast<size_t>(split / dt));
+      if (split > 0.0f) {
+        std::vector<glm::vec3> now(throwPreview.arc.begin(), throwPreview.arc.begin() + k + 1);
+        now.push_back(cut);
+        drawMovePath(now, kNoThrowRides, color);
+      }
+      std::vector<glm::vec3> next{cut};
+      next.insert(next.end(), throwPreview.arc.begin() + std::min(last, k + 1),
+                  throwPreview.arc.end());
+      drawDashed(next, color);
+    }
+    const std::vector<glm::vec3> ring = ringAround(throwPreview.landing, throwPreview.blastRadius);
+    if (throwPreview.fuse > split) {
+      drawDashed(ring, color);
+    } else {
+      drawMovePath(ring, kNoThrowRides, color);
+    }
+    for (size_t i = 0; i < throwPreview.bounces.size(); ++i) {
+      const float at = i < throwPreview.bounceTimes.size() ? throwPreview.bounceTimes[i] : 0.0f;
+      if (at > split) {
+        drawDashed(ringAround(throwPreview.bounces[i], 0.35f), color);
+      } else {
+        DrawHighlightOnSurface(throwPreview.bounces[i], color);
+      }
+    }
+    // The blast point.
+    unlitShader_.Use();
+    unlitShader_.SetMat4("uMVP", viewProj *
+                                     glm::translate(glm::mat4(1.0f), throwPreview.landing) *
+                                     glm::scale(glm::mat4(1.0f), glm::vec3(0.2f)));
+    unlitShader_.SetVec4("uColor", color);
+    sphereMesh_.Draw();
+    unlitShader_.SetMat4("uMVP", viewProj);
     glDisable(GL_BLEND);
   };
   if (overlays.throwPreview) drawThrow(*overlays.throwPreview, 1.0f);
@@ -8492,8 +8567,9 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
         }
         glDisable(GL_BLEND);
       }
-      if (unit.plan.type == tactics::PlannedActionType::Throw && unit.plan.hasAimPoint) {
-        drawThrow(game.CachedThrowFor(unit, unit.plan.aimPoint), 1.0f);
+      // Every throw of the chain, from where the chain leaves the figure.
+      for (const tactics::ThrowPreview& planned : game.PlannedThrowsFor(unit)) {
+        drawThrow(planned, 1.0f);
       }
       // Planned locked shots draw no line here: the shot cone aimed at the
       // target's torso (plus the "+" marker) is the whole preview, same as

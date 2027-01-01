@@ -9,10 +9,17 @@
 //                         action menu, team label, Visual button)
 //   3. squad panel       (ui::DrawSquadPanel; only when `squadPanel`)
 //   4. turn timeline     (ui::DrawTimeline; only when a timeline is given)
+//   5. rotation dome     (ui::DrawRotationDome; `rotationDome`, default on)
+//   6. net status line   (server mode: RemoteClient::StatusText(), if any)
+//   7. Leave room button (web client that entered the match from the menu)
+// Everything the player sees over a gameplay pane goes through here; what
+// src/main.cpp still draws on its own is listed, with the reason, in
+// tests/hud_tests.cpp (kAppOnlyOverlays), which fails on anything else.
 // Const w.r.t. the game / timeline: every press comes back in PaneHudResult
-// for the caller to apply. Must run between ImGui::NewFrame() and Render().
+// for the caller to apply (only a rotation-dome drag writes `camera`). Must run between ImGui::NewFrame() and Render().
 
 #include <optional>
+#include <string>
 
 #include "game/GameLogic.h"
 #include "game/TurnTimeline.h"
@@ -22,13 +29,17 @@
 
 namespace ui {
 
+// The app's "Rotation dome" debug-panel flag starts on (issue #298); callers
+// without a debug panel (the films) use this value.
+inline constexpr bool kRotationDomeDefault = true;
+
 struct PaneHudInput {
   const tactics::GameLogic* game = nullptr;  // What the pane shows (live or replay).
   tactics::Team team = tactics::Team::Blue;
   bool planning = false;  // Plan input open for this pane (not executing / replay / locked).
   PaneRect rect;
   int windowHeight = 0;
-  const gfx::OrbitCamera* camera = nullptr;
+  gfx::OrbitCamera* camera = nullptr;  // Rotation dome drags rotate it.
   double time = 0.0;  // Seconds; animates trackers and card frames.
   const tactics::TeamVisibility* visibility = nullptr;  // Pane fog; null = fog off.
   const NetHudInfo* net = nullptr;                      // Server mode commit handshake.
@@ -38,6 +49,11 @@ struct PaneHudInput {
   std::optional<int> squadForceHoverUnit;   // ... and card hover.
   const tactics::TurnTimeline* timeline = nullptr;
   const tactics::TimelinePlayback* playback = nullptr;  // Required with `timeline`.
+  bool rotationDome = kRotationDomeDefault;
+  bool domeBlackHot = false;  // Black-hot thermal view: the dome's dark green.
+  int paneId = 0;             // Per-pane ImGui window ids (dome).
+  std::string statusText;     // Net status line, bottom centre; empty = none.
+  bool leaveRoom = false;     // "Leave room" button, top-left.
 };
 
 // Which panels actually drew something this frame (a panel the game shows
@@ -47,6 +63,9 @@ struct PaneHudPanels {
   bool roundPanel = false;  // Round panel, or the Game Over panel.
   bool squadPanel = false;  // Squad window begun (cards or collapsed title bar).
   bool timeline = false;    // Timeline strip window.
+  bool rotationDome = false;
+  bool statusLine = false;
+  bool leaveRoom = false;
 };
 
 struct PaneHudResult {
@@ -56,6 +75,7 @@ struct PaneHudResult {
   HudLayout layout;            // HUD + timeline buttons drawn this frame.
   SquadPanelLayout squadLayout;
   float roundPanelBottom = 2.0f;  // Round panel's bottom edge (unchanged at game over).
+  bool leaveRoomPressed = false;
   PaneHudPanels drawn;
 };
 
@@ -65,7 +85,8 @@ PaneHudResult DrawPaneHud(const PaneHudInput& in);
 // from what was drawn): the HUD and round/game-over panel always; trackers
 // when a living figure the pane shows projects inside the pane; the squad
 // panel when enabled and the team has figures; the timeline once it has a
-// tick. Returns a short reason naming the first missing panel, or empty.
+// tick; the rotation dome, status line and Leave room button when asked for.
+// Returns a short reason naming the first missing panel, or empty.
 const char* MissingPaneHudPanel(const PaneHudInput& in, const PaneHudPanels& drawn);
 
 }  // namespace ui

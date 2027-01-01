@@ -574,6 +574,7 @@ int PaneForX(int x, int paneCount, int windowWidth) {
 // disc with its unit id -- to keep the recorded runs reviewable. Drawn on
 // ImGui's background list, under every HUD window and tracker. Enemy figures
 // follow the pane's fog like the real render does.
+// app-only overlay: hud-only-figure-markers
 void DrawHudOnlyFigureMarkers(const tactics::GameLogic& game, Team paneTeam,
                               const TeamVisibility* visibility, const PaneRect& rect,
                               int windowHeight, const gfx::OrbitCamera& camera) {
@@ -1261,7 +1262,8 @@ int main() {
 #endif
 
   // Local-only debug panel state (defaults: FOV and shadows on, FPS shown).
-  bool showRotationDome = true;  // Debug-panel flag (issue #298); on by default.
+  // Debug-panel flag (issue #298); on by default, like the films (ui::DrawPaneHud).
+  bool showRotationDome = ui::kRotationDomeDefault;
   gfx::RenderDebugOptions debugOptions;
   debugOptions.diorama = true;  // PR #485: tilt-shift + vignette on by default.
   debugOptions.distantCity = true;  // Issue #397: skyline beyond the playable map.
@@ -2023,6 +2025,7 @@ int main() {
     // holds whatever map was there before, so none of the scene is drawn.
     if (screen == tbgwaf_flow::State::Gameplay && remoteMode && remote->resumeLoading()) {
       const bool lost = remote->status() == tactics::net::RemoteClient::Status::Disconnected;
+      // app-only overlay: resume-loading
       const bool back = tactics::ui::DrawResumeLoading(
           windowWidth, windowHeight, resumeThumbnail,
           lost ? "Could not reach the server." : "Resuming...");
@@ -2063,6 +2066,7 @@ int main() {
       builderCamera.Update(static_cast<float>(nowTicks - lastFrameTicks) / 1000.0f);
       lastFrameTicks = nowTicks;
 
+      // app-only overlay: builder-editor
       const tactics::ui::BuilderEditorActions editor =
           tactics::ui::DrawBuilderEditor(&bs, &builderEditor, windowWidth, windowHeight);
 
@@ -2140,6 +2144,7 @@ int main() {
         builderPreview.UpdateSightingMemory(0.0f);
         builderPreviewKey = key;
       }
+      // app-only overlay: builder-editor
       tactics::ui::DrawBuilderViewportOverlay(bs, builderEditor, builderCamera, editorRect,
                                               windowHeight);
       gfx::PaneOverlays overlays;
@@ -2147,6 +2152,7 @@ int main() {
       if (const Unit* selected = builderPreview.FindUnit(builderEditor.selectedFigure)) {
         overlays.selectionHighlight = selected->position;
         // The selected figure gets the same tracker box as in a match.
+        // app-only overlay: builder-editor
         ui::DrawFigureTracker(*selected, ui::FigureTrackerState::Selected, /*animate=*/true,
                               ImGui::GetTime(), editorRect, windowHeight, builderCamera);
       }
@@ -2196,6 +2202,7 @@ int main() {
         gamesListChanged = false;
         for (auto& row : gamesMenu.rows) row.thumbnailTexture = gameThumbnails.Texture(row.id);
       }
+      // app-only overlay: menu-screens
       std::optional<tbgwaf_flow::Event> flowEvent =
           tactics::ui::DrawMenu(screen, windowWidth, windowHeight, &mapSeed,
                                 !onlineServerUrl.empty(), &roomForm, &builderMenu, &gamesMenu);
@@ -2642,6 +2649,7 @@ int main() {
     ui::HudLayout hudLayout0;
     if (hudOnlyRender) {
       for (int pane = 0; pane < paneCount; ++pane) {
+        // app-only overlay: hud-only-figure-markers
         DrawHudOnlyFigureMarkers(*paneGame[pane], paneTeam(pane),
                                  fogActive ? &paneVisibility[pane] : nullptr, paneRects[pane],
                                  windowHeight, cameras[pane]);
@@ -2681,7 +2689,18 @@ int main() {
       // one player can replay while the other plans.
       hudIn.timeline = &timeline;
       hudIn.playback = &timelinePlayback[pane];
+      // Camera-rotation dome (issue #298): debug-panel flag, on by default.
+      hudIn.rotationDome = showRotationDome;
+      hudIn.domeBlackHot = debugOptions.thermal && debugOptions.thermalBlackHot;
+      hudIn.paneId = pane;
+      // Server mode's status line and the web client's Leave room button
+      // belong to the (single) first pane.
+      if (pane == 0 && remoteMode) hudIn.statusText = remote->StatusText();
+      hudIn.leaveRoom = pane == 0 && connectedFromMenu;
       const ui::PaneHudResult paneHud = ui::DrawPaneHud(hudIn);
+#ifdef __EMSCRIPTEN__
+      if (paneHud.leaveRoomPressed) tbgwaf_reload_page();
+#endif
       if (pane == 0) {
         hudLayout0 = paneHud.layout;
         squadPanelLayout = paneHud.squadLayout;
@@ -2823,6 +2842,7 @@ int main() {
 
     // Pane divider. Both teams plan at once, so there's no "inactive side"
     // to dim -- each pane is always its own player's live view.
+    // app-only overlay: pane-divider
     if (paneCount == 2) {
       ImGui::GetForegroundDrawList()->AddLine(
           ImVec2(static_cast<float>(paneRects[1].x), 0.0f),
@@ -2830,32 +2850,6 @@ int main() {
           IM_COL32(255, 255, 255, 60), 2.0f);
     }
 
-    if (connectedFromMenu) {
-#ifdef __EMSCRIPTEN__
-      ImGui::SetNextWindowPos(ImVec2(10.0f, 8.0f), ImGuiCond_Always);
-      ImGui::SetNextWindowBgAlpha(0.5f);
-      ImGui::Begin("##leaveroom", nullptr,
-                   ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
-                       ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove);
-      if (ImGui::Button("Leave room")) tbgwaf_reload_page();
-      ImGui::End();
-#endif
-    }
-    if (remoteMode) {
-      const std::string statusText = remote->StatusText();
-      if (!statusText.empty()) {
-        ImGui::SetNextWindowPos(
-            ImVec2(static_cast<float>(paneRects[0].x + paneRects[0].width / 2),
-                   static_cast<float>(windowHeight) - 12.0f),
-            ImGuiCond_Always, ImVec2(0.5f, 1.0f));
-        ImGui::SetNextWindowBgAlpha(0.7f);
-        ImGui::Begin("##netstatus", nullptr,
-                     ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |
-                         ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings);
-        ImGui::TextUnformatted(statusText.c_str());
-        ImGui::End();
-      }
-    }
 
     // --- Dispatch deferred input, now that WantCaptureMouse reflects the UI
     // actually built this frame. ---
@@ -3158,11 +3152,6 @@ int main() {
       tbgwaf_hud_publish(json.c_str());
     }
 #endif
-    if (showRotationDome) {
-      for (int pane = 0; pane < paneCount; ++pane)
-        ui::DrawRotationDome(cameraForPane(pane), paneRects[pane], static_cast<float>(windowHeight),
-                             pane, debugOptions.thermal && debugOptions.thermalBlackHot);
-    }
     // Anchored under the Round panel so it follows collapse/expand.
     // emscripten_get_heap_size() just reads the current memory size, so it is
     // cheap enough to call every frame.
@@ -3194,6 +3183,7 @@ int main() {
     const int wasAoPreset = aoPresetIndex;
     const gfx::VoxelAoSettings wasVoxelAo = debugOptions.voxelAo;
     bool lightingReset = false;
+    // app-only overlay: debug-panel
     ui::DrawDebugPanel(debugOptions, aoPresetIndex, lightingReset, darkMode,
                        showFps, showRotationDome,
                        showServerMemory, smoothedFps, frameMs, fovMs, frameStats, &bombPanel,
@@ -3239,6 +3229,7 @@ int main() {
         const bool connected =
             remote->status() != tactics::net::RemoteClient::Status::Disconnected &&
             remote->status() != tactics::net::RemoteClient::Status::Rejected;
+        // app-only overlay: server-memory-panel
         ui::DrawServerMemoryPanel(serverMemoryMib, static_cast<float>(windowWidth),
                                   connected ? "Waiting for server samples..."
                                             : "Not connected to the server");
@@ -3311,6 +3302,7 @@ int main() {
       const glm::vec3 bombAt = remoteMode ? bombPanel.position : game.GetDebugBomb()->position;
       const bool bombArmed =
           remoteMode ? remoteBombArmed : game.GetDebugBomb()->detonateAt >= 0.0f;
+      // app-only overlay: debug-bomb-marker
       ImDrawList* fg = ImGui::GetForegroundDrawList();
       for (int pane = 0; pane < paneCount; ++pane) {
         const glm::vec2 at = ui::WorldToWindow(bombAt, cameraForPane(pane),
@@ -3331,6 +3323,7 @@ int main() {
         const tactics::ThrowPreview flight = tactics::SimulateDebugGrenade(
             eye, dir, game.GetScene().obstacles, game.GetScene().walkSurfaces,
             game.GetScene().ground);
+        // app-only overlay: debug-grenade-aim
         ImDrawList* fg = ImGui::GetForegroundDrawList();
         const ImU32 color = IM_COL32(255, 200, 40, 230);
         const PaneRect& rect = paneRects[debugGrenadeAimPane];
@@ -3360,6 +3353,7 @@ int main() {
       // Top-right: the Round panel holds the top-left corner.
       ImGui::SetNextWindowPos(ImVec2(windowWidth - 10.0f, 10.0f), ImGuiCond_Always,
                               ImVec2(1.0f, 0.0f));
+      // app-only overlay: builder-game-panel
       ImGui::Begin("Builder game", nullptr,
                    ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
                        ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings |

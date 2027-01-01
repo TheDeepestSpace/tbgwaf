@@ -12,6 +12,10 @@
 #include <string>
 #include <utility>
 #include <cstdio>
+#include <fstream>
+#include <regex>
+#include <set>
+#include <sstream>
 #include <vector>
 
 #include <imgui.h>
@@ -243,6 +247,8 @@ void TestPaneHudDrawsEveryPanel() {
   in.squadForceCollapsed = false;
   in.timeline = &timeline;
   in.playback = &playback;
+  in.statusText = "Opponent is ready.";
+  in.leaveRoom = true;
   ui::PaneHudResult result;
   for (int i = 0; i < 3; ++i) {  // Auto-resize windows settle over a couple of frames.
     BeginFrame(960.0f, 540.0f);
@@ -253,6 +259,10 @@ void TestPaneHudDrawsEveryPanel() {
   CHECK(result.drawn.roundPanel);
   CHECK(result.drawn.squadPanel);
   CHECK(result.drawn.timeline);
+  CHECK(result.drawn.rotationDome);  // On by default, as in the app.
+  CHECK(result.drawn.statusLine);
+  CHECK(result.drawn.leaveRoom);
+  CHECK(!result.leaveRoomPressed);
   CHECK(result.squadLayout.cards.size() == 3);
   CHECK(result.layout.FindButton("Commit Round") != nullptr);
   CHECK(result.layout.FindButton("Live") != nullptr);  // Timeline buttons join the layout.
@@ -271,6 +281,145 @@ void TestPaneHudDrawsEveryPanel() {
   missing = result.drawn;
   missing.timeline = false;
   CHECK(std::string(ui::MissingPaneHudPanel(in, missing)) == "turn timeline");
+  missing = result.drawn;
+  missing.rotationDome = false;
+  CHECK(std::string(ui::MissingPaneHudPanel(in, missing)) == "rotation dome");
+  missing = result.drawn;
+  missing.statusLine = false;
+  CHECK(std::string(ui::MissingPaneHudPanel(in, missing)) == "net status line");
+  missing = result.drawn;
+  missing.leaveRoom = false;
+  CHECK(std::string(ui::MissingPaneHudPanel(in, missing)) == "Leave room button");
+
+  // The app's debug-panel toggle turns the dome off.
+  in.rotationDome = false;
+  BeginFrame(960.0f, 540.0f);
+  result = ui::DrawPaneHud(in);
+  ImGui::EndFrame();
+  CHECK(!result.drawn.rotationDome);
+  CHECK(std::string(ui::MissingPaneHudPanel(in, result.drawn)).empty());
+}
+
+namespace {
+
+std::vector<std::string> ReadLines(const std::string& relPath) {
+  std::ifstream file(std::string(TBGWAF_SOURCE_DIR) + "/" + relPath);
+  CHECK(file.good());
+  std::vector<std::string> lines;
+  for (std::string line; std::getline(file, line);) lines.push_back(line);
+  return lines;
+}
+
+// The code part of a line (no // comment; good enough for main.cpp, which
+// has no "//" inside the string literals these checks look at).
+std::string CodeOf(const std::string& line) {
+  const size_t comment = line.find("//");
+  return comment == std::string::npos ? line : line.substr(0, comment);
+}
+
+}  // namespace
+
+// Everything src/main.cpp draws during a frame besides ui::DrawPaneHud, and
+// why it is not in the shared pane HUD the integration films draw. Each
+// site in main.cpp carries a `// app-only overlay: <key>` comment (on the
+// line or up to four lines above); anything else that draws fails below.
+struct AppOnlyOverlay {
+  const char* key;
+  const char* reason;
+};
+const AppOnlyOverlay kAppOnlyOverlays[] = {
+    {"hud-only-figure-markers",
+     "HUD-only render mode (HUD input tests): a stand-in for the skipped 3D scene; films "
+     "render the scene"},
+    {"resume-loading", "Resume screen before the match starts (the film draws it too)"},
+    {"builder-editor", "Builder editor screen, not a match pane"},
+    {"menu-screens", "menu screens, not a match pane (the film draws them via ui::DrawMenu)"},
+    {"pane-divider", "line between the two local panes; server matches and films are one pane"},
+    {"debug-panel", "debug panel (dev tool)"},
+    {"server-memory-panel", "server memory plot, a debug-panel toggle (dev tool)"},
+    {"debug-bomb-marker", "debug bomb marker (debug-panel tool)"},
+    {"debug-grenade-aim", "debug camera-grenade aim preview (debug-panel tool)"},
+    {"builder-game-panel", "builder hotseat games only, which are local (no server, no film)"},
+};
+
+// Issue #544: main.cpp must not draw a match-pane overlay outside the
+// shared ui::DrawPaneHud (which the films call), unless the overlay is on
+// the app-only list above -- the rotation dome was once drawn that way and
+// the films silently lacked it.
+void TestMainDrawsOverlaysOnlyThroughPaneHud() {
+  const std::vector<std::string> lines = ReadLines("src/main.cpp");
+  const std::regex drawSite(
+      R"(\bDraw[A-Z]\w*\(|ImGui::Begin[A-Za-z]*\(|Get(Foreground|Background)DrawList\()");
+  const std::regex tag(R"(// app-only overlay: ([a-z-]+))");
+  std::set<std::string> known, used;
+  for (const AppOnlyOverlay& overlay : kAppOnlyOverlays) known.insert(overlay.key);
+  int paneHudCalls = 0;
+  for (size_t i = 0; i < lines.size(); ++i) {
+    const std::string code = CodeOf(lines[i]);
+    if (!std::regex_search(code, drawSite)) continue;
+    if (code.find("ui::DrawPaneHud(") != std::string::npos) {
+      ++paneHudCalls;
+      continue;
+    }
+    std::string key;
+    for (size_t j = i + 1; j-- > 0 && i - j <= 4;) {
+      std::smatch m;
+      if (std::regex_search(lines[j], m, tag)) {
+        key = m[1];
+        break;
+      }
+    }
+    if (key.empty() || !known.count(key)) {
+      std::fprintf(stderr,
+                   "src/main.cpp:%zu draws outside ui::DrawPaneHud (%s): move it into "
+                   "src/ui/PaneHud.cpp, or tag it `// app-only overlay: <key>` and list the key "
+                   "in kAppOnlyOverlays with the reason\n  %s\n",
+                   i + 1, key.empty() ? "no app-only tag" : ("unknown key " + key).c_str(),
+                   lines[i].c_str());
+      CHECK(false && "unlisted overlay in src/main.cpp");
+      continue;
+    }
+    used.insert(key);
+  }
+  CHECK(paneHudCalls == 1);
+  for (const std::string& key : known) {
+    if (!used.count(key)) std::fprintf(stderr, "kAppOnlyOverlays: stale key %s\n", key.c_str());
+    CHECK(used.count(key));
+  }
+}
+
+// Issue #544: the film must feed ui::DrawPaneHud everything the app feeds
+// it (else a panel the app turns on stays off in the film), and the app's
+// dome flag starts at the value the films use.
+void TestFilmSetsEveryPaneHudInputTheAppSets() {
+  const std::regex assign(R"(\b(hudIn|in)\.(\w+)\s*=[^=])");
+  auto fields = [&](const std::string& path, const std::string& var) {
+    std::set<std::string> out;
+    for (const std::string& line : ReadLines(path)) {
+      const std::string code = CodeOf(line);
+      for (auto it = std::sregex_iterator(code.begin(), code.end(), assign);
+           it != std::sregex_iterator(); ++it) {
+        if ((*it)[1] == var) out.insert((*it)[2]);
+      }
+    }
+    return out;
+  };
+  const std::set<std::string> app = fields("src/main.cpp", "hudIn");
+  const std::set<std::string> film = fields("tests/visual/integration_visual_main.cpp", "in");
+  CHECK(app.count("rotationDome") && app.count("statusText") && app.count("leaveRoom"));
+  for (const std::string& field : app) {
+    if (!film.count(field)) {
+      std::fprintf(stderr, "main.cpp sets PaneHudInput::%s; the film does not\n", field.c_str());
+    }
+    CHECK(film.count(field));
+  }
+  bool domeDefault = false;
+  for (const std::string& line : ReadLines("src/main.cpp")) {
+    if (line.find("bool showRotationDome = ui::kRotationDomeDefault;") != std::string::npos) {
+      domeDefault = true;
+    }
+  }
+  CHECK(domeDefault);
 }
 
 int main(int argc, char** argv) {
@@ -284,6 +433,8 @@ int main(int argc, char** argv) {
       TBG_TEST(TestTrackerRectHitTesting),
       TBG_TEST(TestVisualPresetPopup),
       TBG_TEST(TestPaneHudDrawsEveryPanel),
+      TBG_TEST(TestMainDrawsOverlaysOnlyThroughPaneHud),
+      TBG_TEST(TestFilmSetsEveryPaneHudInputTheAppSets),
   };
   const bool ok = RunSelectedTests(argc, argv, cases);
   ImGui::DestroyContext();

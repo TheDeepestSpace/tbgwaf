@@ -1,11 +1,13 @@
 #include "ui/PaneHud.h"
 
+#include <imgui.h>
+
 namespace ui {
 
 PaneHudResult DrawPaneHud(const PaneHudInput& in) {
   PaneHudResult out;
   const tactics::GameLogic& game = *in.game;
-  const gfx::OrbitCamera& camera = *in.camera;
+  gfx::OrbitCamera& camera = *in.camera;
 
   // Figure state trackers (2D boxes over the pane team's own figures and
   // every seen enemy figure; these replaced the 3D ground rings).
@@ -36,6 +38,41 @@ PaneHudResult DrawPaneHud(const PaneHudInput& in) {
     out.layout.buttons.insert(out.layout.buttons.end(), timelineLayout.buttons.begin(),
                               timelineLayout.buttons.end());
   }
+
+  // Camera-rotation dome (issue #298), bottom-right of the pane.
+  if (in.rotationDome) {
+    DrawRotationDome(camera, in.rect, static_cast<float>(in.windowHeight), in.paneId,
+                     in.domeBlackHot);
+    out.drawn.rotationDome = true;
+  }
+
+  // Server mode: the connection / handshake line, bottom centre.
+  if (!in.statusText.empty()) {
+    ImGui::SetNextWindowPos(ImVec2(static_cast<float>(in.rect.x + in.rect.width / 2),
+                                   static_cast<float>(in.windowHeight) - 12.0f),
+                            ImGuiCond_Always, ImVec2(0.5f, 1.0f));
+    ImGui::SetNextWindowBgAlpha(0.7f);
+    ImGui::Begin("##netstatus", nullptr,
+                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |
+                     ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings);
+    ImGui::TextUnformatted(in.statusText.c_str());
+    ImGui::End();
+    out.drawn.statusLine = true;
+  }
+
+  // Web client that joined from the menu: back out of the room (the app
+  // reloads the page on a press).
+  if (in.leaveRoom) {
+    ImGui::SetNextWindowPos(ImVec2(static_cast<float>(in.rect.x) + 10.0f, 8.0f),
+                            ImGuiCond_Always);
+    ImGui::SetNextWindowBgAlpha(0.5f);
+    ImGui::Begin("##leaveroom", nullptr,
+                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+                     ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove);
+    out.leaveRoomPressed = ImGui::Button("Leave room");
+    ImGui::End();
+    out.drawn.leaveRoom = true;
+  }
   return out;
 }
 
@@ -56,6 +93,9 @@ const char* MissingPaneHudPanel(const PaneHudInput& in, const PaneHudPanels& dra
   if (drawn.trackers < trackers) return "figure trackers";
   if (in.squadPanel && squad && !drawn.squadPanel) return "squad panel";
   if (in.timeline && !in.timeline->Ticks().empty() && !drawn.timeline) return "turn timeline";
+  if (in.rotationDome && !drawn.rotationDome) return "rotation dome";
+  if (!in.statusText.empty() && !drawn.statusLine) return "net status line";
+  if (in.leaveRoom && !drawn.leaveRoom) return "Leave room button";
   return "";
 }
 

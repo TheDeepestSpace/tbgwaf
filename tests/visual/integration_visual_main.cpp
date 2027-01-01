@@ -3,7 +3,8 @@
 // every app ("actor": alice, bob, ...) the way the browser client would draw
 // it -- the menu screens through ui::DrawMenu, the match through the
 // SceneRenderer pane + the app's whole pane HUD (ui::DrawPaneHud: trackers,
-// Round panel, squad cards, turn timeline) -- and records one WebM per actor. All actors'
+// Round panel, squad cards, turn timeline, rotation dome, net status line,
+// Leave room) -- and records one WebM per actor. All actors'
 // videos share one clock (a frame is emitted for every actor at once), so
 // the review page can play them in sync whatever the cast size.
 //
@@ -729,6 +730,14 @@ class Recorder : public RunnerHooks {
         in.squadForceCollapsed = false;  // No real mouse; ImGui state is shared by actors.
         in.timeline = &actor.timeline;
         in.playback = &actor.playback;
+        // As the app's debug-panel defaults leave them (main.cpp).
+        in.rotationDome = ui::kRotationDomeDefault;
+        in.domeBlackHot = false;  // Dark preset: not black-hot (matches the style push).
+        in.paneId = 0;
+        in.statusText = a.remote->StatusText();
+        // Actors reach a match through the menus (Create / Join / Resume),
+        // which is the app's connectedFromMenu.
+        in.leaveRoom = true;
         ui::PushThermalHudStyle();
         ui::PaneHudResult result = ui::DrawPaneHud(in);
         ui::PopThermalHudStyle();
@@ -736,9 +745,6 @@ class Recorder : public RunnerHooks {
         actor.squad = std::move(result.squadLayout);
         hudIn = in;
         drawn = result.drawn;
-        if (!playing || a.remote->peerAway()) {
-          Banner(a.remote->peerAway() && playing ? "Opponent is away" : a.remote->StatusText());
-        }
       } else if (a.screen == flow::State::Gameplay && a.remote && a.remote->resumeLoading()) {
         tactics::ui::DrawResumeLoading(w, h, 0, "Resuming...");
       } else if (a.screen == flow::State::Gameplay) {

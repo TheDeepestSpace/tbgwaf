@@ -586,6 +586,8 @@ else()
     # below (CI runs them in a dedicated job via `ctest -R '^hud_'`).
     add_executable(tactics_hud_tests tests/hud_tests.cpp)
     target_include_directories(tactics_hud_tests PRIVATE src tests)
+    # Reads src/main.cpp and the film source (overlay drift guard, issue #544).
+    target_compile_definitions(tactics_hud_tests PRIVATE TBGWAF_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
     target_link_libraries(tactics_hud_tests PRIVATE
       tactics_ui
       tactics_gfx

@@ -1,9 +1,9 @@
-name: arrival_cue_corner_peek
+name: arrival_cue_peek_over
 tags: [cover, arrival-cue]
 description: >
-  Issue #539 arrival cue. Blue plans a move to the wall's open corner (tactical cover): the peek glyph (Peek L -- the open side once the figure turns to face the wall). The cue tile sits up-right
-  of the planned move marker. turn_01 is the mouse hover (live preview);
-  turn_03 is the same spot tapped to place (touch flow, Done not pressed yet).
+  Issue #539 arrival cue. Blue plans a move to mid low wall (crouch cover, no corner in reach): Peek over only. The cue tiles sit in a row up-right of the
+  planned move marker. turn_01 is the mouse hover (live preview); turn_03 is
+  the same spot tapped to place (touch flow, Done not pressed yet).
 
 playbook:
   blue: {stationary_seen: do_nothing, stationary_unseen: do_nothing}
@@ -11,24 +11,24 @@ playbook:
 
 map:
   obstacles:
-    - {center: [-3, 4], half_extent: [3, 0.4], height: 2.0}
+    - {center: [-3, 4], half_extent: [3, 0.4], height: 1.0}
 
 units:
   - {id: 0, team: blue, position: [3, 0, -2.5], facing_degrees: 180}
   - {id: 1, team: red, position: [10, 0, -10], facing_degrees: 90}
 
 camera:
-  target: [-1, 2]
+  target: [-2.5, 2]
   zoom: 4
 
 script:
   - action: begin_move
     actor: 0
-    hover: [-0.5, 0, 3.1]
+    hover: [-3, 0, 3.1]
     comment: Hover the spot.
   - action: cancel
     actor: 0
   - action: begin_move
     actor: 0
-    place: [-0.5, 0, 3.1]
+    place: [-3, 0, 3.1]
     comment: Tap the spot to place the leg.

@@ -1,0 +1,39 @@
+name: arrival_cue_roof_ledge
+tags: [cover, arrival-cue]
+description: >
+  Issue #539 arrival cue. Blue stands on a flat roof wrapped by a leanable
+  parapet (elbow height, open sky above: no window head). Blue plans a move
+  to the parapet: an attack position that is not a window, so the
+  lean-on-ledge glyph shows, not the window's shooting-position one. The
+  tile sits up-right of the planned move marker. turn_01 is the mouse hover
+  (live preview); turn_03 is the same spot tapped to place (touch flow, Done
+  not pressed yet).
+
+playbook:
+  blue: {stationary_seen: do_nothing, stationary_unseen: do_nothing}
+  red: {stationary_seen: do_nothing, stationary_unseen: do_nothing}
+
+map:
+  obstacles:
+    - {center: [0, 0], half_extent: [3, 3], height: 3.0, roof_slab: true}
+    - {center: [0, 2.8], half_extent: [3, 0.2], base: 3.0, height: 4.05, leanable: true}
+
+units:
+  - {id: 0, team: blue, position: [1.5, 3.05, -1.5], facing_degrees: 180}
+  - {id: 1, team: red, position: [10, 0, -10], facing_degrees: 90}
+
+camera:
+  target: [0.5, 1.5]
+  zoom: 4
+
+script:
+  - action: begin_move
+    actor: 0
+    hover: [0, 3.05, 2.1]
+    comment: Hover the spot by the parapet.
+  - action: cancel
+    actor: 0
+  - action: begin_move
+    actor: 0
+    place: [0, 3.05, 2.1]
+    comment: Tap the spot to place the leg.

@@ -112,8 +112,9 @@ struct NetHudInfo {
 // end and every placed leg end -- each with what the figure can do there
 // (tactics::ClassifyArrivalCue at the path's last point, the exact feet
 // position the figure stops on). Marks with cue None are left out. DrawHud
-// draws them as a small glyph tile up-right of each move marker; exposed
-// for tests.
+// draws each as a row of small glyph tiles (one per offered peek, else the
+// one lean / window / ledge glyph) up-right of its move marker; exposed for
+// tests.
 struct ArrivalCueMark {
   glm::vec3 feet{0.0f};
   tactics::ArrivalCue cue;

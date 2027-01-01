@@ -163,13 +163,15 @@ CoverTile ClassifyCover(const std::vector<Obstacle>& obstacles, const glm::vec3&
 }
 
 bool ClassifyAttackPosition(const std::vector<Obstacle>& obstacles, const glm::vec3& feet,
-                            float* normalYaw) {
+                            float* normalYaw, size_t* obstacleIndex) {
   const glm::vec2 c(feet.x, feet.z);
   bool found = false;
   float bestOffset = kAttackProbeDistance + 1.0f;
   glm::vec2 bestToward(0.0f);
+  size_t bestIndex = 0;
   std::vector<glm::vec2> poly;
-  for (const Obstacle& ob : obstacles) {
+  for (size_t index = 0; index < obstacles.size(); ++index) {
+    const Obstacle& ob = obstacles[index];
     if (!ob.leanable || ob.navOnly || ob.dead) continue;
     const AABB& b = ob.bounds;
     const float height = b.max.y - feet.y;
@@ -201,12 +203,30 @@ bool ClassifyAttackPosition(const std::vector<Obstacle>& obstacles, const glm::v
       if (o < bestOffset) {
         bestOffset = o;
         bestToward = -n;
+        bestIndex = index;
         found = true;
       }
     }
   }
   if (found && normalYaw) *normalYaw = std::atan2(bestToward.y, bestToward.x);
+  if (found && obstacleIndex) *obstacleIndex = bestIndex;
   return found;
+}
+
+bool HasWindowHead(const std::vector<Obstacle>& obstacles, size_t sill) {
+  if (sill >= obstacles.size()) return false;
+  const AABB& s = obstacles[sill].bounds;
+  constexpr float kOverlap = 0.05f;  // Footprints must really overlap, not just touch.
+  for (size_t i = 0; i < obstacles.size(); ++i) {
+    const Obstacle& ob = obstacles[i];
+    if (i == sill || ob.navOnly || ob.dead) continue;
+    const AABB& b = ob.bounds;
+    if (b.min.y < s.max.y - 0.01f || b.min.y > s.max.y + kWindowHeadReach) continue;
+    if (std::min(b.max.x, s.max.x) - std::max(b.min.x, s.min.x) < kOverlap) continue;
+    if (std::min(b.max.z, s.max.z) - std::max(b.min.z, s.min.z) < kOverlap) continue;
+    return true;
+  }
+  return false;
 }
 
 float ClampAttackFacing(float yaw, float normalYaw) {
@@ -394,22 +414,19 @@ CoverMap ComputeCoverMap(const std::vector<Obstacle>& obstacles, const ReachFiel
 
 ArrivalCue ClassifyArrivalCue(const std::vector<Obstacle>& obstacles, const glm::vec3& feet) {
   ArrivalCue cue;
-  if (ClassifyAttackPosition(obstacles, feet)) {
-    cue.kind = ArrivalCueKind::Window;
+  size_t rest = 0;
+  if (ClassifyAttackPosition(obstacles, feet, nullptr, &rest)) {
+    cue.kind = HasWindowHead(obstacles, rest) ? ArrivalCueKind::Window : ArrivalCueKind::Ledge;
     return cue;
   }
   if (ClassifyCover(obstacles, feet).kind == CoverKind::None) return cue;
-  bool left = false, right = false;
   for (const PeekOption& option : PeekOptions(obstacles, feet)) {
-    if (option.side == 0) left = true;
-    if (option.side == 1) right = true;
+    if (option.side == 0) cue.peekLeft = true;
+    if (option.side == 1) cue.peekRight = true;
+    if (option.side == kPeekOver) cue.peekOver = true;
   }
-  if (left || right) {
-    cue.kind = ArrivalCueKind::Peek;
-    cue.peekSide = left && right ? -1 : (left ? 0 : 1);
-  } else {
-    cue.kind = ArrivalCueKind::Lean;
-  }
+  cue.kind = cue.peekLeft || cue.peekRight || cue.peekOver ? ArrivalCueKind::Peek
+                                                           : ArrivalCueKind::Lean;
   return cue;
 }
 

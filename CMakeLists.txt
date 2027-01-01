@@ -126,9 +126,16 @@ add_library(tactics_net STATIC
   src/net/SceneSpec.cpp
   src/net/BuilderSceneSync.cpp
   src/net/GamesClient.cpp
+  src/net/DebugBundle.cpp
 )
 target_include_directories(tactics_net PUBLIC src)
 target_link_libraries(tactics_net PUBLIC tactics_logic glm::glm)
+
+# Offline replay of an online game's debug bundle (issue #532, docs/debug-bundle.md).
+if(NOT EMSCRIPTEN)
+  add_executable(tactics_debug_bundle_replay src/tools/debug_bundle_replay_main.cpp)
+  target_link_libraries(tactics_debug_bundle_replay PRIVATE tactics_net)
+endif()
 
 # CPU skeleton, skin and physics shared by both renderers and headless tests.
 add_library(tactics_figure STATIC

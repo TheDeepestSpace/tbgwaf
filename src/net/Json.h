@@ -25,6 +25,7 @@ class Json {
   Json(Object v) : type_(Type::Object), object_(std::move(v)) {}
 
   Type type() const { return type_; }
+  bool IsNull() const { return type_ == Type::Null; }
   bool IsNumber() const { return type_ == Type::Number; }
   bool IsString() const { return type_ == Type::String; }
   bool IsArray() const { return type_ == Type::Array; }

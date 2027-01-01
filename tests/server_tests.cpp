@@ -1229,6 +1229,32 @@ void TestDebugBombControlTap() {
   CHECK(sawWorld);
 }
 
+// Regression (#571): a second debug blast on the same spot of a generated city
+// reached a building shell whose footprint was empty and crashed the server.
+void TestRepeatedBombOnSameSpotSurvives() {
+  Wire w;
+  w.Send(1, R"({"t":"join","room":"rb","seed":3})");
+  w.Send(2, R"({"t":"join","room":"rb"})");
+  Json pos;
+  for (const Json& m : w.Drain(1)) {
+    if (m["t"].AsString() != "state") continue;
+    for (const Json& u : m["units"].AsArray()) {
+      if (u["id"].AsNumber() == 0) pos = u["pos"];
+    }
+  }
+  CHECK(pos.IsArray() && pos.AsArray().size() == 3);
+  w.Drain(2);
+  Json place = Json::Object();
+  place.Set("t", "place_bomb");
+  place.Set("pos", pos);
+  place.Set("radius", 10.0);
+  for (int blast = 0; blast < 3; ++blast) {
+    w.Send(2, place.Dump());
+    w.Send(2, R"({"t":"detonate_bomb"})");
+  }
+  CHECK(Has(w.Drain(1), "world"));
+}
+
 // A blast set off from a player's debug panel reaches both mirrors whole: the
 // cuts and every Debris change (chunks with their pose tracks), immediate or
 // armed into a round.
@@ -2647,6 +2673,7 @@ int main(int argc, char** argv) {
       TBG_TEST(TestRevealHistoryReplaysDestruction),
       TBG_TEST(TestDebugBombControlTap),
       TBG_TEST(TestClientServerBombDebris),
+      TBG_TEST(TestRepeatedBombOnSameSpotSurvives),
       TBG_TEST(TestClientReportsRejectedWorldChange),
       TBG_TEST(TestClientServerRound),
       TBG_TEST(TestPlaybackFallFromCable),

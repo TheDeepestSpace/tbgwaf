@@ -348,8 +348,9 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
   renderDebug.disableTrees = true;
   // Cover styling is hidden in goldens, matching the live default (outline-only).
   renderDebug.coverView = false;
-  // Every scenario renders in the AO view, like the live app default.
-  renderDebug.thermal = true;
+  // Scenarios default to the AO view. Diorama works with any base view.
+  renderDebug.diorama = scenario.diorama;
+  renderDebug.thermal = scenario.thermal;
   renderDebug.thermalBlackHot = scenario.thermalBlackHot;
   // Ink outlines (NPR over the AO view) only where a scenario asks for them;
   // the default goldens pin the plain AO view.
@@ -549,6 +550,12 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
   std::vector<double> clientMiB;
   std::vector<double> serverMiB;
   tactics::scenario::PlaybackHooks hooks;
+  // --server: services the rig's sockets after every captured frame, so a
+  // long software-GL render stretch (a rendered round, hold frames, camera
+  // glides) never leaves the server's keepalive pings unanswered -- the
+  // server drops a connection silent for 60 s, which cut videos short with
+  // "blue barrier timed out" (issue #449).
+  std::function<void()> serviceNet;
   // Declared outside the `if`: the hooks below outlive its scope.
   auto writePaneFrames = [&](const PaneGames& games, const ClickMarker* marker) {
     const Uint64 t0 = SDL_GetPerformanceCounter();
@@ -564,6 +571,7 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
       }
     }
     ++framesWritten;
+    if (serviceNet) serviceNet();
   };
   auto writeVideoFrame = [&](const GameLogic& game, const ClickMarker* marker) {
     writePaneFrames({&game, &game}, marker);
@@ -692,11 +700,30 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
     tactics::scenario::ScenarioResult result;
     const std::string room = "vis" + std::to_string(net->nextRoom++);
     std::string error;
+    // The server drops a silent connection after its idle timeout (60 s), and
+    // in-process (timeline) scenarios leave the control tap unpolled for that
+    // long. Notice a dropped tap and reconnect before using it.
+    {
+      std::vector<std::string> sink;
+      net->control.Poll(0, &sink);
+      if (!net->control.open()) {
+        net->control.Close();
+        if (!net->control.Connect(net->server.controlPort, &error)) {
+          result.failures.push_back("control tap reconnect failed: " + error);
+          return result;
+        }
+      }
+    }
     if (!tactics::testing::LoadRoom(net->control, scenario, room, &error)) {
       result.failures.push_back(error);
       return result;
     }
-    tactics::testing::Rig rig(net->server.gamePort, &net->control);
+    tactics::testing::Rig rig(net->server.gamePort, &net->control, &net->server);
+    serviceNet = [&rig] { rig.KeepAlive(); };
+    struct ClearOnExit {
+      std::function<void()>& f;
+      ~ClearOnExit() { f = nullptr; }
+    } clearServiceNet{serviceNet};
     rig.maxPlayoutFrames = kMaxRoundPlaybackSeconds * kVideoFps;
     // Every recorded frame services the sockets first, as the live app's
     // frame loop does. Under software rendering a frame can take seconds;
@@ -1095,14 +1122,7 @@ int main(int argc, char** argv) {
     return 1;
   }
 
-  // ImGui without the SDL backend: no input, we set DisplaySize/DeltaTime
-  // ourselves per frame, so the HUD renders deterministically.
   IMGUI_CHECKVERSION();
-  ImGui::CreateContext();
-  ImGui::StyleColorsDark();
-  ImGui::GetIO().IniFilename = nullptr;
-  ImGui_ImplOpenGL3_Init("#version 300 es");
-
   gfx::SceneRenderer renderer;
   if (!renderer.Init()) return 1;
 
@@ -1125,7 +1145,17 @@ int main(int argc, char** argv) {
     }
   }
   for (const auto& file : options.scenarios) {
+    // ImGui without the SDL backend: no input, we set DisplaySize/DeltaTime
+    // ourselves per frame, so the HUD renders deterministically. A context
+    // per scenario: window state (a collapsed panel keeps its last expanded
+    // width) must not depend on which scenarios ran earlier in this shard.
+    ImGui::CreateContext();
+    ImGui::StyleColorsDark();
+    ImGui::GetIO().IniFilename = nullptr;
+    ImGui_ImplOpenGL3_Init("#version 300 es");
     RunOneScenario(file, options, renderer, netSession.get(), &stats);
+    ImGui_ImplOpenGL3_Shutdown();
+    ImGui::DestroyContext();
   }
   if (netSession) {
     netSession->control.Send(R"({"t":"shutdown"})");
@@ -1135,8 +1165,6 @@ int main(int argc, char** argv) {
   }
 
   renderer.Destroy();
-  ImGui_ImplOpenGL3_Shutdown();
-  ImGui::DestroyContext();
   SDL_GL_DeleteContext(glContext);
   SDL_DestroyWindow(window);
   SDL_Quit();

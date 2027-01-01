@@ -445,6 +445,7 @@ GameLogic::EnemySighting GameLogic::CaptureSighting(const Unit& unit) {
   s.facingYaw = unit.facingYaw;
   s.walkPhase = unit.walkPhase;
   s.walkBlend = unit.walkBlend;
+  s.traversal = unit.traversal;
   s.climbBlend = unit.climbBlend;
   s.idleElapsed = unit.idleElapsed;
   s.alive = unit.alive;
@@ -536,15 +537,10 @@ void GameLogic::UpdateSightingMemory(float dtSeconds) {
 void GameLogic::EnsureNavMeshFor(const Unit& mover, const glm::vec3& origin) {
   if (navMeshUnitId_ == mover.id && navMeshOrigin_ == origin) return;
 
-  // Any path of length <= MoveBudget stays within Euclidean distance
-  // MoveBudget of the start, hence inside this window, so the window's
-  // shortest path equals the global one whenever that one is affordable;
-  // when the global shortest exceeds the budget, the windowed result can only
-  // be longer or absent -- rejected by the budget check either way. So no
-  // margin is needed for correctness; the small one keeps the goal-side
-  // padded obstacle footprints from being clipped at the window edge and
-  // absorbs float error.
-  const float reach = mover.MoveBudget() + 2.0f * constants::kAgentRadius;
+  // Include the far end of a link whose take-off sits at the edge of the
+  // walking range, so it is generated (and then priced out) consistently.
+  const float reach = mover.runSpeed * constants::kRoundDuration +
+                      kMaxJumpGap + 3.0f * constants::kAgentRadius;
   const float half = scene_.mapHalfExtent;
   NavRegion region;
   region.xMin = std::max(-half, origin.x - reach);
@@ -569,6 +565,8 @@ void GameLogic::EnsureNavMeshFor(const Unit& mover, const glm::vec3& origin) {
     navMesh_.Build(scene_.obstacles, region, constants::kAgentRadius, &scene_.ground,
                    &scene_.walkSurfaces, &scene_.terrainTunnels);
   }
+  navMesh_.PrepareTraversals(scene_.obstacles, origin, mover.runSpeed,
+                             mover.runSpeed * constants::kRoundDuration);
   navMeshUnitId_ = mover.id;
   navMeshOrigin_ = origin;
 }
@@ -588,13 +586,15 @@ GameSnapshot GameLogic::ExportState() const {
     u.knockdownElapsed = unit.knockdownElapsed;
     u.knockdownImpacts = unit.knockdownImpacts;
     u.knockdownDrop = unit.knockdownDrop;
+    u.knockdownVelocity = unit.knockdownVelocity;
     u.walkPhase = unit.walkPhase;
     u.walkBlend = unit.walkBlend;
     u.climbBlend = unit.climbBlend;
     u.idleElapsed = unit.idleElapsed;
     u.shootElapsed = unit.shootElapsed;
     u.shootAimYaw = unit.shootAimYaw;
-    u.rideTravel = unit.rideTravel;
+    u.traversal = unit.traversal;
+    u.rideTravel = unit.alive ? unit.rideTravel : unit.knockdownRideTravel;
     u.rideLength = unit.rideLength;
     u.rideSlope = unit.rideSlope;
     u.grabElapsed = unit.grabElapsed;
@@ -637,8 +637,23 @@ void GameLogic::OnWorldChanged() {
   navMesh_ = NavMesh();
   navMeshUnitId_ = -1;
   ClearMoveOverlays();
-  // Planned paths were routed over the old geometry; an imported/planned
-  // move is re-validated when the round commits.
+  // A changed sill need not change support at either end of its link.
+  // Check the generated edges themselves as well as the floor checks.
+  if (mode_ != InputMode::Executing) {
+    for (Unit& unit : scene_.units) {
+      if (!unit.alive) continue;
+      if (unit.traversal.Active() && !LinksIntact(unit, {{0, -1, unit.traversal}}, 0)) {
+        KnockDown(unit, unit.FacingDirection());
+        unit.plan = {};
+      }
+      if (!LinksIntact(unit, unit.plan.moveRides, 0)) unit.plan = {};
+      for (const auto& leg : unit.plan.queuedLegRides) {
+        if (LinksIntact(unit, leg, 0)) continue;
+        ClearQueuedLegs(unit.id);
+        break;
+      }
+    }
+  }
   movePreviewValid_ = false;
 }
 
@@ -872,12 +887,34 @@ bool GameLogic::PointSupported(const glm::vec3& p) const {
   return false;
 }
 
+bool GameLogic::LinksIntact(const Unit& unit, const std::vector<PathRide>& rides, size_t segment) {
+  for (const auto& r : rides) {
+    if (!r.traversal.Active() || r.segment < static_cast<int>(segment)) continue;
+    const auto& link = r.traversal.link;
+    if (link.from == link.to) continue;  // Public pose only on a remote client.
+    EnsureNavMeshFor(unit, link.from);
+    const auto& spans = navMesh_.TraversalSpans();
+    if (std::none_of(spans.begin(), spans.end(),
+                     [&](const TraversalSpan& span) { return span.Contains(link); }))
+      return false;
+  }
+  return true;
+}
+
 void GameLogic::RecheckActiveMoves() {
   for (ActiveMove& move : activeMoves_) {
     Unit* mover = FindUnit(move.unitId);
     if (!mover || !mover->alive || move.path.size() < 2) continue;
     if (move.ridingZipline >= 0) continue;  // Mid-ride: DropZiplineRiders owns that case.
     if (move.segment + 1 >= move.path.size()) continue;
+    if (!LinksIntact(*mover, move.rides, move.segment)) {
+      // A missing sill or landing invalidates the committed route. A
+      // figure already airborne loses its support like a zipline rider.
+      move.segment = move.path.size();
+      mover->plan = {};
+      if (mover->traversal.Active()) KnockDown(*mover, mover->FacingDirection());
+      continue;
+    }
     // First waypoint ahead whose footing is gone (its floor fell, its roof
     // collapsed). Fresh rubble is deliberately not a reason to stop: a path
     // planned through a landing spot is the player's own gamble.
@@ -893,7 +930,7 @@ void GameLogic::RecheckActiveMoves() {
     // budget; otherwise the move simply ends where the footing does.
     const glm::vec3 dest = move.path.back();
     bool rerouted = false;
-    if (PointSupported(dest)) {
+    if (!mover->traversal.Active() && PointSupported(dest)) {
       EnsureNavMeshFor(*mover, mover->position);
       std::vector<glm::vec3> path;
       if (navMesh_.FindPath(mover->position, dest, &path) && path.size() >= 2) {
@@ -1147,13 +1184,16 @@ bool GameLogic::ImportState(const GameSnapshot& snap) {
     unit->knockdownElapsed = u.knockdownElapsed;
     unit->knockdownImpacts = u.knockdownImpacts;
     unit->knockdownDrop = u.knockdownDrop;
+    unit->knockdownVelocity = u.knockdownVelocity;
     unit->walkPhase = u.walkPhase;
     unit->walkBlend = u.walkBlend;
     unit->climbBlend = u.climbBlend;
     unit->idleElapsed = u.idleElapsed;
     unit->shootElapsed = u.shootElapsed;
     unit->shootAimYaw = u.shootAimYaw;
-    unit->rideTravel = u.rideTravel;
+    unit->traversal = u.traversal;
+    unit->rideTravel = u.alive ? u.rideTravel : -1.0f;
+    unit->knockdownRideTravel = u.alive ? -1.0f : u.rideTravel;
     unit->rideLength = u.rideLength;
     unit->rideSlope = u.rideSlope;
     unit->grabElapsed = u.grabElapsed;
@@ -1304,7 +1344,7 @@ std::string SerializeSnapshot(const GameSnapshot& snap) {
     }
     auto writeRides = [&out](const std::vector<PathRide>& rides) {
       out << ' ' << rides.size();
-      for (const PathRide& r : rides) out << ' ' << r.segment << ' ' << r.zipline;
+      for (const PathRide& r : rides) WriteRide(out, r);
     };
     writeRides(u.planRides);
     out << ' ' << u.planQueuedLegRides.size();
@@ -1361,6 +1401,16 @@ std::string SerializeSnapshot(const GameSnapshot& snap) {
     for (const auto& u : snap.units) {
       if (u.grenades != constants::kStartingGrenades) out << ' ' << u.id << ' ' << u.grenades;
     }
+  }
+  for (const auto& u : snap.units) {
+    if (!u.traversal.Active()) continue;
+    out << " traversal " << u.id;
+    WriteTraversal(out, u.traversal);
+  }
+  for (const auto& u : snap.units) {
+    const glm::vec3& v = u.knockdownVelocity;
+    if (v == glm::vec3(0.0f)) continue;
+    out << " momentum " << u.id << ' ' << v.x << ' ' << v.y << ' ' << v.z;
   }
   // Multi-action chains (issue #399): an optional tagged trailer, written
   // only when some figure has one, so single-action matches keep their
@@ -1429,7 +1479,7 @@ bool DeserializeSnapshot(const std::string& text, GameSnapshot* outSnap) {
       if (!(in >> count) || count > kMaxEntries) return false;
       rides->resize(count);
       for (PathRide& r : *rides) {
-        if (!(in >> r.segment >> r.zipline)) return false;
+        if (!ReadRide(in, &r)) return false;
       }
       return true;
     };
@@ -1551,6 +1601,20 @@ bool DeserializeSnapshot(const std::string& text, GameSnapshot* outSnap) {
       }
       if (!(in >> tag)) tag.clear();
     }
+    while (tag == "traversal" || tag == "momentum") {
+      int id;
+      if (!(in >> id)) return false;
+      auto it = std::find_if(snap.units.begin(), snap.units.end(),
+                             [id](const auto& u) { return u.id == id; });
+      if (it == snap.units.end()) return false;
+      if (tag == "traversal") {
+        if (!ReadTraversal(in, &it->traversal)) return false;
+      } else if (!(in >> it->knockdownVelocity.x >> it->knockdownVelocity.y >>
+                   it->knockdownVelocity.z)) {
+        return false;
+      }
+      if (!(in >> tag)) tag.clear();
+    }
     // Multi-action chains (issue #399) come last.
     if (tag == "chains") {
       for (auto& u : snap.units) {
@@ -1618,7 +1682,7 @@ const std::vector<glm::vec3>* GameLogic::OtherLegAt(const Unit& mover, const Uni
   } else if (roundsAhead <= plan.queuedLegs.size()) {
     // A degenerate queued leg: stand where it is.
     standing->assign(1, plan.queuedLegs[roundsAhead - 1].empty()
-                            ? other.position
+                            ? other.PlanningPosition()
                             : plan.queuedLegs[roundsAhead - 1].back());
   } else {
     standing->assign(1, plan.queuedLegs.empty() ? plan.movePath.back() : plan.queuedLegs.back().back());
@@ -1647,7 +1711,8 @@ bool GameLogic::LegOverlapsFigure(const Unit& mover, const std::vector<glm::vec3
   std::vector<glm::vec3> standing;
   for (const Unit& other : scene_.units) {
     const std::vector<PathRide>* legRides = nullptr;
-    const std::vector<glm::vec3>* leg = OtherLegAt(mover, other, roundsAhead, &standing, &legRides);
+    const std::vector<glm::vec3>* leg =
+        OtherLegAt(mover, other, roundsAhead, &standing, &legRides);
     if (!leg) continue;
     if (PathsOverlap(path, rides, mover.runSpeed, *leg, *legRides, other.runSpeed)) return true;
   }
@@ -1978,7 +2043,7 @@ void GameLogic::Update(float dtSeconds) {
 }
 
 // Cover pose state (issue #290): a figure standing still on a cover tile eases
-// into the pose; moving or downed figures ease out. Classification is redone
+// into the pose. Moving figures ease out. Classification is redone
 // only when the figure's position changes.
 //
 // Taking the pose defers to the fight (issue #292): cover that would not
@@ -1989,6 +2054,8 @@ void GameLogic::Update(float dtSeconds) {
 // protect from -- it takes the pose as normal.
 void GameLogic::UpdateCoverPoses(float dtSeconds) {
   for (Unit& unit : scene_.units) {
+    // Keep the same starting pose on every replay of the fall.
+    if (!unit.alive && unit.knockdownElapsed >= 0.0f) continue;
     // A peeking figure leaves its cover pose for the rig's peek beat.
     // An over-the-top peek (no lean) drops back into the crouch once its
     // hold ends, so the pull-back is the figure ducking behind the blocker.
@@ -1996,7 +2063,7 @@ void GameLogic::UpdateCoverPoses(float dtSeconds) {
         unit.peekElapsed >= 0.0f &&
         (unit.peekLean > 0.0f ||
          unit.peekElapsed < constants::kPeekOutSeconds + constants::kPeekHoldSeconds);
-    if (!unit.alive || IsUnitMoving(unit.id) || unit.rideTravel >= 0.0f || leaning) {
+    if (!unit.alive || IsUnitMoving(unit.id) || unit.traversal.Active() || unit.rideTravel >= 0.0f || leaning) {
       unit.coverBlend = std::max(0.0f, unit.coverBlend - dtSeconds * 4.0f);
       continue;
     }
@@ -2048,6 +2115,27 @@ bool GameLogic::CoverExposedToSightedEnemy(const Unit& unit, uint8_t poseKind) c
   return false;
 }
 
+namespace {
+
+void EaseTurn(Unit* unit, float dtSeconds) {
+  // Ease the drawn heading onto the sim facing (see Unit::turnLag) -- or,
+  // while a shot beat is up, onto the shot bearing, so a mover turns
+  // smoothly to fire and smoothly back to its direction of travel after.
+  constexpr float kTwoPi = 6.28318530717958647692f;
+  const bool aiming = unit->shootElapsed >= 0.0f && unit->shootElapsed < constants::kShootTurnHold;
+  const float goalLag =
+      aiming ? std::remainder(unit->facingYaw - unit->shootAimYaw, kTwoPi) : 0.0f;
+  if (unit->turnLag != goalLag) {
+    const float gap = std::remainder(unit->turnLag - goalLag, kTwoPi);
+    const float lag = std::fabs(gap);
+    const float step = std::max(constants::kTurnMinSpeed * dtSeconds,
+                                lag * std::min(1.0f, constants::kTurnLagRate * dtSeconds));
+    unit->turnLag = step >= lag ? goalLag : goalLag + std::copysign(lag - step, gap);
+  }
+}
+
+}  // namespace
+
 void GameLogic::UpdateUnrecorded(float dtSeconds) {
   // Knockdowns and the quick-draw beat are purely visual. A fall only runs
   // while a round executes (or once the match is over): if the round ends
@@ -2062,6 +2150,14 @@ void GameLogic::UpdateUnrecorded(float dtSeconds) {
     // A figure frozen mid-action at the round's 5 s mark (issue #399) holds
     // that exact pose -- stride, lean, raised gun -- until play resumes.
     if (unit.alive && !unit.carry.empty() && mode_ != InputMode::Executing) continue;
+    if (unit.traversal.Active() && unit.alive) {
+      // The pose follows the link clock; only a mid-air shot runs its own.
+      if (unit.shootElapsed >= 0.0f) {
+        unit.shootElapsed += dtSeconds;
+        if (unit.shootElapsed >= constants::kShootAnimDuration) unit.shootElapsed = -1.0f;
+      }
+      continue;
+    }
     if (unit.alive) {
       unit.idleElapsed =
           std::fmod(unit.idleElapsed + dtSeconds, constants::kIdleAnimDuration);
@@ -2104,6 +2200,10 @@ void GameLogic::UpdateUnrecorded(float dtSeconds) {
   for (Unit& unit : scene_.units) {
     if (!unit.alive && unit.knockdownElapsed >= 0.0f) continue;  // Pose frozen at the hit.
     if (unit.alive && !unit.carry.empty() && mode_ != InputMode::Executing) continue;  // Frozen.
+    if (unit.traversal.Active()) {
+      if (unit.alive) EaseTurn(&unit, dtSeconds);
+      continue;
+    }
     const float target =
         unit.alive && IsUnitMoving(unit.id) && !IsUnitRiding(unit.id) ? 1.0f : 0.0f;
     unit.walkBlend +=
@@ -2114,20 +2214,7 @@ void GameLogic::UpdateUnrecorded(float dtSeconds) {
     const float climbTarget = target > 0.0f && OnStairSurface(scene_, unit.position) ? 1.0f : 0.0f;
     unit.climbBlend +=
         (climbTarget - unit.climbBlend) * std::min(1.0f, constants::kWalkBlendRate * dtSeconds);
-    // Ease the drawn heading onto the sim facing (see Unit::turnLag) -- or,
-    // while a shot beat is up, onto the shot bearing, so a mover turns
-    // smoothly to fire and smoothly back to its direction of travel after.
-    constexpr float kTwoPi = 6.28318530717958647692f;
-    const bool aiming = unit.shootElapsed >= 0.0f && unit.shootElapsed < constants::kShootTurnHold;
-    const float goalLag =
-        aiming ? std::remainder(unit.facingYaw - unit.shootAimYaw, kTwoPi) : 0.0f;
-    if (unit.turnLag != goalLag) {
-      const float gap = std::remainder(unit.turnLag - goalLag, kTwoPi);
-      const float lag = std::fabs(gap);
-      const float step = std::max(constants::kTurnMinSpeed * dtSeconds,
-                                  lag * std::min(1.0f, constants::kTurnLagRate * dtSeconds));
-      unit.turnLag = step >= lag ? goalLag : goalLag + std::copysign(lag - step, gap);
-    }
+    EaseTurn(&unit, dtSeconds);
   }
 }
 
@@ -2163,6 +2250,12 @@ void GameLogic::AdvanceExecutingTick(float dtSeconds) {
       executionElapsed_ >= debugBomb_->detonateAt) {
     DebugDetonateBomb();
   }
+  // Revalidate before spending this tick, including a tick long enough
+  // to clear the whole missing link.
+  if (worldChangedThisTick_) {
+    worldChangedThisTick_ = false;
+    RecheckActiveMoves();
+  }
   std::vector<FlagTouch> flagTouches;
   CollectStationaryFlagTouches(tickStart, &flagTouches);
   const bool flagLoose = flag_.enabled && flag_.carrierId < 0;
@@ -2193,10 +2286,38 @@ void GameLogic::AdvanceExecutingTick(float dtSeconds) {
       flagTouches.push_back({mover->id, from + distanceWalked / mover->runSpeed});
     };
     if (flagLoose && TouchesFlag(mover->position)) NoteTouch(0.0f);
+    // A visible chunk about to land in (or already sitting on) the path
+    // ahead ends the move here (issue #527): the loop below then has
+    // nothing left to walk and the figure holds where it stands.
+    StopForVisibleDebris(move, *mover);
     while (remaining > 0.0f && move.segment + 1 < move.path.size()) {
       const glm::vec3& segStart = move.path[move.segment];
       const glm::vec3& segEnd = move.path[move.segment + 1];
       const PathRide* ride = RideAtSegment(move.rides, move.segment);
+      if (ride && ride->traversal.Active()) {
+        const auto& link = ride->traversal.link;
+        auto& beat = mover->traversal;
+        if (!beat.Active()) {
+          beat = ride->traversal;
+          const glm::vec3 dir = link.to - link.from;
+          mover->SetFacingYaw(std::atan2(dir.z, dir.x));
+          mover->turnLag = mover->walkBlend = mover->coverBlend = 0.0f;
+          if (mover->HandsOnLedge()) mover->shootElapsed = -1.0f;
+        }
+        const float cost = beat.Remaining() * mover->runSpeed;
+        const float spent = std::min(remaining, cost);
+        beat.phase += spent / (link.Seconds() * mover->runSpeed);
+        const bool landed = cost <= remaining + 1e-4f;
+        mover->position = landed ? segEnd : link.Position(beat.phase);
+        remaining -= spent;
+        walked += spent;
+        if (flagLoose && !touched && TouchesFlag(mover->position)) NoteTouch(walked);
+        if (landed) {
+          beat = {};
+          ++move.segment;
+        }
+        continue;
+      }
       if (ride && (ride->zipline < 0 ||
                    ride->zipline >= static_cast<int>(scene_.ziplines.size()) ||
                    scene_.ziplines[ride->zipline].dead)) {
@@ -2270,7 +2391,9 @@ void GameLogic::AdvanceExecutingTick(float dtSeconds) {
     }
 
     if (mover->alive && move.segment + 1 >= move.path.size()) {
-      mover->SetFacingYaw(move.endFacingYaw);
+      if (mover->peekElapsed < 0.0f && mover->throwElapsed < 0.0f) {
+        mover->SetFacingYaw(move.endFacingYaw);
+      }
       mover->facingPitch = move.endFacingPitch;
       // The exact moment the path ran out (the unspent rest of the slice).
       if (move.finishedAt < 0.0f) {
@@ -2401,7 +2524,7 @@ void GameLogic::ApplyTakeCoverReactions() {
     }
     // A peeking figure is already returning to cover on its own schedule; a
     // rider is committed to the cable.
-    if (IsUnitPeeking(id) || IsUnitRiding(id)) continue;
+    if (IsUnitPeeking(id) || IsUnitRiding(id) || unit->traversal.Active()) continue;
     tookCoverThisRound_.push_back(id);
     const CoverTile here = ClassifyCover(sightObstacles_, unit->position);
     if (here.kind != CoverKind::None) {
@@ -2517,6 +2640,155 @@ void GameLogic::CrushFiguresUnderDebris() {
       }
     }
   }
+}
+
+bool GameLogic::StopForVisibleDebris(ActiveMove& move, Unit& mover) {
+  if (worldLog_.empty() || move.segment + 1 >= move.path.size()) return false;
+  if (move.ridingZipline >= 0 || !(mover.runSpeed > 0.0f)) return false;
+  // Same body column as CrushFiguresUnderDebris, kept clear by a margin.
+  constexpr float kFigureRadius = 0.3f;
+  constexpr float kSampleDt = 0.1f;
+  const float pad = kFigureRadius + constants::kDebrisStopClearance;
+  const float horizon =
+      std::min(constants::kDebrisStopLookahead, constants::kRoundDuration - executionElapsed_);
+  if (!(horizon >= kSampleDt)) return false;
+
+  // Where the figure's feet will be over the lookahead if it keeps walking
+  // its path (stopping at a zipline leg: a rider is committed to the cable).
+  // Only points ahead count: a chunk beside where it stands now, or behind
+  // it, is not in its way.
+  struct Sample {
+    float tau;
+    glm::vec3 foot;
+  };
+  std::vector<Sample> samples;
+  {
+    glm::vec3 pos = mover.position;
+    size_t seg = move.segment;
+    const float stepDist = kSampleDt * mover.runSpeed;
+    for (float tau = kSampleDt; tau <= horizon + 1e-4f; tau += kSampleDt) {
+      float need = stepDist;
+      while (need > 0.0f && seg + 1 < move.path.size() && !RideAtSegment(move.rides, seg)) {
+        const glm::vec3& end = move.path[seg + 1];
+        const float d = glm::distance(pos, end);
+        if (d <= need) {
+          pos = end;
+          need -= d;
+          ++seg;
+        } else {
+          pos += (end - pos) * (need / d);
+          need = 0.0f;
+        }
+      }
+      if (need >= stepDist) break;  // Path (or its walked part) is done.
+      samples.push_back({tau, pos});
+      if (need > 0.0f) break;
+    }
+  }
+  if (samples.empty()) return false;
+
+  // What the figure looks along while walking: its current leg.
+  glm::vec3 heading = move.path[move.segment + 1] - mover.position;
+  heading.y = 0.0f;
+  if (glm::length(heading) < 1e-4f) heading = mover.FacingDirection();
+  heading = glm::normalize(heading);
+  Unit viewer = mover;
+  viewer.facingYaw = std::atan2(heading.z, heading.x);
+  const glm::vec3 eye = viewer.EyePosition();
+
+  for (const WorldChange& c : worldLog_) {
+    if (c.kind != WorldChangeKind::Debris || !(c.at > 0.0f)) continue;
+    if (c.pieces.size() != c.flights.size()) continue;
+    // Not thrown yet (DebrisRoundAge holds 0 until the blast): nothing to see.
+    if (c.round >= roundNumber_ && executionElapsed_ < c.at) continue;
+    const float age = DebrisRoundAge(c, roundNumber_, true, executionElapsed_);
+    if (age < 0.0f) continue;
+    // Chunks at rest since before this round are rubble the plan was
+    // already routed around (as in CrushFiguresUnderDebris).
+    const float roundStartAge = DebrisRoundAge(c, roundNumber_, true, 0.0f);
+    for (size_t i = 0; i < c.flights.size(); ++i) {
+      const DebrisFlight& flight = c.flights[i];
+      // Litter never becomes an obstacle: walk on through it.
+      if (!flight.solid || flight.keys.size() < 2) continue;
+      const float duration = flight.Duration();
+      if (duration <= roundStartAge) continue;
+      DebrisShape shape;
+      if (!DebrisPieceShape(c.pieces[i], &shape)) continue;
+      const glm::vec3 com = flight.keys.front().position;
+      float radius = 0.0f;
+      const float half = 0.5f * shape.thickness;
+      std::vector<glm::vec3> corners;
+      for (const glm::vec2& p : shape.outline) {
+        for (const float z : {-half, half}) {
+          const glm::vec3 corner(shape.pose * glm::vec4(p.x, p.y, z, 1.0f));
+          corners.push_back(corner);
+          radius = std::max(radius, glm::distance(corner, com));
+        }
+      }
+      // Does the chunk's body cross the figure's (padded) column at any
+      // point the figure would reach over the lookahead?
+      bool inPath = false;
+      for (const Sample& s : samples) {
+        const float future = DebrisRoundAge(c, roundNumber_, true, executionElapsed_ + s.tau);
+        const glm::mat4 track = DebrisPose(flight, std::min(future, duration));
+        const glm::vec3 centre(track * glm::vec4(com, 1.0f));
+        const glm::vec2 foot(s.foot.x, s.foot.z);
+        if (glm::distance(foot, glm::vec2(centre.x, centre.z)) > radius + pad) continue;
+        if (centre.y - radius > s.foot.y + constants::kUnitHeight) continue;
+        if (centre.y + radius < s.foot.y) continue;
+        Obstacle body;
+        body.kind = ObstacleKind::Rubble;
+        body.rubble.outline = shape.outline;
+        body.rubble.thickness = shape.thickness;
+        body.rubble.pose = track * shape.pose;
+        const std::vector<glm::vec2> band = RubbleBandFootprint(
+            body, s.foot.y + 0.05f, s.foot.y + constants::kUnitHeight);
+        if (band.size() < 3) continue;
+        const std::vector<glm::vec2> fat = ExpandConvexPolygon(band, pad);
+        if (fat.size() >= 3 && PointInConvexPolygon(foot, fat)) {
+          inPath = true;
+          break;
+        }
+      }
+      if (!inPath) continue;
+      // Can the figure see it where it is now? Its centre or any corner
+      // (nudged just off the body, so a landed chunk does not hide itself)
+      // inside the walking FOV cone with clear line of sight.
+      const glm::mat4 now = DebrisPose(flight, std::min(age, duration));
+      const glm::vec3 centre(now * glm::vec4(com, 1.0f));
+      bool seen = false;
+      const auto sees = [&](const glm::vec3& p) {
+        return InFovCone(eye, heading, p, constants::kShootHalfFovDegrees,
+                         constants::kSightRange) &&
+               LineOfSightClear(eye, p, sightObstacles_, scene_.walkSurfaces, scene_.ground);
+      };
+      seen = sees(centre);
+      for (size_t k = 0; !seen && k < corners.size(); ++k) {
+        const glm::vec3 p(now * glm::vec4(corners[k], 1.0f));
+        const glm::vec3 out = p - centre;
+        const float len = glm::length(out);
+        seen = sees(len > 1e-4f ? p + out * (0.1f / len) : p);
+      }
+      if (!seen) continue;
+
+      // Stop: the rest of the plan is dropped, as for a take-cover hold.
+      move.segment = move.path.size();
+      move.endFacingYaw = viewer.facingYaw;
+      move.endFacingPitch = 0.0f;
+      mover.plan.queuedLegs.clear();
+      mover.plan.queuedLegRides.clear();
+      TruncateChainAfterCurrent(mover.id);
+      if (recorder_.ptr) {
+        char buf[160];
+        std::snprintf(buf, sizeof buf,
+                      "debris stop unit=%d change=%d chunk=%zu exec=%.4f round=%d", mover.id,
+                      c.id, i, executionElapsed_, roundNumber_);
+        LogSim(buf);
+      }
+      return true;
+    }
+  }
+  return false;
 }
 
 bool GameLogic::DivertToNearestCover(Unit& unit, float budget) {
@@ -2713,9 +2985,9 @@ std::optional<glm::vec3> GameLogic::ResolveMoveRay(const glm::vec3& origin,
   constexpr float kLayerTolerance = 1.0f;
   if (const ReachField* frontier = MoveFrontier()) {
     for (const WalkableHit& hit : hits) {
-      if (frontier->CoversPoint(hit.point, kLayerTolerance)) return hit.point;
+      if (frontier->Admits(hit.point, kLayerTolerance)) return hit.point;
       for (const ZiplineFrontier& zipline : ziplineFrontiers_) {
-        if (zipline.field.CoversPoint(hit.point, kLayerTolerance)) return hit.point;
+        if (zipline.field.Admits(hit.point, kLayerTolerance)) return hit.point;
       }
     }
   }
@@ -2739,6 +3011,7 @@ void GameLogic::ClearQueuedLegs(std::optional<int> unitId) {
 // later rounds, see the others at that round's planned legs, issue #431).
 void GameLogic::RefreshMoveFrontier() {
   moveFrontier_ = ReachField();
+  frontierUnitId_ = -1;
   moveCover_ = CoverMap();
   ziplineFrontiers_.clear();
   ziplineMeshes_.clear();
@@ -2754,6 +3027,9 @@ void GameLogic::RefreshMoveFrontier() {
     const float budget = LegBudget(*mover, roundsAhead);
     moveFrontier_ = navMesh_.ComputeReachField(
         origin, budget, 0.25f, !blockers.trajectories.empty() ? &blockers : nullptr);
+    frontierUnitId_ = mover->id;
+    frontierOrigin_ = origin;
+    frontierRoundsAhead_ = roundsAhead;
     FillLevelEdgeDistances(scene_, &moveFrontier_);
     moveFrontier_.revision = ++frontierRevision_;
     moveCover_ = ComputeCoverMap(sightObstacles_, moveFrontier_);
@@ -2824,7 +3100,7 @@ void GameLogic::BuildZiplineFrontiers(const Unit& mover, const glm::vec3& origin
         std::vector<glm::vec3> prefix = walk;
         prefix.back() = entry;
         prefix.push_back(exit);
-        const std::vector<PathRide> prefixRides{
+        std::vector<PathRide> prefixRides{
             PathRide{static_cast<int>(prefix.size()) - 2, static_cast<int>(i)}};
         const int lastStep = static_cast<int>(
             std::ceil((walkCost + rideCost) / std::max(mover.runSpeed, 1e-3f) / kOverlapStep));
@@ -2885,7 +3161,7 @@ bool GameLogic::PlanLeg(const Unit& mover, const glm::vec3& from, const glm::vec
   if (budget <= 0.0f) return false;
   EnsureNavMeshFor(mover, from);
   // Walking wins whenever it fits the budget; ziplines only extend reach.
-  if (navMesh_.FindPath(from, goal, path) && PathLength(*path) <= budget) return true;
+  if (navMesh_.FindMovePath(from, goal, budget, path, rides)) return true;
   path->clear();
 
   if (ziplineUnitId_ != mover.id || ziplineOrigin_ != from || ziplineBudget_ != budget) {
@@ -2909,6 +3185,21 @@ bool GameLogic::PlanLeg(const Unit& mover, const glm::vec3& from, const glm::vec
   return std::isfinite(bestCost);
 }
 
+bool GameLogic::InsideMoveFrontier(const Unit& mover, const glm::vec3& origin,
+                                   size_t roundsAhead, const glm::vec3& goal) const {
+  if (!moveRangeGate_ || frontierUnitId_ != mover.id || frontierOrigin_ != origin ||
+      frontierRoundsAhead_ != roundsAhead || moveFrontier_.nx == 0) {
+    return true;  // No frontier up for this leg (disabled, e.g. AI trials).
+  }
+  // Same layer tolerance as ResolveMoveRay's pick.
+  constexpr float kLayerTolerance = 1.0f;
+  if (moveFrontier_.Admits(goal, kLayerTolerance)) return true;
+  for (const ZiplineFrontier& zipline : ziplineFrontiers_) {
+    if (zipline.field.Admits(goal, kLayerTolerance)) return true;
+  }
+  return false;
+}
+
 size_t GameLogic::NextLegRoundsAhead() const {
   const Unit* mover = FindUnit(selectedUnitId_.value_or(-1));
   if (!mover || mover->plan.type != PlannedActionType::Move || mover->plan.movePath.empty() ||
@@ -2928,7 +3219,24 @@ GameLogic::LegFit GameLogic::FitLegAroundFigures(const Unit& mover, const glm::v
                                                  std::vector<PathRide>* rides) {
   // On Blocked `path` keeps the plain leg when one exists (callers tell
   // "blocked by a figure" from "unreachable" by it).
-  if (!PlanLeg(mover, MoveChainEnd(), goal, path, rides, LegBudget(mover, roundsAhead))) {
+  const glm::vec3 origin = MoveChainEnd();
+  if (!PlanLeg(mover, origin, goal, path, rides, LegBudget(mover, roundsAhead))) {
+    return LegFit::Blocked;
+  }
+  // The boundary the player sees is the move range: a spot just past it
+  // that the exact route would still squeeze into the budget is refused as
+  // well (unreachable, not blocked by a figure). Judged where the leg
+  // really ends: the click snapped onto its surface and off any padding.
+  // (Off on the server, SetMoveRangeGate.)
+  if (!InsideMoveFrontier(mover, origin, roundsAhead, path->back())) {
+    // Carved out of a frontier timed against the others' plans: still
+    // "blocked by a figure" when the plain leg meets one.
+    if (!moveFrontier_.endpointBlocked.empty() &&
+        LegOverlapsFigure(mover, *path, *rides, roundsAhead)) {
+      return LegFit::Blocked;
+    }
+    path->clear();
+    rides->clear();
     return LegFit::Blocked;
   }
   if (!LegOverlapsFigure(mover, *path, *rides, roundsAhead)) return LegFit::Clear;
@@ -3097,7 +3405,7 @@ bool GameLogic::PlanDodgeLeg(const Unit& mover, const glm::vec3& goal,
     std::vector<glm::vec2> points = lattice;
     if (includeTarget && targetAppendable) points.push_back(targetXZ);
     std::vector<glm::vec3> path{glm::vec3(points.front().x, 0.0f, points.front().y)};
-    float t = 0.0f;
+    float t = blockers.distanceOffset / speed;  // After any unfinished crossing.
     size_t i = 0;
     while (i + 1 < points.size()) {
       size_t j = points.size() - 1;
@@ -3180,7 +3488,7 @@ void GameLogic::ChooseShoot() {
 int GameLogic::MaxShotsForSelected() const {
   const Unit* shooter = FindUnit(selectedUnitId_.value_or(-1));
   if (!shooter) return 1;
-  return MaxShotsPerAction(shooter->weapon, constants::kRoundDuration);
+  return MaxShotsPerAction(shooter->weapon, constants::kRoundDuration - shooter->traversal.Remaining());
 }
 
 void GameLogic::SetPlannedShotCount(int count, Team byTeam) {
@@ -3260,7 +3568,7 @@ ThrowPreview GameLogic::PredictThrowFor(const Unit& thrower, const glm::vec3& po
 
 const ThrowPreview& GameLogic::CachedThrowFor(const Unit& thrower, const glm::vec3& point) const {
   for (const ThrowCacheEntry& e : throwCache_) {
-    if (e.throwerId == thrower.id && e.from == thrower.position && e.point == point &&
+    if (e.throwerId == thrower.id && e.from == thrower.PlanningPosition() && e.point == point &&
         e.blastRadius == grenadeBlastRadius_ && e.revision == geometryRevision_) {
       return e.flight;
     }
@@ -3270,7 +3578,7 @@ const ThrowPreview& GameLogic::CachedThrowFor(const Unit& thrower, const glm::ve
   if (throwCache_.size() >= kMaxEntries) throwCache_.erase(throwCache_.begin());
   ThrowCacheEntry entry;
   entry.throwerId = thrower.id;
-  entry.from = thrower.position;
+  entry.from = thrower.PlanningPosition();
   entry.point = point;
   entry.blastRadius = grenadeBlastRadius_;
   entry.revision = geometryRevision_;
@@ -3564,7 +3872,7 @@ float ShotConeAlpha(const ShotProfile& profile, float distance) {
 
 float GameLogic::ShotHitChance(const Unit& shooter, const Unit& target) const {
   const ShotProfile& profile = kDefaultShotProfile;  // Future: derive from shooter's role.
-  if (IsUnitRiding(shooter.id)) return 0.0f;  // Hands on the cable: no shooting while riding.
+  if (shooter.HandsOnLedge() || IsUnitRiding(shooter.id)) return 0.0f;
   const glm::vec3 eye = shooter.EyePosition();
   // Pose-aware: a crouched target is sighted (and range-judged) at its
   // crouched head, so cover tall enough to hide it blocks the lock too.
@@ -3620,6 +3928,24 @@ void GameLogic::PlayShootBeat(Unit& shooter, float aimYaw, float sinceShot) {
   shooter.shootAimYaw = aimYaw;
 }
 
+float SupportBelow(const Scene& scene, const glm::vec3& p) {
+  float support = scene.ground.HeightAt(p.x, p.z);
+  const float ceiling = p.y + 0.05f;
+  for (const WalkSurface& s : scene.walkSurfaces) {
+    if (s.dead || s.vertices.size() < 3 || !SurfaceContainsXZ(s, p.x, p.z)) continue;
+    const float y = SurfaceHeightAt(s, p.x, p.z);
+    if (y <= ceiling) support = std::max(support, y);
+  }
+  for (const Obstacle& o : scene.obstacles) {
+    const AABB& b = o.bounds;
+    if (o.dead || o.navOnly || b.max.y > ceiling || b.max.y <= support || p.x < b.min.x ||
+        p.x > b.max.x || p.z < b.min.z || p.z > b.max.z ||
+        !PointInConvexPolygon({p.x, p.z}, ObstacleFootprint(o))) continue;
+    support = b.max.y;
+  }
+  return support;
+}
+
 bool GameLogic::IsFalling(const Unit& unit) {
   return !unit.alive && unit.knockdownElapsed >= 0.0f &&
          unit.knockdownElapsed < constants::kKnockdownMaxSeconds;
@@ -3652,6 +3978,21 @@ void GameLogic::KnockDown(Unit& target, const glm::vec3& dir, bool blast, float 
   target.knockdownImpacts.clear();
   // Shot on the cable: leave the ride and fall to the ground below it.
   target.knockdownDrop = 0.0f;
+  target.knockdownVelocity = glm::vec3(0.0f);
+  if (target.traversal.Active()) {
+    // Killed in mid-crossing: the body carries on from the arc with the
+    // speed it had, onto whatever is below. The rest of the route is off.
+    const TraversalLink& link = target.traversal.link;
+    const float phase = target.traversal.phase;
+    constexpr float kDt = 0.01f, kMaxMomentum = 8.0f;
+    const float a = std::max(0.0f, phase - kDt), b = std::min(1.0f, phase + kDt);
+    glm::vec3 v = (link.Position(b) - link.Position(a)) / ((b - a) * link.Seconds());
+    if (glm::length(v) > kMaxMomentum) v = glm::normalize(v) * kMaxMomentum;
+    target.knockdownVelocity = v;
+    target.knockdownDrop = std::max(0.0f, target.position.y - SupportBelow(scene_, target.position));
+    target.plan = PlannedAction{};
+  }
+  target.knockdownRideTravel = target.rideTravel;
   if (target.rideTravel >= 0.0f) {
     target.knockdownDrop = std::max(
         0.0f, target.position.y - scene_.ground.HeightAt(target.position.x, target.position.z));
@@ -4071,7 +4412,7 @@ void GameLogic::ResolvePendingShots() {
   for (PendingShot& shot : pendingShots_) {
     if (shot.started || shot.abandoned) continue;
     Unit* shooter = FindUnit(shot.shooterId);
-    if (!shooter || !shooter->alive) continue;
+    if (!shooter || !shooter->alive || shooter->HandsOnLedge()) continue;
     const bool firstLook = !shot.checked;
     shot.checked = true;
     // A chained shot with more actions behind it gets one look: blocked
@@ -4131,7 +4472,7 @@ void GameLogic::ResolvePendingShots() {
   for (PendingShot& shot : pendingShots_) {
     if (!shot.started || shot.shotsFired >= shot.shots) continue;
     Unit* shooter = FindUnit(shot.shooterId);
-    if (!shooter || !shooter->alive) continue;
+    if (!shooter || !shooter->alive || shooter->HandsOnLedge()) continue;
     const float interval = StatsOf(shooter->weapon).shotIntervalSeconds;
     Burst burst;
     burst.shot = &shot;
@@ -4276,7 +4617,7 @@ void GameLogic::ApplyPlaybookReactions(bool roundStart) {
                        const Unit* shooter = FindUnit(shot.shooterId);
                        const Unit* target = FindUnit(shot.targetId);
                        const bool drop = !shooter || !target || !shooter->alive ||
-                                         !target->alive ||
+                                         shooter->HandsOnLedge() || !target->alive ||
                                          !CanUnitSee(*shooter, *target, sightObstacles_,
                                                      scene_.walkSurfaces, scene_.ground);
                        if (drop && shooter) {
@@ -4303,7 +4644,8 @@ void GameLogic::ApplyPlaybookReactions(bool roundStart) {
       });
     };
     // A rider is committed to the line: it neither reacts nor halts mid-air.
-    if (IsUnitRiding(unit.id)) continue;
+    // A figure jumping or dropping fires from where it is, but cannot halt.
+    if (unit.HandsOnLedge() || IsUnitRiding(unit.id)) continue;
     const bool moving = isMidMove(unit.id);
     // Round start only seeds idle-vs-idle sightings; movement reacts per tick.
     if (roundStart && moving) continue;
@@ -4336,7 +4678,7 @@ void GameLogic::ApplyPlaybookReactions(bool roundStart) {
     if (!nearest) continue;
     const ReactionAction action = Playbook(unit.team).At(moving, canSeeMe);
     const bool shoot = ReactionShoots(action);
-    const bool stop = moving && ReactionStops(action);
+    const bool stop = moving && !unit.traversal.Active() && ReactionStops(action);
     if (shoot || stop) reactions.push_back(Reaction{&unit, nearest, shoot, stop});
   }
   for (const Reaction& r : reactions) {
@@ -4726,9 +5068,11 @@ void GameLogic::AdvanceChains() {
         const PlannedAction& a = chain.actions[chain.cursor];
         float doneAt = -1.0f;
         if (a.type == PlannedActionType::Move) {
-          const auto it = std::find_if(activeMoves_.begin(), activeMoves_.end(),
+          // A finished earlier move stays listed until the tick ends; this
+          // action's move is the newest one.
+          const auto it = std::find_if(activeMoves_.rbegin(), activeMoves_.rend(),
                                        [&](const ActiveMove& m) { return m.unitId == unit->id; });
-          if (it == activeMoves_.end()) {
+          if (it == activeMoves_.rend()) {
             doneAt = chain.startAt;  // Never set off (see StartChainAction).
           } else if (it->path.size() < 2 || it->segment + 1 >= it->path.size()) {
             doneAt = it->finishedAt >= 0.0f ? it->finishedAt : executionElapsed_;
@@ -4842,13 +5186,20 @@ void GameLogic::CaptureCarry() {
           c.moveRides.clear();
           for (const PathRide& r : it->rides) {
             if (r.segment >= static_cast<int>(it->segment)) {
-              c.moveRides.push_back(PathRide{r.segment - static_cast<int>(it->segment), r.zipline});
+              PathRide tail = r;
+              tail.segment -= static_cast<int>(it->segment);
+              if (tail.segment == 0 && tail.traversal.Active() && unit->traversal.Active()) {
+                tail.traversal = unit->traversal;
+              }
+              c.moveRides.push_back(tail);
             }
           }
           c.endFacingYaw = it->endFacingYaw;
           c.endFacingPitch = it->endFacingPitch;
           c.progress = 0.0f;
-          if (ActionSeconds(*unit, c) > kChainEpsilon) carry.push_back(std::move(c));
+          if (unit->traversal.Active() || ActionSeconds(*unit, c) > kChainEpsilon) {
+            carry.push_back(std::move(c));
+          }
         }
       } else if (c.type == PlannedActionType::Peek) {
         const auto it = std::find_if(activePeeks_.begin(), activePeeks_.end(),

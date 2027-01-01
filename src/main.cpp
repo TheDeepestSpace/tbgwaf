@@ -44,6 +44,7 @@
 #include "game/Cover.h"
 #include "gfx/AimGizmo.h"
 #include "gfx/Camera.h"
+#include "gfx/FigureSkin.h"
 #include "gfx/SceneRenderer.h"
 #include "gfx/VisualPreset.h"
 #include "net/GamesClient.h"
@@ -452,7 +453,7 @@ int PickUnit(const gfx::Ray& ray, const std::vector<Unit>& units) {
   for (const auto& unit : units) {
     if (!unit.alive) continue;
     float t = 0.0f;
-    if (tactics::RayIntersectsAABB(ray.origin, ray.direction, unit.Bounds(), &t)) {
+    if (tactics::RayIntersectsAABB(ray.origin, ray.direction, gfx::FigureBounds(unit), &t)) {
       if (t < bestT) {
         bestT = t;
         bestId = unit.id;
@@ -1261,6 +1262,7 @@ int main() {
   // Local-only debug panel state (defaults: FOV and shadows on, FPS shown).
   bool showRotationDome = true;  // Debug-panel flag (issue #298); on by default.
   gfx::RenderDebugOptions debugOptions;
+  debugOptions.diorama = true;  // PR #485: tilt-shift + vignette on by default.
   debugOptions.distantCity = true;  // Issue #397: skyline beyond the playable map.
   // Visual preset (issue #515): the player's Dark / Light choice from the
   // Visual panel, remembered across reloads (first visit: Dark, the AO view
@@ -3180,19 +3182,8 @@ int main() {
     const int wasAoPreset = aoPresetIndex;
     const gfx::VoxelAoSettings wasVoxelAo = debugOptions.voxelAo;
     bool lightingReset = false;
-    ui::DrawDebugPanel(debugOptions.disableFov, debugOptions.coverView,
-                       debugOptions.disableShadows, debugOptions.thermal,
-                       debugOptions.thermalBlackHot, darkMode, debugOptions.thermalFovAlpha,
-                       debugOptions.thermalWhiteHotGray, debugOptions.thermalWhiteHotContrast,
-                       debugOptions.thermalAo.radius,
-                       debugOptions.thermalAo.strength, debugOptions.thermalAo.quality,
-                       debugOptions.thermalAo.softness,
-                       aoPresetIndex, debugOptions.voxelAo,
-                       debugOptions.lighting, lightingReset,
-                       debugOptions.thermalShadowVisibility,
-                       debugOptions.thermalShadowDarkness,
-                       debugOptions.disableOcclusionFade, debugOptions.npr,
-                       debugOptions.nprSettings, showFps, showRotationDome,
+    ui::DrawDebugPanel(debugOptions, aoPresetIndex, lightingReset, darkMode,
+                       showFps, showRotationDome,
                        showServerMemory, smoothedFps, frameMs, fovMs, frameStats, &bombPanel,
                        roundPanelBottom + 6.0f, wasmHeapBytes);
     // The debug panel's "Dark mode" checkbox drives the same visual preset

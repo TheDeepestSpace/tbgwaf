@@ -172,6 +172,7 @@ struct GameSnapshot {
     float knockdownElapsed = -1.0f;
     std::vector<Unit::KnockdownImpact> knockdownImpacts;
     float knockdownDrop = 0.0f;
+    glm::vec3 knockdownVelocity{0.0f};
     // Figure animation state (see Unit): a follower mirrors these rather
     // than re-simulating, so its panes play the same walk/shoot beats.
     float walkPhase = 0.0f;
@@ -180,7 +181,8 @@ struct GameSnapshot {
     float idleElapsed = 0.0f;
     float shootElapsed = -1.0f;
     float shootAimYaw = 0.0f;
-    float rideTravel = -1.0f;
+    TraversalState traversal;
+    float rideTravel = -1.0f;  // Frozen at the hit for a downed rider.
     float rideLength = 0.0f;
     float rideSlope = 0.0f;
     float grabElapsed = -1.0f;  // Flag pickup reach beat (see Unit).
@@ -281,6 +283,10 @@ float ShotConeAlpha(const ShotProfile& profile, float distance);
 
 float ShotProfileHitChance(const ShotProfile& profile, float angleDegrees, float distance);
 
+// Height of whatever lies under p: the ground, a walk surface or an
+// obstacle top. Where a figure falling from p comes to rest.
+float SupportBelow(const Scene& scene, const glm::vec3& p);
+
 class GameLogic {
  public:
   GameLogic() { Reset(); }
@@ -305,6 +311,12 @@ class GameLogic {
   // The reach field is UI-only and costs ~75 ms per move click; headless
   // callers that plan many moves (Jev) turn it off. On by default.
   void SetMoveFrontierEnabled(bool enabled) { moveFrontierEnabled_ = enabled; }
+  // Whether a move click must land inside the shown move frontier (on by
+  // default: the planning client). The server's re-check turns it off and
+  // holds orders to the exact move budget only: the frontier never
+  // under-prices a spot, so everything a client could pick inside it passes,
+  // and Jev's orders (planned without a frontier) are not held to it.
+  void SetMoveRangeGate(bool enabled) { moveRangeGate_ = enabled; }
   // Figure-overlap rejection (issue #267) is on by default; tests that
   // deliberately walk figures through each other (playbook / zipline-queue
   // scenarios) turn it off.
@@ -376,7 +388,15 @@ class GameLogic {
   //   3. else (no route in time, or a zipline leg) it is rejected. The move
   //      frontier is carved by the same timing, so a destination inside the
   //      shown boundary is expected to fit (1) or (2).
+  //   Whenever the move frontier for this leg is up, a destination outside
+  //   it is rejected too (ReachField::Admits), so the shown boundary is
+  //   exactly the set of destinations a click takes.
   enum class LegFit { Clear, Dodged, Blocked };
+  // True unless the gate is on and the move frontier of the leg from
+  // `origin` is up and does not admit `goal` (on the main field or any
+  // zipline exit field).
+  bool InsideMoveFrontier(const Unit& mover, const glm::vec3& origin, size_t roundsAhead,
+                          const glm::vec3& goal) const;
   LegFit FitLegAroundFigures(const Unit& mover, const glm::vec3& goal, size_t roundsAhead,
                              std::vector<glm::vec3>* path, std::vector<PathRide>* rides);
   // Rounds from now the selected figure's next leg would run (0 = this one).
@@ -455,6 +475,7 @@ class GameLogic {
     float facingYaw = 0.0f;
     glm::vec3 moveDirection{0.0f};
     // Animation state at sample time, so the ghost holds the captured pose.
+    TraversalState traversal;
     float walkPhase = 0.0f;
     float walkBlend = 0.0f;
     float climbBlend = 0.0f;  // Stair-climb gait blend (issue #160).
@@ -941,6 +962,7 @@ class GameLogic {
   };
   // Advances/finishes every active peek at the current execution clock.
   void AdvancePeeks();
+  bool LinksIntact(const Unit& unit, const std::vector<PathRide>& rides, size_t segment);
   // Take cover on return fire (issue #291): dives every figure queued by
   // this tick's resolved shots (fired at, survived, playbook flag on) to
   // the nearest reachable cover tile -- or stops it if already on one.
@@ -1220,15 +1242,23 @@ class GameLogic {
   // After a world change mid-round: moves whose remaining path lost its
   // footing (a floor hole, a collapsed storey) are rerouted to their
   // destination within the round's remaining budget, or cut short where the
-  // footing ends. Fresh rubble is not a reason to stop (see
+  // footing ends. Fresh rubble is not a reason to reroute (see
   // CrushFiguresUnderDebris: crossing a landing spot is the player's own
-  // gamble).
+  // gamble) -- though a mover that sees a chunk coming into its path stops
+  // short of it (StopForVisibleDebris).
   void RecheckActiveMoves();
   bool worldChangedThisTick_ = false;
 
   // A solid chunk whose body overlaps a figure -- falling onto it, sliding
   // into it, or walked into after it landed this round -- knocks it down.
   void CrushFiguresUnderDebris();
+  // Issue #527: a mover that can see a solid chunk (flying, or landed this
+  // round) about to occupy its path within the next
+  // constants::kDebrisStopLookahead seconds stops where it stands; the rest
+  // of the move plan (queued legs, later chain actions) is dropped, as for
+  // a take-cover hold. Chunks it cannot see (behind it, occluded) and
+  // cosmetic litter never stop it. True when `move` was stopped.
+  bool StopForVisibleDebris(ActiveMove& move, Unit& mover);
   size_t rubbleAtRestCount_ = 0;  // Count RebuildSightObstacles() last saw.
   unsigned long long sightRevision_ = 0;
   // Bumped by every RebuildSightObstacles(), i.e. whenever the geometry a
@@ -1282,8 +1312,14 @@ class GameLogic {
   glm::vec3 hoverKeyPoint_{0.0f};
   int hoverKeyRevision_ = -1;
   ReachField moveFrontier_;
+  // Which leg moveFrontier_ (and ziplineFrontiers_) was computed for: a
+  // click on that leg must land inside it (InsideMoveFrontier).
+  int frontierUnitId_ = -1;
+  glm::vec3 frontierOrigin_{0.0f};
+  size_t frontierRoundsAhead_ = 0;
   CoverMap moveCover_;  // Cover per moveFrontier_ node (issue #290); UI reads only.
   bool moveFrontierEnabled_ = true;
+  bool moveRangeGate_ = true;
   bool overlapCheckEnabled_ = true;
   int frontierRevision_ = 0;  // Stamped into recomputed fields (ReachField::revision).
   std::vector<ZiplineFrontier> ziplineFrontiers_;

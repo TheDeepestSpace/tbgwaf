@@ -175,10 +175,24 @@ are split by `DecomposeToConvex` and linked as neighbours) over a ceiling slab,
 reached by a straight stair -- one steep flight `WalkSurface` per storey, drawn
 as steps, stacked in a stairwell notched out of the floors above. Figures path
 in through the door, up the stairs and to a window on any floor like anywhere
-else; a figure at an upper window covers the street below. Nothing is
-"climbable" by flag any more (issue #40): crates and parked cars carry a top
-`WalkSurface` plus a little ramp (`AddClimbRamp`), and every raised place is
-reached over a ramp or stair.
+else. Crates and parked cars can carry a top `WalkSurface` and a ramp
+(`AddClimbRamp`).
+
+**Traversal (#434).** Pick a move destination as usual; whether to cross a
+window sill, climb a ledge up to 0.9 units, jump a gap up to 1.875 units
+(2.5 steps) between nearly level roofs or drop up to 3.6 units (also
+across such a gap onto a lower neighbouring roof) is the planner's call, taken whenever it is the faster or the only way. The
+crossing is drawn as part of the green route. A drop takes 0.5 s and the
+other crossings take 1 s each, all inside the move range: any point in
+the range is reached by the end of the turn. A figure can be hit during a
+crossing. A jumping or dropping figure fires its playbook reaction in
+mid-air (it cannot halt until it lands); a climbing or vaulting one has its
+hands full and resumes only after. A figure killed in mid-crossing falls
+from where it was hit, keeping its momentum. Drops, climbs and jumps are
+valid along whole stretches of roof edge: the take-off and landing slide
+along the edge to make the route shortest (window vaults are fixed). Routes
+use generated links shared with Jev. The server resolves them from the
+submitted waypoints and live geometry.
 
 Urban maps carry pre-built **ziplines** (0-2 per block, seed-deterministic,
 `MapGeneratorConfig::maxZiplinesPerBlock`): two-way cables between anchor
@@ -294,6 +308,20 @@ checkbox (on by default via the AO quality presets) carries a radius slider
 legacy hard-edge output bit-exactly. The visual runner's `--bevel on|off`
 flag overrides it for before/after sweeps, and the `edge_bevel_corner`
 scenario pins a building-corner close-up of the default-on look.
+
+**Debug → Diorama** adds a soft vignette and shallow depth of field to
+the current view. It starts on and works with AO and NPR enabled
+together or separately. In **Depth** mode, the
+sharp band is centred on the camera target. Positive **Focus offset** moves
+it farther away. **Band width** is in metres. **Screen band** instead
+keeps a horizontal strip sharp, with width measured as a fraction of the
+pane height. **Max blur px** sets the radius at normal zoom and eases down
+for close-ups. The vignette sliders control edge darkening, where it
+starts and how gradually it builds. FOV cones, paths, tracers and blast
+spheres share the scene's blur and vignette. Figures, flags, flying grenades,
+aim markers and the HUD stay sharp. Scenarios can combine all three with
+`render: {thermal: true, npr: true, diorama: true}`. The `diorama_urban`
+scenario sets `thermal: false` for the lit view.
 
 ### Flag objective (CTF part 1)
 
@@ -529,6 +557,13 @@ detected and filed automatically. Gameplay findings go to the beta page for
 triage. See [docs/beta-tester.md](docs/beta-tester.md).
 
 ### Weapons & the asset/animation gallery
+
+Each figure uses one procedurally lofted skin on a biped skeleton.
+`gfx::FigureBindPose` defines the joint hierarchy and the ragdoll's rest
+lengths. Animation and physics both supply local bone transforms. The game
+and gallery upload the same indexed mesh once per renderer and skin it on
+the GPU. Picking, tracker boxes and squad portraits use the same weights
+on the CPU. The weapon and back flag stay rigid on their attachment bones.
 
 Figures carry one of three procedural blocky weapons (issue #126), assigned
 deterministically by unit id (`id % 3`): 0 = assault rifle, 1 = sniper

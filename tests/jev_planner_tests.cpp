@@ -523,10 +523,11 @@ tactics::MapGeneratorConfig Seed7Config() {
 // Seed 7 with Blue on its western high plateau. The issue #245 spawn corner
 // (and the graded road beside it) lies past the round map's playable circle
 // (issue #398), so Blue starts further in on the same plateau, beside the
-// terrain stairs at (-28.7, 29.3).
+// terrain stairs whose head is at (-40.0, -39.0) (the level edges bend
+// since #517; the plateau is now two levels up).
 Scene Seed7PlateauScene() {
   Scene scene = tactics::GenerateUrbanMap(7, Seed7Config());
-  scene.spawnHints.blue = glm::vec2(-36.0f, 31.0f);
+  scene.spawnHints.blue = glm::vec2(-38.0f, -32.0f);
   tactics::ApplySpawnHints(&scene);
   return scene;
 }
@@ -585,6 +586,13 @@ void TestJevFindsGradedRoadOffTerrainIsland() {
 void TestJevRoutesOffTerrainIslandTowardFlag() {
   Scene scene = Seed7PlateauScene();
   scene.flag.enabled = true;
+  // The map centre lies on the plateau itself since #517: the flag waits on
+  // the level below instead, past the stairs.
+  scene.flag.position = glm::vec3(-42.92f, 0.0f, -58.04f);
+  float plateauY = 0.0f;
+  for (const Unit& unit : scene.units) {
+    if (unit.team == Team::Blue) plateauY = std::max(plateauY, unit.position.y);
+  }
   GameLogic game(scene);
   const glm::vec3 flag = game.FlagPosition();
   std::vector<float> lastDistance(32, 1e9f);
@@ -632,7 +640,8 @@ void TestJevRoutesOffTerrainIslandTowardFlag() {
   }
   for (int actorId : blueIds) CHECK(lastDistance[actorId] < firstDistance[actorId] - 10.0f);
   for (const Unit& unit : game.GetScene().units) {
-    if (unit.team == Team::Blue) CHECK(unit.position.y < 0.5f);  // Down on the ground level.
+    // Down off the plateau, onto the level below it.
+    if (unit.team == Team::Blue) CHECK(unit.position.y < plateauY - 3.0f);
   }
 }
 
@@ -673,13 +682,17 @@ void TestJevAdvanceRoutesOffTerrainIsland() {
     game.CommitRound();
     game.Update(10.0f);
   }
+  int descended = 0;
   for (const Unit& unit : game.GetScene().units) {
     if (unit.team != Team::Blue) continue;
     // Off the spawn plateau (the tiers east of it moved with the spilling
-    // block relayout, issue #398, so "ground" is relative to the spawn)...
-    CHECK(unit.position.y < spawn[unit.id].y - 1.0f);
-    CHECK(unit.position.x > spawn[unit.id].x + 10.0f);  // ...and east of the plateau.
+    // block relayout, issue #398, so "ground" is relative to the spawn).
+    // A crossing (#434) can instead carry a figure on to high ground further
+    // east, so only two of the three have to come down.
+    if (unit.position.y < spawn[unit.id].y - 1.0f) ++descended;
+    CHECK(unit.position.x > spawn[unit.id].x + 10.0f);  // East of the plateau.
   }
+  CHECK(descended >= 2);
 }
 
 // Wait is withheld only while no enemy is seen or remembered.

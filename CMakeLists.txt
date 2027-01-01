@@ -81,6 +81,7 @@ set(GAME_LOGIC_SOURCES
   src/game/MapGenerator.cpp
   src/game/OilRig.cpp
   src/game/NavMesh.cpp
+  src/game/Traversal.cpp
   src/game/Cover.cpp
   src/game/Raycast.cpp
   src/game/Visibility.cpp
@@ -129,6 +130,14 @@ add_library(tactics_net STATIC
 target_include_directories(tactics_net PUBLIC src)
 target_link_libraries(tactics_net PUBLIC tactics_logic glm::glm)
 
+# CPU skeleton, skin and physics shared by both renderers and headless tests.
+add_library(tactics_figure STATIC
+  src/gfx/FigureRig.cpp
+  src/gfx/FigureSkin.cpp
+  src/gfx/Ragdoll.cpp
+)
+target_link_libraries(tactics_figure PUBLIC tactics_logic glm::glm)
+
 set(APP_GFX_SOURCES
   src/main.cpp
   src/ui/Hud.cpp
@@ -138,11 +147,10 @@ set(APP_GFX_SOURCES
   src/gfx/Mesh.cpp
   src/gfx/Camera.cpp
   src/gfx/FrontierField.cpp
-  src/gfx/FigureRig.cpp
+  src/gfx/FigureMesh.cpp
   src/gfx/AmbientOcclusion.cpp
   src/gfx/VoxelAo.cpp
   src/gfx/VisualPreset.cpp
-  src/gfx/Ragdoll.cpp
   src/gfx/SceneRenderer.cpp
   src/gfx/BuildingExterior.cpp
   src/gfx/StreetFixtureMesh.cpp
@@ -173,7 +181,7 @@ if(EMSCRIPTEN)
   target_compile_definitions(tactics_app_web PRIVATE IMGUI_IMPL_OPENGL_ES3)
   target_include_directories(tactics_app_web PRIVATE ${FLOW_GEN_DIR})
   add_dependencies(tactics_app_web app_flow_gen)
-  target_link_libraries(tactics_app_web PRIVATE tactics_logic tactics_net glm::glm)
+  target_link_libraries(tactics_app_web PRIVATE tactics_figure tactics_logic tactics_net glm::glm)
 
   # -sUSE_SDL=2 must apply at compile time too (it changes where SDL
   # headers are found); the rest are link-only settings.
@@ -217,12 +225,11 @@ if(EMSCRIPTEN)
     src/gfx/StreetFixtureMesh.cpp
     src/gfx/Trees.cpp
     src/gfx/FrontierField.cpp
-    src/gfx/FigureRig.cpp
-    src/gfx/Ragdoll.cpp
+    src/gfx/FigureMesh.cpp
     src/game/Geometry.cpp
   )
   target_include_directories(tactics_gallery_web PRIVATE src)
-  target_link_libraries(tactics_gallery_web PRIVATE tactics_logic glm::glm)
+  target_link_libraries(tactics_gallery_web PRIVATE tactics_figure tactics_logic glm::glm)
   target_compile_options(tactics_gallery_web PRIVATE -sUSE_SDL=2)
   target_link_options(tactics_gallery_web PRIVATE
     -sUSE_SDL=2
@@ -273,10 +280,12 @@ else()
   target_link_libraries(tactics_cover_tests PRIVATE tactics_logic)
   add_test(NAME cover_tests COMMAND tactics_cover_tests)
 
-  add_executable(tactics_cover_pose_tests tests/cover_pose_tests.cpp src/gfx/FigureRig.cpp
-                 src/gfx/Ragdoll.cpp)
-  target_include_directories(tactics_cover_pose_tests PRIVATE src)
-  target_link_libraries(tactics_cover_pose_tests PRIVATE tactics_logic glm::glm)
+  add_executable(tactics_figure_skin_tests tests/figure_skin_tests.cpp)
+  target_link_libraries(tactics_figure_skin_tests PRIVATE tactics_figure)
+  add_test(NAME figure_skin_tests COMMAND tactics_figure_skin_tests)
+
+  add_executable(tactics_cover_pose_tests tests/cover_pose_tests.cpp)
+  target_link_libraries(tactics_cover_pose_tests PRIVATE tactics_figure)
   add_test(NAME cover_pose_tests COMMAND tactics_cover_pose_tests)
 
   add_executable(tactics_jev_planner_tests tests/jev_planner_tests.cpp)
@@ -308,10 +317,8 @@ else()
   target_link_libraries(tactics_frontier_field_tests PRIVATE glm::glm)
   add_test(NAME frontier_field_tests COMMAND tactics_frontier_field_tests)
 
-  add_executable(tactics_ragdoll_tests tests/ragdoll_tests.cpp src/gfx/Ragdoll.cpp
-                 src/gfx/FigureRig.cpp)
-  target_include_directories(tactics_ragdoll_tests PRIVATE src)
-  target_link_libraries(tactics_ragdoll_tests PRIVATE tactics_logic glm::glm)
+  add_executable(tactics_ragdoll_tests tests/ragdoll_tests.cpp)
+  target_link_libraries(tactics_ragdoll_tests PRIVATE tactics_figure)
   add_test(NAME ragdoll_tests COMMAND tactics_ragdoll_tests)
 
   # Demo-scene repro logs (issue #240): record -> replay equality, log
@@ -426,6 +433,14 @@ else()
       WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
     )
 
+    add_executable(tactics_traversal_tests tests/traversal_tests.cpp)
+    target_link_libraries(tactics_traversal_tests PRIVATE tactics_server_lib)
+    add_test(NAME traversal_tests COMMAND tactics_traversal_tests)
+
+    add_executable(tactics_move_boundary_tests tests/move_boundary_tests.cpp)
+    target_link_libraries(tactics_move_boundary_tests PRIVATE tactics_server_lib)
+    add_test(NAME move_boundary_tests COMMAND tactics_move_boundary_tests)
+
     # "integration" suite: headless apps (menu flow + RemoteClient + GamesClient)
     # against a real test-control server with a temp SQLite DB, including
     # server restarts and killed clients. Scenarios: tests/integration/*.yaml.
@@ -501,11 +516,10 @@ else()
       src/gfx/Shader.cpp
       src/gfx/Mesh.cpp
       src/gfx/Camera.cpp
-      src/gfx/FigureRig.cpp
+      src/gfx/FigureMesh.cpp
       src/gfx/AmbientOcclusion.cpp
       src/gfx/VoxelAo.cpp
       src/gfx/VisualPreset.cpp
-      src/gfx/Ragdoll.cpp
       src/gfx/SceneRenderer.cpp
       src/gfx/BuildingExterior.cpp
       src/gfx/StreetFixtureMesh.cpp
@@ -513,7 +527,7 @@ else()
       src/gfx/FrontierField.cpp
     )
     target_include_directories(tactics_gfx PUBLIC src)
-    target_link_libraries(tactics_gfx PUBLIC tactics_logic PkgConfig::GLESV2 glm::glm)
+    target_link_libraries(tactics_gfx PUBLIC tactics_figure tactics_logic PkgConfig::GLESV2 glm::glm)
 
     add_executable(tactics_building_exterior_tests tests/building_exterior_tests.cpp)
     target_link_libraries(tactics_building_exterior_tests PRIVATE tactics_gfx)
@@ -704,6 +718,14 @@ else()
         TIMEOUT 120
         ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;SDL_VIDEODRIVER=x11"
       )
+      add_executable(tactics_diorama_render_tests tests/visual/diorama_render_tests.cpp)
+      target_link_libraries(tactics_diorama_render_tests PRIVATE tactics_gfx PkgConfig::SDL2
+                                                               PkgConfig::EGL)
+      add_test(NAME diorama_render_tests
+        COMMAND ${XVFB_RUN_EXECUTABLE} --auto-servernum $<TARGET_FILE:tactics_diorama_render_tests>)
+      set_tests_properties(diorama_render_tests PROPERTIES
+        TIMEOUT 120
+        ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;SDL_VIDEODRIVER=x11")
       # Voxel AO hybrid (issue #447): toggle/determinism/bounce/re-bake
       # assertions without goldens.
       add_executable(tactics_voxel_ao_render_tests tests/visual/voxel_ao_render_tests.cpp)
@@ -790,6 +812,23 @@ else()
         )
         set_tests_properties(integration_visual_tests PROPERTIES
           TIMEOUT 1800
+          ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;SDL_VIDEODRIVER=x11"
+        )
+        # Issue #529: a deliberately failing assert and golden diff
+        # (tests/integration_selftest*) must fail both runners, and the review
+        # page must mark exactly those scenarios failed.
+        add_test(
+          NAME integration_gate_selftest
+          COMMAND ${XVFB_RUN_EXECUTABLE} --auto-servernum --server-args=-screen\ 0\ 1280x1024x24
+                  ${Python3_EXECUTABLE} -B tests/scripts/integration_gate_selftest.py
+                  --headless $<TARGET_FILE:tactics_integration_tests>
+                  --visual $<TARGET_FILE:tactics_integration_visual>
+                  --server $<TARGET_FILE:tbgwaf_server_testctl>
+                  --out ${CMAKE_BINARY_DIR}/integration_gate_selftest_out
+          WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+        )
+        set_tests_properties(integration_gate_selftest PROPERTIES
+          TIMEOUT 300
           ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;SDL_VIDEODRIVER=x11"
         )
       endif()

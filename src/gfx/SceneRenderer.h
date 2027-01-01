@@ -18,6 +18,7 @@
 #include "gfx/AmbientOcclusion.h"
 #include "gfx/Camera.h"
 #include "gfx/Mesh.h"
+#include "gfx/FigureMesh.h"
 #include "gfx/Shader.h"
 #include "gfx/Trees.h"
 
@@ -37,7 +38,7 @@ bool IsUnitVisibleForRender(const tactics::Unit& unit, tactics::Team viewingTeam
                             const tactics::Scene& scene);
 
 // Local-only rendering toggles for the interactive app's debug panel. Not
-// game state: never synced. Defaults render normally (visual runner never sets it).
+// game state: never synced. Visual scenarios opt in to individual settings.
 struct RenderDebugOptions {
   // Existing golden suites pin the undecorated map; live rendering defaults on.
   bool disableTrees = false;
@@ -96,6 +97,9 @@ struct RenderDebugOptions {
   // `thermal` (the AO view) on, only the outlines are layered on top of it.
   bool npr = false;
   NprSettings nprSettings;
+  // Tilt-shift and vignette on the full 3D pane. Figures and aim selectors stay sharp.
+  bool diorama = false;
+  DioramaSettings dioramaSettings;
   // Simplified urban continuation (issues #397/#398): the scene's
   // distantCity prisms (the real street grid, blocks, parcels and overpass
   // continuing past the playable square; see BuildDistantCity) drawn through
@@ -246,9 +250,11 @@ class SceneRenderer {
  private:
   Shader unlitShader_;
   Shader litShader_;
+  Shader figureLitShader_;
   Shader colorShader_;
   Shader coneSurfaceShader_;
   Shader depthShader_;
+  Shader figureDepthShader_;
   Shader thermalSensorShader_;
   AmbientOcclusion thermalOcclusion_;
   // Voxel AO occupancy grids (issue #447), one per pane team: during
@@ -263,10 +269,47 @@ class SceneRenderer {
   void ApplyThermalSensor(int x, int y, int width, int height);
   CubeMesh cubeMesh_;
   SphereMesh sphereMesh_;
+  FigureMesh figureMesh_;
   LineMesh pathLine_;
   ColorTriangleMesh fovConeMesh_;
-  ColorTriangleMesh shotConeMesh_;
   ColorTriangleMesh aimOverlayMesh_;  // "+" aim selector / free-aim markers.
+  // One planned/aiming shot cone's cached geometry (issue #394): the
+  // translucent shell and a single batched world-space receiver mesh (ground
+  // slab, in-reach sidewalk slabs and obstacle boxes) for the footprint
+  // pass. Rebuilt only when the cone or the obstacles change; drawing each
+  // in-reach obstacle as its own uModel'd cube was hundreds of draw calls
+  // per cone per frame, which dropped planning-phase frame rates once a few
+  // shots were planned.
+  struct ShotConeCache {
+    int unitId = -1;
+    unsigned long long sightRevision = 0;  // 0 = never built.
+    glm::vec3 apex{0.0f};
+    glm::vec3 axis{0.0f};
+    float tanHalf = -1.0f;
+    float fadeRange = -1.0f;
+    float range = 0.0f;  // Clipped to the first obstacle on the axis.
+    unsigned lastUsed = 0;  // shotConeClock_ pane stamp, for eviction.
+    ColorTriangleMesh surface;
+    LitTriangleMesh receivers;
+  };
+  std::vector<ShotConeCache> shotConeCache_;
+  unsigned shotConeClock_ = 0;
+  ShotConeCache& AcquireShotConeCache(int unitId);
+  void DrawShotCone(const glm::mat4& viewProj, const tactics::Unit& unit,
+                    const std::vector<const tactics::Unit*>& litUnits,
+                    const std::vector<tactics::Obstacle>& obstacles,
+                    const std::vector<tactics::AABB>& sidewalks, float mapHalfExtent,
+                    unsigned long long sightRevision, const glm::vec3* aimPoint);
+  // The scene content hashes (FovSceneFingerprint / FadeGeometryKey) walk
+  // every obstacle footprint, deck and massing detail -- milliseconds per
+  // call on a dense city. Every mutation of that geometry goes through
+  // GameLogic::OnWorldChanged (world changes, rubble settling, Reset), which
+  // rebuilds the sight obstacles and stamps a process-unique SightRevision,
+  // so the hashes only need recomputing when the revision moves.
+  unsigned long long sceneFingerprintRevision_ = 0;  // 0 = never computed.
+  unsigned long long sceneFingerprintValue_ = 0;
+  unsigned long long fadeKeyRevision_ = 0;
+  unsigned long long fadeKeyValue_ = 0;
   // Reuse FOV cone geometry until the unit or map changes.
   struct FovConeCache {
     int unitId = -1;
@@ -451,6 +494,7 @@ class SceneRenderer {
   // batched into one static mesh for the shadow and lit passes; the
   // per-surface path remains only for the camera-fade re-draw.
   LitTriangleMesh deckMesh_;
+  LitTriangleMesh deckCasterMesh_;  // Facade-drawn balcony slabs: shadow pass only.
   std::array<LitTriangleMesh, static_cast<size_t>(tactics::Beam::Paint::Count)> beamMeshes_;
   std::vector<tactics::Beam> beamKey_;
   unsigned long long beamOwnersKey_ = 0;

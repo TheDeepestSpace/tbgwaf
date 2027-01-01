@@ -265,7 +265,9 @@ struct Building {
   // cap, its doorway at the high end of the climb; otherwise the hatch is
   // open to the sky. Empty roofSurfaces / roofStair == -1: no roof access
   // (single-storey buildings, solid buildings, MapGeneratorConfig::roofAccess
-  // off).
+  // off). Such a roof still carries one lone walk slab (tagged with the
+  // building, not listed here) reached only by jumping, climbing or dropping
+  // from a neighbouring roof.
   std::vector<int> roofSurfaces;
   int roofStair = -1;
   int roofStairEdge = -1;
@@ -300,6 +302,9 @@ struct MassingDetail {
   std::vector<glm::vec3> top;
   float depth = 0.0f;
   bool dead = false;  // Its building was removed: footprint/top cleared, never drawn.
+  // Intact rooftop water tank only. The drum is the sight/blocking prism.
+  // Its conical lid and fittings come off when a cut leaves prism fragments.
+  float tankRoofRise = 0.0f;
 };
 
 // A window or door on a generated building's facade (issue #152, roadmap
@@ -358,6 +363,10 @@ struct WalkSurface {
   // Invisible navigation proxy for a crate/car top or its ramp (AddClimbRamp):
   // the obstacle itself is what gets drawn, so the renderer skips the patch.
   bool climbProxy = false;
+  // Balcony slab whose visible top the facade dressing already draws
+  // (BuildingExterior's Landing): the deck batch skips the patch so the two
+  // coplanar tops don't z-fight. Navigation, LOS and physics are unchanged.
+  bool facadeDrawn = false;
   // Index into Scene::buildings when the patch is a floor or stair inside a
   // generated building (roadmap 5.4), else -1. The renderer fades it with
   // the rest of that building.
@@ -597,6 +606,11 @@ constexpr float kMoveSpeed = 4.0f;  // Default run speed, world units per second
 // fixed-length window. A figure's plannable move distance is bounded by
 // runSpeed * kRoundDuration, so every move animation fits in the window.
 constexpr float kRoundDuration = 5.0f;  // Seconds of execution per round.
+// Issue #527: how far ahead (in seconds of its own walking) a mover checks
+// its path for a visible solid debris chunk about to occupy it, and the
+// clearance (beyond the body radius) it keeps from one.
+constexpr float kDebrisStopLookahead = 1.0f;
+constexpr float kDebrisStopClearance = 0.2f;
 // Tactical peek (issue #291, reworked in PR #371): a figure on a tactical
 // cover tile can spend its round's action leaning out past the corner --
 // the feet stay planted on the tile while the torso turns toward the wall

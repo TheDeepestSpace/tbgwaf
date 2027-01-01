@@ -1,0 +1,26 @@
+name: diorama_urban
+tags: [visibility, diorama]
+description: >
+  A street-level skirmish seen from the tactical orbit. The lit city and
+  FOV masks fall out of focus on either side of the street. Figures, squad
+  trackers and the HUD stay sharp.
+map:
+  generate: {seed: 7, type: urban, elevated: false, features: {terrain: off}}
+units:
+  - {id: 0, team: blue, position: [-1, 0, 19], facing_degrees: 0}
+  - {id: 1, team: red, position: [40, 0, -30], facing_degrees: 180}
+  - {id: 2, team: blue, position: [-3, 0, 3], facing_degrees: 0}
+  - {id: 3, team: red, position: [0, 0, 3], facing_degrees: 180}
+camera:
+  target: [-1, 9]
+  zoom: -120
+  pitch_degrees: -3
+  yaw_degrees: 160
+render:
+  thermal: false
+  diorama: true
+  fov_overlay: shadow_map
+  squad_panel: true
+  squad_hover_unit: 0
+script:
+  - assert: {round: 1}

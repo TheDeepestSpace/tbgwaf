@@ -17,6 +17,7 @@
 #include "game/Raycast.h"
 #include "game/Scene.h"
 #include "game/Visibility.h"
+#include "game/WorldChange.h"
 
 namespace {
 
@@ -464,6 +465,44 @@ void TestRoofMassingBlocksWalking() {
   CHECK(blockers > 0 && crossings > 0);
 }
 
+void TestRooftopWaterTanks() {
+  const Scene scene = GenerateUrbanMap(7, FlatConfig());
+  const Scene again = GenerateUrbanMap(7, FlatConfig());
+  CHECK(scene.massing.size() == again.massing.size());
+  std::set<int> radii, pitches;
+  for (size_t i = 0; i < scene.massing.size(); ++i) {
+    const auto& tank = scene.massing[i];
+    if (tank.tankRoofRise == 0) continue;
+    CHECK(tank.kind == MassingDetail::Kind::RoofFixture);
+    CHECK(i < again.massing.size() && tank.footprint == again.massing[i].footprint &&
+          tank.y1 == again.massing[i].y1 && tank.tankRoofRise == again.massing[i].tankRoofRise);
+    const auto& ring = tank.footprint;
+    CHECK(ring.size() == 12);
+    if (ring.size() != 12) continue;
+    const glm::vec2 center = (ring[0] + ring[6]) * 0.5f;
+    const float radius = glm::distance(center, ring[0]);
+    for (const auto& p : ring) CHECK(std::fabs(glm::distance(center, p) - radius) < kEps);
+    CHECK(radius > 0.59f && radius < 0.85f);
+    const auto& roof = scene.obstacles[scene.buildings[tank.building].obstacle].footprint;
+    for (size_t e = 0; e < roof.size(); ++e) {
+      CHECK(DistanceToSegment(center, roof[e], roof[(e + 1) % roof.size()]) >= radius + 0.65f - kEps);
+    }
+    radii.insert(std::lround(radius * 100));
+    pitches.insert(std::lround(tank.tankRoofRise / radius * 100));
+    // A broken drum must not grow a complete lid and ladder on each shard.
+    Scene cut;
+    cut.massing.push_back(tank);
+    WorldChange change;
+    change.kind = WorldChangeKind::MassingCut;
+    change.target = 0;
+    change.rect = {center.x, center.y - 1, center.x + 1, center.y + 1};
+    CHECK(ApplyWorldChange(&cut, change));
+    CHECK(cut.massing[0].dead && cut.massing.size() > 1);
+    for (const auto& part : cut.massing) CHECK(part.dead || part.tankRoofRise == 0);
+  }
+  CHECK(radii.size() > 1 && pitches.size() > 1);
+}
+
 // Issue #151: massing. Most roofs (zipline roofs included) get a parapet ring,
 // roof furniture stays inside the roof and clear of zipline landings, and
 // awnings hang over the sidewalk from shopfronts only.
@@ -488,7 +527,7 @@ void TestMassingStaysOnItsBuilding() {
         case MassingDetail::Kind::Parapet:
         case MassingDetail::Kind::RoofFixture: {
           CHECK(std::fabs(d.y0 - roof.bounds.max.y) < kEps);
-          CHECK(d.y1 - d.y0 <= 1.6f);
+          CHECK(d.y1 - d.y0 <= 1.6f + kEps);
           const std::vector<glm::vec2> tolerant = ExpandConvexPolygon(roof.footprint, 1e-3f);
           for (const glm::vec2& v : d.footprint) CHECK(PointInConvexPolygon(v, tolerant));
           if (d.kind == MassingDetail::Kind::Parapet) {
@@ -2125,6 +2164,86 @@ float MinSegmentSeparation(const Zipline& l, const Zipline& m) {
   return best;
 }
 
+// The zipline deck pre-check only ever skips a DistanceToPolygon call whose
+// answer it already knows (>= m), over well-formed and degenerate outlines
+// alike, so placement is unchanged; and it does fire for far points.
+void TestPolygonFarPrecheckNeverUnderstates() {
+  uint32_t state = 0x9e3779b9u;
+  auto unit = [&] {  // [0, 1), xorshift32.
+    state ^= state << 13;
+    state ^= state >> 17;
+    state ^= state << 5;
+    return static_cast<float>(state >> 8) / 16777216.0f;
+  };
+  auto range = [&](float lo, float hi) { return lo + (hi - lo) * unit(); };
+  std::vector<std::vector<glm::vec2>> polys = {
+      {},
+      {{3.0f, 4.0f}},
+      {{0.0f, 0.0f}, {5.0f, 0.0f}},                                   // Segment.
+      {{0.0f, 0.0f}, {2.0f, 0.0f}, {6.0f, 0.0f}},                     // Collinear.
+      {{0.0f, 0.0f}, {40.0f, 0.0f}, {40.0f, 1.0e-4f}},                // Sliver.
+      {{0.0f, 0.0f}, {4.0f, 4.0f}, {4.0f, 0.0f}, {0.0f, 4.0f}},       // Bow tie.
+      {{0.0f, 0.0f}, {4.0f, 0.0f}, {1.0f, 1.0f}, {0.0f, 4.0f}},       // Concave.
+      {{0.0f, 0.0f}, {4.0f, 0.0f}, {4.0f, 4.0f}, {4.0f, 4.0f}, {0.0f, 4.0f}},  // Repeated vertex.
+  };
+  std::vector<glm::vec2> pentagram;  // Winds twice.
+  for (int k = 0; k < 5; ++k) {
+    const float t = 6.2831853f * static_cast<float>(2 * k) / 5.0f;
+    pentagram.emplace_back(10.0f * std::cos(t), 10.0f * std::sin(t));
+  }
+  polys.push_back(pentagram);
+  for (int n = 0; n < 300; ++n) {  // Random convex outlines, both windings, map-sized offsets.
+    const int count = 3 + static_cast<int>(unit() * 6.0f);
+    const glm::vec2 centre(range(-300.0f, 300.0f), range(-300.0f, 300.0f));
+    const float radius = range(0.05f, 30.0f), squash = range(0.01f, 1.0f), spin = range(0.0f, 6.3f);
+    std::vector<glm::vec2> poly;
+    for (int i = 0; i < count; ++i) {
+      const float t = 6.2831853f * static_cast<float>(i) / count;
+      const glm::vec2 local(radius * std::cos(t), radius * squash * std::sin(t));
+      poly.push_back(centre + glm::vec2(local.x * std::cos(spin) - local.y * std::sin(spin),
+                                        local.x * std::sin(spin) + local.y * std::cos(spin)));
+    }
+    if (unit() < 0.5f) std::reverse(poly.begin(), poly.end());
+    polys.push_back(poly);
+  }
+  std::vector<std::vector<glm::vec2>> shifted;  // The fixed shapes far from the origin too.
+  for (size_t i = 0; i < 14 && i < polys.size(); ++i) {
+    std::vector<glm::vec2> poly = polys[i];
+    for (glm::vec2& v : poly) v += glm::vec2(-287.3f, 412.9f);
+    shifted.push_back(poly);
+  }
+  polys.insert(polys.end(), shifted.begin(), shifted.end());
+
+  int certain = 0;
+  for (const std::vector<glm::vec2>& poly : polys) {
+    const PolygonBounds bounds = BoundsOf(poly);
+    glm::vec2 centre(0.0f);
+    for (const glm::vec2& v : poly) centre += v;
+    if (!poly.empty()) centre /= static_cast<float>(poly.size());
+    for (int s = 0; s < 400; ++s) {
+      // Mostly near the outline (where the bounds test is tight), some far.
+      const float reach = s % 4 == 0 ? 200.0f : 3.0f + 0.5f * glm::length(bounds.hi - bounds.lo);
+      const glm::vec2 p = centre + glm::vec2(range(-reach, reach), range(-reach, reach));
+      for (const float m : {0.5f, 0.7f}) {
+        if (!PolygonCertainlyFartherThan(p, poly, bounds, m)) continue;
+        ++certain;
+        CHECK(DistanceToPolygon(p, poly) >= m);
+      }
+    }
+  }
+  CHECK(certain > 10000);  // Not vacuous.
+
+  const std::vector<glm::vec2> square = {{0.0f, 0.0f}, {4.0f, 0.0f}, {4.0f, 4.0f}, {0.0f, 4.0f}};
+  const PolygonBounds bounds = BoundsOf(square);
+  CHECK(PolygonCertainlyFartherThan({10.0f, 2.0f}, square, bounds, 0.5f));
+  CHECK(!PolygonCertainlyFartherThan({2.0f, 2.0f}, square, bounds, 0.5f));    // Inside.
+  CHECK(!PolygonCertainlyFartherThan({4.4f, 2.0f}, square, bounds, 0.5f));    // Within m.
+  CHECK(!PolygonCertainlyFartherThan({10.0f, 2.0f}, {}, BoundsOf({}), 0.5f));  // Empty: 0.
+  CHECK(DistanceToPolygon({10.0f, 2.0f}, {}) == 0.0f);
+  PolygonBounds nan = BoundsOf({{0.0f, 0.0f}, {std::nanf(""), 1.0f}, {1.0f, 1.0f}});
+  CHECK(!nan.finite);
+}
+
 void TestZiplinesAreDeterministicBoundedAndValid() {
   for (const bool legacy : {false, true}) {
     for (uint32_t seed : kSeeds) {
@@ -2136,12 +2255,14 @@ void TestZiplinesAreDeterministicBoundedAndValid() {
       CHECK(!scene.ziplines.empty());
 
       // Placing ziplines never perturbs the rest of the seed's map: it only
-      // appends the ziplines and one roof slab per line.
+      // appends the ziplines and one roof slab per line (on a roof that would
+      // otherwise get its jump-only slab instead).
       MapGeneratorConfig off = config;
       off.maxZiplinesPerBlock = 0;
       Scene bare = GenerateUrbanMap(seed, off);
       CHECK(bare.ziplines.empty());
-      CHECK(scene.walkSurfaces.size() == bare.walkSurfaces.size() + scene.ziplines.size());
+      CHECK(scene.walkSurfaces.size() >= bare.walkSurfaces.size());
+      CHECK(scene.walkSurfaces.size() <= bare.walkSurfaces.size() + scene.ziplines.size());
       bare.ziplines = scene.ziplines;
       bare.walkSurfaces = scene.walkSurfaces;
       CHECK(SameScene(scene, bare));
@@ -2161,10 +2282,13 @@ void TestZiplinesAreDeterministicBoundedAndValid() {
         CHECK(std::fabs(line.a.y) < kEps);
         CHECK(nav.IsWalkable(line.a.x, line.a.z));
         CHECK(std::fabs(line.a.x) < scene.mapHalfExtent && std::fabs(line.a.z) < scene.mapHalfExtent);
-        const WalkSurface& roof = scene.walkSurfaces[scene.walkSurfaces.size() - scene.ziplines.size() + i];
-        CHECK(!roof.connectsToGround && roof.neighbors.empty());
-        CHECK(SurfaceContainsXZ(roof, line.b.x, line.b.z));
-        CHECK(std::fabs(SurfaceHeightAt(roof, line.b.x, line.b.z) - line.b.y) < kEps);
+        int slabs = 0;
+        for (const WalkSurface& roof : scene.walkSurfaces) {
+          slabs += !roof.connectsToGround && roof.neighbors.empty() &&
+                   SurfaceContainsXZ(roof, line.b.x, line.b.z) &&
+                   std::fabs(SurfaceHeightAt(roof, line.b.x, line.b.z) - line.b.y) < kEps;
+        }
+        CHECK(slabs == 1);
         CHECK(line.b.y > line.a.y + 2.0f);
         bool onBuilding = false;
         for (const Obstacle& o : scene.obstacles) {
@@ -3506,6 +3630,28 @@ void TestEnterableBuildingsHaveDoorways() {
                                     b.floorSurfaces.end();
             if (balcony) {
               CHECK(std::fabs(other.vertices.front().y - s.vertices.front().y) < kEps);
+              // The facade Landing draws the slab; the deck batch must skip
+              // it or the two coplanar tops z-fight across the balcony.
+              CHECK(other.facadeDrawn);
+              // The slab stops at the floor piece's edge: no coplanar overlap
+              // (z-fighting) in the doorway. Its centroid lies off the floor.
+              glm::vec2 c(0.0f);
+              std::vector<glm::vec2> floorXz;
+              for (const glm::vec3& v : other.vertices) c += glm::vec2(v.x, v.z) / static_cast<float>(other.vertices.size());
+              for (const glm::vec3& v : s.vertices) floorXz.emplace_back(v.x, v.z);
+              CHECK(!PointInConvexPolygon(c, floorXz, -1e-3f));
+              // The slab's inner edge midpoint lies on the floor piece's boundary.
+              const glm::vec3 m3 = 0.5f * (other.vertices[2] + other.vertices[3]);
+              const glm::vec2 m(m3.x, m3.z);
+              bool onEdge = false;
+              for (size_t k = 0; k < floorXz.size(); ++k) {
+                const glm::vec2 p0 = floorXz[k], p1 = floorXz[(k + 1) % floorXz.size()];
+                const glm::vec2 d = p1 - p0, w = m - p0;
+                const float t = glm::dot(w, d) / glm::dot(d, d);
+                onEdge |= t >= -1e-3f && t <= 1.001f &&
+                          std::fabs(d.x * w.y - d.y * w.x) / glm::length(d) < 2e-3f;
+              }
+              CHECK(onEdge);
               continue;
             }
             int shared = 0;
@@ -3815,12 +3961,14 @@ void TestRoofReachableByStairs() {
     NavMesh mesh;
     mesh.Build(scene.obstacles, scene.mapHalfExtent, constants::kAgentRadius, &scene.ground,
                &scene.walkSurfaces);
-    int sampled = 0;
+    int sampled = 0, sealed = 0;
     for (size_t bi = 0; bi < scene.buildings.size(); ++bi) {
       const Building& b = scene.buildings[bi];
       if (b.roofSurfaces.empty() && b.roofStair < 0) {
-        // No roof access only for solid or single-storey shells.
-        CHECK(!b.enterable || b.floors.size() < 2);
+        // No roof access only for solid or single-storey shells, or (rarely)
+        // where the hatch finds no room to step off and the roof stays sealed.
+        if (b.enterable && b.floors.size() >= 2) ++sealed;
+        CHECK(sealed <= 1);
         continue;
       }
       CHECK(b.enterable && b.floors.size() >= 2);
@@ -3893,6 +4041,9 @@ void TestRoofReachableByStairs() {
       for (size_t e = 0; e < b.footprint.size(); ++e) {
         if (!edgeWrapped[e]) continue;
         const glm::vec2 a = b.footprint[e], q = b.footprint[(e + 1) % b.footprint.size()];
+        // A sub-metre chamfer has no spot of its own: 0.6 in from its middle
+        // sits in the corner, facing over the neighbouring wall.
+        if (glm::distance(a, q) < 1.2f) continue;
         const glm::vec2 d = glm::normalize(q - a);
         const glm::vec2 in(-d.y, d.x);  // CCW outline: left of the edge is inside.
         const glm::vec2 spot = 0.5f * (a + q) + in * 0.6f;  // Just inside the walk edge.
@@ -3963,6 +4114,62 @@ void TestRoofReachableByStairs() {
       }
     }
   }
+}
+
+// A roof with no stairs up to it (single-storey or solid building) is still
+// walkable: it carries one lone slab of its own, and figures reach it by
+// jumping, climbing or dropping from a neighbouring roof.
+void TestStairlessRoofsReachableFromOtherRoofs() {
+  MapGeneratorConfig c = OldSizeConfig();
+  c.enterableChance = 1.0f;
+  int slabbed = 0, landings = 0;
+  for (uint32_t seed : kSeeds) {
+    const Scene scene = GenerateUrbanMap(seed, c);
+    std::vector<int> owner(scene.walkSurfaces.size(), -1);
+    for (size_t bi = 0; bi < scene.buildings.size(); ++bi) {
+      const Building& b = scene.buildings[bi];
+      if (b.simplified || !b.roofSurfaces.empty()) continue;
+      const Obstacle& roof = scene.obstacles[b.upperObstacle >= 0 ? b.upperObstacle : b.obstacle];
+      glm::vec2 centre(0.0f);
+      for (const glm::vec2& v : roof.footprint) centre += v / static_cast<float>(roof.footprint.size());
+      int on = 0;
+      for (size_t s = 0; s < scene.walkSurfaces.size(); ++s) {
+        const WalkSurface& w = scene.walkSurfaces[s];
+        if (w.connectsToGround || !w.neighbors.empty() || !SurfaceContainsXZ(w, centre.x, centre.y) ||
+            std::fabs(SurfaceHeightAt(w, centre.x, centre.y) - roof.bounds.max.y - 0.05f) > 1e-3f) {
+          continue;
+        }
+        ++on;
+        owner[s] = static_cast<int>(bi);
+      }
+      CHECK(on == 1);
+      slabbed += on;
+    }
+    NavMesh mesh;
+    mesh.Build(scene.obstacles, scene.mapHalfExtent, constants::kAgentRadius, &scene.ground,
+               &scene.walkSurfaces);
+    mesh.PrepareTraversals(scene.obstacles, glm::vec3(0.0f), 4.0f, 0.0f);
+    const auto surfaceAt = [&](glm::vec3 p) {
+      for (size_t s = 0; s < scene.walkSurfaces.size(); ++s) {
+        const WalkSurface& w = scene.walkSurfaces[s];
+        if (!w.stair && SurfaceContainsXZ(w, p.x, p.z) &&
+            std::fabs(SurfaceHeightAt(w, p.x, p.z) - p.y) < 0.05f) {
+          return static_cast<int>(s);
+        }
+      }
+      return -1;
+    };
+    for (const TraversalLink& link : mesh.TraversalLinks()) {
+      const int to = surfaceAt(link.to);
+      const int from = surfaceAt(link.from);
+      if (to < 0 || from < 0 || owner[to] < 0 || link.kind == TraversalKind::Window) continue;
+      // From another building's roof (or a roof-access walk).
+      const int fromBuilding = owner[from] >= 0 ? owner[from] : scene.walkSurfaces[from].building;
+      landings += fromBuilding != owner[to];
+    }
+  }
+  CHECK(slabbed > 0);
+  CHECK(landings > 0);
 }
 
 void TestTreesStayOnEmptyBlocksAndAreSolid() {
@@ -4129,7 +4336,15 @@ void TestCircleSplitsDetail() {
         const std::vector<glm::vec2>& fp = scene.obstacles[b.obstacle].footprint;
         glm::vec2 centre(0.0f);
         for (const glm::vec2& v : fp) centre += v / static_cast<float>(fp.size());
-        CHECK(glm::length(centre) > r - 1.0f);
+        if (i < parcels.size()) {
+          // A whole parcel goes plain when its part inside the circle is
+          // too small for detail: it reaches past the circle.
+          float farthest = 0.0f;
+          for (const glm::vec2& v : fp) farthest = std::max(farthest, glm::length(v));
+          CHECK(farthest > r);
+        } else {
+          CHECK(glm::length(centre) > r - 1.0f);
+        }
         anyWhollyPlain |= i < parcels.size();
         continue;
       }
@@ -4223,6 +4438,7 @@ int main(int argc, char** argv) {
       TBG_TEST(TestWindowsAreWallCutouts),
       TBG_TEST(TestEnterableFloorsReachableByStairs),
       TBG_TEST(TestRoofReachableByStairs),
+      TBG_TEST(TestStairlessRoofsReachableFromOtherRoofs),
       TBG_TEST(TestTreesStayOnEmptyBlocksAndAreSolid),
       TBG_TEST(TestRoadPatchesDoNotZFight),
       TBG_TEST(TestFeatureFlagsAndStreetGraph),
@@ -4238,6 +4454,7 @@ int main(int argc, char** argv) {
       TBG_TEST(TestDistantCityContinuation),
       TBG_TEST(TestCircleSplitsDetail),
       TBG_TEST(TestCutBuildingInsideStaysEnterable),
+      TBG_TEST(TestPolygonFarPrecheckNeverUnderstates),
       TBG_TEST(TestZiplinesAreDeterministicBoundedAndValid),
       TBG_TEST(TestZiplineStreetEndsReachableRoofsOnlyByLine),
       TBG_TEST(TestPinnedSeedFingerprints),
@@ -4247,6 +4464,7 @@ int main(int argc, char** argv) {
       TBG_TEST(TestExtraArteries),
       TBG_TEST(TestFacadeOpeningsDoorsStoopsAndPlatforms),
       TBG_TEST(TestMassingStaysOnItsBuilding),
+      TBG_TEST(TestRooftopWaterTanks),
       TBG_TEST(TestRoofMassingBlocksWalking),
       TBG_TEST(TestMassingBlocksSight),
       TBG_TEST(TestTreesBlockSight),

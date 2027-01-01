@@ -165,6 +165,8 @@ struct Unit {
   // Momentum a figure killed in mid-crossing carries into its fall (zero
   // otherwise). The ragdoll launches with it on top of the shot impulse.
   glm::vec3 knockdownVelocity{0.0f};
+  // A hit ends the ride, but its exact pose still seeds the fall.
+  float knockdownRideTravel = -1.0f;
   // Visual-only walk cycle: phase in radians (advances with distance moved,
   // 2*pi per kWalkStrideLength) and a 0..1 blend of how much the walk pose
   // overrides the rest pose (eases toward 1 while a planned move is in

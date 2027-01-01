@@ -182,7 +182,7 @@ struct GameSnapshot {
     float shootElapsed = -1.0f;
     float shootAimYaw = 0.0f;
     TraversalState traversal;
-    float rideTravel = -1.0f;
+    float rideTravel = -1.0f;  // Frozen at the hit for a downed rider.
     float rideLength = 0.0f;
     float rideSlope = 0.0f;
     float grabElapsed = -1.0f;  // Flag pickup reach beat (see Unit).

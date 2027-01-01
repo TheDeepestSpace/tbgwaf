@@ -26,3 +26,9 @@ A machine that dies with **no** FATAL/SIGTERM line was most likely SIGKILLed —
 
 Other causes visible without logs: `auto_stop_machines = "stop"` stops a machine with no
 connections (state is in memory and is lost), and the first request after that waits for a cold start.
+
+The process also keeps its last 5000 log lines in memory. A player's
+**Download log** ([debug bundle](debug-bundle.md)) carries the lines of their
+own game: lines mentioning its game id or `room <name>:`, starting when the
+game was created. Game lines carry the id: `room X: stored as game g…`,
+`game g…: blue resumed`, `game g…: debug bundle sent …`.

@@ -74,9 +74,13 @@ void SetRagdollKeepInFlight(bool keep);
 // unchanged; a change drops all cached trajectories).
 void SetRagdollObstacles(const std::vector<tactics::Obstacle>& obstacles);
 
-// Bridge deck rails (the DeckRail entries of Scene::massing; others are
-// ignored), so a body on a deck is stopped by its side rail instead of
-// falling through it. Same calling convention as SetRagdollObstacles.
+// Bridge deck rails and roof parapets (the DeckRail and Parapet entries of
+// Scene::massing; others are ignored), so a body on a deck or roof is stopped
+// by its side rail / parapet instead of falling through it (issues #259,
+// #514). The body collides with them as capsules sized to the drawn parts
+// (head sphere, torso, limb segments), so no drawn part ends up inside or
+// through one: it drapes over the top or crumples against it (#522). Same
+// calling convention as SetRagdollObstacles.
 void SetRagdollRails(const std::vector<tactics::MassingDetail>& massing);
 
 // Ramps/decks and the terrain heightfield the ragdolls rest on, so a body on

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <optional>
 #include <vector>
 
@@ -100,6 +101,20 @@ struct SpawnHints {
   std::optional<glm::vec2> flag;  // Preferred flag spot (map center).
 };
 
+// A level block inside its sidewalk ring. Four paths meet at an octagonal
+// plaza. The lawns between them constrain the placement of solid trees.
+// All polygons are convex, in XZ at center.y, and walkable at ground level.
+struct UrbanPark {
+  glm::vec3 center{0.0f};
+  std::vector<glm::vec2> plaza;
+  std::array<std::vector<glm::vec2>, 4> paths, lawns;
+
+  bool operator==(const UrbanPark& other) const {
+    return center == other.center && plaza == other.plaza && paths == other.paths &&
+           lawns == other.lawns;
+  }
+};
+
 // Visual instance only; each tree also gets a solid navOnly obstacle
 // (TreeOccluder) that blocks movement, sight lines and FOV.
 // The renderer batches three procedural meshes using these seeded transforms.
@@ -190,6 +205,7 @@ struct Scene {
   std::vector<Obstacle> litter;
   // Rendered street fixtures (issue #150); see StreetProp.
   std::vector<StreetProp> props;
+  std::vector<UrbanPark> parks;
   std::vector<TreeDecoration> trees;
   // Simplified continuation of the city past the map edge (issue #397); see
   // DistantPrism. Visual-only; filled by the app via BuildDistantCity.
@@ -311,9 +327,10 @@ std::vector<char> BuildingsContainingPoints(const Scene& scene,
 // walkable roof `point` stands on -- inside the footprint, at or above the
 // top of the roof slab, below the next storey's worth of height -- or -1.
 // The camera see-through view keeps a building whose roof the player's
-// figure stands on solid: its rooftop parts (parapets, bulkhead) fade only
-// on their own -- unless the pane must show something inside its storeys
-// (e.g. the movement frontier down the hatch), which fades it as a whole.
+// figure stands on solid: its rooftop parts (bulkhead) fade only on their own
+// and its parapets not at all (issue #514) -- unless the pane must show
+// something inside its storeys (e.g. the movement frontier down the hatch),
+// which fades it as a whole.
 int BuildingRoofUnder(const Scene& scene, const glm::vec3& point);
 
 // Top of a building's roof slab (Building::obstacle's bounds.max.y), or

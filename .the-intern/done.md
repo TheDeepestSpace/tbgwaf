@@ -7,3 +7,4 @@ One line per change made by the nightly `urban-generator` job:
 2026-12-28 | new | prop | Single-space parking meters | #489
 2026-12-29 | improvement | prop | Post-mounted curbside mailboxes | #509
 2026-12-30 | improvement | infrastructure | Banded rooftop water tanks | #526
+2026-12-31 | new | generic | Pocket parks with crossing paths and central plazas | #543

@@ -68,10 +68,11 @@ std::string JsonEscape(const std::string& in) {
 }  // namespace
 
 struct Driver::Impl {
-  explicit Impl(bool touchMode) : touch(touchMode), runStart(std::chrono::steady_clock::now()) {
+  Impl(bool touchMode, bool throwAimMode)
+      : touch(touchMode), throwAim(throwAimMode), runStart(std::chrono::steady_clock::now()) {
     if (const char* dir = std::getenv("TBGWAF_HUD_TEST_RECORD"); dir && *dir) {
       ::mkdir(dir, 0755);
-      recordDir = std::string(dir) + "/hud_input_" + (touch ? "touch" : "mouse");
+      recordDir = std::string(dir) + "/hud_input_" + Name();
       ::mkdir(recordDir.c_str(), 0755);
       tapLog = std::fopen((recordDir + "/taps.jsonl").c_str(), "w");
       WriteResult("running", "");
@@ -79,6 +80,8 @@ struct Driver::Impl {
   }
 
   const bool touch;
+  const bool throwAim;  // The throw_aim script (mouse).
+  const char* Name() const { return throwAim ? "throw_aim" : touch ? "touch" : "mouse"; }
   const std::chrono::steady_clock::time_point runStart;
 
   // Run recording (TBGWAF_HUD_TEST_RECORD); empty dir = off.
@@ -105,6 +108,10 @@ struct Driver::Impl {
   int cardUnit = -1;
   int worldUnit = -1;
   int zoomSteps = 0;
+  // throw_aim script: camera / fuse readings before each gesture.
+  float aimDistance = 0.0f;
+  float aimYaw = 0.0f;
+  float aimFuse = 0.0f;
   uint64_t lastZoomFrame = 0;
   glm::vec2 prevWorldPos{-1e9f, -1e9f};
   glm::vec2 lastTapAt{0.0f};
@@ -183,7 +190,7 @@ struct Driver::Impl {
                  "{\"name\":\"hud_input_%s\",\"input\":\"%s\",\"status\":\"%s\","
                  "\"durationSeconds\":%.2f,\"frames\":%llu,\"videoFrames\":%llu,"
                  "\"video\":%s,\"message\":\"%s\"}\n",
-                 touch ? "touch" : "mouse", touch ? "touch" : "mouse", status, Seconds(),
+                 Name(), touch ? "touch" : "mouse", status, Seconds(),
                  static_cast<unsigned long long>(frame),
                  static_cast<unsigned long long>(videoFramesWritten),
                  videoFramesWritten > 0 ? "\"video.webm\"" : "null",
@@ -252,7 +259,7 @@ struct Driver::Impl {
   }
 
   void Fail(const char* what) {
-    std::fprintf(stderr, "HUD_TEST FAIL (%s, frame %llu, pc %d): %s\n", touch ? "touch" : "mouse",
+    std::fprintf(stderr, "HUD_TEST FAIL (%s, frame %llu, pc %d): %s\n", Name(),
                  static_cast<unsigned long long>(frame), pc, what);
     std::fprintf(stderr, "  last tap at (%.0f, %.0f)\n", lastTapAt.x, lastTapAt.y);
     exitCode = 1;
@@ -272,7 +279,7 @@ struct Driver::Impl {
   }
 
   void Pass() {
-    std::printf("HUD_TEST PASS (%s, %llu frames)\n", touch ? "touch" : "mouse",
+    std::printf("HUD_TEST PASS (%s, %llu frames)\n", Name(),
                 static_cast<unsigned long long>(frame));
     exitCode = 0;
     done = true;
@@ -479,7 +486,7 @@ struct Driver::Impl {
   // Real wheel input at the pane center: zooms the world camera (out when
   // figures sit off screen, in when they overlap on screen). The pointer
   // must be over the world, not an ImGui window, for the app to take it.
-  void QueueZoom(const FrameState& s, float wheelY) {
+  void QueueZoom(const FrameState& s, float wheelY, const char* kind = nullptr) {
     // Park the pointer over bare world first: a wheel over an ImGui window
     // (the floating action menu often sits at pane center) is captured by
     // the UI and never zooms.
@@ -533,7 +540,37 @@ struct Driver::Impl {
     // pointer position updated by the events before it in this frame's poll
     // (with no real cursor in touch mode, a later frame would reset it).
     queue.push_back({0, e});
-    LogInput(wheelY < 0.0f ? "zoom out" : "zoom in", "world", -1, center);
+    LogInput(kind ? kind : wheelY < 0.0f ? "zoom out" : "zoom in", "world", -1, center);
+  }
+
+  // A right-button drag over bare world (orbits the camera), starting where
+  // QueueZoom last parked the pointer.
+  void QueueRightDrag(const FrameState& s, int dx) {
+    SDL_Event down = BaseEvent(s, SDL_MOUSEBUTTONDOWN);
+    down.button.windowID = SDL_GetWindowID(s.window);
+    down.button.button = SDL_BUTTON_RIGHT;
+    down.button.state = SDL_PRESSED;
+    down.button.clicks = 1;
+    int x = 0, y = 0;
+    SDL_GetMouseState(&x, &y);
+    down.button.x = x;
+    down.button.y = y;
+    queue.push_back({1, down});
+    for (int i = 1; i <= 4; ++i) {
+      SDL_Event m = BaseEvent(s, SDL_MOUSEMOTION);
+      m.motion.windowID = SDL_GetWindowID(s.window);
+      m.motion.state = SDL_BUTTON_RMASK;
+      m.motion.x = x + dx * i / 4;
+      m.motion.y = y;
+      m.motion.xrel = dx / 4;
+      queue.push_back({1, m});
+    }
+    SDL_Event up = down;
+    up.type = SDL_MOUSEBUTTONUP;
+    up.button.state = SDL_RELEASED;
+    up.button.x = x + dx;
+    queue.push_back({1, up});
+    LogInput("right drag", "world", -1, glm::vec2(x, y));
   }
 
   bool SelectedIs(const FrameState& s, int unitId) const {
@@ -644,7 +681,7 @@ bool Driver::Impl::Step(const FrameState& s) {
           Fail("no second living card to alternate with");
           return true;
         }
-        pc = 3;
+        pc = throwAim ? 20 : 3;
         waitUntilFrame = frame + 10;
         return false;
       }
@@ -798,21 +835,152 @@ bool Driver::Impl::Step(const FrameState& s) {
       Pass();
       return true;
     }
+    // --- throw_aim (issue #513): camera input while aiming a throw. ---
+    case 20: {  // Open Throw aiming from the selected figure's action menu.
+      phase = "open throw aiming";
+      const glm::vec2* button = s.hud ? s.hud->FindButton("Throw") : nullptr;
+      if (s.game->Mode() != tactics::InputMode::ActionMenu || !button) {
+        if (frame > deadlineFrame + 200) {
+          DumpState(s);
+          Fail("no Throw button in the action menu");
+          return true;
+        }
+        return false;
+      }
+      QueueTap(s, *button, "Throw", worldUnit);
+      deadlineFrame = frame + kTapTimeoutFrames;
+      pc = 21;
+      return false;
+    }
+    case 21: {
+      if (s.game->Mode() != tactics::InputMode::AwaitingThrowTarget) {
+        if (frame > deadlineFrame) {
+          if (++retries > kTapRetries) {
+            DumpState(s);
+            Fail("Throw button did not start throw aiming");
+            return true;
+          }
+          pc = 20;
+          deadlineFrame = frame;
+        }
+        return false;
+      }
+      retries = 0;
+      pc = 22;
+      WaitFor(10, kFocusSettleSeconds);
+      return false;
+    }
+    case 22: {  // Plain wheel: zooms, fuse untouched.
+      phase = "aiming: plain scroll";
+      aimDistance = s.camera->TargetDistance();
+      aimFuse = s.game->ThrowAimFuse();
+      QueueZoom(s, aimDistance > 20.0f ? 1.0f : -1.0f, "scroll (aiming)");
+      deadlineFrame = frame + kTapTimeoutFrames;
+      pc = 23;
+      return false;
+    }
+    case 23: {
+      if (s.game->ThrowAimFuse() != aimFuse) {
+        Fail("plain scroll while aiming a throw changed the fuse");
+        return true;
+      }
+      if (s.camera->TargetDistance() == aimDistance) {
+        if (frame > deadlineFrame) {
+          if (++retries > kTapRetries) {
+            Fail("plain scroll while aiming a throw did not zoom the camera");
+            return true;
+          }
+          pc = 22;
+        }
+        return false;
+      }
+      if (s.game->Mode() != tactics::InputMode::AwaitingThrowTarget) {
+        Fail("scrolling left throw aiming");
+        return true;
+      }
+      retries = 0;
+      aimYaw = s.camera->Yaw();
+      phase = "aiming: right drag";
+      QueueRightDrag(s, 80);
+      deadlineFrame = frame + kTapTimeoutFrames;
+      pc = 24;
+      return false;
+    }
+    case 24: {  // Right drag: rotates, fuse untouched.
+      if (s.camera->Yaw() == aimYaw) {
+        if (frame > deadlineFrame) {
+          Fail("right drag while aiming a throw did not rotate the camera");
+          return true;
+        }
+        return false;
+      }
+      WaitFor(10, 0.0);
+      pc = 25;
+      return false;
+    }
+    case 25: {
+      if (s.game->ThrowAimFuse() != aimFuse) {
+        Fail("right drag while aiming a throw changed the fuse");
+        return true;
+      }
+      if (s.game->Mode() != tactics::InputMode::AwaitingThrowTarget) {
+        Fail("right drag left throw aiming");
+        return true;
+      }
+      // Shift+wheel: three notches down slide the blast earlier.
+      phase = "aiming: shift+scroll";
+      aimDistance = s.camera->TargetDistance();
+      SDL_SetModState(KMOD_LSHIFT);
+      QueueZoom(s, -3.0f, "shift+scroll (aiming)");
+      deadlineFrame = frame + kTapTimeoutFrames;
+      pc = 26;
+      return false;
+    }
+    case 26: {
+      if (s.game->ThrowAimFuse() == aimFuse) {
+        if (frame > deadlineFrame) {
+          SDL_SetModState(KMOD_NONE);
+          if (++retries > kTapRetries) {
+            Fail("shift+scroll while aiming a throw did not change the fuse");
+            return true;
+          }
+          pc = 25;
+        }
+        return false;
+      }
+      SDL_SetModState(KMOD_NONE);
+      const float expected = aimFuse - 0.3f;
+      if (std::fabs(s.game->ThrowAimFuse() - expected) > 0.05f) {
+        std::fprintf(stderr, "  fuse %.3f -> %.3f (expected ~%.3f)\n", aimFuse,
+                     s.game->ThrowAimFuse(), expected);
+        Fail("shift+scroll moved the fuse by the wrong amount");
+        return true;
+      }
+      if (s.camera->TargetDistance() != aimDistance) {
+        Fail("shift+scroll while aiming a throw zoomed the camera");
+        return true;
+      }
+      Pass();
+      return true;
+    }
     default:
       Fail("bad script state");
       return true;
   }
 }
 
-Driver::Driver(bool touch) : impl_(new Impl(touch)) {}
+Driver::Driver(bool touch, bool throwAim) : impl_(new Impl(touch, throwAim)) {}
 Driver::~Driver() = default;
 
 std::unique_ptr<Driver> Driver::FromEnv() {
   const char* mode = std::getenv("TBGWAF_HUD_TEST");
   if (!mode || !*mode) return nullptr;
-  if (std::strcmp(mode, "mouse") == 0) return std::unique_ptr<Driver>(new Driver(false));
-  if (std::strcmp(mode, "touch") == 0) return std::unique_ptr<Driver>(new Driver(true));
-  std::fprintf(stderr, "TBGWAF_HUD_TEST: unknown script '%s' (mouse|touch)\n", mode);
+  if (std::strcmp(mode, "mouse") == 0) return std::unique_ptr<Driver>(new Driver(false, false));
+  if (std::strcmp(mode, "touch") == 0) return std::unique_ptr<Driver>(new Driver(true, false));
+  if (std::strcmp(mode, "throw_aim") == 0) {
+    return std::unique_ptr<Driver>(new Driver(false, true));
+  }
+  std::fprintf(stderr, "TBGWAF_HUD_TEST: unknown script '%s' (mouse|touch|throw_aim)\n", mode);
   std::_Exit(1);
 }
 

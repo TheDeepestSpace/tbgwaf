@@ -51,6 +51,11 @@ struct PlannedAction {
   // pre-burst scenario/golden unchanged.
   int shots = 1;
   // type == Throw reuses hasAimPoint/aimPoint as the grenade's landing point.
+  // Throw only (issue #513): an airburst fuse, seconds from release to the
+  // blast, in [kMinThrowFuseSeconds, kGrenadeFuseSeconds) and a multiple of
+  // kSimStepSeconds; 0 = the full kGrenadeFuseSeconds fuse (every pre-airburst
+  // plan, save and message).
+  float throwFuse = 0.0f;
   // For type == Peek (issue #291): which open corner side to step around,
   // 0 = left of the figure facing its wall, 1 = right (see Cover.h's
   // PeekOption). The peek spot itself is re-derived from the live geometry

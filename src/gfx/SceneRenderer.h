@@ -272,7 +272,6 @@ class SceneRenderer {
   FigureMesh figureMesh_;
   LineMesh pathLine_;
   ColorTriangleMesh fovConeMesh_;
-  ColorTriangleMesh shotConeMesh_;
   ColorTriangleMesh aimOverlayMesh_;  // "+" aim selector / free-aim markers.
   // Strike mark and leg number geometry, reused until the mark moves, the
   // camera turns or the map changes. `leg` is 0 for the mark itself.
@@ -296,6 +295,43 @@ class SceneRenderer {
       const MarkerKey& key, const std::function<std::vector<glm::vec3>()>& build);
   std::vector<MarkerCache> markerCache_;
   size_t markerCacheNext_ = 0;
+  // One planned/aiming shot cone's cached geometry (issue #394): the
+  // translucent shell and a single batched world-space receiver mesh (ground
+  // slab, in-reach sidewalk slabs and obstacle boxes) for the footprint
+  // pass. Rebuilt only when the cone or the obstacles change; drawing each
+  // in-reach obstacle as its own uModel'd cube was hundreds of draw calls
+  // per cone per frame, which dropped planning-phase frame rates once a few
+  // shots were planned.
+  struct ShotConeCache {
+    int unitId = -1;
+    unsigned long long sightRevision = 0;  // 0 = never built.
+    glm::vec3 apex{0.0f};
+    glm::vec3 axis{0.0f};
+    float tanHalf = -1.0f;
+    float fadeRange = -1.0f;
+    float range = 0.0f;  // Clipped to the first obstacle on the axis.
+    unsigned lastUsed = 0;  // shotConeClock_ pane stamp, for eviction.
+    ColorTriangleMesh surface;
+    LitTriangleMesh receivers;
+  };
+  std::vector<ShotConeCache> shotConeCache_;
+  unsigned shotConeClock_ = 0;
+  ShotConeCache& AcquireShotConeCache(int unitId);
+  void DrawShotCone(const glm::mat4& viewProj, const tactics::Unit& unit,
+                    const std::vector<const tactics::Unit*>& litUnits,
+                    const std::vector<tactics::Obstacle>& obstacles,
+                    const std::vector<tactics::AABB>& sidewalks, float mapHalfExtent,
+                    unsigned long long sightRevision, const glm::vec3* aimPoint);
+  // The scene content hashes (FovSceneFingerprint / FadeGeometryKey) walk
+  // every obstacle footprint, deck and massing detail -- milliseconds per
+  // call on a dense city. Every mutation of that geometry goes through
+  // GameLogic::OnWorldChanged (world changes, rubble settling, Reset), which
+  // rebuilds the sight obstacles and stamps a process-unique SightRevision,
+  // so the hashes only need recomputing when the revision moves.
+  unsigned long long sceneFingerprintRevision_ = 0;  // 0 = never computed.
+  unsigned long long sceneFingerprintValue_ = 0;
+  unsigned long long fadeKeyRevision_ = 0;
+  unsigned long long fadeKeyValue_ = 0;
   // Reuse FOV cone geometry until the unit or map changes.
   struct FovConeCache {
     int unitId = -1;

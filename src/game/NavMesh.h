@@ -2,11 +2,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <vector>
 
 #include <glm/glm.hpp>
 
-#include "game/Types.h"
+#include "game/Traversal.h"
 
 namespace tactics {
 
@@ -186,6 +187,20 @@ struct ReachField {
     }
     return false;
   }
+  // Exact point prices the grid cannot hold: crossing landings within the
+  // budget, (x, y, z) and cost in w. Admits takes a short hop from them.
+  std::vector<glm::vec4> seeds;
+  // True when the move boundary drawn from this field contains `p`, i.e. a
+  // click there is a destination the planner must accept. Unlike
+  // CoversPoint (nearest node), this prices the point itself: the bilinear
+  // interpolation of the four surrounding nodes' prices on p's layer, an
+  // unreached node priced from its reached neighbours as the frontier
+  // overlay does (so the zero crossing on each cell edge is where the drawn
+  // budget line crosses it). It also admits p within the budget by a
+  // straight hop from a reached node or a seed less than a cell and a half
+  // away -- e.g. on an obstacle's padded face, past the last walkable node.
+  // A reached node is always admitted.
+  bool Admits(const glm::vec3& p, float layerTolerance) const;
   // Sheets only: true when some sample of the parent field (any sheet)
   // reaches `node` within kReachLayerStep of height `y` -- movement
   // continues there on a stacked sibling layer, so the spot is not a real
@@ -279,6 +294,21 @@ class NavMesh {
   // waypoints tracks the ground.
   bool FindPath(glm::vec3 start, glm::vec3 goal, std::vector<glm::vec3>* outPath) const;
 
+  // Build once per movement origin, never per hover. Ordinary FindPath
+  // remains walk-only (e.g. for taking cover or approaching a zipline).
+  void PrepareTraversals(const std::vector<Obstacle>& obstacles, glm::vec3 start,
+                         float speed, float budget);
+  // Traversal routes exist for legs from the PrepareTraversals origin only.
+  // Every leg, chained and later-round ones included, gets them: GameLogic
+  // re-prepares at the leg's own start (EnsureNavMeshFor(MoveChainEnd()))
+  // before the frontier, the planner or the server's re-check use the mesh.
+  bool TraversalsFrom(glm::vec3 start) const { return start == routeOrigin_; }
+  bool FindMovePath(glm::vec3 start, glm::vec3 goal, float budget,
+                    std::vector<glm::vec3>* path, std::vector<PathRide>* rides) const;
+  // One representative crossing (mid-span) per entry of TraversalSpans().
+  const std::vector<TraversalLink>& TraversalLinks() const { return links_; }
+  const std::vector<TraversalSpan>& TraversalSpans() const { return spans_; }
+
   // World-space Y of the ground at (x, z): the terrain height (0 when flat).
   float SurfaceY(const NavCell&, float x, float z) const { return ground_.HeightAt(x, z); }
 
@@ -330,8 +360,12 @@ class NavMesh {
                       std::vector<glm::vec3>* outPath) const;
   bool FindPlanarGroundPath(glm::vec3 start, glm::vec3 goal,
                             std::vector<glm::vec3>* outPath) const;
+  // `maxLength` (optional) abandons the search as soon as no route shorter
+  // than it can remain (the caller already holds one of that length).
   bool FindSlopeAwareGroundPath(glm::vec3 start, glm::vec3 goal,
-                                std::vector<glm::vec3>* outPath) const;
+                                std::vector<glm::vec3>* outPath,
+                                float maxLength =
+                                    std::numeric_limits<float>::infinity()) const;
   // True if the terrain along the XZ segment a -> b never exceeds the walkable slope.
   bool GroundSegmentWalkable(glm::vec2 a, glm::vec2 b) const;
   // True if the XZ segment a -> b clears every padded obstacle footprint.
@@ -368,6 +402,43 @@ class NavMesh {
                               std::vector<glm::vec3>* outPath, CornerTree* cache = nullptr) const;
   const std::vector<int>& SurfaceCandidates(float x, float z) const;
 
+  void GenerateLinks(const std::vector<Obstacle>& obstacles);
+  bool LinkApproach(glm::vec3 from, glm::vec3 to, std::vector<glm::vec3>* path) const;
+  struct LinkRoute {
+    // The move range is the five-second boundary: a route counts only if
+    // the figure lands (and walks on) before the turn ends.
+    float WalkOutBudget(float budget) const { return cost <= budget ? budget - cost : -1.0f; }
+    float cost = 0.0f;
+    int surface = -1;
+    std::vector<glm::vec3> path;
+    std::vector<PathRide> rides;
+    int span = -1;   // Last crossing's span, and where along it `path` crosses.
+    float u = 0.0f;
+    int prev = -1;   // linkRoutes_ entry this one continues, or -1.
+  };
+  // A place a crossing can put the figure down, and what getting there costs.
+  struct Landing {
+    glm::vec3 exit;
+    int surface;
+    float cost;
+  };
+  // Landings all along every reached span, cheapest first.
+  std::vector<Landing> LandingsWithin(float budget) const;
+  // The route through `route`'s spans to `goal`, take-offs slid to shorten
+  // it. `bound` is its straight-line cost, a lower bound on the result.
+  struct SlidRoute {
+    std::vector<const TraversalSpan*> spans;
+    std::vector<float> greedy, u;
+    float bound = 0.0f;
+  };
+  SlidRoute Slide(const LinkRoute& route, glm::vec3 goal) const;
+  bool WalkSlid(const SlidRoute& slid, glm::vec3 goal, float* cost,
+                std::vector<glm::vec3>* path, std::vector<PathRide>* rides) const;
+  glm::vec3 routeOrigin_{0.0f};
+  float routeSpeed_ = 0.0f;
+  std::vector<TraversalLink> links_;
+  std::vector<TraversalSpan> spans_;
+  std::vector<LinkRoute> linkRoutes_;
   std::vector<NavCell> cells_;
   std::vector<std::vector<int>> neighbors_;      // neighbors_[cellIndex] = adjacent cell indices.
   std::vector<AABB> paddedFootprints_;           // Agent-radius-inflated obstacle footprints.

@@ -32,14 +32,20 @@ bool LineIntersection(glm::vec2 p, glm::vec2 r, glm::vec2 q, glm::vec2 s,
 }
 
 // Clips p(t)=origin+t*direction to a CCW convex polygon. Bounds may start
-// finite (segments / 3D Y clip) or infinite (rays).
-bool ClipParametric(glm::vec2 origin, glm::vec2 direction,
-                    const std::vector<glm::vec2>& polygon, float* enter, float* exit) {
-  const bool reversed = PolygonSignedArea(polygon) < 0.0f;
-  const size_t n = polygon.size();
+// finite (segments / 3D Y clip) or infinite (rays). Generic over a vertex
+// accessor `at(i) -> glm::vec2` so hot callers (the camera-occlusion fade
+// raycasts, issue #394) can clip against footprints and XZ-projected deck
+// outlines in place, without building a polygon vector per test.
+template <typename VertexAt>
+bool ClipParametricAt(glm::vec2 origin, glm::vec2 direction, size_t n, const VertexAt& at,
+                      float* enter, float* exit) {
+  float twice = 0.0f;
+  for (size_t i = 0; i < n; ++i) twice += Cross(at(i), at((i + 1) % n));
+  const bool reversed = twice < 0.0f;
+  const auto ccwAt = [&](size_t i) { return reversed ? at(n - 1 - i) : at(i); };
   for (size_t i = 0; i < n; ++i) {
-    const glm::vec2 a = CcwAt(polygon, reversed, i);
-    const glm::vec2 edge = CcwAt(polygon, reversed, (i + 1) % n) - a;
+    const glm::vec2 a = ccwAt(i);
+    const glm::vec2 edge = ccwAt((i + 1) % n) - a;
     const float value = Cross(edge, origin - a);
     const float rate = Cross(edge, direction);
     if (std::fabs(rate) < kEps) {
@@ -52,6 +58,12 @@ bool ClipParametric(glm::vec2 origin, glm::vec2 direction,
     if (*enter > *exit) return false;
   }
   return true;
+}
+
+bool ClipParametric(glm::vec2 origin, glm::vec2 direction,
+                    const std::vector<glm::vec2>& polygon, float* enter, float* exit) {
+  return ClipParametricAt(origin, direction, polygon.size(),
+                          [&](size_t i) { return polygon[i]; }, enter, exit);
 }
 
 }  // namespace
@@ -149,10 +161,24 @@ bool RayIntersectsObstacle(const glm::vec3& origin, const glm::vec3& direction,
     exit = std::min(exit, b);
   }
   if (enter > exit) return false;
-  if (!ClipParametric({origin.x, origin.z}, {direction.x, direction.z},
-                      ObstacleFootprint(obstacle), &enter, &exit)) {
-    return false;
+  // The footprint is clipped in place (issue #394): ObstacleFootprint's
+  // by-value copy allocated on every call, and the camera-occlusion fade
+  // raycasts make this test hundreds of thousands of times per frame.
+  const std::vector<glm::vec2>& footprint = obstacle.footprint;
+  bool clipped;
+  if (!footprint.empty()) {
+    clipped = ClipParametricAt({origin.x, origin.z}, {direction.x, direction.z},
+                               footprint.size(), [&](size_t i) { return footprint[i]; },
+                               &enter, &exit);
+  } else {
+    const glm::vec2 box[4] = {{obstacle.bounds.min.x, obstacle.bounds.min.z},
+                              {obstacle.bounds.max.x, obstacle.bounds.min.z},
+                              {obstacle.bounds.max.x, obstacle.bounds.max.z},
+                              {obstacle.bounds.min.x, obstacle.bounds.max.z}};
+    clipped = ClipParametricAt({origin.x, origin.z}, {direction.x, direction.z}, 4,
+                               [&](size_t i) { return box[i]; }, &enter, &exit);
   }
+  if (!clipped) return false;
   // Fractured wall pieces with slanted torn edges: additionally clip against
   // the wall-plane silhouette (see Obstacle::profile), so rays pass over a
   // slanted cut exactly where the renderer shows daylight.
@@ -178,10 +204,14 @@ bool RayIntersectsObstacle(const glm::vec3& origin, const glm::vec3& direction,
 bool RayIntersectsWalkSurface(const glm::vec3& origin, const glm::vec3& direction,
                               const WalkSurface& surface, float thickness, float* outT) {
   if (surface.vertices.size() < 3) return false;
-  std::vector<glm::vec2> footprint;
-  for (const glm::vec3& v : surface.vertices) footprint.emplace_back(v.x, v.z);
   float enter = 0.0f, exit = std::numeric_limits<float>::infinity();
-  if (!ClipParametric({origin.x, origin.z}, {direction.x, direction.z}, footprint, &enter, &exit)) {
+  // Clip against the XZ projection of the deck outline in place (issue
+  // #394): building a vec2 polygon here allocated on every call in the
+  // camera-occlusion fade's per-ray loop.
+  const std::vector<glm::vec3>& outline = surface.vertices;
+  if (!ClipParametricAt(
+          {origin.x, origin.z}, {direction.x, direction.z}, outline.size(),
+          [&](size_t i) { return glm::vec2(outline[i].x, outline[i].z); }, &enter, &exit)) {
     return false;
   }
   const glm::vec3 p0 = surface.vertices[0];

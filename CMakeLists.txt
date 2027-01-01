@@ -81,6 +81,7 @@ set(GAME_LOGIC_SOURCES
   src/game/MapGenerator.cpp
   src/game/OilRig.cpp
   src/game/NavMesh.cpp
+  src/game/Traversal.cpp
   src/game/Cover.cpp
   src/game/Raycast.cpp
   src/game/Visibility.cpp
@@ -438,6 +439,14 @@ else()
       COMMAND tactics_net_scenario_tests $<TARGET_FILE:tbgwaf_server_testctl> tests/scenarios
       WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
     )
+
+    add_executable(tactics_traversal_tests tests/traversal_tests.cpp)
+    target_link_libraries(tactics_traversal_tests PRIVATE tactics_server_lib)
+    add_test(NAME traversal_tests COMMAND tactics_traversal_tests)
+
+    add_executable(tactics_move_boundary_tests tests/move_boundary_tests.cpp)
+    target_link_libraries(tactics_move_boundary_tests PRIVATE tactics_server_lib)
+    add_test(NAME move_boundary_tests COMMAND tactics_move_boundary_tests)
 
     # "integration" suite: headless apps (menu flow + RemoteClient + GamesClient)
     # against a real test-control server with a temp SQLite DB, including

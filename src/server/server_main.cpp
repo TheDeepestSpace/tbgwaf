@@ -94,6 +94,9 @@ int main(int argc, char** argv) {
       config.controlPort = std::atoi(argv[++i]);
     } else if (arg == "--rate-limit" && i + 1 < argc) {
       config.maxMessagesPerSecond = std::atoi(argv[++i]);
+    } else if (arg == "--idle-timeout-ms" && i + 1 < argc) {
+      // The keepalive regression test (net_scenario_tests) shortens it.
+      config.idleTimeoutMs = std::atoi(argv[++i]);
     } else if (arg == "--round-limit" && i + 1 < argc) {
       config.roundLimit = std::atoi(argv[++i]);
 #endif

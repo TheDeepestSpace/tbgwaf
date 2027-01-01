@@ -25,7 +25,7 @@ int64_t SteadyMs() {
 }  // namespace
 
 bool WsClient::Connect(uint16_t port, std::string* error) {
-  Close();
+  Close();  // Reconnecting reuses the object: drop any previous session state.
   closed_ = false;
   inbuf_.clear();
   lastMessage_.clear();

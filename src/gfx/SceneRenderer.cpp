@@ -2794,6 +2794,7 @@ bool BuildPeekGhost(const GameLogic& game, const Unit& unit, const tactics::Plan
   for (const tactics::PeekOption& option : CachedPeekOptions(game, from)) {
     if (option.side != peek.peekSide) continue;
     Unit ghost = unit;
+    ghost.traversal = {};
     ghost.position = from;
     ghost.facingYaw = option.wallYaw;
     ghost.facingPitch = 0.0f;
@@ -2835,6 +2836,7 @@ bool BuildPeekGhost(const GameLogic& game, const Unit& unit, const tactics::Plan
 // eye is where the preview FOV is cast from.
 Unit BuildMoveGhost(const GameLogic& game, const Unit& unit, const tactics::PlannedAction& move) {
   Unit ghost = unit;
+  ghost.traversal = {};
   ghost.position = move.movePath.back();
   ghost.facingYaw = move.endFacingYaw;
   ghost.turnLag = 0.0f;
@@ -2871,6 +2873,17 @@ Unit BuildMoveGhost(const GameLogic& game, const Unit& unit, const tactics::Plan
   ghost.shootElapsed = -1.0f;
   ghost.rideTravel = -1.0f;
   ghost.grabElapsed = -1.0f;
+  if (!unit.plan.moveRides.empty()) {
+    const auto atCut = tactics::PathPositionAt(unit.plan.movePath, unit.plan.moveRides, unit.runSpeed,
+        tactics::constants::kRoundDuration - unit.traversal.Remaining(), &ghost.traversal);
+    if (ghost.traversal.Active()) {
+      ghost.position = atCut;
+      const auto& link = ghost.traversal.link;
+      ghost.facingYaw = std::atan2(link.to.z - link.from.z, link.to.x - link.from.x);
+      ghost.coverKind = 0;
+      ghost.coverBlend = 0.0f;
+    }
+  }
   return ghost;
 }
 
@@ -3044,6 +3057,7 @@ void DrawSighting(const Shader& shader, LineMesh& lines, const CubeMesh& cube,
   ghost.turnLag = 0.0f;
   ghost.walkPhase = s.walkPhase;
   ghost.walkBlend = s.walkBlend;
+  ghost.traversal = s.traversal;
   ghost.climbBlend = s.climbBlend;
   ghost.idleElapsed = s.idleElapsed;
   ghost.alive = s.alive;
@@ -8198,22 +8212,24 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
                                 const glm::vec4& walkColor) {
     const glm::vec4& rideColor = walkColor;
     unlitShader_.SetMat4("uMVP", viewProj);
-    const auto drawRange = [&](size_t first, size_t last, const glm::vec4& color) {
-      if (last <= first) return;
-      pathLine_.SetPoints(liftedPath(std::vector<glm::vec3>(path.begin() + first,
-                                                            path.begin() + last + 1)));
+    const auto drawPoints = [&](const std::vector<glm::vec3>& points, const glm::vec4& color) {
+      const std::vector<glm::vec3> lifted = liftedPath(points);
+      pathLine_.SetPoints(lifted);
       unlitShader_.SetVec4("uColor", color);
       pathLine_.Draw();
       // GL line width is fixed at 1px, so thicken the path with parallel
       // copies shifted sideways (screen-right) by a few centimetres.
       const glm::vec3 right(view[0][0], view[1][0], view[2][0]);
       for (const float offset : {-0.06f, -0.03f, 0.03f, 0.06f}) {
-        std::vector<glm::vec3> shifted = liftedPath(std::vector<glm::vec3>(
-            path.begin() + first, path.begin() + last + 1));
+        std::vector<glm::vec3> shifted = lifted;
         for (glm::vec3& p : shifted) p += right * offset;
         pathLine_.SetPoints(shifted);
         pathLine_.Draw();
       }
+    };
+    const auto drawRange = [&](size_t first, size_t last, const glm::vec4& color) {
+      if (last <= first) return;
+      drawPoints(std::vector<glm::vec3>(path.begin() + first, path.begin() + last + 1), color);
     };
     std::vector<tactics::PathRide> sorted = rides;
     std::sort(sorted.begin(), sorted.end(),
@@ -8225,7 +8241,21 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       const size_t seg = static_cast<size_t>(std::max(ride.segment, 0));
       if (seg + 1 >= path.size() || seg < begin) continue;
       drawRange(begin, seg, walkColor);
-      drawRange(seg, seg + 1, rideColor);
+      if (ride.traversal.Active()) {
+        // Window, ledge and roof crossings are just part of the route: the
+        // same green line, following the curve the feet take.
+        const auto& link = ride.traversal.link;
+        constexpr int kArcSteps = 12;
+        std::vector<glm::vec3> arc;
+        arc.reserve(kArcSteps + 1);
+        for (int i = 0; i <= kArcSteps; ++i) {
+          arc.push_back(link.Position(glm::mix(ride.traversal.phase, 1.0f,
+                                               static_cast<float>(i) / kArcSteps)));
+        }
+        drawPoints(arc, walkColor);
+      } else {
+        drawRange(seg, seg + 1, rideColor);
+      }
       begin = seg + 1;
     }
     drawRange(begin, path.size() - 1, walkColor);

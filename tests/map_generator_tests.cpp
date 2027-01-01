@@ -4107,6 +4107,74 @@ void TestRoofReachableByStairs() {
   }
 }
 
+void TestParkPathsJoinSidewalks() {
+  std::set<int> widths;
+  bool raised = false;
+  for (uint32_t seed : {4u, 42u}) {
+    MapGeneratorConfig c = seed == 4 ? OldSizeConfig() : MapGeneratorConfig{};
+    if (seed == 4) {
+      c.elevatedHighway = OverpassMode::Off;
+      c.features.terrain.mode = FeatureMode::Off;
+    }
+    const Scene scene = GenerateUrbanMap(seed, c);
+    const auto blocks = UrbanBlocks(seed, c);
+    CHECK(!scene.parks.empty());
+    for (const UrbanPark& park : scene.parks) {
+      const glm::vec2 center = XZ(park.center);
+      raised |= park.center.y > 0.1f;
+      const auto block = std::find_if(blocks.begin(), blocks.end(), [&](const UrbanBlock& b) {
+        return PointInConvexPolygon(center, b.vertices);
+      });
+      CHECK(block != blocks.end());
+      if (block == blocks.end()) continue;
+      const auto interior = InsetConvexPolygon(block->vertices, c.sidewalkWidth);
+      CHECK(park.plaza.size() == 8 && PointInConvexPolygon(center, park.plaza));
+      NavMesh nav;
+      nav.Build(scene.obstacles, NavRegion{block->x0, block->x1, block->z0, block->z1},
+                constants::kAgentRadius, &scene.ground, &scene.walkSurfaces, &scene.terrainTunnels);
+      std::vector<std::vector<glm::vec2>> pieces{park.plaza};
+      for (size_t i = 0; i < park.paths.size(); ++i) {
+        const auto& path = park.paths[i];
+        pieces.push_back(path);
+        pieces.push_back(park.lawns[i]);
+        if (park.plaza.size() != 8) continue;
+        // Full width at the plaza, two corners on the inner sidewalk edge.
+        const glm::vec2 a = park.plaza[2 * i], b = park.plaza[2 * i + 1];
+        CHECK(PointInConvexPolygon(a, path, kEps) && PointInConvexPolygon(b, path, kEps));
+        widths.insert(static_cast<int>(100 * glm::distance(a, b)));
+        int exits = 0;
+        for (const glm::vec2 p : path) {
+          if (PointStrictlyInConvexPolygon(p, interior, 0.01f)) continue;
+          ++exits;
+          CHECK(nav.GroundSegmentTraversable(center, p));
+        }
+        CHECK(exits >= 2);
+      }
+      // The nine pieces tile the entire sidewalk inset on one terrain tier.
+      float area = 0.0f;
+      for (size_t i = 0; i < pieces.size(); ++i) {
+        CHECK(PolygonSignedArea(pieces[i]) > 0.1f);
+        area += PolygonArea(pieces[i]);
+        for (const auto p : pieces[i]) {
+          CHECK(InsidePlayableArea(scene, p.x, p.y));
+          CHECK(PointInConvexPolygon(p, interior, 0.01f));
+          CHECK(std::fabs(scene.ground.HeightAt(p.x, p.y) - park.center.y) < 0.01f);
+        }
+        for (size_t j = 0; j < i; ++j) CHECK(!FootprintsOverlap(pieces[i], pieces[j]));
+      }
+      CHECK(std::fabs(area - PolygonArea(interior)) < 0.02f);
+      for (const auto& tree : scene.trees) {
+        const glm::vec2 p = XZ(tree.position);
+        if (!PointInConvexPolygon(p, interior)) continue;
+        const float radius = tree.scale * kTreeCanopyRadius;
+        CHECK(DistanceToConvexPolygon(p, park.plaza) >= radius - kEps);
+        for (const auto& path : park.paths) CHECK(DistanceToConvexPolygon(p, path) >= radius - kEps);
+      }
+    }
+  }
+  CHECK(raised && widths.size() > 1);
+}
+
 // A roof with no stairs up to it (single-storey or solid building) is still
 // walkable: it carries one lone slab of its own, and figures reach it by
 // jumping, climbing or dropping from a neighbouring roof.
@@ -4171,11 +4239,14 @@ void TestTreesStayOnEmptyBlocksAndAreSolid() {
     size_t total = 0;
     for (uint32_t seed : {1u, 7u, 42u, 2024u}) {
       const Scene scene = GenerateUrbanMap(seed, config);
-      CHECK(scene.trees == GenerateUrbanMap(seed, config).trees);
+      const Scene repeat = GenerateUrbanMap(seed, config);
+      CHECK(scene.trees == repeat.trees);
+      CHECK(scene.parks == repeat.parks);
+      if (config.arteryCount == 0) CHECK(scene.parks.empty());
       MapGeneratorConfig off = config;
       off.features.trees.mode = FeatureMode::Off;
       const Scene bare = GenerateUrbanMap(seed, off);
-      CHECK(bare.trees.empty());
+      CHECK(bare.trees.empty() && bare.parks.empty());
       CHECK(scene.ground.heights == bare.ground.heights);
       // Trees only append solid obstacles; everything else is unchanged.
       CHECK(scene.obstacles.size() == bare.obstacles.size() + scene.trees.size());
@@ -4497,6 +4568,7 @@ int main(int argc, char** argv) {
       TBG_TEST(TestWindowsAreWallCutouts),
       TBG_TEST(TestEnterableFloorsReachableByStairs),
       TBG_TEST(TestRoofReachableByStairs),
+      TBG_TEST(TestParkPathsJoinSidewalks),
       TBG_TEST(TestStairlessRoofsReachableFromOtherRoofs),
       TBG_TEST(TestTreesStayOnEmptyBlocksAndAreSolid),
       TBG_TEST(TestRoadPatchesDoNotZFight),

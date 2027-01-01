@@ -145,6 +145,13 @@ bool ParseAction(const Json& m, Action* out, std::string* error) {
       glm::vec3 p;
       if (!m.Has("aim") || !DecodeVec3(m["aim"], &p)) return Fail("bad aim point");
       a.aimPoint = p;
+      if (m.Has("fuse")) {
+        if (!m["fuse"].IsNumber() || !std::isfinite(m["fuse"].AsNumber()) ||
+            m["fuse"].AsNumber() < 0.0 || m["fuse"].AsNumber() > 60.0) {
+          return Fail("bad fuse");
+        }
+        a.fuse = static_cast<float>(m["fuse"].AsNumber());
+      }
       break;
     }
     case ActionKind::Move: {
@@ -224,6 +231,7 @@ Json EncodeAction(const Action& a) {
     if (a.shots != 1) j.Set("shots", a.shots);
   }
   if (a.kind == ActionKind::Throw && a.aimPoint) j.Set("aim", EncodeVec3(*a.aimPoint));
+  if (a.kind == ActionKind::Throw && a.fuse) j.Set("fuse", static_cast<double>(*a.fuse));
   if (a.kind == ActionKind::Move) {
     Json pts{Json::Array{}};
     for (const auto& w : a.waypoints) pts.Push(EncodeVec3(w));

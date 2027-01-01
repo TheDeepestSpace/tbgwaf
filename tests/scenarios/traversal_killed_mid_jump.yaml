@@ -1,0 +1,43 @@
+name: traversal_killed_mid_jump
+tags: [movement, combat]
+description: >
+  Blue jumps a 1.5 gap between two roofs while Red overwatches from the alley
+  below through a slot in a screen wall. Red kills Blue in flight: the body
+  stays where it was hit, keeps its momentum into the fall and ends up in the
+  street. The rest of the move is cancelled. The replay pauses mid-flight.
+camera:
+  target: [0.75, 0]
+  zoom: -73
+map:
+  half_extent: 40
+  obstacles:
+    - {center: [-10, 0], half_extent: [10, 1.5], height: 4, roof_slab: true}
+    - {center: [4, 0], half_extent: [2.5, 1.5], height: 4, roof_slab: true}
+    - {center: [-4.8, 2], half_extent: [5.25, 0.02], height: 8}
+    - {center: [6.3, 2], half_extent: [5.25, 0.02], height: 8}
+playbook:
+  blue: {moving_seen: continue, moving_unseen: continue}
+  red: {stationary_seen: shoot, stationary_unseen: shoot}
+units:
+  - {id: 0, team: blue, position: [-4.52, 4.05, 0], facing_degrees: 0}
+  - {id: 1, team: red, position: [0.75, 0, 4], facing_degrees: -90}
+  - {id: 2, team: blue, position: [-15, 0, 12], facing_degrees: 180}
+script:
+  - action: move
+    actor: 0
+    destination: [3, 4.05, 0]
+  - action: pass
+    actor: 1
+  - action: pass
+    actor: 2
+  - action: commit
+  - assert: {unit: 0, alive: false}
+  - assert: {unit: 0, position: [0.16, 4.56, 0], tolerance: 0.15, comment: Where the bullet found it}
+  - action: timeline_seek
+    tick: 0
+    comment: Replay the turn and stop in the middle of the flight.
+  - action: timeline_play
+    seconds: 1.5
+  - action: timeline_pause
+  - assert: {unit: 0, position: [0.16, 4.56, 0], tolerance: 0.15}
+  - assert: {unit: 0, alive: false}

@@ -1,0 +1,45 @@
+name: grenade_airburst
+tags: [combat, grenade]
+description: >
+  Issue #513: airburst. Blue 0 lobs a grenade over the wall red 1 hides behind, aimed well past
+  him, with the fuse cut to 1.1 s (scroll / the Blast slider while aiming): the blast point (the
+  small ball and its ring) sits on the arc in the air right above red 1, so the grenade goes off
+  overhead, where the wall gives no cover, instead of landing and bouncing on beyond him.
+
+camera:
+  target: [10, 0]
+  zoom: -6
+
+map:
+  half_extent: 24
+  obstacles:
+    # Cover between the thrower and red 1: blocks a ground-level line, not one from above.
+    - {center: [15.8, 0], half_extent: [0.3, 3.0], height: 2.2}
+
+friendly_fire: false
+
+units:
+  - {id: 0, team: blue, position: [0, 0, 0], facing_degrees: 0}
+  - {id: 1, team: red, position: [17.6, 0, 0], facing_degrees: 0}   # Behind the wall.
+  - {id: 2, team: red, position: [-14, 0, 16], facing_degrees: 0}   # Out of the way.
+
+script:
+  - action: aim_throw
+    description: Mid-aim, fuse cut to 1.1 s -- the aiming UI with its Blast slider.
+    actor: 0
+    at: [24, 0, 0]
+    fuse: 1.1
+  - action: throw
+    description: Confirm (Throw).
+    actor: 0
+    at: [24, 0, 0]
+    fuse: 1.1
+  - action: pass
+    actor: 1
+  - action: pass
+    actor: 2
+  - action: commit
+  - assert: {unit: 0, grenades: 1}
+  - assert: {grenades_in_flight: 0}
+  - assert: {unit: 1, alive: false, comment: The airburst caught him over the wall}
+  - assert: {unit: 2, alive: true}

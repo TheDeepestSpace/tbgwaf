@@ -1,0 +1,48 @@
+name: grenade_chain_move_throw_move
+tags: [combat, grenade, turn-budget]
+description: >
+  A throw in the middle of a chain: move -> throw -> move. Blue 0 runs 4 units (1.0 s),
+  throws at red 1 (the 0.8 s throw beat; the grenade leaves at 1.0 s), then runs 8 units
+  sideways (2.0 s) out of the line of fire: 3.8 s in all. The second move sets off from the
+  first move's end once the throw beat is done, and the grenade flies on its own clock while
+  blue is on the move: it goes off at 3.0 s, mid-way through the second move, killing red 1.
+  Red 2 is out of the blast.
+
+camera:
+  target: [0, 0]
+  zoom: 0
+
+friendly_fire: false
+
+units:
+  - {id: 0, team: blue, position: [-8, 0, -4], facing_degrees: 0}
+  - {id: 1, team: red, position: [10, 0, -4], facing_degrees: 0}    # Faces away: never sees blue.
+  - {id: 2, team: red, position: [12, 0, 10], facing_degrees: 0}    # Out of the blast.
+
+script:
+  - action: move
+    actor: 0
+    destination: [-4, 0, -4]
+  - assert: {unit: 0, chain_actions: 1, budget_used: 1.0}
+  - action: throw
+    description: Then... throw from the end of the first move.
+    actor: 0
+    then: true
+    at: [10, 0, -4]
+  - assert: {unit: 0, chain_actions: 2, budget_used: 1.8}
+  - action: move
+    description: Then... move on once the throw beat is done.
+    actor: 0
+    then: true
+    destination: [-4, 0, 4]
+  - assert: {unit: 0, chain_actions: 3, budget_used: 3.8}
+  - action: pass
+    actor: 1
+  - action: pass
+    actor: 2
+  - action: commit
+  - assert: {grenades_in_flight: 0, comment: Blasted this round}
+  - assert: {unit: 1, alive: false}
+  - assert: {unit: 2, alive: true}
+  - assert: {unit: 0, alive: true, position: [-4, 0, 4], grenades: 1}
+  - assert: {unit: 0, carry_seconds: 0.0, chain_actions: 0}

@@ -16,9 +16,10 @@ A scenario is `name`, `description`, optional `round_limit: N` (the server ends 
 | `round: {apps: [..], count?}` | plan every figure, commit, play the round out |
 | `plan: app` / `commit: app` | plan (and commit) one app only |
 | `reload: app` | the app is killed / the tab closed: socket dropped, back to the splash (token and last game stay) |
+| `download_log: {app, row?, game_of?}` | "Download log" ([debug bundle](../../docs/debug-bundle.md)): in the app's match, on its menu, for My games `row`, or for another app's game (`game_of`, with this app's token); waits at most the bundle timeout and fails if the file holds any app's device token |
 | `snapshot: {app, name}` | remember the app's visible state |
 | `screenshot: {app, name}` | the app's picture must match `tests/integration_goldens/<scenario>/<name>.png` (checked by `integration_visual_tests`; the headless suite ignores it) |
-| `assert: {app, ...}` | `screen`, `status`, `round`, `self_ready`, `peer_ready`, `peer_away`, `game_over`, `has_reveal`, `error`, `games_total/active/finished`, `same_as` (a snapshot), `game_id_differs_from` (another app), `thumbnails_rendered` (My games cards drawn since the app loaded) |
+| `assert: {app, ...}` | `screen`, `status`, `round`, `self_ready`, `peer_ready`, `peer_away`, `game_over`, `has_reveal`, `error`, `games_total/active/finished`, `same_as` (a snapshot), `game_id_differs_from` (another app), `thumbnails_rendered` (My games cards drawn since the app loaded); on the last downloaded bundle: `bundle_server` (has the server half), `bundle_server_missing` (why not, substring), `bundle_game` (is about that app's game), `bundle_rounds` (rounds recorded by each half), `bundle_replays` (`ReplayDebugBundle` applies every change) |
 
 Every Delete also checks that the card leaves the list before the server
 answers and that no other card is redrawn; every Resume / Replay checks that

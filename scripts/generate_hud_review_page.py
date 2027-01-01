@@ -48,6 +48,7 @@ PROJECT_LABELS = {
 NATIVE_LABELS = {
     "hud_input_mouse": ("Native · mouse", "SDL mouse events, 960×540 app window under xvfb"),
     "hud_input_touch": ("Native · touch", "SDL finger + emulated-mouse events, 960×540 under xvfb"),
+    "hud_input_throw_aim": ("Native · throw aiming", "SDL wheel / Shift+wheel / right drag while aiming a throw, 960×540 under xvfb"),
     "hud_tests": ("Native · unit", "tactics_hud_tests: tracker/card symbology, real ImGui context"),
 }
 

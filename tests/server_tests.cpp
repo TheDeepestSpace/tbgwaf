@@ -24,6 +24,7 @@
 #include "game/BuilderScene.h"
 #include "net/ActionApply.h"
 #include "net/BuilderSceneSync.h"
+#include "net/DebugBundle.h"
 #include "net/RemoteClient.h"
 #include "net/SceneSpec.h"
 #include <sqlite3.h>
@@ -215,12 +216,13 @@ void TestSessionReadyAndRound() {
       CHECK(text.find(banned) == std::string::npos);
     }
     // Every unit sample is [id,x,y,z,yaw,alive,moving,coverKind,coverBlend,
-    // coverYaw,peekElapsed,peekYaw,peekLean,peekLegYaw,peekWallYaw,pitch] and own
+    // coverYaw,peekElapsed,peekYaw,peekLean,peekLegYaw,peekWallYaw,pitch,knockAxisX,knockAxisZ], plus traversal fields mid-crossing; own
     // units always appear.
     for (const Json& f : round[ti]["frames"].AsArray()) {
       int own = 0;
       for (const Json& row : f["u"].AsArray()) {
-        CHECK(row.AsArray().size() == 18);
+        const size_t size = row.AsArray().size();
+        CHECK(size == 18 || size == 20 || size == 23);  // +traversal, +momentum
         const int id = static_cast<int>(row.AsArray()[0].AsNumber());
         if ((id < 3) == (ti == 0)) ++own;
       }
@@ -2367,6 +2369,250 @@ void TestServerRestoresFromDbFile() {
   for (const char* suffix : {"", "-wal", "-shm"}) std::remove((path + suffix).c_str());
 }
 
+// ---- Debug bundles (issue #532) ----
+
+Json AskDebug(Wire& w, int conn, const std::string& extra) {
+  w.Send(conn, R"({"t":"debug_bundle","req":42)" + extra + "}");
+  const auto replies = w.Drain(conn);
+  CHECK(replies.size() == 1);
+  if (replies.empty()) return Json();
+  CHECK(replies[0]["t"].AsString() == "debug_bundle" && replies[0]["req"].AsNumber() == 42);
+  return replies[0];
+}
+
+std::string GameAndToken(const std::string& game, const char* token) {
+  return R"(,"game":")" + game + R"(","token":")" + token + R"(")";
+}
+
+// The server half: only a seat of the game (its device token) gets it; mid-
+// match it carries that seat's view only; once over, everything. No tokens.
+void TestDebugBundleServerRecord() {
+  const std::string path = TempDbPath("debug_bundle");
+  server::GameStore store(path);
+  Wire w;
+  w.lobby.SetGameStore(&store);
+  const std::string gameId = StartStoredMatch(w, "dbg1", 1, 2);
+  CHECK(!gameId.empty());
+  PassAndCommit(w, 1, 0);
+  PassAndCommit(w, 2, 3);
+  w.Drain(1);
+  w.Drain(2);
+  PassAndCommit(w, 1, 0);  // Round 2: Blue committed, Red not yet.
+  w.Drain(1);
+  w.Drain(2);
+
+  // Blue, from a fresh connection (e.g. the My games socket): game id + token.
+  {
+    w.inbox[9].clear();
+    w.Send(9, R"({"t":"debug_bundle","req":42)" + GameAndToken(gameId, kBlueToken) + "}");
+    CHECK(w.inbox[9].size() == 1);
+    const std::string raw = w.inbox[9].empty() ? "" : w.inbox[9].front();
+    CHECK(raw.find(kBlueToken) == std::string::npos && raw.find(kRedToken) == std::string::npos);
+    const Json reply = w.Drain(9)[0];
+    CHECK(reply["ok"].AsBool());
+    const Json& srv = reply["server"];
+    CHECK(srv["game"].AsString() == gameId && srv["seat"].AsString() == "blue");
+    CHECK(srv["status"].AsString() == "active" && srv["view"].AsString() == "own-team");
+    CHECK(!srv["build"].AsString().empty() && srv["seed"].IsNumber());
+    CHECK(srv["live"].AsBool() && srv["world"].IsArray());
+    CHECK(!srv["map_fingerprint"].AsString().empty());
+    CHECK(srv["rounds"].AsArray().size() == 1);
+    const Json& r1 = srv["rounds"].AsArray()[0];
+    CHECK(r1["round"].AsNumber() == 1 && !r1["state_hash"].AsString().empty());
+    CHECK(r1["plans"].Has("blue") && !r1["plans"].Has("red"));  // Fog: own plans only.
+    CHECK(srv["pending_plans"].Has("blue") && !srv["pending_plans"].Has("red"));
+    CHECK(srv["current"]["plans"].Has("blue") && !srv["current"]["plans"].Has("red"));
+    CHECK(srv["squads"].AsArray().size() == 3);
+    for (const Json& u : srv["squads"].AsArray()) CHECK(u["team"].AsString() == "blue");
+    bool sawGameLine = false;
+    for (const Json& line : srv["log"].AsArray()) {
+      if (line.AsString().find(gameId) != std::string::npos) sawGameLine = true;
+    }
+    CHECK(sawGameLine);
+  }
+  // Red's own token: Red's view.
+  {
+    const Json reply = AskDebug(w, 9, GameAndToken(gameId, kRedToken));
+    CHECK(reply["ok"].AsBool() && reply["server"]["seat"].AsString() == "red");
+    for (const Json& u : reply["server"]["squads"].AsArray()) CHECK(u["team"].AsString() == "red");
+  }
+  // Another device's token, no token, an unknown game: refused alike.
+  {
+    const Json stranger = AskDebug(w, 9, GameAndToken(gameId, "stranger-device-token-099"));
+    CHECK(!stranger["ok"].AsBool() && stranger["error"].AsString() == "no such game");
+    CHECK(!stranger.Has("server"));
+    const Json unknown = AskDebug(w, 9, GameAndToken("gffffffffffff", kBlueToken));
+    CHECK(!unknown["ok"].AsBool() && unknown["error"].AsString() == "no such game");
+    const Json noToken = AskDebug(w, 9, R"(,"game":")" + gameId + R"(")");
+    CHECK(!noToken["ok"].AsBool());
+    const Json jev = AskDebug(w, 9, GameAndToken(gameId, server::GameStore::kJevToken));
+    CHECK(!jev["ok"].AsBool());
+  }
+  // No game id: the match this socket is seated in (Blue's conn 1).
+  {
+    const Json reply = AskDebug(w, 1, "");
+    CHECK(reply["ok"].AsBool() && reply["server"]["game"].AsString() == gameId);
+    CHECK(reply["server"]["seat"].AsString() == "blue");
+    const Json lonely = AskDebug(w, 9, "");  // Not seated anywhere.
+    CHECK(!lonely["ok"].AsBool());
+  }
+  // Not resident (every seat left): still answered from the store.
+  w.lobby.OnDisconnect(1);
+  w.lobby.OnDisconnect(2);
+  {
+    const Json reply = AskDebug(w, 9, GameAndToken(gameId, kBlueToken));
+    CHECK(reply["ok"].AsBool() && !reply["server"]["live"].AsBool());
+    CHECK(reply["server"]["world_source"].AsString() == "stored rounds");
+    CHECK(reply["server"]["rounds"].AsArray().size() == 1);
+  }
+  for (const char* suffix : {"", "-wal", "-shm"}) std::remove((path + suffix).c_str());
+}
+
+// An unstored match (no tokens) and a finished one (full view).
+void TestDebugBundleUnstoredAndFinished() {
+  Wire w;
+  w.lobby.SetRoundLimit(1);
+  w.Send(5, R"({"t":"join","room":"eph"})");
+  w.Send(6, R"({"t":"join","room":"eph"})");
+  w.Drain(5);
+  w.Drain(6);
+  {
+    const Json reply = AskDebug(w, 6, "");
+    CHECK(reply["ok"].AsBool());
+    CHECK(reply["server"]["game"].AsString().empty() && reply["server"]["seat"].AsString() == "red");
+    CHECK(reply["server"]["status"].AsString() == "active (not stored)");
+    CHECK(reply["server"]["rounds"].AsArray().empty());
+  }
+  // A spectator is not a seat.
+  w.Send(7, R"({"t":"join","room":"eph","spectate":true})");
+  w.Drain(7);
+  CHECK(!AskDebug(w, 7, "")["ok"].AsBool());
+  PassAndCommit(w, 5, 0);
+  PassAndCommit(w, 6, 3);
+  w.Drain(5);
+  w.Drain(6);
+  {
+    const Json reply = AskDebug(w, 5, "");  // Round limit 1: the match is over.
+    CHECK(reply["ok"].AsBool());
+    const Json& srv = reply["server"];
+    CHECK(srv["view"].AsString() == "full");
+    CHECK(srv["rounds"].AsArray().size() == 1);
+    CHECK(srv["rounds"].AsArray()[0]["plans"].Has("blue") && srv["rounds"].AsArray()[0]["plans"].Has("red"));
+    CHECK(srv["squads"].AsArray().size() == 6);
+  }
+}
+
+// Client + server in one process: a bundle downloaded mid-match carries both
+// halves, the client half records frames, inputs, world changes (applied and
+// refused) and per-round checksums, the maps' fingerprints agree, and the
+// replay helper applies the server's log and reports the client's refusal.
+void TestDebugBundleClientServer() {
+  net::ClearClientLog();
+  Wire w;
+  ClientRig blue(1, "dbc"), red(2, "dbc");
+  blue.client.OnOpen();
+  red.client.OnOpen();
+  for (int i = 0; i < 3; ++i) {
+    blue.Pump(w);
+    red.Pump(w);
+  }
+  CHECK(blue.client.status() == net::RemoteClient::Status::Playing);
+  // A blast between rounds: real world changes.
+  glm::vec3 spot(0.0f);
+  for (const Obstacle& o : blue.game.GetScene().obstacles) {
+    if (o.dead || o.kind != ObstacleKind::Wall) continue;
+    spot = glm::vec3((o.bounds.min.x + o.bounds.max.x) * 0.5f, o.bounds.min.y + 1.0f,
+                     (o.bounds.min.z + o.bounds.max.z) * 0.5f);
+    break;
+  }
+  blue.client.SendPlaceBomb(spot, 4.0f);
+  blue.client.SendDetonateBomb();
+  for (int i = 0; i < 2; ++i) {
+    blue.Pump(w);
+    red.Pump(w);
+  }
+  const size_t worldCount = blue.game.WorldLog().size();
+  CHECK(worldCount > 0);
+  PlanAllLocally(blue);
+  PlanAllLocally(red);
+  blue.client.Update(0.016f);
+  red.client.Update(0.016f);
+  for (int i = 0; i < 2; ++i) {
+    blue.Pump(w);
+    red.Pump(w);
+  }
+  blue.client.RequestCommit();
+  red.client.RequestCommit();
+  for (int i = 0; i < 3; ++i) {
+    blue.Pump(w);
+    red.Pump(w);
+  }
+  for (int i = 0; i < 2000 && (blue.client.playingBack() || red.client.playingBack()); ++i) {
+    blue.client.Update(0.1f);
+    red.client.Update(0.1f);
+  }
+  CHECK(!blue.client.playingBack());
+  // The mirror refuses a change (as in the out-of-sync report that prompted #532).
+  WorldChange bad;
+  bad.id = static_cast<int>(blue.game.WorldLog().size());
+  bad.kind = WorldChangeKind::MassingCut;
+  bad.target = static_cast<int>(blue.game.GetScene().massing.size()) + 5;
+  bad.rect = glm::vec4(-1.0f, -1.0f, 1.0f, 1.0f);
+  Json list{Json::Array{}};
+  list.Push(net::EncodeWorldChange(bad));
+  blue.client.OnMessage(Json(Json::Object{{"t", Json("world")}, {"world", list}}).Dump());
+  CHECK(blue.client.worldOutOfSync());
+
+  // Download mid-match over the match socket (no game id: unstored room).
+  net::DebugBundleRequest req(
+      net::DebugClientHalf(&blue.client, Json(Json::Object{{"screen", Json("gameplay")}})),
+      blue.client.game_id(), 0);
+  w.Send(1, req.RequestFrame(blue.client.token()));
+  for (const std::string& t : w.inbox[1]) {
+    if (!req.OnMessage(t)) blue.client.OnMessage(t);
+  }
+  w.inbox[1].clear();
+  CHECK(req.Poll(1) && req.hasServer());
+  Json bundle;
+  std::string error;
+  CHECK(net::ParseDebugBundle(req.Text("2026-12-31T00:00:00Z"), &bundle, &error));
+  const Json& client = bundle["client"];
+  const Json& srv = bundle["server"];
+  CHECK(client["match"]["team"].AsString() == "blue" && client["match"]["seed"].IsNumber());
+  CHECK(client["context"]["screen"].AsString() == "gameplay");
+  CHECK(client["status"]["world_out_of_sync"].AsBool());
+  CHECK(client["messages"].AsArray().size() > 5);
+  bool sawIn = false, sawOut = false;
+  for (const Json& m : client["messages"].AsArray()) {
+    sawIn = sawIn || m["dir"].AsString() == "in";
+    sawOut = sawOut || m["dir"].AsString() == "out";
+  }
+  CHECK(sawIn && sawOut);
+  CHECK(client["inputs"].AsArray().size() > 3);  // The planning clicks.
+  CHECK(client["rounds"].AsArray().size() == 1);
+  CHECK(!client["rounds"].AsArray()[0]["state_hash"].AsString().empty());
+  int applied = 0, refused = 0;
+  for (const Json& c : client["world"].AsArray()) {
+    if (c["applied"].AsBool()) ++applied;
+    else ++refused;
+  }
+  CHECK(applied == static_cast<int>(blue.game.WorldLog().size()) && refused == 1);
+  bool sawWarn = false;
+  for (const Json& l : client["client_log"].AsArray()) {
+    if (l["msg"].AsString().find("does not apply") != std::string::npos) sawWarn = true;
+  }
+  CHECK(sawWarn);
+  CHECK(srv["world"].AsArray().size() == blue.game.WorldLog().size());
+  CHECK(srv["rounds"].AsArray().size() == 1);
+  CHECK(srv["map_fingerprint"].AsString() == client["match"]["map_fingerprint"].AsString());
+
+  const net::DebugReplayReport report = net::ReplayDebugBundle(bundle);
+  CHECK(report.error.empty() && report.source == "server");
+  CHECK(report.ok && report.applied == report.changes && report.changes == static_cast<int>(worldCount));
+  CHECK(report.clientFirstRejected == bad.id);
+  CHECK(report.clientReason.find("does not exist on this map") != std::string::npos);
+}
+
 int main(int argc, char** argv) {
   const std::vector<TestCase> cases = {
       TBG_TEST(TestBotRoomHonoursMapAndSeed),
@@ -2418,6 +2664,9 @@ int main(int argc, char** argv) {
       TBG_TEST(TestFinishedGameReplay),
       TBG_TEST(TestResumedClientMatchesLive),
       TBG_TEST(TestServerRestoresFromDbFile),
+      TBG_TEST(TestDebugBundleServerRecord),
+      TBG_TEST(TestDebugBundleUnstoredAndFinished),
+      TBG_TEST(TestDebugBundleClientServer),
   };
   if (!RunSelectedTests(argc, argv, cases)) return 2;
   if (g_failures == 0) {

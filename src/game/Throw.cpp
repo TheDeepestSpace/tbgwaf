@@ -9,12 +9,27 @@
 namespace tactics {
 
 float ThrowDistance(const Unit& unit, const glm::vec3& point) {
-  return std::hypot(point.x - unit.position.x, point.z - unit.position.z);
+  const auto from = unit.PlanningPosition();
+  return std::hypot(point.x - from.x, point.z - from.z);
 }
 
 bool CanThrowAt(const Unit& unit, const glm::vec3& point) {
   return unit.alive && unit.grenades > 0 && std::isfinite(point.x) && std::isfinite(point.y) &&
          std::isfinite(point.z) && ThrowDistance(unit, point) <= constants::kThrowRange;
+}
+
+float ThrowFuseOf(const PlannedAction& action) {
+  return action.throwFuse > 0.0f ? action.throwFuse : constants::kGrenadeFuseSeconds;
+}
+
+float NormalizeThrowFuse(float seconds) {
+  const float dt = constants::kSimStepSeconds;
+  if (!std::isfinite(seconds) || seconds <= 0.0f) return 0.0f;
+  const long fullSteps = std::lround(constants::kGrenadeFuseSeconds / dt);
+  const long minSteps = std::lround(std::ceil(constants::kMinThrowFuseSeconds / dt - 1e-3f));
+  const long steps = std::lround(seconds / dt);
+  if (steps >= fullSteps) return 0.0f;
+  return static_cast<float>(std::max(steps, minSteps)) * dt;
 }
 
 namespace {
@@ -182,9 +197,12 @@ glm::vec3 ThrowPositionAt(const ThrowPreview& flight, float t) {
 ThrowPreview SimulateThrow(const Unit& unit, const glm::vec3& point,
                            const std::vector<Obstacle>& obstacles,
                            const std::vector<WalkSurface>& walkSurfaces,
-                           const HeightField& terrain) {
+                           const HeightField& terrain, float fuse) {
   ThrowPreview out;
-  const glm::vec3 from = unit.position + glm::vec3(0.0f, constants::kThrowReleaseHeight, 0.0f);
+  if (!std::isfinite(fuse) || fuse <= 0.0f) fuse = constants::kGrenadeFuseSeconds;
+  out.fuse = fuse;
+  const glm::vec3 from =
+      unit.PlanningPosition() + glm::vec3(0.0f, constants::kThrowReleaseHeight, 0.0f);
 
   // Constant gravity and a flight time proportional to the 3D distance to the
   // target, so the grenade moves at the same pace whatever the target's
@@ -200,7 +218,7 @@ ThrowPreview SimulateThrow(const Unit& unit, const glm::vec3& point,
   velocity.y = dy / T + 0.5f * gravity * T;
 
   const float dt = constants::kSimStepSeconds;
-  const int steps = static_cast<int>(std::lround(constants::kGrenadeFuseSeconds / dt));
+  const int steps = std::max(1, static_cast<int>(std::lround(fuse / dt)));
   constexpr float kSkin = 0.02f;
   constexpr size_t kMaxBounceMarks = 8;
   glm::vec3 pos = from;
@@ -227,7 +245,10 @@ ThrowPreview SimulateThrow(const Unit& unit, const glm::vec3& point,
         const glm::vec3 tangent = velocity - hit.normal * vn;
         velocity = tangent * constants::kGrenadeFriction -
                    hit.normal * vn * constants::kGrenadeRestitution;
-        if (out.bounces.size() < kMaxBounceMarks) out.bounces.push_back(hit.point);
+        if (out.bounces.size() < kMaxBounceMarks) {
+          out.bounces.push_back(hit.point);
+          out.bounceTimes.push_back(static_cast<float>(i) * dt);
+        }
         if (hit.normal.y > 0.7f && glm::length(velocity) < constants::kGrenadeRestSpeed) {
           velocity = glm::vec3(0.0f);
           resting = true;
@@ -294,6 +315,7 @@ ThrowPreview SimulateDebugGrenade(const glm::vec3& origin, const glm::vec3& dire
       out.landing = out.arc.back();
       out.fuse = static_cast<float>(out.arc.size() - 1) * dt;
       out.bounces.push_back(hit.point);
+      out.bounceTimes.push_back(out.fuse);
       return out;
     }
     pos += delta;

@@ -44,6 +44,7 @@ struct InputEvent {
     ClickThrowRay,    // point = origin, direction, team
     PlaceThrowPoint,  // point, team
     ConfirmThrow,     // team
+    SetThrowFuse,     // value = airburst fuse seconds (0 = full fuse), team (issue #513)
     ChoosePeek,       // count = corner side (0 left, 1 right)
     ChooseThen,       // Append the next action after the selected figure's plan (issue #399).
     CancelAction,
@@ -85,6 +86,10 @@ class InputRecorder {
   // Free-form simulation log line (a shot fired, a figure knocked down, a
   // round finished), emitted while an input is being applied.
   virtual void OnLog(const GameLogic& game, const std::string& message) = 0;
+  // False: ImportState / ImportTeamPlans events arrive without their
+  // snapshot text (serializing it every frame is costly; a recorder that
+  // skips those ops should say so).
+  virtual bool WantsSnapshots() const { return true; }
 };
 
 enum class InputMode {
@@ -160,6 +165,7 @@ struct GameSnapshot {
     glm::vec3 planAimPoint{0.0f};
     int planShots = 1;  // Burst size of a Shoot plan (issue #138).
     int planPeekSide = 0;  // Corner side of a Peek plan (issue #291).
+    float planThrowFuse = 0.0f;  // Airburst fuse of a Throw plan (issue #513; 0 = full).
     std::vector<glm::vec3> planPath;
     std::vector<std::vector<glm::vec3>> planQueuedLegs;
     std::vector<PathRide> planRides;
@@ -172,6 +178,7 @@ struct GameSnapshot {
     float knockdownElapsed = -1.0f;
     std::vector<Unit::KnockdownImpact> knockdownImpacts;
     float knockdownDrop = 0.0f;
+    glm::vec3 knockdownVelocity{0.0f};
     // Figure animation state (see Unit): a follower mirrors these rather
     // than re-simulating, so its panes play the same walk/shoot beats.
     float walkPhase = 0.0f;
@@ -180,6 +187,7 @@ struct GameSnapshot {
     float idleElapsed = 0.0f;
     float shootElapsed = -1.0f;
     float shootAimYaw = 0.0f;
+    TraversalState traversal;
     float rideTravel = -1.0f;  // Frozen at the hit for a downed rider.
     float rideLength = 0.0f;
     float rideSlope = 0.0f;
@@ -281,6 +289,10 @@ float ShotConeAlpha(const ShotProfile& profile, float distance);
 
 float ShotProfileHitChance(const ShotProfile& profile, float angleDegrees, float distance);
 
+// Height of whatever lies under p: the ground, a walk surface or an
+// obstacle top. Where a figure falling from p comes to rest.
+float SupportBelow(const Scene& scene, const glm::vec3& p);
+
 class GameLogic {
  public:
   GameLogic() { Reset(); }
@@ -305,6 +317,12 @@ class GameLogic {
   // The reach field is UI-only and costs ~75 ms per move click; headless
   // callers that plan many moves (Jev) turn it off. On by default.
   void SetMoveFrontierEnabled(bool enabled) { moveFrontierEnabled_ = enabled; }
+  // Whether a move click must land inside the shown move frontier (on by
+  // default: the planning client). The server's re-check turns it off and
+  // holds orders to the exact move budget only: the frontier never
+  // under-prices a spot, so everything a client could pick inside it passes,
+  // and Jev's orders (planned without a frontier) are not held to it.
+  void SetMoveRangeGate(bool enabled) { moveRangeGate_ = enabled; }
   // Figure-overlap rejection (issue #267) is on by default; tests that
   // deliberately walk figures through each other (playbook / zipline-queue
   // scenarios) turn it off.
@@ -376,7 +394,15 @@ class GameLogic {
   //   3. else (no route in time, or a zipline leg) it is rejected. The move
   //      frontier is carved by the same timing, so a destination inside the
   //      shown boundary is expected to fit (1) or (2).
+  //   Whenever the move frontier for this leg is up, a destination outside
+  //   it is rejected too (ReachField::Admits), so the shown boundary is
+  //   exactly the set of destinations a click takes.
   enum class LegFit { Clear, Dodged, Blocked };
+  // True unless the gate is on and the move frontier of the leg from
+  // `origin` is up and does not admit `goal` (on the main field or any
+  // zipline exit field).
+  bool InsideMoveFrontier(const Unit& mover, const glm::vec3& origin, size_t roundsAhead,
+                          const glm::vec3& goal) const;
   LegFit FitLegAroundFigures(const Unit& mover, const glm::vec3& goal, size_t roundsAhead,
                              std::vector<glm::vec3>* path, std::vector<PathRide>* rides);
   // Rounds from now the selected figure's next leg would run (0 = this one).
@@ -455,6 +481,7 @@ class GameLogic {
     float facingYaw = 0.0f;
     glm::vec3 moveDirection{0.0f};
     // Animation state at sample time, so the ghost holds the captured pose.
+    TraversalState traversal;
     float walkPhase = 0.0f;
     float walkBlend = 0.0f;
     float climbBlend = 0.0f;  // Stair-climb gait blend (issue #160).
@@ -592,30 +619,56 @@ class GameLogic {
 
   // --- Throw planning (grenades). While AwaitingThrowTarget the player
   // places a landing point within kThrowRange of the thrower; like free-aim
-  // it is tap-to-place then confirm. Points out of range, or any throw
-  // without grenade supply, are rejected (no-ops), mirroring how move legs
-  // beyond the budget are ignored. The thrower's plan becomes type Throw
-  // with the landing in plan.aimPoint. ---
+  // it is tap-to-place then confirm. A point past the range is clamped to
+  // the farthest reachable point in its direction (issue #513: the surface
+  // under that spot -- a rooftop, a wall top or the ground -- and the arc
+  // ends wherever the real flight takes it from there); any throw without
+  // grenade supply is rejected (a no-op). The thrower's plan becomes type
+  // Throw with the landing in plan.aimPoint and the airburst fuse in
+  // plan.throwFuse. ---
   // Camera-ray form: resolves the nearest surface (no LOS gate -- a grenade
-  // may land out of sight) and places the marker if in range.
+  // may land out of sight) and places the marker (clamped into range).
   void ClickThrowRay(const glm::vec3& origin, const glm::vec3& direction, Team byTeam);
-  // The surface point ClickThrowRay would place for this ray (nullopt if none).
-  // Hover uses it so the preview matches what a click commits.
+  // The point ClickThrowRay would place for this ray before clamping: the
+  // nearest surface hit, or (a ray into the sky) a far point along it, so
+  // the clamped aim still follows the cursor's direction. nullopt only for
+  // a degenerate ray. Hover uses it so the preview matches what a click commits.
   std::optional<glm::vec3> ResolveThrowRay(const glm::vec3& origin, const glm::vec3& direction) const;
   void PlaceThrowPoint(const glm::vec3& point, Team byTeam);
   void ConfirmThrow(Team byTeam);
+  // `point` pulled back into the throw range of `thrower` (unchanged when
+  // already within it): the spot kThrowRange away in the same horizontal
+  // direction, at the height of the topmost surface there.
+  glm::vec3 ClampThrowPoint(const Unit& thrower, const glm::vec3& point) const;
+  // Airburst (issue #513): the fuse of the throw being aimed, seconds from
+  // release to blast (planning-local like the aim marker; reset to the full
+  // fuse by ChooseThrow). Normalized (NormalizeThrowFuse); only the
+  // aiming figure's team may set it, only while AwaitingThrowTarget.
+  // Shift+scroll and the HUD's blast slider slide the blast point back along the arc.
+  void SetThrowFuse(float seconds, Team byTeam);
+  // The effective fuse of the aim in progress (kGrenadeFuseSeconds by default).
+  float ThrowAimFuse() const;
   // Predicted arc/landing/blast for the selected thrower to `point` (nullopt
-  // if no thrower is selected or the point is not throwable).
+  // if no thrower is selected or the point is not throwable), with the aim's
+  // current fuse; `point` is clamped into range first. `releaseAt` is set
+  // to when this throw would leave the hand in the round, so the overlay
+  // can draw what falls into the next turn dotted.
   std::optional<ThrowPreview> PreviewThrow(const glm::vec3& point) const;
   // Scene-aware flight prediction for an arbitrary thrower: SimulateThrow
   // against the live geometry -- the exact flight a committed throw runs, so
   // planned-throw overlays draw what will happen.
-  ThrowPreview PredictThrowFor(const Unit& thrower, const glm::vec3& point) const;
-  // PredictThrowFor memoized on (thrower id + position, point, blast radius,
-  // geometry revision): the renderer redraws planned/hovered arcs every
-  // frame, and re-simulating each one against the whole map per frame
+  ThrowPreview PredictThrowFor(const Unit& thrower, const glm::vec3& point,
+                               float fuse = constants::kGrenadeFuseSeconds) const;
+  // PredictThrowFor memoized on (thrower id + position, point, fuse, blast
+  // radius, geometry revision): the renderer redraws planned/hovered arcs
+  // every frame, and re-simulating each one against the whole map per frame
   // tanked the frame rate while a throw was planned.
-  const ThrowPreview& CachedThrowFor(const Unit& thrower, const glm::vec3& point) const;
+  const ThrowPreview& CachedThrowFor(const Unit& thrower, const glm::vec3& point,
+                                     float fuse = constants::kGrenadeFuseSeconds) const;
+  // Planned throws of `unit`'s whole chain (carry + prefix + plan) as the
+  // overlay draws them: each flight from where the chain leaves the figure
+  // at that point, `releaseAt` set to its start in the round.
+  std::vector<ThrowPreview> PlannedThrowsFor(const Unit& unit) const;
 
   // --- Grenade execution (issue #349). Committing a round turns each Throw
   // plan into a simulated flight (spending one grenade): the grenade follows
@@ -711,7 +764,8 @@ class GameLogic {
   float SlotStartSeconds(const Unit& unit) const;
   // Whether the slot being planned may throw at `point`: range and supply
   // judged where the chain so far leaves the figure (earlier chained throws
-  // already spent theirs), and the grenade must detonate inside the round.
+  // already spent theirs). The grenade may detonate past the 5 s mark: it
+  // then carries over and goes off in the next round (issue #513).
   bool CanPlanThrowAt(const Unit& unit, const glm::vec3& point) const;
   glm::vec3 SlotStartPosition(const Unit& unit) const;
   // `unit` as it stands when the slot being planned begins (after the chain
@@ -941,6 +995,7 @@ class GameLogic {
   };
   // Advances/finishes every active peek at the current execution clock.
   void AdvancePeeks();
+  bool LinksIntact(const Unit& unit, const std::vector<PathRide>& rides, size_t segment);
   // Take cover on return fire (issue #291): dives every figure queued by
   // this tick's resolved shots (fired at, survived, playbook flag on) to
   // the nearest reachable cover tile -- or stops it if already on one.
@@ -1246,6 +1301,7 @@ class GameLogic {
     int throwerId = -1;
     glm::vec3 from{0.0f};
     glm::vec3 point{0.0f};
+    float fuse = 0.0f;
     float blastRadius = 0.0f;
     uint64_t revision = 0;
     ThrowPreview flight;
@@ -1290,8 +1346,14 @@ class GameLogic {
   glm::vec3 hoverKeyPoint_{0.0f};
   int hoverKeyRevision_ = -1;
   ReachField moveFrontier_;
+  // Which leg moveFrontier_ (and ziplineFrontiers_) was computed for: a
+  // click on that leg must land inside it (InsideMoveFrontier).
+  int frontierUnitId_ = -1;
+  glm::vec3 frontierOrigin_{0.0f};
+  size_t frontierRoundsAhead_ = 0;
   CoverMap moveCover_;  // Cover per moveFrontier_ node (issue #290); UI reads only.
   bool moveFrontierEnabled_ = true;
+  bool moveRangeGate_ = true;
   bool overlapCheckEnabled_ = true;
   int frontierRevision_ = 0;  // Stamped into recomputed fields (ReachField::revision).
   std::vector<ZiplineFrontier> ziplineFrontiers_;
@@ -1308,7 +1370,10 @@ class GameLogic {
     Team team = Team::Blue;
     ThrowPreview flight;
     bool exploded = false;
-    float launchAt = 0.0f;  // Execution time of the release (the throw action's start).
+    // Execution time of the release (the throw action's start). A grenade
+    // still in flight at the 5 s mark carries over into the next round
+    // (issue #513) with launchAt moved back by a round, so it goes negative.
+    float launchAt = 0.0f;
     bool debug = false;  // Debug-menu grenade: throwerId < 0, spares nobody.
   };
   struct DebugGrenadeLaunch {
@@ -1359,6 +1424,9 @@ class GameLogic {
   // Burst size the shot-level bar has dialed in for the aim in progress
   // (planning-local, like aimPreview_); folded into the plan on record.
   int plannedShots_ = 1;
+  // Airburst fuse of the throw being aimed (issue #513), planning-local
+  // like plannedShots_; 0 = the full fuse.
+  float throwFuse_ = 0.0f;
   bool friendlyFire_ = constants::kFriendlyFireDefault;
   // Ids of figures a simulating peer reports as mid-move (ImportState only;
   // a follower has no activeMoves_ of its own).

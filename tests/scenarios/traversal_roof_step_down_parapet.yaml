@@ -1,0 +1,39 @@
+name: traversal_roof_step_down_parapet
+tags: [movement]
+description: >
+  Stepped roofs on real generated buildings with parapets: a three-storey
+  building (seed 17, roof at 8.15) shares a party wall with a two-storey
+  one (seed 16, roof at 5.45). Blue drops the 2.7 storey over both
+  parapets onto the lower roof. A full storey is drop-only, so the way
+  back up is out of reach. The replay at the end stops mid-drop.
+camera:
+  target: [0, 0]
+  zoom: -5
+map:
+  half_extent: 20
+  buildings:
+    - {seed: 17, center: [-4, 0], half_extent: [4, 4]}
+    - {seed: 16, center: [4, 0], half_extent: [4, 4]}
+units:
+  - {id: 0, team: blue, position: [-3, 8.15, 0], facing_degrees: 0}
+  - {id: 1, team: red, position: [12, 0, 10], facing_degrees: 180}
+script:
+  - action: move
+    actor: 0
+    destination: [3, 5.45, 0]
+  - action: pass
+    actor: 1
+  - action: commit
+  - assert: {unit: 0, position: [3, 5.45, 0], tolerance: 0.05}
+  - action: move
+    actor: 0
+    destination: [-3, 8.15, 0]
+    expect_unreachable: true
+  - assert: {round: 2}
+  - action: timeline_seek
+    tick: 0
+    comment: Replay the turn to show the drop.
+  - action: timeline_play
+    seconds: 0.86
+  - action: timeline_pause
+  - assert: {unit: 0, position: [1.07, 6.38, 0], tolerance: 0.15, comment: Falling past the taller facade}

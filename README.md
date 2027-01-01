@@ -175,10 +175,24 @@ are split by `DecomposeToConvex` and linked as neighbours) over a ceiling slab,
 reached by a straight stair -- one steep flight `WalkSurface` per storey, drawn
 as steps, stacked in a stairwell notched out of the floors above. Figures path
 in through the door, up the stairs and to a window on any floor like anywhere
-else; a figure at an upper window covers the street below. Nothing is
-"climbable" by flag any more (issue #40): crates and parked cars carry a top
-`WalkSurface` plus a little ramp (`AddClimbRamp`), and every raised place is
-reached over a ramp or stair.
+else. Crates and parked cars can carry a top `WalkSurface` and a ramp
+(`AddClimbRamp`).
+
+**Traversal (#434).** Pick a move destination as usual; whether to cross a
+window sill, climb a ledge up to 0.9 units, jump a gap up to 1.875 units
+(2.5 steps) between nearly level roofs or drop up to 3.6 units (also
+across such a gap onto a lower neighbouring roof) is the planner's call, taken whenever it is the faster or the only way. The
+crossing is drawn as part of the green route. A drop takes 0.5 s and the
+other crossings take 1 s each, all inside the move range: any point in
+the range is reached by the end of the turn. A figure can be hit during a
+crossing. A jumping or dropping figure fires its playbook reaction in
+mid-air (it cannot halt until it lands); a climbing or vaulting one has its
+hands full and resumes only after. A figure killed in mid-crossing falls
+from where it was hit, keeping its momentum. Drops, climbs and jumps are
+valid along whole stretches of roof edge: the take-off and landing slide
+along the edge to make the route shortest (window vaults are fixed). Routes
+use generated links shared with Jev. The server resolves them from the
+submitted waypoints and live geometry.
 
 Urban maps carry pre-built **ziplines** (0-2 per block, seed-deterministic,
 `MapGeneratorConfig::maxZiplinesPerBlock`): two-way cables between anchor
@@ -656,6 +670,14 @@ matches in SQLite so they survive reconnects and restarts; the menu gets
 The `integration` scenario suite (`tests/integration/`, ctest `integration_tests`)
 exercises this against a real server.
 
+**Debug logs:** **Download log** (in every online match, on the menus, and as **Log** on
+each My games card) saves a debug bundle: the client's recording of the game (frames in and
+out, world changes applied and refused, per-round checksums, inputs, warnings) plus the
+server's record of it when the server answers in time; a seat of the game only.
+`build/tactics_debug_bundle_replay <bundle.json>` replays the server's world log on the
+client's map and reports the first change that does not apply. See
+[docs/debug-bundle.md](docs/debug-bundle.md).
+
 `-DTBGWAF_BUILD_CLIENT=OFF` skips the SDL2/GLES app and GL-based tests;
 `-DTBGWAF_BUILD_SERVER=OFF` skips the server. Both default to ON.
 
@@ -800,12 +822,18 @@ flowchart TD
     cone with a clear line of sight -- including mid-round, if the target
     only walks into view while the round plays out. If that never happens
     before everything stops moving, the shot expires as a miss.
-  - Throw: click a surface point within 25 units to place the landing
-    mark; the predicted flight (arc, bounces off geometry) and blast radius
-    preview, then confirm with **Throw**. Needs a grenade in the figure's
-    supply (2 each; committing the throw spends one). When the round
-    executes the grenade flies the previewed arc and detonates on a fixed
-    2 s fuse: every figure whose torso is inside the 4-unit blast radius
+  - Throw: click a surface point to place the landing mark (past 25 units
+    the aim stops at the farthest reachable point that way, e.g. on a
+    rooftop); the predicted flight (arc, bounces off geometry), a small ball
+    at the blast point and the blast radius preview, then confirm with
+    **Throw**. **Shift+scroll** (mouse wheel or trackpad; or drag the
+    **Blast** slider) to slide the blast point back along the arc for an
+    airburst. Plain scroll still moves the camera while aiming. Needs a grenade in the
+    figure's supply (2 each; committing the throw spends one). When the
+    round executes the grenade flies the previewed arc and detonates on its
+    fuse (2 s unless shortened). A throw chained late in the turn may go
+    off after the 5 s mark: that part of the preview is dotted, and the
+    grenade hangs in the air through planning and blasts next round. Every figure whose torso is inside the 4-unit blast radius
     dies unless cover blocks the line from the blast centre (the friendly
     fire setting applies). Walls and terrain are untouched. Enemy grenades
     are fogged like figures: visible only while inside your squad's FOV;

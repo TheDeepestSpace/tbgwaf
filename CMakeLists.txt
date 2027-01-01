@@ -81,6 +81,7 @@ set(GAME_LOGIC_SOURCES
   src/game/MapGenerator.cpp
   src/game/OilRig.cpp
   src/game/NavMesh.cpp
+  src/game/Traversal.cpp
   src/game/Cover.cpp
   src/game/Raycast.cpp
   src/game/Visibility.cpp
@@ -125,9 +126,16 @@ add_library(tactics_net STATIC
   src/net/SceneSpec.cpp
   src/net/BuilderSceneSync.cpp
   src/net/GamesClient.cpp
+  src/net/DebugBundle.cpp
 )
 target_include_directories(tactics_net PUBLIC src)
 target_link_libraries(tactics_net PUBLIC tactics_logic glm::glm)
+
+# Offline replay of an online game's debug bundle (issue #532, docs/debug-bundle.md).
+if(NOT EMSCRIPTEN)
+  add_executable(tactics_debug_bundle_replay src/tools/debug_bundle_replay_main.cpp)
+  target_link_libraries(tactics_debug_bundle_replay PRIVATE tactics_net)
+endif()
 
 # CPU skeleton, skin and physics shared by both renderers and headless tests.
 add_library(tactics_figure STATIC
@@ -432,6 +440,14 @@ else()
       WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
     )
 
+    add_executable(tactics_traversal_tests tests/traversal_tests.cpp)
+    target_link_libraries(tactics_traversal_tests PRIVATE tactics_server_lib)
+    add_test(NAME traversal_tests COMMAND tactics_traversal_tests)
+
+    add_executable(tactics_move_boundary_tests tests/move_boundary_tests.cpp)
+    target_link_libraries(tactics_move_boundary_tests PRIVATE tactics_server_lib)
+    add_test(NAME move_boundary_tests COMMAND tactics_move_boundary_tests)
+
     # "integration" suite: headless apps (menu flow + RemoteClient + GamesClient)
     # against a real test-control server with a temp SQLite DB, including
     # server restarts and killed clients. Scenarios: tests/integration/*.yaml.
@@ -709,6 +725,19 @@ else()
         TIMEOUT 120
         ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;SDL_VIDEODRIVER=x11"
       )
+      # Issue #519: sun shadow edges follow the casting roof edge at any map size.
+      add_executable(tactics_shadow_bias_render_tests tests/visual/shadow_bias_render_tests.cpp)
+      target_link_libraries(tactics_shadow_bias_render_tests PRIVATE tactics_gfx PkgConfig::SDL2
+                                                                  PkgConfig::EGL)
+      add_test(
+        NAME shadow_bias_render_tests
+        COMMAND ${XVFB_RUN_EXECUTABLE} --auto-servernum
+                $<TARGET_FILE:tactics_shadow_bias_render_tests>
+      )
+      set_tests_properties(shadow_bias_render_tests PROPERTIES
+        TIMEOUT 240
+        ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;SDL_VIDEODRIVER=x11"
+      )
       add_executable(tactics_diorama_render_tests tests/visual/diorama_render_tests.cpp)
       target_link_libraries(tactics_diorama_render_tests PRIVATE tactics_gfx PkgConfig::SDL2
                                                                PkgConfig::EGL)
@@ -851,7 +880,7 @@ else()
     add_test(NAME hud_tests COMMAND tactics_hud_tests)
     set_tests_properties(hud_tests PROPERTIES TIMEOUT 600)
     if(XVFB_RUN_EXECUTABLE)
-      foreach(hud_script mouse touch)
+      foreach(hud_script mouse touch throw_aim)
         add_test(
           NAME hud_input_${hud_script}
           COMMAND ${XVFB_RUN_EXECUTABLE} --auto-servernum --server-args=-screen\ 0\ 1280x1024x24

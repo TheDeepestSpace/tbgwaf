@@ -12,8 +12,9 @@
 //   - Shoot: one weapon interval per shot (ShootActionSeconds), so a burst
 //     at the weapon's round-window cap exactly fills an empty turn.
 //   - Throw: the throw beat, kThrowAnimDuration; the grenade leaves at the
-//     action's start and flies on its own clock (it must detonate inside
-//     the round, so a throw is only planned while start + fuse <= 5 s).
+//     action's start and flies on its own clock. One that has not gone off
+//     by the 5 s mark hangs frozen in flight through planning and detonates
+//     in the next round (issue #513), so a throw may be chained anywhere.
 //   - Pass: zero (the figure just stands for whatever is left).
 // The turn budget is kTurnBudgetSeconds (5 s). An action may be added while
 // the chain so far ends strictly before the budget -- so the chain's last
@@ -41,15 +42,6 @@ constexpr float kTurnBudgetSeconds = constants::kRoundDuration;
 // Slack for comparing chain times priced from float paths: a remainder this
 // short is "done", a chain ending this close to the budget "fits".
 constexpr float kChainEpsilon = 0.05f;
-
-const PathRide* RideAtSegment(const std::vector<PathRide>& rides, size_t segment);
-// Move-budget cost of a path: walked segments cost their length, ride
-// segments the zipline's length-proportional ride cost.
-float MovePathCost(const std::vector<glm::vec3>& path, const std::vector<PathRide>& rides);
-// Where a figure following `path` (rides priced like MovePathCost) is `t`
-// seconds after it set off; it stands at the path's end afterwards.
-glm::vec3 PathPositionAt(const std::vector<glm::vec3>& path, const std::vector<PathRide>& rides,
-                         float runSpeed, float t);
 
 // Seconds one shooting action of `shots` bullets takes: bullet k leaves at
 // k intervals in, and the action ends one interval after the last.

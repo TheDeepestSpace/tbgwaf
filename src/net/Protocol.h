@@ -38,6 +38,11 @@
 //                                                  run=false/true pauses/starts Jev vs Jev; retry
 //                                                  re-asks after an error; fallback=true switches to
 //                                                  the explicit deterministic (non-Jev) planner
+//   Traversal links are derived on the server. During a crossing, frame
+//   rows append kind and phase (then vx,vy,vz, the momentum, once the figure
+//   is killed in mid-crossing). State includes "traversal": [kind,phase]
+//   with [from,to,sill] appended only for the owner and spectators, and
+//   "fall": [vx,vy,vz] for such a casualty.
 //   Stored matches (server started with a DB, see docs/persistence.md). "token" is the device's anonymous
 //   16-64 char [A-Za-z0-9_-] id; a two-player match whose players both joined with distinct tokens is stored:
 //   {"t":"join","room":"<name>","token":"<token>"}   as above, plus the token; start then carries "game":"<id>"

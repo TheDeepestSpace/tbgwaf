@@ -163,13 +163,13 @@ constexpr float kOcclusionProbeSpacing = 1.0f;
 
 // Flat, unlit shader used for UI-ish overlays (selection highlights, the
 // move-path preview line) that should stay crisp regardless of shadowing.
-const char* kUnlitVertexShaderSrc = R"(#version 300 es
+const std::string kUnlitVertexShaderSrc = FigureVertexShader(R"(
 layout(location = 0) in vec3 aPos;
 uniform mat4 uMVP;
 void main() {
-  gl_Position = uMVP * vec4(aPos, 1.0);
+  gl_Position = uMVP * SkinPosition(aPos);
 }
-)";
+)");
 
 // Unlit shader with a per-vertex color, for gradient overlays.
 const char* kColorVertexShaderSrc = R"(#version 300 es
@@ -199,7 +199,7 @@ void main() {
 // Shot-cone footprint: drawn over world boxes (ground, slabs, obstacles); each
 // fragment is kept only if its world position lies inside the cone volume, so
 // the cone's true intersection with every surface shows up per pixel.
-const char* kConeSurfaceVertexShaderSrc = R"(#version 300 es
+const std::string kConeSurfaceVertexShaderSrc = FigureVertexShader(R"(
 layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec3 aNormal;
 uniform mat4 uMVP;
@@ -207,11 +207,14 @@ uniform mat4 uModel;
 out vec3 vWorld;
 out vec3 vWorldNormal;
 void main() {
-  vWorld = (uModel * vec4(aPos, 1.0)).xyz;
-  vWorldNormal = transpose(inverse(mat3(uModel))) * aNormal;
-  gl_Position = uMVP * vec4(aPos, 1.0);
+  vec4 position = vec4(aPos, 1.0);
+  vec3 normal = aNormal;
+  SkinVertex(position, normal);
+  vWorld = (uModel * position).xyz;
+  vWorldNormal = transpose(inverse(mat3(uModel))) * normal;
+  gl_Position = uMVP * position;
 }
-)";
+)");
 
 const char* kConeSurfaceFragmentShaderSrc = R"(#version 300 es
 precision highp float;
@@ -251,12 +254,9 @@ void main() {
 }
 )";
 
-// Lit shader used for the actual scene geometry (ground, obstacles,
-// figures): a single directional light with a basic shadow map, and a
-// vertex normals. CubeMesh duplicates its face vertices for hard edges while
-// SphereMesh shares smooth radial normals, so obstacles remain blocky and the
-// figures can have the soft silhouette of the concept sketch.
-const char* kLitVertexShaderSrc = R"(#version 300 es
+// Static geometry and skinned figures share the same directional light,
+// shadow map, and normal output for the AO composite.
+const char* kLitVertexShaderSrc = R"(
 layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec3 aNormal;
 // Block box of the soft edge bevel (issue #448), already in world space:
@@ -281,16 +281,19 @@ out vec4 vLightSpacePos;
 out vec4 vBevelA;
 out vec4 vBevelB;
 void main() {
-  vec4 world = uModel * vec4(aPos, 1.0);
+  vec4 position = vec4(aPos, 1.0);
+  vec3 normal = aNormal;
+  SkinVertex(position, normal);
+  vec4 world = uModel * position;
   vFinish = int(aFinish);
   vWallTangent = mat3(uModel) * aWallTangent;
   vWallUv = aWallUv;
   vWorldPos = world.xyz;
-  vWorldNormal = transpose(inverse(mat3(uModel))) * aNormal;
+  vWorldNormal = transpose(inverse(mat3(uModel))) * normal;
   vLightSpacePos = uLightSpaceMatrix * world;
   vBevelA = aBevelA;
   vBevelB = aBevelB;
-  gl_Position = uMVP * vec4(aPos, 1.0);
+  gl_Position = uMVP * position;
 }
 )";
 
@@ -803,11 +806,11 @@ void main() {
 )";
 
 // Depth-only shader for the shadow map pass.
-const char* kDepthVertexShaderSrc = R"(#version 300 es
+const char* kDepthVertexShaderSrc = R"(
 layout(location = 0) in vec3 aPos;
 uniform mat4 uLightMVP;
 void main() {
-  gl_Position = uLightMVP * vec4(aPos, 1.0);
+  gl_Position = uLightMVP * SkinPosition(aPos);
 }
 )";
 
@@ -2685,8 +2688,15 @@ bool PatchContainsXZ(const tactics::RoadSurface& patch, float x, float z) {
 }
 
 void DrawUnit(const Shader& shader, const CubeMesh& cube, const SphereMesh& sphere,
-              const glm::mat4& viewProj, const glm::mat4& lightSpaceMatrix, const Unit& unit) {
-  for (const FigurePart& part : BuildFigure(unit)) {
+              const FigureMesh& body, const glm::mat4& viewProj, const glm::mat4& lightSpaceMatrix,
+              const Unit& unit) {
+  const Figure figure = BuildFigure(unit);
+  shader.SetMat4("uModel", glm::mat4(1));
+  shader.SetMat4("uMVP", viewProj);
+  shader.SetMat4("uLightSpaceMatrix", lightSpaceMatrix);
+  shader.SetVec4("uColor", figure.color);
+  body.Draw(shader, figure.world);
+  for (const FigurePart& part : figure.attachments) {
     if (part.primitive == FigurePrimitive::Rounded) {
       DrawLitModel(shader, sphere, viewProj, lightSpaceMatrix, part.model, part.color);
     } else {
@@ -2874,6 +2884,7 @@ bool BuildPeekGhost(const GameLogic& game, const Unit& unit, const tactics::Plan
   for (const tactics::PeekOption& option : CachedPeekOptions(game, from)) {
     if (option.side != peek.peekSide) continue;
     Unit ghost = unit;
+    ghost.traversal = {};
     ghost.position = from;
     ghost.facingYaw = option.wallYaw;
     ghost.facingPitch = 0.0f;
@@ -2915,6 +2926,7 @@ bool BuildPeekGhost(const GameLogic& game, const Unit& unit, const tactics::Plan
 // eye is where the preview FOV is cast from.
 Unit BuildMoveGhost(const GameLogic& game, const Unit& unit, const tactics::PlannedAction& move) {
   Unit ghost = unit;
+  ghost.traversal = {};
   ghost.position = move.movePath.back();
   ghost.facingYaw = move.endFacingYaw;
   ghost.turnLag = 0.0f;
@@ -2951,6 +2963,17 @@ Unit BuildMoveGhost(const GameLogic& game, const Unit& unit, const tactics::Plan
   ghost.shootElapsed = -1.0f;
   ghost.rideTravel = -1.0f;
   ghost.grabElapsed = -1.0f;
+  if (!unit.plan.moveRides.empty()) {
+    const auto atCut = tactics::PathPositionAt(unit.plan.movePath, unit.plan.moveRides, unit.runSpeed,
+        tactics::constants::kRoundDuration - unit.traversal.Remaining(), &ghost.traversal);
+    if (ghost.traversal.Active()) {
+      ghost.position = atCut;
+      const auto& link = ghost.traversal.link;
+      ghost.facingYaw = std::atan2(link.to.z - link.from.z, link.to.x - link.from.x);
+      ghost.coverKind = 0;
+      ghost.coverBlend = 0.0f;
+    }
+  }
   return ghost;
 }
 
@@ -3011,16 +3034,19 @@ std::vector<ChainGhost> BuildChainGhosts(const GameLogic& game, const Unit& unit
   return out;
 }
 
-// Half-transparent solid stand-in for `unit`: the full figure in one flat
-// colour. A depth-only prepass first keeps just the nearest surface per pixel,
+// Translucent ghost with a wire grid over its front surfaces. A depth-only
+// prepass first keeps just the nearest surface per pixel,
 // so overlapping limbs/torso blend once instead of stacking darker. Expects
 // blending on and depth writes off (the caller's ghost state); restores both.
 void DrawGhostFigure(const Shader& shader, const CubeMesh& cube, const SphereMesh& sphere,
-                     const glm::mat4& viewProj, const Unit& unit, const glm::vec4& color) {
-  const std::vector<FigurePart> parts = BuildFigure(unit);
+                     const FigureMesh& body, const glm::mat4& viewProj, const Unit& unit,
+                     const glm::vec4& color) {
+  const Figure figure = BuildFigure(unit);
   shader.SetVec4("uColor", color);
   const auto drawParts = [&]() {
-    for (const FigurePart& part : parts) {
+    shader.SetMat4("uMVP", viewProj);
+    body.Draw(shader, figure.world);
+    for (const FigurePart& part : figure.attachments) {
       shader.SetMat4("uMVP", viewProj * part.model);
       if (part.primitive == FigurePrimitive::Rounded) {
         sphere.Draw();
@@ -3036,6 +3062,11 @@ void DrawGhostFigure(const Shader& shader, const CubeMesh& cube, const SphereMes
   glDepthMask(GL_FALSE);
   glDepthFunc(GL_LEQUAL);
   drawParts();
+  // Keep the translucent fill legible at distance. Only the front grid
+  // survives the depth prepass, including when an arm crosses the chest.
+  shader.SetMat4("uMVP", viewProj);
+  shader.SetVec4("uColor", glm::vec4(glm::vec3(color), color.a * 0.5f));
+  body.Draw(shader, figure.world, true);
   glDepthFunc(GL_LESS);
 }
 
@@ -3093,7 +3124,8 @@ void DrawAimGizmo(const Shader& shader, LineMesh& lines, const glm::mat4& viewPr
 // Faded, team-colored translucent figure of a remembered sighting plus a floor arrow
 // along its movement direction (if it was moving).
 void DrawSighting(const Shader& shader, LineMesh& lines, const CubeMesh& cube,
-                  const SphereMesh& sphere, const glm::mat4& viewProj, const Unit& sighted, const GameLogic::EnemySighting& s,
+                  const SphereMesh& sphere, const FigureMesh& body, const glm::mat4& viewProj,
+                  const Unit& sighted, const GameLogic::EnemySighting& s,
                   const std::vector<AABB>& sidewalks, float alpha,
                   const tactics::HeightField& terrain) {
   const glm::vec4 base = sighted.team == Team::Blue ? glm::vec4(0.2f, 0.45f, 0.95f, 1.0f)
@@ -3115,6 +3147,7 @@ void DrawSighting(const Shader& shader, LineMesh& lines, const CubeMesh& cube,
   ghost.turnLag = 0.0f;
   ghost.walkPhase = s.walkPhase;
   ghost.walkBlend = s.walkBlend;
+  ghost.traversal = s.traversal;
   ghost.climbBlend = s.climbBlend;
   ghost.idleElapsed = s.idleElapsed;
   ghost.alive = s.alive;
@@ -3157,12 +3190,15 @@ void DrawSighting(const Shader& shader, LineMesh& lines, const CubeMesh& cube,
     shader.SetVec4("uColor", color);
     lines.Draw();
   }
-  DrawGhostFigure(shader, cube, sphere, viewProj, ghost, color);
+  DrawGhostFigure(shader, cube, sphere, body, viewProj, ghost, color);
 }
 
 void DrawUnitDepth(const Shader& shader, const CubeMesh& cube, const SphereMesh& sphere,
-                   const glm::mat4& lightSpaceMatrix, const Unit& unit) {
-  for (const FigurePart& part : BuildFigure(unit)) {
+                   const FigureMesh& body, const glm::mat4& lightSpaceMatrix, const Unit& unit) {
+  const Figure figure = BuildFigure(unit);
+  shader.SetMat4("uLightMVP", lightSpaceMatrix);
+  body.Draw(shader, figure.world);
+  for (const FigurePart& part : figure.attachments) {
     shader.SetMat4("uLightMVP", lightSpaceMatrix * part.model);
     if (part.primitive == FigurePrimitive::Rounded) {
       sphere.Draw();
@@ -4222,135 +4258,8 @@ inline float ShotConeFade(float u) {
 // high. Every figure standing in the cone (`litUnits`) catches the light,
 // so a would-be target reads as highlighted before it is ever clicked.
 // Caller is responsible for blending, polygon offset and depth state.
-void DrawShotCone(const Shader& colorShader, const Shader& surfaceShader,
-                  ColorTriangleMesh& mesh, const CubeMesh& cube, const SphereMesh& sphere,
-                  const glm::mat4& viewProj, const Unit& unit,
-                  const std::vector<const Unit*>& litUnits,
-                  const std::vector<tactics::Obstacle>& obstacles,
-                  const std::vector<AABB>& sidewalks, float mapHalfExtent,
-                  const glm::vec3* aimPoint = nullptr) {
-  constexpr int kSegments = 40;
-  constexpr int kRings = 12;  // Along the axis, so the alpha fade interpolates smoothly.
-  constexpr float kSurfaceAlpha = 0.18f;
-  constexpr float kFootprintAlpha = 0.7f;
-  constexpr float kTwoPi = 6.28318530717958647692f;
-  // Keep the setup preview identical to the trajectory scatter used when
-  // the action executes.  In particular, the sniper and Deagle must not
-  // inherit the AR's 3-degree cone.
-  const float tanHalf =
-      std::tan(glm::radians(tactics::StatsOf(unit.weapon).scatterHalfAngleDegrees));
-  // Free-aim (issue #129): the cone leaves the muzzle of the figure as it
-  // will stand when it fires -- turned toward the aim point -- and its axis
-  // may pitch up/down (sky or elevated aim).
-  Unit aimed = unit;
-  if (aimPoint) {
-    const glm::vec2 flat(aimPoint->x - unit.position.x, aimPoint->z - unit.position.z);
-    if (glm::length(flat) > 1e-4f) aimed.facingYaw = std::atan2(flat.y, flat.x);
-  }
-  const glm::vec3 apex = aimed.MuzzlePosition();
-  glm::vec3 axis = aimed.FacingDirection();
-  if (aimPoint && glm::distance(*aimPoint, apex) > 1e-4f) {
-    axis = glm::normalize(*aimPoint - apex);
-  }
-  const float fadeRange = tactics::kDefaultShotProfile.range;
-  // The cone ends where its axis first meets an obstacle, so it never pokes
-  // out the far side of a wall.
-  float range = fadeRange;
-  for (const auto& obstacle : obstacles) {
-    float tEnter = 0.0f;
-    float tExit = range;
-    bool hit = true;
-    for (int i = 0; i < 3 && hit; ++i) {
-      if (std::abs(axis[i]) < 1e-6f) {
-        hit = apex[i] >= obstacle.bounds.min[i] && apex[i] <= obstacle.bounds.max[i];
-        continue;
-      }
-      float t0 = (obstacle.bounds.min[i] - apex[i]) / axis[i];
-      float t1 = (obstacle.bounds.max[i] - apex[i]) / axis[i];
-      if (t0 > t1) std::swap(t0, t1);
-      tEnter = std::max(tEnter, t0);
-      tExit = std::min(tExit, t1);
-      hit = tEnter <= tExit;
-    }
-    if (hit && tEnter > 0.0f) range = tEnter;
-  }
-  // Basis perpendicular to the (possibly pitched) axis.
-  glm::vec3 right = glm::cross(glm::vec3(0.0f, 1.0f, 0.0f), axis);
-  right = glm::length(right) < 1e-5f ? glm::vec3(1.0f, 0.0f, 0.0f) : glm::normalize(right);
-  const glm::vec3 up = glm::normalize(glm::cross(axis, right));
-  const auto vertex = [&](int ring, int seg) {
-    const float u = static_cast<float>(ring) / static_cast<float>(kRings);
-    const float a = kTwoPi * static_cast<float>(seg) / static_cast<float>(kSegments);
-    const float t = range * u;
-    const glm::vec3 p =
-        apex + axis * t + (right * std::cos(a) + up * std::sin(a)) * (t * tanHalf);
-    return ColorTriangleMesh::Vertex{
-        p, glm::vec4(kSetupColor, kSurfaceAlpha * ShotConeFade(t / fadeRange))};
-  };
-  std::vector<ColorTriangleMesh::Vertex> vertices;
-  vertices.reserve(static_cast<size_t>(kRings * kSegments * 6));
-  for (int ring = 0; ring < kRings; ++ring) {
-    for (int seg = 0; seg < kSegments; ++seg) {
-      vertices.push_back(vertex(ring, seg));
-      vertices.push_back(vertex(ring + 1, seg));
-      vertices.push_back(vertex(ring + 1, seg + 1));
-      vertices.push_back(vertex(ring, seg));
-      vertices.push_back(vertex(ring + 1, seg + 1));
-      vertices.push_back(vertex(ring, seg + 1));
-    }
-  }
-  colorShader.Use();
-  mesh.SetVertices(vertices);
-  colorShader.SetMat4("uMVP", viewProj);
-  mesh.Draw();
-
-  surfaceShader.Use();
-  surfaceShader.SetVec3("uApex", apex);
-  surfaceShader.SetVec3("uAxis", axis);
-  surfaceShader.SetVec4("uCone",
-                       glm::vec4(tanHalf, range + 0.05f, fadeRange, kFootprintAlpha));
-  surfaceShader.SetVec3("uColor", kSetupColor);
-  const auto drawModel = [&](const glm::mat4& model, const auto& modelMesh, bool requireFacing) {
-    surfaceShader.SetMat4("uModel", model);
-    surfaceShader.SetMat4("uMVP", viewProj * model);
-    surfaceShader.SetInt("uRequireFacing", requireFacing ? 1 : 0);
-    modelMesh.Draw();
-  };
-  const auto drawBox = [&](const glm::vec3& minCorner, const glm::vec3& size) {
-    drawModel(glm::translate(glm::mat4(1.0f), minCorner) *
-                  glm::scale(glm::mat4(1.0f), size),
-              cube, false);
-  };
-  // The footprint shader only lights what lies inside the cone, so a box
-  // farther from the apex than the cone's longest edge cannot contribute
-  // (a map has thousands of obstacles; drawing them all is one draw call each).
-  const float reach = (range + 0.05f) * std::sqrt(1.0f + tanHalf * tanHalf);
-  const float reachSq = reach * reach;
-  const auto inReach = [&](const AABB& box) {
-    const glm::vec3 nearest = glm::clamp(apex, box.min, box.max);
-    const glm::vec3 d = nearest - apex;
-    return glm::dot(d, d) <= reachSq;
-  };
-  drawBox(glm::vec3(-mapHalfExtent, -0.05f, -mapHalfExtent),
-          glm::vec3(mapHalfExtent * 2.0f, 0.05f, mapHalfExtent * 2.0f));
-  for (const AABB& slab : sidewalks) {
-    if (inReach(slab)) drawBox(slab.min, slab.max - slab.min);
-  }
-  for (const auto& obstacle : obstacles) {
-    if (inReach(obstacle.bounds)) {
-      drawBox(obstacle.bounds.min, obstacle.bounds.max - obstacle.bounds.min);
-    }
-  }
-  for (const Unit* lit : litUnits) {
-    for (const FigurePart& part : BuildFigure(*lit)) {
-      if (part.primitive == FigurePrimitive::Rounded) {
-        drawModel(part.model, sphere, true);
-      } else {
-        drawModel(part.model, cube, true);
-      }
-    }
-  }
-}
+// Defined after the anonymous namespace: SceneRenderer::DrawShotCone caches
+// each cone's geometry in shotConeCache_ (declared in the header).
 
 // Acid-green overlays for the free-aim flow (issue #129).
 const glm::vec3 kAimColor(0.55f, 1.0f, 0.1f);
@@ -4513,7 +4422,7 @@ bool IsUnitVisibleForRender(const Unit& unit, Team viewingTeam, bool fogActive,
   if (RagdollActive(unit)) {
     // The body has left the spot the unit was shot at: see it only if some
     // part of it is in the viewing team's FOV with clear line of sight.
-    const RagdollPose pose = SampleRagdoll(unit);
+    const RagdollPose pose = JointPositions(BuildFigurePose(unit).World());
     for (const RagdollJoint joint : {kRagHead, kRagPelvis, kRagFootL, kRagFootR}) {
       if (IsPointVisibleToTeam(viewingTeam, pose[joint], scene.units, scene.obstacles,
                                scene.walkSurfaces, scene.ground)) {
@@ -4525,16 +4434,201 @@ bool IsUnitVisibleForRender(const Unit& unit, Team viewingTeam, bool fogActive,
   return visibility.UnitVisible(unit.id);
 }
 
+SceneRenderer::ShotConeCache& SceneRenderer::AcquireShotConeCache(int unitId) {
+  for (ShotConeCache& cache : shotConeCache_) {
+    if (cache.unitId == unitId) {
+      cache.lastUsed = shotConeClock_;
+      return cache;
+    }
+  }
+  shotConeCache_.emplace_back();
+  ShotConeCache& cache = shotConeCache_.back();
+  cache.unitId = unitId;
+  cache.lastUsed = shotConeClock_;
+  cache.surface.Init();
+  cache.receivers.Init();
+  return cache;
+}
+
+void SceneRenderer::DrawShotCone(const glm::mat4& viewProj, const Unit& unit,
+                                 const std::vector<const Unit*>& litUnits,
+                                 const std::vector<tactics::Obstacle>& obstacles,
+                                 const std::vector<AABB>& sidewalks, float mapHalfExtent,
+                                 unsigned long long sightRevision, const glm::vec3* aimPoint) {
+  constexpr int kSegments = 40;
+  constexpr int kRings = 12;  // Along the axis, so the alpha fade interpolates smoothly.
+  constexpr float kSurfaceAlpha = 0.18f;
+  constexpr float kFootprintAlpha = 0.7f;
+  constexpr float kTwoPi = 6.28318530717958647692f;
+  // Keep the setup preview identical to the trajectory scatter used when
+  // the action executes.  In particular, the sniper and Deagle must not
+  // inherit the AR's 3-degree cone.
+  const float tanHalf =
+      std::tan(glm::radians(tactics::StatsOf(unit.weapon).scatterHalfAngleDegrees));
+  // Free-aim (issue #129): the cone leaves the muzzle of the figure as it
+  // will stand when it fires -- turned toward the aim point -- and its axis
+  // may pitch up/down (sky or elevated aim).
+  Unit aimed = unit;
+  if (aimPoint) {
+    const glm::vec2 flat(aimPoint->x - unit.position.x, aimPoint->z - unit.position.z);
+    if (glm::length(flat) > 1e-4f) aimed.facingYaw = std::atan2(flat.y, flat.x);
+  }
+  const glm::vec3 apex = aimed.MuzzlePosition();
+  glm::vec3 axis = aimed.FacingDirection();
+  if (aimPoint && glm::distance(*aimPoint, apex) > 1e-4f) {
+    axis = glm::normalize(*aimPoint - apex);
+  }
+  const float fadeRange = tactics::kDefaultShotProfile.range;
+  ShotConeCache& cache = AcquireShotConeCache(unit.id);
+  if (cache.sightRevision != sightRevision || cache.apex != apex || cache.axis != axis ||
+      cache.tanHalf != tanHalf || cache.fadeRange != fadeRange) {
+    cache.sightRevision = sightRevision;
+    cache.apex = apex;
+    cache.axis = axis;
+    cache.tanHalf = tanHalf;
+    cache.fadeRange = fadeRange;
+    // The cone ends where its axis first meets an obstacle, so it never pokes
+    // out the far side of a wall.
+    float range = fadeRange;
+    for (const auto& obstacle : obstacles) {
+      float tEnter = 0.0f;
+      float tExit = range;
+      bool hit = true;
+      for (int i = 0; i < 3 && hit; ++i) {
+        if (std::abs(axis[i]) < 1e-6f) {
+          hit = apex[i] >= obstacle.bounds.min[i] && apex[i] <= obstacle.bounds.max[i];
+          continue;
+        }
+        float t0 = (obstacle.bounds.min[i] - apex[i]) / axis[i];
+        float t1 = (obstacle.bounds.max[i] - apex[i]) / axis[i];
+        if (t0 > t1) std::swap(t0, t1);
+        tEnter = std::max(tEnter, t0);
+        tExit = std::min(tExit, t1);
+        hit = tEnter <= tExit;
+      }
+      if (hit && tEnter > 0.0f) range = tEnter;
+    }
+    cache.range = range;
+    // Basis perpendicular to the (possibly pitched) axis.
+    glm::vec3 right = glm::cross(glm::vec3(0.0f, 1.0f, 0.0f), axis);
+    right = glm::length(right) < 1e-5f ? glm::vec3(1.0f, 0.0f, 0.0f) : glm::normalize(right);
+    const glm::vec3 up = glm::normalize(glm::cross(axis, right));
+    const auto vertex = [&](int ring, int seg) {
+      const float u = static_cast<float>(ring) / static_cast<float>(kRings);
+      const float a = kTwoPi * static_cast<float>(seg) / static_cast<float>(kSegments);
+      const float t = range * u;
+      const glm::vec3 p =
+          apex + axis * t + (right * std::cos(a) + up * std::sin(a)) * (t * tanHalf);
+      return ColorTriangleMesh::Vertex{
+          p, glm::vec4(kSetupColor, kSurfaceAlpha * ShotConeFade(t / fadeRange))};
+    };
+    std::vector<ColorTriangleMesh::Vertex> vertices;
+    vertices.reserve(static_cast<size_t>(kRings * kSegments * 6));
+    for (int ring = 0; ring < kRings; ++ring) {
+      for (int seg = 0; seg < kSegments; ++seg) {
+        vertices.push_back(vertex(ring, seg));
+        vertices.push_back(vertex(ring + 1, seg));
+        vertices.push_back(vertex(ring + 1, seg + 1));
+        vertices.push_back(vertex(ring, seg));
+        vertices.push_back(vertex(ring + 1, seg + 1));
+        vertices.push_back(vertex(ring, seg + 1));
+      }
+    }
+    cache.surface.SetVertices(vertices);
+    // The footprint pass: one batched world-space mesh of every surface that
+    // could catch the cone's light -- the ground slab, in-reach sidewalk
+    // slabs and in-reach obstacle boxes. The footprint shader only lights
+    // what lies inside the cone, so a box farther from the apex than the
+    // cone's longest edge cannot contribute. One draw call instead of one
+    // per obstacle per frame (issue #394: a dense city has thousands of
+    // obstacles, hundreds in reach of each planned cone).
+    const float reach = (range + 0.05f) * std::sqrt(1.0f + tanHalf * tanHalf);
+    const float reachSq = reach * reach;
+    const auto inReach = [&](const AABB& box) {
+      const glm::vec3 nearest = glm::clamp(apex, box.min, box.max);
+      const glm::vec3 d = nearest - apex;
+      return glm::dot(d, d) <= reachSq;
+    };
+    LitVertices receiverVertices;
+    std::vector<GLuint> receiverIndices;
+    AppendBox(AABB{glm::vec3(-mapHalfExtent, -0.05f, -mapHalfExtent),
+                   glm::vec3(mapHalfExtent, 0.0f, mapHalfExtent)},
+              &receiverVertices, &receiverIndices);
+    for (const AABB& slab : sidewalks) {
+      if (inReach(slab)) AppendBox(slab, &receiverVertices, &receiverIndices);
+    }
+    for (const auto& obstacle : obstacles) {
+      if (inReach(obstacle.bounds)) {
+        AppendBox(obstacle.bounds, &receiverVertices, &receiverIndices);
+      }
+    }
+    cache.receivers.SetMesh(receiverVertices, receiverIndices);
+  }
+  const float range = cache.range;
+
+  colorShader_.Use();
+  colorShader_.SetMat4("uMVP", viewProj);
+  cache.surface.Draw();
+
+  coneSurfaceShader_.Use();
+  coneSurfaceShader_.SetVec3("uApex", apex);
+  coneSurfaceShader_.SetVec3("uAxis", axis);
+  coneSurfaceShader_.SetVec4("uCone",
+                             glm::vec4(tanHalf, range + 0.05f, fadeRange, kFootprintAlpha));
+  coneSurfaceShader_.SetVec3("uColor", kSetupColor);
+  // The batched receivers are already in world space.
+  coneSurfaceShader_.SetMat4("uModel", glm::mat4(1.0f));
+  coneSurfaceShader_.SetMat4("uMVP", viewProj);
+  coneSurfaceShader_.SetInt("uRequireFacing", 0);
+  cache.receivers.Draw();
+  const auto drawModel = [&](const glm::mat4& model, const auto& modelMesh, bool requireFacing) {
+    coneSurfaceShader_.SetMat4("uModel", model);
+    coneSurfaceShader_.SetMat4("uMVP", viewProj * model);
+    coneSurfaceShader_.SetInt("uRequireFacing", requireFacing ? 1 : 0);
+    modelMesh.Draw();
+  };
+  // Only figures the cone can actually touch get the footprint pass: the
+  // fragment shader discards everything outside the cone volume, so skipping
+  // a figure whose bounding sphere (generous slack for limbs and leans)
+  // stays clear of it cannot change the picture. Ragdolls can come to rest
+  // away from the unit's tile, so they always draw.
+  const auto coneTouches = [&](const Unit& other) {
+    constexpr float kFigureRadius = 2.5f;
+    const glm::vec3 d = other.position + glm::vec3(0.0f, 0.9f, 0.0f) - apex;
+    const float t = glm::dot(d, axis);
+    if (t < -kFigureRadius || t > range + kFigureRadius) return false;
+    const float tt = std::max(t, 0.0f);
+    return glm::length(d - axis * tt) - kFigureRadius <= tt * tanHalf;
+  };
+  for (const Unit* lit : litUnits) {
+    if (!RagdollActive(*lit) && !coneTouches(*lit)) continue;
+    const Figure figure = BuildFigure(*lit);
+    coneSurfaceShader_.SetMat4("uModel", glm::mat4(1.0f));
+    coneSurfaceShader_.SetMat4("uMVP", viewProj);
+    coneSurfaceShader_.SetInt("uRequireFacing", 1);
+    figureMesh_.Draw(coneSurfaceShader_, figure.world);
+    for (const FigurePart& part : figure.attachments) {
+      if (part.primitive == FigurePrimitive::Rounded) {
+        drawModel(part.model, sphereMesh_, true);
+      } else {
+        drawModel(part.model, cubeMesh_, true);
+      }
+    }
+  }
+}
+
 bool SceneRenderer::Init() {
   if (!unlitShader_.Compile(kUnlitVertexShaderSrc, kUnlitFragmentShaderSrc)) {
     std::fprintf(stderr, "Failed to compile the unlit shader\n");
     return false;
   }
-  if (!litShader_.Compile(kLitVertexShaderSrc, kLitFragmentShaderSrc)) {
+  if (!litShader_.Compile(RigidVertexShader(kLitVertexShaderSrc), kLitFragmentShaderSrc) ||
+      !figureLitShader_.Compile(FigureVertexShader(kLitVertexShaderSrc), kLitFragmentShaderSrc)) {
     std::fprintf(stderr, "Failed to compile the lit shader\n");
     return false;
   }
-  if (!depthShader_.Compile(kDepthVertexShaderSrc, kDepthFragmentShaderSrc)) {
+  if (!depthShader_.Compile(RigidVertexShader(kDepthVertexShaderSrc), kDepthFragmentShaderSrc) ||
+      !figureDepthShader_.Compile(FigureVertexShader(kDepthVertexShaderSrc), kDepthFragmentShaderSrc)) {
     std::fprintf(stderr, "Failed to compile the shadow depth shader\n");
     return false;
   }
@@ -4561,6 +4655,7 @@ bool SceneRenderer::Init() {
   }
   cubeMesh_.Init();
   sphereMesh_.Init();
+  figureMesh_.Init();
   frontierFill_.Init();
   frontierBorder_.Init();
   frontierBorderDim_.Init();
@@ -4569,7 +4664,6 @@ bool SceneRenderer::Init() {
   ziplineBorderDim_.Init();
   pathLine_.Init();
   fovConeMesh_.Init();
-  shotConeMesh_.Init();
   aimOverlayMesh_.Init();
   terrainMesh_.Init();
   terrainRaisedMesh_.Init();
@@ -4649,8 +4743,14 @@ void SceneRenderer::Destroy() {
   ziplineBorderDim_.Destroy();
   pathLine_.Destroy();
   fovConeMesh_.Destroy();
-  shotConeMesh_.Destroy();
   aimOverlayMesh_.Destroy();
+  for (ShotConeCache& cache : shotConeCache_) {
+    cache.surface.Destroy();
+    cache.receivers.Destroy();
+  }
+  shotConeCache_.clear();
+  sceneFingerprintRevision_ = 0;
+  fadeKeyRevision_ = 0;
   fovConeCache_.clear();
   fovKeyObstacles_.clear();
   fovKeySidewalks_.clear();
@@ -4705,6 +4805,7 @@ void SceneRenderer::Destroy() {
   deckKey_ = 0;
   terrainKey_ = tactics::HeightField{};
   highlightRing_.Destroy();
+  figureMesh_.Destroy();
   sphereMesh_.Destroy();
   cubeMesh_.Destroy();
   if (shadowDepthTex_) glDeleteTextures(1, &shadowDepthTex_);
@@ -5242,8 +5343,17 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     fovSceneKey_ = 0;
     ++fovMapGeneration_;
   }
+  // FovSceneFingerprint / FadeGeometryKey walk every obstacle footprint and
+  // deck -- milliseconds per call on a dense city, and this runs per pane
+  // per frame. All mutations of that geometry pass through
+  // GameLogic::OnWorldChanged, which stamps a process-unique SightRevision,
+  // so the hashes are reused until the revision moves.
+  if (sceneFingerprintRevision_ != game.SightRevision()) {
+    sceneFingerprintRevision_ = game.SightRevision();
+    sceneFingerprintValue_ = FovSceneFingerprint(game.GetScene());
+  }
   if (!terrain.Empty()) {
-    const auto key = FovSceneFingerprint(game.GetScene());
+    const auto key = sceneFingerprintValue_;
     if (terrainChanged || pavementKey_ != key) {
       BuildPavementMesh(game.GetScene().roads, 0.0f, game.GetScene().terrainTunnels,
                         &terrainRoadMesh_);
@@ -5451,10 +5561,12 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       mesh.DrawVisible(inShadowMap);
     }
     glDisable(GL_POLYGON_OFFSET_FILL);
+    figureDepthShader_.Use();
     for (const Unit& unit : game.GetScene().units) {
       if (!IsUnitVisibleForRender(unit, team, fogActive, visibility, game.GetScene())) continue;
-      DrawUnitDepth(depthShader_, cubeMesh_, sphereMesh_, lightSpaceMatrix_, unit);
+      DrawUnitDepth(figureDepthShader_, cubeMesh_, sphereMesh_, figureMesh_, lightSpaceMatrix_, unit);
     }
+    depthShader_.Use();
     if (debrisHasGeometry_) {
       depthShader_.SetMat4("uLightMVP", lightSpaceMatrix_);
       debrisMesh_.Draw();
@@ -5470,6 +5582,19 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   // sweep's), re-rendered only where stale, all before the main pass so the
   // pane framebuffer is not switched away from once it is in use.
   ++fovMapClock_;
+  // Shot-cone geometry of cones no pane has drawn in a while (plan cleared,
+  // round executing) is freed, like idle FOV maps below.
+  ++shotConeClock_;
+  constexpr unsigned kShotConeIdlePanes = 16;
+  for (auto it = shotConeCache_.begin(); it != shotConeCache_.end();) {
+    if (it->lastUsed + kShotConeIdlePanes < shotConeClock_) {
+      it->surface.Destroy();
+      it->receivers.Destroy();
+      it = shotConeCache_.erase(it);
+    } else {
+      ++it;
+    }
+  }
   std::vector<FovMask> teamFovMasks, otherFovMasks, aimFovMasks, ghostFovMasks;
   const bool planningMoves =
       game.Mode() != InputMode::GameOver && game.Mode() != InputMode::Executing;
@@ -5480,7 +5605,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       !debug.thermal ? kAimColor : (debug.thermalBlackHot ? kThermalGreenDark : kThermalGreen);
   if (shadowMapFov || aimSweep || (planningMoves && !debug.disableFov)) {
     // Static receivers/casters for the shadow-map mask, cached per scene.
-    const unsigned long long sceneKey = FovSceneFingerprint(game.GetScene());
+    const unsigned long long sceneKey = sceneFingerprintValue_;
     if (sceneKey != fovSceneKey_) {
       BuildFovSceneMesh(game.GetScene(), &fovSceneMesh_);
       BuildFovPavementMesh(game.GetScene(), &fovPavementMesh_);
@@ -5642,7 +5767,11 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       for (size_t b = 0; b < engagedBuilding.size(); ++b) engagedBuilding[b] |= byOpponent[b];
     }
     const glm::vec3 cameraPos = camera.Position();
-    const uint64_t geometryKey = FadeGeometryKey(game.GetScene());
+    if (fadeKeyRevision_ != game.SightRevision()) {
+      fadeKeyRevision_ = game.SightRevision();
+      fadeKeyValue_ = FadeGeometryKey(game.GetScene());
+    }
+    const uint64_t geometryKey = fadeKeyValue_;
     fadeGeometryKey = geometryKey;
     FadeCache& fadeCache = fadeCache_[team == tactics::Team::Blue ? 0 : 1];
     if (fadeCache.valid && fadeCache.cameraPos == cameraPos &&
@@ -5954,14 +6083,20 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   // paths, ropes, FOV, cones) keep their in-game colors on top of it.
   // Uniform values stick to each program across Use() switches, so setting
   // them once per pane covers all later draws.
-  const int thermalFlag = debug.thermal ? 1 : 0;
-  litShader_.Use();
-  litShader_.SetVec3("uLightDir", lightDir_);
-  litShader_.SetVec3("uViewPos", camera.Position());
-  litShader_.SetInt("uShadowMap", 0);
-  litShader_.SetInt("uDisableShadows", sunShadows ? 0 : 1);
-  litShader_.SetInt("uMonochrome", debug.monochrome ? 1 : 0);
-  litShader_.SetInt("uThermal", thermalFlag);
+  const bool nprActive = npr && captured;
+  const auto bindLighting = [&](const Shader& shader) {
+    shader.Use();
+    shader.SetVec3("uLightDir", lightDir_);
+    shader.SetVec3("uViewPos", camera.Position());
+    shader.SetInt("uShadowMap", 0);
+    shader.SetInt("uDisableShadows", sunShadows ? 0 : 1);
+    shader.SetInt("uMonochrome", debug.monochrome ? 1 : 0);
+    shader.SetInt("uThermal", debug.thermal ? 1 : 0);
+    shader.SetInt("uNpr", nprActive ? 1 : 0);
+    shader.SetInt("uCelBands", std::clamp(debug.nprSettings.celBands, 2, 16));
+    shader.SetFloat("uCelSoftness", std::clamp(debug.nprSettings.celSoftness, 0.0f, 1.0f));
+  };
+  bindLighting(litShader_);
   litShader_.SetInt("uThermalBlackHot", debug.thermalBlackHot ? 1 : 0);
   litShader_.SetFloat("uThermalShadow", sunShadows ? thermalShadow : 0.0f);
   // Soft-lighting look (PR #448 follow-up): hemisphere ambient uniforms,
@@ -6006,10 +6141,6 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   litShader_.SetVec2("uSceneTone", glm::vec2(1.0f, 1.0f));
   litShader_.SetVec2("uWhiteHotTone", glm::vec2(debug.thermalWhiteHotGray,
                                                 std::max(debug.thermalWhiteHotContrast, 0.0f)));
-  const bool nprActive = npr && captured;
-  litShader_.SetInt("uNpr", nprActive ? 1 : 0);
-  litShader_.SetInt("uCelBands", std::clamp(debug.nprSettings.celBands, 2, 16));
-  litShader_.SetFloat("uCelSoftness", std::clamp(debug.nprSettings.celSoftness, 0.0f, 1.0f));
   // Issue #398: the round map's boundary line and the haze past it
   // (figures excepted, below).
   const glm::vec3 boundaryLine(game.GetScene().mapRadius, kBoundaryLineHalfWidth,
@@ -6295,14 +6426,18 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
                    glm::vec4(kObstacleColor * 0.82f, 1.0f));
     }
   }
+  // Figures, flags and grenades are diorama targets: they stay sharp.
   const bool diorama = captured && debug.diorama;
-  if (diorama) litShader_.SetInt("uSurfaceMark", 5);
-  thermalMaterial(ThermalMaterial::Figure);
-  litShader_.SetVec3("uBoundary", glm::vec3(0.0f));  // The line paints the world, not figures.
+  bindLighting(figureLitShader_);
+  figureLitShader_.SetInt("uThermalMaterial", static_cast<int>(ThermalMaterial::Figure));
+  figureLitShader_.SetInt("uSurfaceMark", diorama ? 5 : 0);
   for (const Unit& unit : game.GetScene().units) {
     if (!IsUnitVisibleForRender(unit, team, fogActive, visibility, game.GetScene())) continue;
-    DrawUnit(litShader_, cubeMesh_, sphereMesh_, viewProj, lightSpaceMatrix_, unit);
+    DrawUnit(figureLitShader_, cubeMesh_, sphereMesh_, figureMesh_, viewProj, lightSpaceMatrix_, unit);
   }
+  litShader_.Use();
+  if (diorama) litShader_.SetInt("uSurfaceMark", 5);
+  litShader_.SetVec3("uBoundary", glm::vec3(0.0f));  // The line paints the world, not figures.
   thermalMaterial(ThermalMaterial::Metal);
   DrawPlantedFlag(litShader_, cubeMesh_, sphereMesh_, viewProj, lightSpaceMatrix_, game);
   if (!debug.disableArtifacts) {
@@ -7517,9 +7652,9 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
         // After a chained move the shot leaves from where the figure will
         // stand, not where it stands now.
         const Unit shooterAtStart = game.SlotStartUnit(*selected);
-        DrawShotCone(colorShader_, coneSurfaceShader_, shotConeMesh_, cubeMesh_, sphereMesh_,
-                     viewProj, shooterAtStart, coneLitUnits(*selected), obstacles,
+        DrawShotCone(viewProj, shooterAtStart, coneLitUnits(*selected), obstacles,
                      game.GetScene().sidewalks, game.GetScene().mapHalfExtent,
+                     game.SightRevision(),
                      overlays.aimConeTarget ? &*overlays.aimConeTarget : nullptr);
         glDepthFunc(GL_LESS);
         aimingShooter = selected;
@@ -7551,10 +7686,9 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       const Unit shooterAtStart = tactics::ChainStandIn(unit, before);
       glEnable(GL_DEPTH_TEST);
       glDepthFunc(GL_LEQUAL);
-      DrawShotCone(colorShader_, coneSurfaceShader_, shotConeMesh_, cubeMesh_, sphereMesh_,
-                   viewProj, shooterAtStart, coneLitUnits(unit), obstacles,
+      DrawShotCone(viewProj, shooterAtStart, coneLitUnits(unit), obstacles,
                    game.GetScene().sidewalks, game.GetScene().mapHalfExtent,
-                   coneAim ? &*coneAim : nullptr);
+                   game.SightRevision(), coneAim ? &*coneAim : nullptr);
       glDepthFunc(GL_LESS);
       // A planned shot keeps its "+" selector until the commit, like a
       // planned move keeps its destination ghost.
@@ -8169,7 +8303,8 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       for (const auto& s : game.Sightings(team, unit.id)) {
         const float life = game.GhostAlpha(s.at);
         if (life <= 0.0f) continue;
-        DrawSighting(unlitShader_, pathLine_, cubeMesh_, sphereMesh_, viewProj, unit, s, game.GetScene().sidewalks,
+        DrawSighting(unlitShader_, pathLine_, cubeMesh_, sphereMesh_, figureMesh_, viewProj,
+                     unit, s, game.GetScene().sidewalks,
                      life * kSightingMaxAlpha, terrain);
       }
     }
@@ -8278,22 +8413,24 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
                                 const glm::vec4& walkColor) {
     const glm::vec4& rideColor = walkColor;
     unlitShader_.SetMat4("uMVP", viewProj);
-    const auto drawRange = [&](size_t first, size_t last, const glm::vec4& color) {
-      if (last <= first) return;
-      pathLine_.SetPoints(liftedPath(std::vector<glm::vec3>(path.begin() + first,
-                                                            path.begin() + last + 1)));
+    const auto drawPoints = [&](const std::vector<glm::vec3>& points, const glm::vec4& color) {
+      const std::vector<glm::vec3> lifted = liftedPath(points);
+      pathLine_.SetPoints(lifted);
       unlitShader_.SetVec4("uColor", color);
       pathLine_.Draw();
       // GL line width is fixed at 1px, so thicken the path with parallel
       // copies shifted sideways (screen-right) by a few centimetres.
       const glm::vec3 right(view[0][0], view[1][0], view[2][0]);
       for (const float offset : {-0.06f, -0.03f, 0.03f, 0.06f}) {
-        std::vector<glm::vec3> shifted = liftedPath(std::vector<glm::vec3>(
-            path.begin() + first, path.begin() + last + 1));
+        std::vector<glm::vec3> shifted = lifted;
         for (glm::vec3& p : shifted) p += right * offset;
         pathLine_.SetPoints(shifted);
         pathLine_.Draw();
       }
+    };
+    const auto drawRange = [&](size_t first, size_t last, const glm::vec4& color) {
+      if (last <= first) return;
+      drawPoints(std::vector<glm::vec3>(path.begin() + first, path.begin() + last + 1), color);
     };
     std::vector<tactics::PathRide> sorted = rides;
     std::sort(sorted.begin(), sorted.end(),
@@ -8305,7 +8442,21 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       const size_t seg = static_cast<size_t>(std::max(ride.segment, 0));
       if (seg + 1 >= path.size() || seg < begin) continue;
       drawRange(begin, seg, walkColor);
-      drawRange(seg, seg + 1, rideColor);
+      if (ride.traversal.Active()) {
+        // Window, ledge and roof crossings are just part of the route: the
+        // same green line, following the curve the feet take.
+        const auto& link = ride.traversal.link;
+        constexpr int kArcSteps = 12;
+        std::vector<glm::vec3> arc;
+        arc.reserve(kArcSteps + 1);
+        for (int i = 0; i <= kArcSteps; ++i) {
+          arc.push_back(link.Position(glm::mix(ride.traversal.phase, 1.0f,
+                                               static_cast<float>(i) / kArcSteps)));
+        }
+        drawPoints(arc, walkColor);
+      } else {
+        drawRange(seg, seg + 1, rideColor);
+      }
       begin = seg + 1;
     }
     drawRange(begin, path.size() - 1, walkColor);
@@ -8379,7 +8530,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
           static const std::vector<tactics::PathRide> kNoPeekRides;
           drawMovePath({g.peekFrom, g.peekSpot}, kNoPeekRides, glm::vec4(pathGreen, 1.0f));
         }
-        DrawGhostFigure(unlitShader_, cubeMesh_, sphereMesh_, viewProj, g.figure,
+        DrawGhostFigure(unlitShader_, cubeMesh_, sphereMesh_, figureMesh_, viewProj, g.figure,
                         glm::vec4(ghostGreen, 0.5f));
         glDepthMask(GL_TRUE);
         glDisable(GL_BLEND);

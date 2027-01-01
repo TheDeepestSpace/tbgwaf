@@ -26,8 +26,10 @@
 // directory into the review page.
 //
 // Exit status: 0 when every selected scenario was filmed (a scenario that
-// fails its checks is still filmed, and marked failed in timeline.json; the
-// pass/fail gate is the integration_tests ctest, or --strict here), 1 on a recording error.
+// fails its checks is still filmed, and marked failed in timeline.json), 1 on a
+// recording error or, with --strict, when any scenario failed. timeline.json's
+// "passed" is exactly the --strict verdict (no failures, recording errors
+// included); the review page reads it as is (scripts/generate_integration_review_page.py).
 
 #include <SDL.h>
 #include <GLES3/gl3.h>
@@ -436,11 +438,16 @@ class Recorder : public RunnerHooks {
   }
 
   // Closes the videos and writes timeline.json.
+  // `failures` is the scenario's verdict (passed iff empty), the one rule shared
+  // with integration_tests, --strict and the review page. A recording error is
+  // appended to it, so the page never shows "pass" for a job that exits 1.
   bool Finish(const std::string& name, const std::string& description,
-              const std::vector<std::string>& failures) {
+              std::vector<std::string>* failures_out) {
     for (auto& actor : actors_) {
       if (!actor->encoder.Close()) ok_ = false;
     }
+    if (!ok_) failures_out->push_back("recording error: a video could not be encoded");
+    const std::vector<std::string>& failures = *failures_out;
     if (!steps_.empty() && steps_.back().endFrame < steps_.back().startFrame) {
       steps_.back().endFrame = frames_;
     }
@@ -871,7 +878,7 @@ int main(int argc, char** argv) {
       runner.Run(&failures);
       recorder.SetRunner(nullptr);
     }
-    const bool wrote = recorder.Finish(name, description, failures);
+    const bool wrote = recorder.Finish(name, description, &failures);
     ++filmed;
     if (!failures.empty()) ++failed;
     if (!wrote) ++errors;

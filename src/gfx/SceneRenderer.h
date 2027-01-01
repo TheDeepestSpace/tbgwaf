@@ -252,6 +252,7 @@ class SceneRenderer {
   //  - PlainFadedBuildings: faded as a plain translucent shell (enterable,
   //    but nothing the pane must show is inside, so no interior is drawn).
   //  - FadedSurfaces: per Scene::walkSurfaces entry, drawn see-through.
+  //  - FadedMassing: per Scene::massing entry, drawn see-through.
   const std::vector<char>& FadedBuildings(tactics::Team team) const {
     return fadeCache_[team == tactics::Team::Blue ? 0 : 1].fadeBuilding;
   }
@@ -260,6 +261,9 @@ class SceneRenderer {
   }
   const std::vector<char>& FadedSurfaces(tactics::Team team) const {
     return fadeCache_[team == tactics::Team::Blue ? 0 : 1].fadeSurface;
+  }
+  const std::vector<char>& FadedMassing(tactics::Team team) const {
+    return fadeCache_[team == tactics::Team::Blue ? 0 : 1].fadeMassing;
   }
 
  private:

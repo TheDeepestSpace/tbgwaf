@@ -1,0 +1,46 @@
+name: balcony_walk_through_doorway
+tags: [movement, building, balcony]
+description: >
+  Issue #530: a figure walks from its room onto the balcony and back, and the
+  planned route runs through the balcony doorway, never through the facade
+  wall beside it. Generated residential block (seed 5, 10 x 10 m): the
+  first-floor (y 2.7) balcony hangs off the west facade (wall x -5..-4.7) in
+  front of the doorway at z 2.6..3.7. Blue's figure starts across the room;
+  the room floor and the slab share only part of an edge, which once sent
+  the route via the midpoint of the two patches' centres and then straight
+  through the wall. The turn-01 goldens show the plan onto the balcony, the
+  turn-04 goldens the plan back.
+
+map:
+  half_extent: 22
+  buildings:
+    - {seed: 5, center: [0, 0], half_extent: [5, 5]}
+
+units:
+  - {id: 0, team: blue, position: [-3.4, 2.7, -2.5], facing_degrees: 90}
+  - {id: 1, team: red, position: [18, 0, 18], facing_degrees: 180}
+
+camera:
+  target: [-4.5, 1]
+  zoom: -22
+  yaw_degrees: 90
+
+script:
+  - action: move
+    actor: 0
+    destination: [-5.6, 2.7, 3.15]
+  - assert: {unit: 0, plan_through_gap: [[-4.7, 2.6], [-4.7, 3.7]], comment: Through the doorway at the wall's inner face}
+  - assert: {unit: 0, plan_through_gap: [[-5.0, 2.6], [-5.0, 3.7]], comment: and at its outer face}
+  - action: pass
+    actor: 1
+  - action: commit
+  - assert: {unit: 0, position: [-5.6, 2.7, 3.15], tolerance: 0.1, comment: Standing on the balcony}
+  - action: move
+    actor: 0
+    destination: [-3.4, 2.7, -2.5]
+  - assert: {unit: 0, plan_through_gap: [[-5.0, 2.6], [-5.0, 3.7]], comment: Back in through the doorway}
+  - assert: {unit: 0, plan_through_gap: [[-4.7, 2.6], [-4.7, 3.7]]}
+  - action: pass
+    actor: 1
+  - action: commit
+  - assert: {unit: 0, position: [-3.4, 2.7, -2.5], tolerance: 0.1, comment: Back in the room}

@@ -113,6 +113,11 @@ class GameSession {
   // were given against what the server computed).
   net::Json DumpState() const;
 
+  // Debug bundles (issue #532): the rule state as `viewer` sees it (nullopt =
+  // unfiltered) and the whole world-change log.
+  net::Json DebugState(std::optional<Team> viewer) const { return StateBody(viewer); }
+  net::Json FullWorldLog() const { return WorldLog(0); }
+
  private:
   net::Json StateBody(std::optional<Team> viewer) const;  // nullopt: unfiltered.
   net::Json WorldLog(size_t from) const;

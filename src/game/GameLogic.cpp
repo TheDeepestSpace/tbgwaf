@@ -177,6 +177,7 @@ void StorePlan(const PlannedAction& plan, GameSnapshot::UnitState* u) {
   u->planAimPoint = plan.aimPoint;
   u->planShots = plan.shots;
   u->planPeekSide = plan.peekSide;
+  u->planThrowFuse = plan.throwFuse;
   u->planPath = plan.movePath;
   u->planQueuedLegs = plan.queuedLegs;
   u->planRides = plan.moveRides;
@@ -276,6 +277,7 @@ void GameLogic::Reset(Scene scene) {
   aimPreview_.reset();
   lockPreviewId_.reset();
   plannedShots_ = 1;
+  throwFuse_ = 0.0f;
   executionElapsed_ = 0.0f;
 
   ResetSightingMemory();
@@ -1089,6 +1091,7 @@ void ApplyPlan(const GameSnapshot::UnitState& u, Unit* unit) {
   unit->plan.shots =
       std::clamp(u.planShots, 1, MaxShotsPerAction(unit->weapon, constants::kRoundDuration));
   unit->plan.peekSide = std::clamp(u.planPeekSide, 0, kPeekOver);
+  unit->plan.throwFuse = NormalizeThrowFuse(u.planThrowFuse);
   unit->plan.movePath = u.planPath;
   unit->plan.queuedLegs = u.planQueuedLegs;
   unit->plan.moveRides = u.planRides;
@@ -1116,6 +1119,7 @@ void ApplyPlan(const GameSnapshot::UnitState& u, Unit* unit) {
     a.shots = std::clamp(a.shots, 1, MaxShotsPerAction(unit->weapon, constants::kRoundDuration));
     a.peekSide = std::clamp(a.peekSide, 0, kPeekOver);
     a.endFacingPitch = ClampAttackPitch(a.endFacingPitch);
+    a.throwFuse = NormalizeThrowFuse(a.throwFuse);
     a.queuedLegs.clear();  // Only the chain's last action may route on.
     a.queuedLegRides.clear();
     a.progress = 0.0f;
@@ -1156,7 +1160,7 @@ void GameLogic::ClearAllPlans() {
 
 bool GameLogic::ImportState(const GameSnapshot& snap) {
   InputEvent e{InputEvent::Op::ImportState};
-  if (recorder_.ptr) e.text = SerializeSnapshot(snap);
+  if (recorder_.ptr && recorder_.ptr->WantsSnapshots()) e.text = SerializeSnapshot(snap);
   RecordScope record(this, std::move(e));
   if (!SnapshotMatchesUnits(snap, scene_.units)) return false;
   if (!SyncWorld(snap.world)) return false;
@@ -1284,7 +1288,7 @@ bool GameLogic::ImportState(const GameSnapshot& snap) {
 bool GameLogic::ImportTeamPlans(const GameSnapshot& snap, Team team) {
   InputEvent e{InputEvent::Op::ImportTeamPlans};
   e.team = team;
-  if (recorder_.ptr) e.text = SerializeSnapshot(snap);
+  if (recorder_.ptr && recorder_.ptr->WantsSnapshots()) e.text = SerializeSnapshot(snap);
   RecordScope record(this, std::move(e));
   if (!SnapshotMatchesUnits(snap, scene_.units)) return false;
   bool changed = false;
@@ -1302,7 +1306,7 @@ bool GameLogic::ImportTeamPlans(const GameSnapshot& snap, Team team) {
               before.shootTargetId != after.shootTargetId ||
               before.hasAimPoint != after.hasAimPoint || before.aimPoint != after.aimPoint ||
               before.shots != after.shots || before.peekSide != after.peekSide ||
-              before.movePath != after.movePath ||
+              before.throwFuse != after.throwFuse || before.movePath != after.movePath ||
               before.queuedLegs != after.queuedLegs || before.moveRides != after.moveRides ||
               before.queuedLegRides != after.queuedLegRides ||
               before.endFacingYaw != after.endFacingYaw ||
@@ -1420,6 +1424,18 @@ std::string SerializeSnapshot(const GameSnapshot& snap) {
     for (const auto& u : snap.units) {
       WriteActionList(out, u.planPrefix);
       WriteActionList(out, u.carry);
+    }
+  }
+  // Airburst fuses of Throw plans (issue #513): an optional tagged trailer
+  // (id, fuse), only while some plan has one, so every other snapshot keeps
+  // its historical text. Chained/carried throws carry theirs in the action
+  // lists above.
+  size_t fuses = 0;
+  for (const auto& u : snap.units) fuses += u.planThrowFuse != 0.0f;
+  if (fuses > 0) {
+    out << " fuse " << fuses;
+    for (const auto& u : snap.units) {
+      if (u.planThrowFuse != 0.0f) out << ' ' << u.id << ' ' << u.planThrowFuse;
     }
   }
   return out.str();
@@ -1615,14 +1631,27 @@ bool DeserializeSnapshot(const std::string& text, GameSnapshot* outSnap) {
       }
       if (!(in >> tag)) tag.clear();
     }
-    // Multi-action chains (issue #399) come last.
+    // Multi-action chains (issue #399), then plan fuses (issue #513).
     if (tag == "chains") {
       for (auto& u : snap.units) {
         if (!ReadActionList(in, &u.planPrefix) || !ReadActionList(in, &u.carry)) return false;
       }
-    } else if (!tag.empty()) {
-      return false;
+      if (!(in >> tag)) tag.clear();
     }
+    if (tag == "fuse") {
+      size_t count = 0;
+      if (!(in >> count) || count > snap.units.size()) return false;
+      for (size_t i = 0; i < count; ++i) {
+        int id = 0;
+        float fuse = 0.0f;
+        if (!(in >> id >> fuse) || !std::isfinite(fuse) || fuse < 0.0f) return false;
+        for (auto& u : snap.units) {
+          if (u.id == id) u.planThrowFuse = fuse;
+        }
+      }
+      if (!(in >> tag)) tag.clear();
+    }
+    if (!tag.empty()) return false;
   }
   *outSnap = std::move(snap);
   return true;
@@ -3622,13 +3651,19 @@ void GameLogic::ChooseThrow() {
   }
   aimPreview_.reset();
   lockPreviewId_.reset();
+  throwFuse_ = 0.0f;
   mode_ = InputMode::AwaitingThrowTarget;
 }
 
-std::optional<ThrowPreview> GameLogic::PreviewThrow(const glm::vec3& point) const {
+std::optional<ThrowPreview> GameLogic::PreviewThrow(const glm::vec3& rawPoint) const {
   const Unit* thrower = FindUnit(selectedUnitId_.value_or(-1));
-  if (!thrower || !CanPlanThrowAt(*thrower, point)) return std::nullopt;
-  return CachedThrowFor(SlotStartUnit(*thrower), point);
+  if (!thrower) return std::nullopt;
+  const Unit from = SlotStartUnit(*thrower);
+  const glm::vec3 point = ClampThrowPoint(from, rawPoint);
+  if (!CanPlanThrowAt(*thrower, point)) return std::nullopt;
+  ThrowPreview flight = CachedThrowFor(from, point, ThrowAimFuse());
+  flight.releaseAt = SlotStartSeconds(*thrower);
+  return flight;
 }
 
 bool GameLogic::CanPlanThrowAt(const Unit& unit, const glm::vec3& point) const {
@@ -3636,22 +3671,90 @@ bool GameLogic::CanPlanThrowAt(const Unit& unit, const glm::vec3& point) const {
   for (const PlannedAction* a : SlotActions(unit)) {
     if (a->type == PlannedActionType::Throw) --from.grenades;
   }
-  if (!CanThrowAt(from, point)) return false;
-  return SlotStartSeconds(unit) + CachedThrowFor(from, point).fuse <=
-         constants::kRoundDuration + kChainEpsilon;
+  // No round-window gate (issue #513): a grenade that goes off after the
+  // 5 s mark carries over into the next round.
+  return CanThrowAt(from, point);
 }
 
-ThrowPreview GameLogic::PredictThrowFor(const Unit& thrower, const glm::vec3& point) const {
+namespace {
+// Defined with the aim-ray helpers below.
+bool IntersectAimSurface(const glm::vec3& origin, const glm::vec3& dir, const Scene& scene,
+                         const std::vector<Obstacle>& obstacles, glm::vec3* outPoint);
+}  // namespace
+
+glm::vec3 GameLogic::ClampThrowPoint(const Unit& thrower, const glm::vec3& point) const {
+  if (!std::isfinite(point.x) || !std::isfinite(point.y) || !std::isfinite(point.z)) return point;
+  const glm::vec3 from = thrower.PlanningPosition();
+  const glm::vec2 offset(point.x - from.x, point.z - from.z);
+  const float distance = glm::length(offset);
+  if (distance <= constants::kThrowRange) return point;
+  // A hair inside the range so the clamped point passes CanThrowAt's
+  // <= kThrowRange test after float rounding.
+  const glm::vec2 xz = glm::vec2(from.x, from.z) +
+                       offset / distance * (constants::kThrowRange - 1e-3f);
+  // The topmost surface there: drop a vertical ray from well above the
+  // tallest geometry (a roof, a deck, a wall top, else the ground/terrain).
+  float top = std::max(from.y, point.y);
+  for (const Obstacle& o : sightObstacles_) top = std::max(top, o.bounds.max.y);
+  for (const WalkSurface& w : scene_.walkSurfaces) {
+    for (const glm::vec3& v : w.vertices) top = std::max(top, v.y);
+  }
+  const glm::vec3 origin(xz.x, top + 10.0f, xz.y);
+  glm::vec3 surface;
+  if (IntersectAimSurface(origin, glm::vec3(0.0f, -1.0f, 0.0f), scene_, sightObstacles_, &surface)) {
+    return glm::vec3(xz.x, surface.y, xz.y);
+  }
+  return glm::vec3(xz.x, scene_.ground.HeightAt(xz.x, xz.y), xz.y);
+}
+
+void GameLogic::SetThrowFuse(float seconds, Team byTeam) {
+  InputEvent e{InputEvent::Op::SetThrowFuse};
+  e.value = seconds;
+  e.team = byTeam;
+  RecordScope record(this, std::move(e));
+  if (mode_ != InputMode::AwaitingThrowTarget) return;
+  const Unit* thrower = FindUnit(selectedUnitId_.value_or(-1));
+  if (!thrower || thrower->team != byTeam) return;
+  throwFuse_ = NormalizeThrowFuse(seconds);
+}
+
+float GameLogic::ThrowAimFuse() const {
+  return throwFuse_ > 0.0f ? throwFuse_ : constants::kGrenadeFuseSeconds;
+}
+
+std::vector<ThrowPreview> GameLogic::PlannedThrowsFor(const Unit& unit) const {
+  std::vector<ThrowPreview> out;
+  const std::vector<const PlannedAction*> chain = ChainActions(unit);
+  std::vector<const PlannedAction*> before;
+  float clock = 0.0f;
+  for (const PlannedAction* a : chain) {
+    // A carried throw already in progress has its grenade in the air.
+    if (a->type == PlannedActionType::Throw && a->hasAimPoint && a->progress <= 0.0f) {
+      const Unit from = ChainStandIn(unit, before);
+      ThrowPreview flight = CachedThrowFor(from, a->aimPoint, ThrowFuseOf(*a));
+      flight.releaseAt = clock;
+      out.push_back(std::move(flight));
+    }
+    clock += ActionSeconds(unit, *a);
+    before.push_back(a);
+  }
+  return out;
+}
+
+ThrowPreview GameLogic::PredictThrowFor(const Unit& thrower, const glm::vec3& point,
+                                        float fuse) const {
   ThrowPreview flight =
-      SimulateThrow(thrower, point, sightObstacles_, scene_.walkSurfaces, scene_.ground);
+      SimulateThrow(thrower, point, sightObstacles_, scene_.walkSurfaces, scene_.ground, fuse);
   flight.blastRadius = grenadeBlastRadius_;
   return flight;
 }
 
-const ThrowPreview& GameLogic::CachedThrowFor(const Unit& thrower, const glm::vec3& point) const {
+const ThrowPreview& GameLogic::CachedThrowFor(const Unit& thrower, const glm::vec3& point,
+                                              float fuse) const {
   for (const ThrowCacheEntry& e : throwCache_) {
     if (e.throwerId == thrower.id && e.from == thrower.PlanningPosition() && e.point == point &&
-        e.blastRadius == grenadeBlastRadius_ && e.revision == geometryRevision_) {
+        e.fuse == fuse && e.blastRadius == grenadeBlastRadius_ &&
+        e.revision == geometryRevision_) {
       return e.flight;
     }
   }
@@ -3662,9 +3765,10 @@ const ThrowPreview& GameLogic::CachedThrowFor(const Unit& thrower, const glm::ve
   entry.throwerId = thrower.id;
   entry.from = thrower.PlanningPosition();
   entry.point = point;
+  entry.fuse = fuse;
   entry.blastRadius = grenadeBlastRadius_;
   entry.revision = geometryRevision_;
-  entry.flight = PredictThrowFor(thrower, point);
+  entry.flight = PredictThrowFor(thrower, point, fuse);
   throwCache_.push_back(std::move(entry));
   return throwCache_.back().flight;
 }
@@ -3760,8 +3864,10 @@ void GameLogic::PlaceThrowPoint(const glm::vec3& point, Team byTeam) {
   if (mode_ != InputMode::AwaitingThrowTarget) return;
   const Unit* thrower = FindUnit(selectedUnitId_.value_or(-1));
   if (!thrower || thrower->team != byTeam) return;
-  if (!CanPlanThrowAt(*thrower, point)) return;  // Out of range / no supply: ignored.
-  aimPreview_ = AimPreview{point};
+  // Past the range: locked to the farthest reachable point that way (issue #513).
+  const glm::vec3 clamped = ClampThrowPoint(SlotStartUnit(*thrower), point);
+  if (!CanPlanThrowAt(*thrower, clamped)) return;  // No supply / bad point: ignored.
+  aimPreview_ = AimPreview{clamped};
 }
 
 void GameLogic::ConfirmThrow(Team byTeam) {
@@ -3777,7 +3883,9 @@ void GameLogic::ConfirmThrow(Team byTeam) {
   thrower->plan.type = PlannedActionType::Throw;
   thrower->plan.hasAimPoint = true;
   thrower->plan.aimPoint = aimPreview_->point;
+  thrower->plan.throwFuse = throwFuse_;
   aimPreview_.reset();
+  throwFuse_ = 0.0f;
   selectedUnitId_.reset();
   DisarmAppend();
   mode_ = InputMode::AwaitingSelection;
@@ -4281,10 +4389,13 @@ void GameLogic::ClickThrowRay(const glm::vec3& origin, const glm::vec3& directio
 std::optional<glm::vec3> GameLogic::ResolveThrowRay(const glm::vec3& origin,
                                                     const glm::vec3& direction) const {
   const float len = glm::length(direction);
-  if (len < 1e-6f) return std::nullopt;
+  if (len < 1e-6f || !std::isfinite(len)) return std::nullopt;
   glm::vec3 surface;
   if (!IntersectAimSurface(origin, direction / len, scene_, sightObstacles_, &surface)) {
-    return std::nullopt;
+    // Into the sky / off the map: a far point along the ray, which the
+    // range clamp pulls back to the farthest reachable spot that way.
+    constexpr float kFar = 1000.0f;
+    return origin + direction / len * kFar;
   }
   return surface;
 }
@@ -4813,7 +4924,23 @@ void GameLogic::CommitRound() {
   // remainder, then the actions planned this turn, played back to back. A
   // single-action turn is a one-action chain starting at t = 0, exactly the
   // pre-chain round.
-  activeGrenades_.clear();
+  // Grenades still in flight at last round's 5 s mark (issue #513) fly on:
+  // their flights stay fixed, rebased onto this round's clock.
+  {
+    std::vector<ActiveGrenade> carried;
+    for (ActiveGrenade& grenade : activeGrenades_) {
+      if (grenade.exploded) continue;
+      grenade.launchAt -= constants::kRoundDuration;
+      if (recorder_.ptr) {
+        char buf[128];
+        std::snprintf(buf, sizeof buf, "grenade carried thrower=%d blast_at=%.4f round=%d",
+                      grenade.throwerId, grenade.launchAt + grenade.flight.fuse, roundNumber_);
+        LogSim(buf);
+      }
+      carried.push_back(std::move(grenade));
+    }
+    activeGrenades_ = std::move(carried);
+  }
   grenadeViews_.clear();
   explosions_.clear();
   for (auto& unit : scene_.units) {
@@ -5098,9 +5225,9 @@ void GameLogic::StartChainAction(ActiveChain& chain) {
       grenade.throwerId = unit->id;
       grenade.team = unit->team;
       grenade.launchAt = at;
-      grenade.flight = PredictThrowFor(*unit, a.aimPoint);
-      // It must go off inside the round; one that cannot stays in hand.
-      if (at + grenade.flight.fuse > constants::kRoundDuration + kChainEpsilon) break;
+      grenade.flight = PredictThrowFor(*unit, a.aimPoint, ThrowFuseOf(a));
+      // One that goes off past the 5 s mark carries over into the next
+      // round (issue #513): see CommitRound.
       --unit->grenades;
       unit->throwElapsed = 0.0f;
       chain.endsAt = at + constants::kThrowAnimDuration;

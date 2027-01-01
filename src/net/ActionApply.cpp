@@ -85,9 +85,10 @@ bool ApplyPlanAction(GameLogic& game, Team team, const Action& action, std::stri
         game.ChooseThrow();
         if (game.Mode() != InputMode::AwaitingThrowTarget) return "no grenades to throw";
         game.PlaceThrowPoint(*step.aimPoint, team);
+        if (step.fuse) game.SetThrowFuse(*step.fuse, team);
         game.ConfirmThrow(team);
         if (game.Mode() != InputMode::AwaitingSelection) {
-          return "throw target out of range (or no grenades)";
+          return "throw target not throwable (or no grenades)";
         }
         return nullptr;
       case ActionKind::Peek:
@@ -163,6 +164,7 @@ Action ActionFromPlanned(int unitId, const PlannedAction& plan) {
     case PlannedActionType::Throw:
       a.kind = ActionKind::Throw;
       if (plan.hasAimPoint) a.aimPoint = plan.aimPoint;
+      if (plan.throwFuse > 0.0f) a.fuse = plan.throwFuse;
       break;
     case PlannedActionType::Peek:
       a.kind = ActionKind::Peek;

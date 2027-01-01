@@ -414,6 +414,8 @@ void TestReproLogKnowsThen() {
   CHECK(tactics::ParseInputOp("choose_then", &op));
   CHECK(op == tactics::InputEvent::Op::ChooseThen);
   CHECK(std::string(tactics::InputOpName(tactics::InputEvent::Op::ChooseThen)) == "choose_then");
+  CHECK(tactics::ParseInputOp("set_throw_fuse", &op));
+  CHECK(op == tactics::InputEvent::Op::SetThrowFuse);
 }
 
 }  // namespace

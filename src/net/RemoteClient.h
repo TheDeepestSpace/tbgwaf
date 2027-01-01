@@ -207,6 +207,9 @@ class RemoteClient {
     Json finalState;
     std::vector<tactics::WorldChange> world;  // Ordered; applied as the clock passes `at`.
     size_t worldApplied = 0;
+    // Throwers whose grenade was already in flight when the round began
+    // (carried over from last round, issue #513): not a fresh throw beat.
+    std::vector<int> carriedThrowers;
   };
 
   void Queue(const Json& message) {

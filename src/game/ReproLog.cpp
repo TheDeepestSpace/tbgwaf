@@ -75,6 +75,7 @@ constexpr OpName kOpNames[] = {
     {InputEvent::Op::ClickThrowRay, "click_throw_ray"},
     {InputEvent::Op::PlaceThrowPoint, "place_throw"},
     {InputEvent::Op::ConfirmThrow, "confirm_throw"},
+    {InputEvent::Op::SetThrowFuse, "set_throw_fuse"},
     {InputEvent::Op::ChoosePeek, "choose_peek"},
     {InputEvent::Op::ChooseThen, "choose_then"},
     {InputEvent::Op::CancelAction, "cancel"},
@@ -130,6 +131,10 @@ void AppendInputFields(std::string* out, const InputEvent& e) {
       break;
     case Op::SetShotCount:
       *out += ",\"count\":" + std::to_string(e.count);
+      team();
+      break;
+    case Op::SetThrowFuse:
+      *out += ",\"fuse\":" + FloatText(e.value);
       team();
       break;
     case Op::ChoosePeek:
@@ -208,6 +213,9 @@ bool ReadInputFields(const JsonValue& obj, InputEvent* e, std::string* error) {
       return need(ParseTeamName(obj.Find("team"), &e->team), "team");
     case Op::SetShotCount:
       return need(ReadInt(obj.Find("count"), &e->count), "count") &&
+             need(ParseTeamName(obj.Find("team"), &e->team), "team");
+    case Op::SetThrowFuse:
+      return need(ReadFloat(obj.Find("fuse"), &e->value), "fuse") &&
              need(ParseTeamName(obj.Find("team"), &e->team), "team");
     case Op::ChoosePeek:
       return need(ReadInt(obj.Find("side"), &e->count), "side");
@@ -578,6 +586,7 @@ ReplayReport ReplayReproLog(const ReproLog& log, const Scene& scene, GameLogic* 
       case Op::ClickThrowRay: game->ClickThrowRay(e.point, e.direction, e.team); break;
       case Op::PlaceThrowPoint: game->PlaceThrowPoint(e.point, e.team); break;
       case Op::ConfirmThrow: game->ConfirmThrow(e.team); break;
+      case Op::SetThrowFuse: game->SetThrowFuse(e.value, e.team); break;
       case Op::ChoosePeek: game->ChoosePeek(e.count); break;
       case Op::ChooseThen: game->ChooseThen(); break;
       case Op::CancelAction: game->CancelAction(); break;

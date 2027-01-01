@@ -29,6 +29,23 @@ jobs:
           npm run lint:jev
           npm run test:jev
 
+  # Fast, build-free gate: every tests/scenarios/*.y{a,}ml must render a Script
+  # breakdown on the scenario review page (issue #450).
+  scenario-breakdowns:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Ensure PyYAML
+        run: python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y python3-yaml
+
+      - name: Check scenario script breakdowns
+        run: python3 -B scripts/generate_scenario_review_page.py --check-breakdowns
+
+      - name: Test scenario breakdown builder
+        run: python3 -B tests/scripts/test_scenario_breakdown.py
+
   # Same-repo PRs build a PR-specific image (tag pr-<number>) so changes to
   # the Dockerfile are tested immediately; everything else uses :latest.
   ci_image:
@@ -357,7 +374,7 @@ jobs:
   # needs: and the other pull_request workflows via the head-SHA wait below.
   ci-gate:
     if: always()
-    needs: [check-ci-gate, browser-and-adapter-tests, ci_image, select_ci_image, plan-shards, test-shard, build-and-test, visual-test-shard, headless-build-and-test, hud-native-tests, hud-browser-tests]
+    needs: [check-ci-gate, browser-and-adapter-tests, scenario-breakdowns, ci_image, select_ci_image, plan-shards, test-shard, build-and-test, visual-test-shard, headless-build-and-test, hud-native-tests, hud-browser-tests]
     runs-on: ubuntu-latest
     permissions:
       contents: read

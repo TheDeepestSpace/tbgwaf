@@ -1,0 +1,53 @@
+name: grenade_chain_next_turn
+tags: [combat, grenade, turn-budget]
+description: >
+  Issue #513: a grenade chained after a long move blasts in the next turn. Blue 0 runs 17.6
+  units (4.4 s at run speed 4) and *then* throws at red 1: the grenade leaves at 4.4 s and its
+  2 s fuse runs past the 5 s mark, so the planned arc is drawn solid up to the mark and dotted
+  after it (bounces and the blast ring too), with a small ball at the blast point. The grenade
+  hangs frozen in the air through the next planning phase (the throw beat's 0.2 s overrun
+  carries over too) and goes off 1.4 s into the next round, killing red 1.
+
+camera:
+  target: [4, -3]
+  zoom: 0
+
+map: {half_extent: 24}
+
+friendly_fire: false
+
+units:
+  - {id: 0, team: blue, position: [-17.6, 0, -6], facing_degrees: 0}
+  - {id: 1, team: red, position: [16, 0, 0], facing_degrees: 0}    # Faces away: never sees blue.
+  - {id: 2, team: red, position: [18, 0, 14], facing_degrees: 0}   # Out of the blast.
+
+script:
+  - action: move
+    actor: 0
+    destination: [0, 0, -6]
+  - assert: {unit: 0, chain_actions: 1, budget_used: 4.4}
+  - action: throw
+    description: Then... throw -- 4.4 s into the turn, so the blast lands next turn.
+    actor: 0
+    then: true
+    at: [16, 0, 0]
+  - assert: {unit: 0, chain_actions: 2, budget_used: 5.2}
+  - action: pass
+    actor: 1
+  - action: pass
+    actor: 2
+  - action: commit
+  - assert: {unit: 0, grenades: 1, comment: Thrown this round}
+  - assert: {grenades_in_flight: 1, comment: Still in the air at the 5 s mark}
+  - assert: {unit: 1, alive: true}
+  - action: pass
+    actor: 0
+  - action: pass
+    actor: 1
+  - action: pass
+    actor: 2
+  - action: commit
+  - assert: {grenades_in_flight: 0}
+  - assert: {unit: 1, alive: false, comment: Blasted 1.4 s into the next round}
+  - assert: {unit: 2, alive: true}
+  - assert: {unit: 0, alive: true, grenades: 1}

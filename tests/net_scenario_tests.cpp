@@ -112,6 +112,7 @@ GameLogic OracleFromDump(const Scenario& scenario, const Json& dump) {
         u.planAimPoint = plan.aimPoint;
         u.planShots = plan.shots;
         u.planPeekSide = plan.peekSide;
+        u.planThrowFuse = plan.throwFuse;
         u.planPath = plan.movePath;
         u.planRides = plan.moveRides;
         u.planEndFacingYaw = plan.endFacingYaw;
@@ -129,6 +130,15 @@ GameLogic OracleFromDump(const Scenario& scenario, const Json& dump) {
         u.peekLean = static_cast<float>(e["peek"].AsArray()[2].AsNumber(0));
       }
     }
+  }
+  for (const Json& g : dump["grenades"].AsArray()) {
+    const auto& row = g.AsArray();
+    if (row.size() != 4) continue;
+    GameSnapshot::Grenade grenade;
+    grenade.thrower = static_cast<int>(row[0].AsNumber());
+    grenade.position = glm::vec3(row[1].AsNumber(), row[2].AsNumber(), row[3].AsNumber());
+    if (const Unit* thrower = oracle.FindUnit(grenade.thrower)) grenade.team = thrower->team;
+    snap.grenades.push_back(grenade);
   }
   snap.roundNumber = static_cast<int>(dump["round"].AsNumber(1));
   snap.mode = dump["over"].AsBool() ? InputMode::GameOver : InputMode::AwaitingSelection;

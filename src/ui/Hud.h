@@ -75,6 +75,9 @@ struct HudActions {
   // Multi-shot bursts (issue #138): set when the player dragged the shot
   // bar to a new level this frame; route to GameLogic::SetPlannedShotCount.
   std::optional<int> shots;
+  // Airburst (issue #513): set when the blast slider beside an aimed throw
+  // moved this frame (fuse seconds); route to GameLogic::SetThrowFuse.
+  std::optional<float> throwFuse;
   // Visual preset picked in the Round panel's Visual popup (issue #515):
   // false = Dark, true = Light. Set only on the frame the choice changes.
   std::optional<bool> lightPreset;

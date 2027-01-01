@@ -74,8 +74,10 @@ class GameLogic;
 //                                                     follow in order inside the 5 s budget; a chain that
 //                                                     cannot fit (an action starting at/after 5 s, a move
 //                                                     past the remaining range) is rejected whole
-//   {"t":"throw","unit":3,"aim":[x,y,z]}              grenade at that point; nacked if out of
-//                                                     range (kThrowRange) or the unit has no grenades
+//   {"t":"throw","unit":3,"aim":[x,y,z][,"fuse":1.2]} grenade at that point (one past kThrowRange is
+//                                                     clamped to the farthest reachable point that way);
+//                                                     optional airburst fuse in seconds (issue #513);
+//                                                     nacked if the unit has no grenades
 //   {"t":"peek","unit":3,"side":"left"|"right"|"over"} tactical peek (issue #291); left/right only valid on a
 //                                                     tactical cover tile with that corner open, over
 //                                                     on a low-cover (crouch) tile
@@ -178,6 +180,9 @@ struct Action {
   // target; shots is the burst size (issue #138).
   // Throw: aimPoint is the required landing point.
   std::optional<glm::vec3> aimPoint;
+  // Throw only (issue #513): airburst fuse, seconds from release to blast
+  // (absent = the full fuse). Normalized by the game (NormalizeThrowFuse).
+  std::optional<float> fuse;
   int shots = 1;
   // Peek only (issue #291): the open corner side to step around,
   // 0 = left / 1 = right of the figure facing its cover wall.

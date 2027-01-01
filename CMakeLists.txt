@@ -361,7 +361,7 @@ else()
 
   add_library(tactics_scenario STATIC tests/scenario/Scenario.cpp)
   target_include_directories(tactics_scenario PUBLIC src tests)
-  target_link_libraries(tactics_scenario PUBLIC tactics_logic tactics_net yaml-cpp::yaml-cpp)
+  target_link_libraries(tactics_scenario PUBLIC tactics_logic tactics_net tactics_figure yaml-cpp::yaml-cpp)
 
   add_executable(tactics_scenario_tests tests/scenario_tests.cpp)
   target_include_directories(tactics_scenario_tests PRIVATE src tests)
@@ -880,7 +880,7 @@ else()
     add_test(NAME hud_tests COMMAND tactics_hud_tests)
     set_tests_properties(hud_tests PROPERTIES TIMEOUT 600)
     if(XVFB_RUN_EXECUTABLE)
-      foreach(hud_script mouse touch)
+      foreach(hud_script mouse touch throw_aim)
         add_test(
           NAME hud_input_${hud_script}
           COMMAND ${XVFB_RUN_EXECUTABLE} --auto-servernum --server-args=-screen\ 0\ 1280x1024x24

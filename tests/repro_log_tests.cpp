@@ -148,6 +148,55 @@ void TestRecordReplayEquality() {
   CHECK(recorder2.Text() == text);
 }
 
+// Issue #513: a chained airburst throw that goes off in the next round
+// records (set_throw_fuse, the carried grenade's sim log line) and replays
+// to the same hashes -- the in-flight grenade crosses the round boundary
+// deterministically.
+void TestRecordReplayCarriedAirburst() {
+  const DemoScene* demo = FindDemoScene("odd-ragdoll-repro");
+  CHECK(demo != nullptr);
+  if (!demo) return;
+  GameLogic game;
+  InitDemoGame(*demo, &game);
+  g_clock = 0;
+  ReproRecorder recorder(&FakeNow);
+  recorder.Start(game, demo->id, demo->seed, "2026-12-30T00:00:00Z");
+  game.SetInputRecorder(&recorder);
+  for (const Unit& u : game.GetScene().units) game.SetReactions(u.id, Reactions::Passive());
+  game.ClickUnit(0, Team::Blue);
+  game.ChooseMove();
+  game.ClickGround(glm::vec3(-13.0f, 0.0f, 8.5f), Team::Blue);
+  game.FinishMovePlan();
+  game.ClickUnit(0, Team::Blue);
+  game.ChooseThen();
+  game.ChooseThrow();
+  game.SetThrowFuse(1.9f, Team::Blue);
+  game.PlaceThrowPoint(glm::vec3(2.0f, 0.0f, 4.0f), Team::Blue);
+  game.ConfirmThrow(Team::Blue);
+  CHECK(game.FindUnit(0)->plan.type == PlannedActionType::Throw);
+  for (int round = 0; round < 2; ++round) {
+    for (const Unit& unit : game.GetScene().units) {
+      if (!unit.alive || (round == 0 && unit.id == 0)) continue;
+      game.ClickUnit(unit.id, unit.team);
+      game.ChoosePass();
+    }
+    CHECK(game.CanCommitRound());
+    game.CommitRound();
+    for (int k = 0; k < 2000 && game.Mode() == InputMode::Executing; ++k) game.Update(0.0167f);
+    if (round == 0) CHECK(game.Grenades().size() == 1);  // Still in the air at the mark.
+  }
+  CHECK(game.Grenades().empty());
+  game.SetInputRecorder(nullptr);
+  const std::string text = recorder.Text();
+  CHECK(text.find("\"op\":\"set_throw_fuse\"") != std::string::npos);
+  CHECK(text.find("grenade carried thrower=0") != std::string::npos);
+  CHECK(text.find("explosion pos=") != std::string::npos);
+  GameLogic replay;
+  const ReplayReport report = ReplayDemoLog(text, &replay);
+  CHECK(report.ok && report.error.empty() && report.mismatches.empty());
+  CHECK(report.finalHash == game.StateHash());
+}
+
 void TestTamperedLogIsDetected() {
   const DemoScene* demo = FindDemoScene("odd-ragdoll-repro");
   if (!demo) return;
@@ -355,6 +404,7 @@ void TestReactionsRecordAndReplay() {
 
 int main() {
   TestRecordReplayEquality();
+  TestRecordReplayCarriedAirburst();
   TestTamperedLogIsDetected();
   TestParserRejectsMalformedLogs();
   TestFloatsRoundTripExactly();

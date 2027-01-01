@@ -1,6 +1,11 @@
 {
-  "commit": "c5d559872b1aaab1f933139c134e8c9d8c23433d",
+  "commit": "c5b189b44ac5fd1fad221666a093438a9efa03c8",
   "scenarios": {
+    "tests/scenarios/balcony_walk_through_doorway.yaml": {
+      "stem": "balcony_walk_through_doorway",
+      "ok": true,
+      "have_video": true
+    },
     "tests/scenarios/bomb_building_collapse_kills_figure.yaml": {
       "stem": "bomb_building_collapse_kills_figure",
       "ok": true,
@@ -713,6 +718,61 @@
     },
     "tests/scenarios/timeline_scrub_replay.yaml": {
       "stem": "timeline_scrub_replay",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/traversal_fire_mid_jump.yaml": {
+      "stem": "traversal_fire_mid_jump",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/traversal_killed_mid_fall.yaml": {
+      "stem": "traversal_killed_mid_fall",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/traversal_killed_mid_jump.yaml": {
+      "stem": "traversal_killed_mid_jump",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/traversal_ledge_climb.yaml": {
+      "stem": "traversal_ledge_climb",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/traversal_roof_drop_to_street.yaml": {
+      "stem": "traversal_roof_drop_to_street",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/traversal_roof_jump.yaml": {
+      "stem": "traversal_roof_jump",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/traversal_roof_jump_parapet.yaml": {
+      "stem": "traversal_roof_jump_parapet",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/traversal_roof_step_climb_parapet.yaml": {
+      "stem": "traversal_roof_step_climb_parapet",
+      "ok": false,
+      "have_video": true
+    },
+    "tests/scenarios/traversal_roof_step_down_parapet.yaml": {
+      "stem": "traversal_roof_step_down_parapet",
+      "ok": true,
+      "have_video": true
+    },
+    "tests/scenarios/traversal_roof_steps.yaml": {
+      "stem": "traversal_roof_steps",
+      "ok": false,
+      "have_video": true
+    },
+    "tests/scenarios/traversal_window_vault.yaml": {
+      "stem": "traversal_window_vault",
       "ok": true,
       "have_video": true
     },

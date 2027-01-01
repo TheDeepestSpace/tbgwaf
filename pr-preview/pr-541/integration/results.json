@@ -1,5 +1,5 @@
 {
- "head": "7af8fa087b52a0701a05d76ca68de2082882ba26",
+ "head": "906f64feb132d3a7259839f4bdf1d2b4a689605f",
  "scenarios": {
   "commit_survives_restart": "pass",
   "delete_game_drops_own_seat": "pass",

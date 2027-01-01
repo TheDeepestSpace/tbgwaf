@@ -64,10 +64,13 @@ struct UrbanFeatures {
   FeatureToggle facades{FeatureMode::On, 0.5f};
   // Visual-only trees on sidewalk-only blocks. Auto behaves like On.
   FeatureToggle trees{FeatureMode::On, 0.5f};
+  // Exterior wall ladders (issue #559) on low buildings; see
+  // MapGeneratorConfig::wallLadderChance. Auto behaves like On.
+  FeatureToggle ladders{FeatureMode::On, 0.5f};
 };
 
 // Name lookups for scenario YAML / env plumbing. UrbanFeatureByName takes
-// lanes/curbs/furniture/terrain/interiors/rail/facades/trees; both return
+// lanes/curbs/furniture/terrain/interiors/rail/facades/trees/ladders; both return
 // null/false for an unknown name. ParseFeatureMode takes auto/off/on.
 FeatureToggle* UrbanFeatureByName(UrbanFeatures* features, const std::string& name);
 bool ParseFeatureMode(const std::string& text, FeatureMode* mode);
@@ -176,6 +179,10 @@ struct MapGeneratorConfig {
   // climb it elsewhere. terrainLevelCount: -1 draws 1-3 per
   // seed; 0 keeps the city flat. Legacy arteryCount=0 stays flat.
   int terrainLevelCount = -1;
+  // Wall ladders (issue #559): P(a low building -- at most six storeys --
+  // gets a roof-access ladder on a windowless stretch of wall), caged or
+  // open at random. Own RNG stream; features.ladders = Off disables them.
+  float wallLadderChance = 0.15f;
   UrbanFeatures features;
 };
 

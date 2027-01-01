@@ -1,4 +1,5 @@
 #include "ai/JevPlanner.h"
+#include "game/Ladder.h"
 
 #include "game/ActionChain.h"
 #include "game/Geometry.h"
@@ -118,6 +119,7 @@ bool RouteToward(const GameLogic& game, const Unit& actor, const glm::vec3& goal
   mesh.Build(scene.obstacles, region, constants::kAgentRadius, &scene.ground,
              &scene.walkSurfaces, &scene.terrainTunnels);
 
+  mesh.SetLadderLinks(IntactLadderLinks(scene));
   mesh.PrepareTraversals(scene.obstacles, origin, actor.runSpeed, budget);
   const float margin = 2.0f * constants::kAgentRadius;
   const auto inWindow = [&](const glm::vec3& p) {

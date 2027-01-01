@@ -164,6 +164,9 @@ struct PaneOverlays {
   // the line itself highlighted; the preview/planned path marks its ride.
   const std::vector<tactics::GameLogic::ZiplineFrontier>* ziplineFrontiers = nullptr;
   const std::vector<tactics::PathRide>* movePreviewRides = nullptr;
+  // Wall ladders (issue #559): where the budget runs out part-way along a
+  // ladder climb, drawn as a boundary bar across the ladder at that rung.
+  std::vector<tactics::GameLogic::LadderMark> ladderMarks;
   bool showShotCone = false;                          // Selected figure is actively choosing a target.
   // Free-aim (issue #129), set while this pane's selected figure is choosing
   // a target: aimShooter gets the acid-green 360-degree LOS surface
@@ -518,6 +521,10 @@ class SceneRenderer {
   LitTriangleMesh deckCasterMesh_;  // Facade-drawn balcony slabs: shadow pass only.
   std::array<LitTriangleMesh, static_cast<size_t>(tactics::Beam::Paint::Count)> beamMeshes_;
   std::vector<tactics::Beam> beamKey_;
+  // Wall ladders (issue #559): every section where it is now (on its wall or
+  // along its fall); rebuilt when that changes.
+  LitTriangleMesh ladderMesh_;
+  unsigned long long ladderKey_ = 0;
   unsigned long long beamOwnersKey_ = 0;
   unsigned long long deckKey_ = 0;
   LitTriangleMesh obstacleMesh_;        // Drawn prisms, recessed openings cut out.

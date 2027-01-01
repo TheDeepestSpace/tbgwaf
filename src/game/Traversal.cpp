@@ -37,9 +37,47 @@ glm::vec3 TraversalLink::Position(float phase) const {
       p.y = glm::mix(from.y, to.y, fall * fall);
       break;
     }
+    case TraversalKind::Ladder: {
+      // Canonical climb up from the lower end: step onto the bottom rung,
+      // straight up the rail line (the lower end's XZ) until the feet reach
+      // the lip, then over it onto the upper end. Climbing down replays it
+      // backwards.
+      const bool down = to.y < from.y;
+      const glm::vec3 lo = down ? to : from, hi = down ? from : to;
+      const float tau = (down ? 1.0f - t : t) * Seconds();
+      const float mount = constants::kLadderMountSeconds;
+      const float climb = std::max(0.0f, sill - lo.y) * constants::kLadderSecondsPerMetre;
+      if (tau <= mount) {
+        p = lo;
+      } else if (tau <= mount + climb) {
+        p = glm::vec3(lo.x, lo.y + (tau - mount) / constants::kLadderSecondsPerMetre, lo.z);
+      } else {
+        const float u = std::clamp((tau - mount - climb) / constants::kLadderOverSeconds, 0.0f, 1.0f);
+        p = glm::mix(lo, hi, glm::smoothstep(0.15f, 0.85f, u));
+        p.y = glm::mix(std::max(sill, lo.y), hi.y, glm::smoothstep(0.55f, 1.0f, u));
+      }
+      break;
+    }
     case TraversalKind::None: break;
   }
   return p;
+}
+
+float TraversalLink::LadderGrip(float phase) const {
+  if (kind != TraversalKind::Ladder) return 0.0f;
+  const float t = std::clamp(phase, 0.0f, 1.0f);
+  if (from == to) {
+    // A remote client's public pose has no ends: on the rungs throughout.
+    return glm::smoothstep(0.0f, 0.02f, t) * (1.0f - glm::smoothstep(0.98f, 1.0f, t));
+  }
+  const bool down = to.y < from.y;
+  const float lower = std::min(from.y, to.y);
+  const float tau = (down ? 1.0f - t : t) * Seconds();
+  const float mount = constants::kLadderMountSeconds;
+  const float climb = std::max(0.0f, sill - lower) * constants::kLadderSecondsPerMetre;
+  return glm::smoothstep(0.0f, mount, tau) *
+         (1.0f - glm::smoothstep(mount + climb, mount + climb + 0.8f * constants::kLadderOverSeconds,
+                                 tau));
 }
 
 float TraversalSpan::Closest(glm::vec3 p) const {
@@ -56,7 +94,8 @@ bool TraversalSpan::Contains(const TraversalLink& link) const {
 }
 
 float TraversalState::Tuck() const {
-  if (!Active()) return 0.0f;
+  // Upright on the rungs: a climber is exposed at full height.
+  if (!Active() || link.kind == TraversalKind::Ladder) return 0.0f;
   if (link.kind == TraversalKind::Window) {
     return glm::smoothstep(0.0f, 0.25f, phase) * (1.0f - glm::smoothstep(0.75f, 1.0f, phase));
   }
@@ -124,7 +163,7 @@ bool ReadTraversal(std::istream& in, TraversalState* state) {
   auto& l = state->link;
   if (!(in >> kind >> state->phase >> l.sill >> l.from.x >> l.from.y >> l.from.z
            >> l.to.x >> l.to.y >> l.to.z)) return false;
-  if (kind < 1 || kind > static_cast<int>(TraversalKind::Drop) ||
+  if (kind < 1 || kind > static_cast<int>(TraversalKind::Ladder) ||
       !(state->phase >= 0.0f && state->phase < 1.0f)) return false;
   l.kind = static_cast<TraversalKind>(kind);
   return true;
@@ -579,6 +618,17 @@ void NavMesh::GenerateLinks(const std::vector<Obstacle>& obstacles) {
       }
     }
   }
+
+  // Wall ladders (issue #559): each intact one (SetLadderLinks) both ways,
+  // as long as its foot and its roof landing are both there to stand on.
+  for (const TraversalLink& up : ladderLinks_) {
+    if (up.kind != TraversalKind::Ladder || !standable(up.from) || !standable(up.to) ||
+        levelAt(XZ(up.to), up.to.y) < 0) {
+      continue;
+    }
+    addPoint(up);
+    addPoint({TraversalKind::Ladder, up.to, up.from, up.sill});
+  }
 }
 
 // Ground hops between portals are visibility edges. Avoid running a
@@ -629,6 +679,9 @@ void NavMesh::PrepareTraversals(const std::vector<Obstacle>& obstacles, glm::vec
       if (closed[i]) continue;
       const TraversalSpan& span = spans_[i];
       const float price = TraversalCost(span.At(0.0f), speed);
+      // A ladder may outlast the turn (issue #559): it only has to be
+      // reached within it. Nothing chains on past the budget (above).
+      const bool ladder = span.kind == TraversalKind::Ladder;
       std::vector<glm::vec3> walk;
       // The nearest take-off; if no straight hop reaches it, try others.
       for (const float u : {span.Closest(from), 0.5f, 0.0f, 1.0f}) {
@@ -640,7 +693,10 @@ void NavMesh::PrepareTraversals(const std::vector<Obstacle>& obstacles, glm::vec
           continue;
         }
         const float arrival = cost + MovePathCost(walk, {}, speed);
-        if (arrival + price > budget || arrival + price >= routes[i].cost) break;
+        if ((ladder ? arrival >= budget : arrival + price > budget) ||
+            arrival + price >= routes[i].cost) {
+          break;
+        }
         auto& route = routes[i];
         route = index >= 0 ? linkRoutes_[done] : LinkRoute{};
         route.cost = arrival + price;
@@ -843,11 +899,14 @@ std::vector<NavMesh::Landing> NavMesh::LandingsWithin(float budget) const {
 }
 
 bool NavMesh::FindMovePath(glm::vec3 start, glm::vec3 goal, float budget,
-                          std::vector<glm::vec3>* path, std::vector<PathRide>* rides) const {
+                          std::vector<glm::vec3>* path, std::vector<PathRide>* rides,
+                          bool ladderOverrun) const {
   rides->clear();
   float best = std::numeric_limits<float>::infinity();
+  float walkAll = std::numeric_limits<float>::infinity();
   if (FindPath(start, goal, path)) {
     const float cost = MovePathCost(*path, {}, routeSpeed_);
+    walkAll = cost;
     if (cost <= budget) best = cost;
   }
   if (TraversalsFrom(start)) {
@@ -883,8 +942,57 @@ bool NavMesh::FindMovePath(glm::vec3 start, glm::vec3 goal, float budget,
     }
   }
   if (std::isfinite(best)) return true;
+  if (ladderOverrun && TraversalsFrom(start) && LadderOverrun(goal, budget, walkAll, path, rides)) {
+    return true;
+  }
   path->clear();
+  rides->clear();
   return false;
+}
+
+std::vector<NavMesh::LadderReach> NavMesh::LadderReaches(float budget) const {
+  std::vector<LadderReach> out;
+  for (const LinkRoute& route : linkRoutes_) {
+    const TraversalSpan& span = spans_[route.span];
+    if (span.kind != TraversalKind::Ladder || route.cost <= budget || route.rides.empty()) continue;
+    const TraversalLink& link = route.rides.back().traversal.link;
+    const float price = TraversalCost(link, routeSpeed_);
+    const float arrival = route.cost - price;
+    if (price <= 0.0f || arrival >= budget) continue;
+    const bool known = std::any_of(out.begin(), out.end(),
+                                   [&](const LadderReach& r) { return r.link == link; });
+    if (!known) out.push_back({link, (budget - arrival) / price});
+  }
+  return out;
+}
+
+bool NavMesh::LadderOverrun(glm::vec3 goal, float budget, float walkAll,
+                            std::vector<glm::vec3>* path, std::vector<PathRide>* rides) const {
+  // Out of reach this turn, but a ladder mounted within it leads towards the
+  // goal: the leg is the climb, ending where the ladder does. What is left
+  // of it carries over into the next turns (the figure stays on the rungs).
+  // Only for a goal level with that end that no walk reaches sooner.
+  float bestScore = std::numeric_limits<float>::infinity();
+  const LinkRoute* chosen = nullptr;
+  for (const LinkRoute& route : linkRoutes_) {
+    const TraversalSpan& span = spans_[route.span];
+    if (span.kind != TraversalKind::Ladder || route.cost <= budget + 1e-3f) continue;
+    const glm::vec3 end = route.path.back();
+    if (std::abs(goal.y - end.y) > 1.0f) continue;
+    float score = route.cost;
+    if (glm::distance(XZ(goal), XZ(end)) > 0.05f) {
+      std::vector<glm::vec3> out;
+      if (!FindPath(end, goal, &out) || out.empty()) continue;
+      score += MovePathCost(out, {}, routeSpeed_);
+    }
+    if (score >= walkAll || score >= bestScore) continue;
+    bestScore = score;
+    chosen = &route;
+  }
+  if (!chosen) return false;
+  *path = chosen->path;
+  *rides = chosen->rides;
+  return true;
 }
 
 }  // namespace tactics

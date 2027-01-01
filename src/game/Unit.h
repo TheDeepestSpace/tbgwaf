@@ -264,11 +264,12 @@ struct Unit {
     return alive && traversal.Active() ? traversal.link.to : position;
   }
 
-  // Climbing and vaulting take both hands: no shooting until the figure is
-  // over. Jumps and drops leave it free to fire in mid-air.
+  // Climbing, vaulting and ladders (issue #559) take both hands: no shooting
+  // until the figure is over. Jumps and drops leave it free to fire in mid-air.
   bool HandsOnLedge() const {
     return traversal.link.kind == TraversalKind::Climb ||
-           traversal.link.kind == TraversalKind::Window;
+           traversal.link.kind == TraversalKind::Window ||
+           traversal.link.kind == TraversalKind::Ladder;
   }
 
   // How far this figure can move in one round's fixed execution window --

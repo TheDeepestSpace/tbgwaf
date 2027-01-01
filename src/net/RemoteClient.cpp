@@ -33,7 +33,7 @@ bool IsHidden(const glm::vec3& p) { return p.x >= kHiddenCoord * 0.5f; }
 TraversalState TraversalPose(const Json& kind, const Json& phase) {
   TraversalState pose;
   const int k = static_cast<int>(kind.AsNumber());
-  if (k > 0 && k <= static_cast<int>(TraversalKind::Drop)) {
+  if (k > 0 && k <= static_cast<int>(TraversalKind::Ladder)) {
     pose.link.kind = static_cast<TraversalKind>(k);
     pose.phase = std::clamp(static_cast<float>(phase.AsNumber()), 0.0f, 1.0f);
   }

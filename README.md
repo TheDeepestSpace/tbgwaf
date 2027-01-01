@@ -205,6 +205,23 @@ second rider waits at the anchor), and a rider can't shoot. Scenarios add
 lines with `map.ziplines: [{from: [x,y,z], to: [x,y,z]}]` and assert an
 out-of-reach move with `expect_unreachable: true`.
 
+Low buildings (at most six storeys) can carry an exterior **wall ladder**
+(issue #559). Placement is seeded, with `MapGeneratorConfig::wallLadderChance`
+(0.15) per eligible building. A ladder goes only on a run of wall with no
+window or door, preferring the rear wall, and runs from a clear landing at
+the foot to a standable roof spot over the parapet. Styles are caged or open,
+picked at random. A climb costs `kLadderMountSeconds` + rise ·
+`kLadderSecondsPerMetre` + `kLadderOverSeconds` (`game/Types.h`), so it is slow.
+A climb longer than the rest of the turn parks the figure on the rungs and it
+goes on next turn. The move boundary draws a bar across the ladder at the
+reachable rung. A figure on a ladder can't shoot, throw or peek, but it can
+be hit, and if it is killed it falls off. Each section is a rigid piece bolted
+to its stretch of wall. When that wall is destroyed the section falls whole
+and the ladder is no longer a climb path. Disable ladders with
+`features.ladders` / `map.generate.features: {ladders: off}`. Scenarios place
+them with `map.ladders: [{base: [x,z], normal: [nx,nz], roof: y, storey: 3,
+parapet: 0, caged: true}]`.
+
 Empty urban blocks now carry **trees** (issue #270): up to 2–4 per block,
 space permitting, with canopies set back behind the wrapping sidewalk.
 Blocks with buildings, furniture or deck structures stay bare; existing

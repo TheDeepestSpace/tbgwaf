@@ -1,0 +1,38 @@
+name: ladder_climb_down
+tags: [movement, ladder]
+description: >
+  Issue #559: a figure climbs down a caged two-storey wall ladder from the roof to the street.
+  Over the lip first (1 s), then down the rungs facing the wall (6 s) and off at the foot: the
+  turn ends part-way down and the figure reaches the street next turn.
+
+map:
+  half_extent: 14
+  obstacles:
+    - {center: [0, 3], half_extent: [3, 3], height: 3}
+    - {center: [0, 3], half_extent: [3, 3], height: 6, base: 3, roof_slab: true}
+  ladders:
+    - {base: [0, 0], normal: [0, -1], roof: 6.05, storey: 3, caged: true}
+
+camera:
+  target: [0, 0]
+  zoom: -6
+
+units:
+  - {id: 0, team: blue, position: [0, 6.05, 2], facing_degrees: 270}
+  - {id: 1, team: red, position: [-11, 0, 11], facing_degrees: 0}
+
+script:
+  - action: move
+    actor: 0
+    destination: [0, 0, -0.55]
+    comment: A street click ends the leg at the ladder's foot.
+  - action: pass
+    actor: 1
+  - action: commit
+  - assert: {unit: 0, position: [0, 2.43, -0.55], tolerance: 0.1, comment: On the rungs, facing the wall}
+  - action: pass
+    actor: 0
+  - action: pass
+    actor: 1
+  - action: commit
+  - assert: {unit: 0, position: [0, 0, -0.55], tolerance: 0.05, comment: Down at the foot}

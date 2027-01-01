@@ -513,16 +513,23 @@ HudActions DrawHud(const GameLogic& game, Team team, bool planning, const PaneRe
           // Two rows: Move / Shoot / Throw, then every peek glyph (greyed
           // unless that side is open -- tactical peek, issue #291: offered
           // while the figure stands beside an open corner) and Pass.
+          // On a wall ladder (issue #559) both hands are on the rungs:
+          // shooting, throwing and peeking are greyed out until it is off.
+          const bool onLadder = tactics::GameLogic::OnLadder(*selected);
+          if (onLadder) ImGui::TextDisabled("On the ladder: hands busy");
           if (IconButton(OrderIcon::Move)) actions.move = true;
           ImGui::SameLine();
+          ImGui::BeginDisabled(onLadder);
           if (IconButton(OrderIcon::Shoot)) actions.shoot = true;
+          ImGui::EndDisabled();
           ImGui::SameLine();
-          ImGui::BeginDisabled(selected->grenades <= 0);
+          ImGui::BeginDisabled(selected->grenades <= 0 || onLadder);
           if (IconButton(OrderIcon::Throw)) actions.throwGrenade = true;
           ImGui::EndDisabled();
           const std::vector<tactics::PeekOption> peekOptions = game.PeekOptionsForSelected();
           for (int side : {0, tactics::kPeekOver, 1}) {
-            const bool open = std::any_of(peekOptions.begin(), peekOptions.end(),
+            const bool open = !onLadder &&
+                              std::any_of(peekOptions.begin(), peekOptions.end(),
                                           [&](const tactics::PeekOption& o) { return o.side == side; });
             ImGui::BeginDisabled(!open);
             if (IconButton(PeekIcon(side))) actions.peek = side;
@@ -1256,14 +1263,16 @@ SquadPanelActions DrawSquadPanel(const GameLogic& game, Team team, bool planning
         }
         return pressed;
       };
+      // Hands on a wall ladder's rungs (issue #559): no shooting, throwing or peeking.
+      const bool handsFree = !tactics::GameLogic::OnLadder(unit);
       Slot(OrderIcon::Move, true, K::Move, 0, 0);
-      Slot(OrderIcon::Shoot, true, K::Shoot, 0, 1);
-      Slot(OrderIcon::Throw, unit.grenades > 0, K::Throw, 0, 2);
+      Slot(OrderIcon::Shoot, handsFree, K::Shoot, 0, 1);
+      Slot(OrderIcon::Throw, unit.grenades > 0 && handsFree, K::Throw, 0, 2);
       const std::vector<tactics::PeekOption> peeks =
           tactics::PeekOptions(game.SightObstacles(), unit.position);
       int col = 0;
       for (int side : {0, tactics::kPeekOver, 1}) {
-        const bool open = std::any_of(peeks.begin(), peeks.end(),
+        const bool open = handsFree && std::any_of(peeks.begin(), peeks.end(),
                                       [&](const tactics::PeekOption& o) { return o.side == side; });
         Slot(PeekIcon(side), open, K::Peek, 1, col++, side);
       }

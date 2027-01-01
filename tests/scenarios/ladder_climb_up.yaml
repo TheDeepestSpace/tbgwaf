@@ -1,0 +1,39 @@
+name: ladder_climb_up
+tags: [movement, ladder]
+description: >
+  Issue #559: a figure climbs an open two-storey wall ladder from the street onto the roof.
+  Walking to the foot (2.45) plus the climb (0.5 s mount, 6 m at 1 m/s, 1 s over the lip:
+  7.5 s = 30 units) overruns the 20-unit turn, so the round ends with the figure on the rungs;
+  it finishes the climb first thing next turn.
+
+map:
+  half_extent: 14
+  obstacles:
+    - {center: [0, 3], half_extent: [3, 3], height: 3}
+    - {center: [0, 3], half_extent: [3, 3], height: 6, base: 3, roof_slab: true}
+  ladders:
+    - {base: [0, 0], normal: [0, -1], roof: 6.05, storey: 3, caged: false}
+
+camera:
+  target: [0, 0]
+  zoom: -6
+
+units:
+  - {id: 0, team: blue, position: [0, 0, -3], facing_degrees: 90}
+  - {id: 1, team: red, position: [-11, 0, 11], facing_degrees: 0}
+
+script:
+  - action: move
+    actor: 0
+    destination: [0, 6.05, 0.55]
+    comment: A roof click ends the leg at the ladder's landing; the climb runs past the turn.
+  - action: pass
+    actor: 1
+  - action: commit
+  - assert: {unit: 0, position: [0, 3.89, -0.55], tolerance: 0.1, comment: Parked mid-ladder at the 5 s mark}
+  - action: pass
+    actor: 0
+  - action: pass
+    actor: 1
+  - action: commit
+  - assert: {unit: 0, position: [0, 6.05, 0.55], tolerance: 0.05, comment: On the roof}

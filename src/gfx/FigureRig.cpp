@@ -645,7 +645,7 @@ namespace {
 FigurePose Animate(const Unit& unit, bool unarmed) {
   const float idlePhase = unit.idleElapsed * (kTwoPi / tactics::constants::kIdleAnimDuration) +
                           unit.id * 0.73f;
-  const float walk = unit.walkBlend;
+  const float walk = unit.traversal.Active() ? 0.0f : unit.walkBlend;
 
   // Retarget the source's human proportions onto the short plush rig. Idle
   // deltas are intentionally tiny; they keep a standing figure alive without
@@ -967,6 +967,32 @@ FigurePose Animate(const Unit& unit, bool unarmed) {
     }
   }
 
+  // Phase is authoritative and stops during planning. Lead with one knee
+  // on a pull-up, tuck both at the apex and compress on impact.
+  float reach = 0.0f;
+  if (unit.traversal.Active()) {
+    const auto& beat = unit.traversal;
+    const float swing = std::sin(glm::pi<float>() * beat.phase);
+    const float tuck = beat.Tuck();
+    const bool pull = beat.link.kind == tactics::TraversalKind::Climb ||
+                      beat.link.kind == tactics::TraversalKind::Window;
+    const float lead = pull ? swing : 0.0f;
+    const float air = beat.link.kind == tactics::TraversalKind::Jump ? swing : 0.0f;
+    reach = lead * (1.0f - SmoothStep01((beat.phase - 0.45f) / 0.5f));
+    leftHip = glm::radians(78.0f * tuck + 40.0f * lead + 24.0f * air);
+    rightHip = glm::radians(72.0f * tuck - 14.0f * air);
+    leftKnee = glm::radians(-12.0f - 110.0f * tuck - 36.0f * lead - 16.0f * air);
+    rightKnee = glm::radians(-12.0f - 118.0f * tuck - 38.0f * air);
+    coverPitch = glm::radians(34.0f * tuck + 14.0f * lead);
+    coverDrop = 0.31f * tuck;
+    bob = 0.0f;
+    // Jumping and dropping leave the weapon free to fire in mid-air.
+    const float heading = unit.shootElapsed >= 0.0f ? unit.VisualYaw() : unit.facingYaw;
+    bodyYaw = heading;
+    legYaw = 0.0f;
+    if (unit.HandsOnLedge()) shot = {};
+  }
+
   const glm::mat4 hipFrame =
       YawFrame(unit.position + peekStep + glm::vec3(0.0f, bob + ride.lift - coverDrop, 0.0f),
                bodyYaw) *
@@ -1070,7 +1096,8 @@ FigurePose Animate(const Unit& unit, bool unarmed) {
     // can double as the IK target space for the support hand below.
     const glm::vec3 leftShoulderPivot(0.0f, kShoulderHeight, -kArmSideOffset);
     const glm::mat4 leftUpperArm =
-        LimbFrame(glm::mat4(1.0f), leftShoulderPivot, leftShoulder, 0.0f, kArmSplay);
+        LimbFrame(glm::mat4(1.0f), leftShoulderPivot,
+                  glm::mix(leftShoulder, glm::radians(88.0f), reach), 0.0f, kArmSplay);
     const glm::mat4 leftForearm = ChildBoneFrame(leftUpperArm, kUpperArmLength, leftElbow);
 
     // The gun arm angles inward as the aim comes up so the support hand can
@@ -1172,9 +1199,10 @@ FigurePose Animate(const Unit& unit, bool unarmed) {
           reach * glm::vec3(std::sin(throwSwing), -std::cos(throwSwing), 0.0f);
       rightHand = glm::mix(rightHand, throwHand, throwWeight);
     }
-    const glm::vec3 leftHand =
+    glm::vec3 leftHand =
         glm::mix(glm::vec3(weaponFig * glm::vec4(WeaponLeftHandLocal(unit.weapon), 1.0f)),
                  handleLeft, ride.armsUp);
+    leftHand = glm::mix(leftHand, glm::vec3(0.41f, kShoulderHeight + 0.12f, -kArmSideOffset), reach);
     // The IK shoulders ride the bladed torso (torsoYaw), which swings the
     // left shoulder forward toward the handguard while aiming.
     right = SolveArm(glm::mat3(blade) * glm::vec3(0, kShoulderHeight, kArmSideOffset),

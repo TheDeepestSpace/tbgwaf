@@ -30,6 +30,16 @@ constexpr float kPi = 3.14159265358979f;
 glm::vec3 HiddenPosition() { return glm::vec3(kHiddenCoord, 0.0f, kHiddenCoord); }
 bool IsHidden(const glm::vec3& p) { return p.x >= kHiddenCoord * 0.5f; }
 
+TraversalState TraversalPose(const Json& kind, const Json& phase) {
+  TraversalState pose;
+  const int k = static_cast<int>(kind.AsNumber());
+  if (k > 0 && k <= static_cast<int>(TraversalKind::Drop)) {
+    pose.link.kind = static_cast<TraversalKind>(k);
+    pose.phase = std::clamp(static_cast<float>(phase.AsNumber()), 0.0f, 1.0f);
+  }
+  return pose;
+}
+
 float LerpAngle(float a, float b, float s) {
   const float d = std::remainder(b - a, 2.0f * kPi);
   return a + d * s;
@@ -305,6 +315,7 @@ void RemoteClient::ApplyState(const Json& state, bool roundEnded) {
       if (static_cast<int>(e["id"].AsNumber(-1)) == u.id) entry = &e;
     }
     u.moving = false;
+    u.traversal = {};
     if (!entry) {
       u.walkBlend = 0.0f;
       u.climbBlend = 0.0f;
@@ -324,6 +335,21 @@ void RemoteClient::ApplyState(const Json& state, bool roundEnded) {
       std::vector<tactics::PlannedAction> list;
       if (tactics::ReadActionList(carry, &list)) u.carry = std::move(list);
     }
+    const auto& beat = (*entry)["traversal"].AsArray();
+    if (beat.size() >= 2) {
+      u.traversal = TraversalPose(beat[0], beat[1]);
+      if (own && beat.size() == 5) {
+        DecodeVec3(beat[2], &u.traversal.link.from);
+        DecodeVec3(beat[3], &u.traversal.link.to);
+        u.traversal.link.sill = static_cast<float>(beat[4].AsNumber());
+      } else {
+        // A visible opponent supplies only the pose, never its destination.
+        u.traversal.link.from = u.traversal.link.to = u.position;
+        u.traversal.link.sill = u.position.y;
+      }
+    }
+    u.knockdownVelocity = glm::vec3(0.0f);
+    if (entry->Has("fall")) DecodeVec3((*entry)["fall"], &u.knockdownVelocity);
     u.facingYaw = static_cast<float>((*entry)["yaw"].AsNumber(u.facingYaw));
     // Own units only (the server keeps enemy supply fogged): a committed
     // throw's spent grenade shows up here after the round.
@@ -338,9 +364,10 @@ void RemoteClient::ApplyState(const Json& state, bool roundEnded) {
       // First seen already down (it fell while hidden): render it settled on
       // the ground, not mid-fall.
       u.knockdownElapsed = constants::kKnockdownMaxSeconds;
-      u.knockdownDrop =
-          std::max(0.0f, u.position.y -
-                             game_->GetScene().ground.HeightAt(u.position.x, u.position.z));
+      u.knockdownDrop = std::max(
+          0.0f, u.position.y - (u.traversal.Active()
+                                    ? tactics::SupportBelow(game_->GetScene(), u.position)
+                                    : game_->GetScene().ground.HeightAt(u.position.x, u.position.z)));
       u.rideTravel = -1.0f;
     }
     // A corpse keeps its frozen animation fields: the ragdoll replays from
@@ -410,6 +437,8 @@ RemoteClient::Playback RemoteClient::ParseRound(const Json& m) const {
         s.knockdownAxis = glm::vec3(a[16].AsNumber(), 0.0, a[17].AsNumber());
         if (glm::length(s.knockdownAxis) > 4.0f) s.knockdownAxis = glm::vec3(0.0f);
       }
+      if (a.size() >= 20) s.traversal = TraversalPose(a[18], a[19]);
+      if (a.size() >= 23) s.momentum = glm::vec3(a[20].AsNumber(), a[21].AsNumber(), a[22].AsNumber());
       frame.units.push_back(s);
     }
     for (const Json& row : f["g"].AsArray()) {
@@ -533,6 +562,10 @@ void RemoteClient::PosePlayback(GameSnapshot* snapOut, const Playback& pb, float
     u.position = pos;
     u.facingYaw = yaw;
     u.moving = sa->moving;
+    u.traversal = sa->traversal;
+    if (u.traversal.Active() && sb && sb->traversal.link.kind == u.traversal.link.kind) {
+      u.traversal.phase = glm::mix(sa->traversal.phase, sb->traversal.phase, s);
+    }
     // Cover pose straight from the server's frames (issue #292): the blend
     // interpolates between samples like the position, so the crouch eases
     // in exactly when the simulated figure's did, mid-round.
@@ -549,8 +582,11 @@ void RemoteClient::PosePlayback(GameSnapshot* snapOut, const Playback& pb, float
       u.knockdownAxis = glm::length(sa->knockdownAxis) > 1e-3f
                             ? sa->knockdownAxis
                             : glm::vec3(std::sin(yaw), 0.0f, -std::cos(yaw));
+      u.knockdownVelocity = sa->momentum;
       u.knockdownDrop = std::max(
-          0.0f, pos.y - game_->GetScene().ground.HeightAt(pos.x, pos.z));
+          0.0f, pos.y - (u.traversal.Active()
+                             ? tactics::SupportBelow(game_->GetScene(), pos)
+                             : game_->GetScene().ground.HeightAt(pos.x, pos.z)));
       u.rideTravel = -1.0f;
       continue;
     }
@@ -573,8 +609,11 @@ void RemoteClient::PosePlayback(GameSnapshot* snapOut, const Playback& pb, float
                             : glm::vec3(std::sin(yaw), 0.0f, -std::cos(yaw));
       // Killed above the ground (a zipline rider): the ragdoll falls the
       // whole way down, as GameLogic::KnockDown computes server-side.
+      u.knockdownVelocity = sa->momentum;
       u.knockdownDrop = std::max(
-          0.0f, pos.y - game_->GetScene().ground.HeightAt(pos.x, pos.z));
+          0.0f, pos.y - (u.traversal.Active()
+                             ? tactics::SupportBelow(game_->GetScene(), pos)
+                             : game_->GetScene().ground.HeightAt(pos.x, pos.z)));
       u.rideTravel = -1.0f;
     }
     if (!u.alive) {
@@ -593,7 +632,7 @@ void RemoteClient::PosePlayback(GameSnapshot* snapOut, const Playback& pb, float
       const float moved = glm::length(glm::vec2(pos.x - before.x, pos.z - before.z));
       u.walkPhase += moved / constants::kWalkStrideLength * 2.0f * kPi;
     }
-    const float target = (u.alive && sa->moving) ? 1.0f : 0.0f;
+    const float target = (u.alive && sa->moving && !u.traversal.Active()) ? 1.0f : 0.0f;
     u.walkBlend += (target - u.walkBlend) * (1.0f - std::exp(-constants::kWalkBlendRate * dt));
     // Climb gait (issue #160), derived locally like the stride: the figure is
     // climbing while it moves on a stair-flight surface.
@@ -788,7 +827,9 @@ void RemoteClient::SendDetonateBomb(float at) {
 int RemoteClient::QueueAction(Action action) {
   action.seq = nextSeq_++;
   lastSentSeq_ = action.seq;
-  Queue(EncodeAction(action));
+  // Exact numbers: the server re-plans these waypoints, and a click at the
+  // edge of the move range must price the same there as it did here.
+  outgoing_.push_back(EncodeAction(action).Dump(/*exact=*/true));
   return action.seq;
 }
 

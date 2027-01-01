@@ -180,6 +180,11 @@ struct ScenarioAssertion {
   // planned. The networked runner checks it on the owning client's mirror
   // and against the server's plan.
   std::optional<std::vector<glm::vec3>> planLegs;
+  // Paired with `unit` (issue #530): `plan_through_gap: [[x0, z0], [x1, z1]]`,
+  // a gap in a wall face (a doorway's jambs). The figure's planned move
+  // crosses the line through the two points at least once, and only between
+  // them -- a route that cuts through the wall beside the gap fails.
+  std::optional<std::pair<glm::vec2, glm::vec2>> planThroughGap;
   float tolerance = 0.05f;
 
   std::optional<Team> visibleToTeam;  // Paired with `visible`.

@@ -347,6 +347,14 @@ ScenarioAssertion ParseAssertion(const YAML::Node& node) {
       assertion.planLegs->push_back(ParseVec3(leg, "assert.plan_legs"));
     }
   }
+  if (node["plan_through_gap"]) {
+    const YAML::Node gap = node["plan_through_gap"];
+    if (!gap.IsSequence() || gap.size() != 2) {
+      throw std::runtime_error("assert.plan_through_gap must be [[x0, z0], [x1, z1]]");
+    }
+    assertion.planThroughGap.emplace(ParseVec2(gap[0], "assert.plan_through_gap"),
+                                     ParseVec2(gap[1], "assert.plan_through_gap"));
+  }
   if (node["tolerance"]) assertion.tolerance = node["tolerance"].as<float>();
   if (node["visible_to"]) {
     assertion.visibleToTeam = ParseTeam(node["visible_to"].as<std::string>(), "assert.visible_to");
@@ -419,14 +427,14 @@ ScenarioAssertion ParseAssertion(const YAML::Node& node) {
   }
 
   if ((assertion.alive || assertion.grenades || assertion.fired || assertion.onCover || assertion.position || assertion.facingDegrees ||
-       assertion.coverPose || assertion.planned || assertion.planLegs ||
+       assertion.coverPose || assertion.planned || assertion.planLegs || assertion.planThroughGap ||
        assertion.visible ||
        assertion.remembered || assertion.ghostAlpha || assertion.chainActions ||
        assertion.carrySeconds || assertion.budgetUsed || assertion.moveRange ||
        assertion.carryType || assertion.peeking || assertion.needsPlan) &&
       !assertion.unit) {
     throw std::runtime_error(
-        "assert checking alive/grenades/fired/on_cover/position/facing_degrees/cover_pose/planned/plan_legs/visible/remembered/ghost_alpha requires 'unit'");
+        "assert checking alive/grenades/fired/on_cover/position/facing_degrees/cover_pose/planned/plan_legs/plan_through_gap/visible/remembered/ghost_alpha requires 'unit'");
   }
   if ((assertion.remembered || assertion.ghostAlpha) && !assertion.rememberedByTeam) {
     throw std::runtime_error("assert 'remembered'/'ghost_alpha' require 'remembered_by'");
@@ -1002,6 +1010,37 @@ void CheckAssertionImpl(const GameLogic& game, const ScenarioAssertion& a, int s
             from = legs[i]->back();
           }
         }
+      }
+      if (a.planThroughGap) {
+        // Every planned leg, polyline by polyline: each strict crossing of
+        // the gap's line must land between its two ends.
+        const auto [g0, g1] = *a.planThroughGap;
+        const glm::vec2 gd = g1 - g0;
+        const auto side = [&](const glm::vec3& p) {
+          return gd.x * (p.z - g0.y) - gd.y * (p.x - g0.x);
+        };
+        std::vector<const std::vector<glm::vec3>*> legs;
+        if (unit->plan.type == PlannedActionType::Move && !unit->plan.movePath.empty()) {
+          legs.push_back(&unit->plan.movePath);
+          for (const auto& leg : unit->plan.queuedLegs) legs.push_back(&leg);
+        }
+        int crossings = 0;
+        for (const auto* leg : legs) {
+          for (size_t k = 0; k + 1 < leg->size(); ++k) {
+            const glm::vec3 p = (*leg)[k], q = (*leg)[k + 1];
+            const float sp = side(p), sq = side(q);
+            if ((sp > 0.0f) == (sq > 0.0f) || sp == sq) continue;
+            ++crossings;
+            const glm::vec3 x = p + (q - p) * (sp / (sp - sq));
+            const float t = glm::dot(glm::vec2(x.x, x.z) - g0, gd) / glm::dot(gd, gd);
+            if (t < 0.0f || t > 1.0f) {
+              Fail(who + " planned path crosses the gap's line at " + ToString(x) +
+                   ", outside the gap " + ToString(glm::vec3(g0.x, 0.0f, g0.y)) + " .. " +
+                   ToString(glm::vec3(g1.x, 0.0f, g1.y)));
+            }
+          }
+        }
+        if (crossings == 0) Fail(who + " planned path never crosses the gap's line");
       }
       if (a.coverPose) {
         static const char* const kPoses[] = {"none", "stand", "crouch", "attack"};

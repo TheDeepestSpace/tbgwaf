@@ -639,6 +639,12 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
   std::vector<double> clientMiB;
   std::vector<double> serverMiB;
   tactics::scenario::PlaybackHooks hooks;
+  // --server: services the rig's sockets after every captured frame, so a
+  // long software-GL render stretch (a rendered round, hold frames, camera
+  // glides) never leaves the server's keepalive pings unanswered -- the
+  // server drops a connection silent for 60 s, which cut videos short with
+  // "blue barrier timed out" (issue #449).
+  std::function<void()> serviceNet;
   // Declared outside the `if`: the hooks below outlive its scope.
   auto writePaneFrames = [&](const PaneGames& games, const ClickMarker* marker) {
     const Uint64 t0 = SDL_GetPerformanceCounter();
@@ -680,6 +686,7 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
       }
     }
     ++framesWritten;
+    if (serviceNet) serviceNet();
   };
   auto writeVideoFrame = [&](const GameLogic& game, const ClickMarker* marker) {
     writePaneFrames({&game, &game}, marker);
@@ -814,11 +821,30 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
     tactics::scenario::ScenarioResult result;
     const std::string room = "vis" + std::to_string(net->nextRoom++);
     std::string error;
+    // The server drops a silent connection after its idle timeout (60 s), and
+    // in-process (timeline) scenarios leave the control tap unpolled for that
+    // long. Notice a dropped tap and reconnect before using it.
+    {
+      std::vector<std::string> sink;
+      net->control.Poll(0, &sink);
+      if (!net->control.open()) {
+        net->control.Close();
+        if (!net->control.Connect(net->server.controlPort, &error)) {
+          result.failures.push_back("control tap reconnect failed: " + error);
+          return result;
+        }
+      }
+    }
     if (!tactics::testing::LoadRoom(net->control, scenario, room, &error)) {
       result.failures.push_back(error);
       return result;
     }
-    tactics::testing::Rig rig(net->server.gamePort, &net->control);
+    tactics::testing::Rig rig(net->server.gamePort, &net->control, &net->server);
+    serviceNet = [&rig] { rig.KeepAlive(); };
+    struct ClearOnExit {
+      std::function<void()>& f;
+      ~ClearOnExit() { f = nullptr; }
+    } clearServiceNet{serviceNet};
     rig.maxPlayoutFrames = kMaxRoundPlaybackSeconds * kVideoFps;
     // Every recorded frame services the sockets first, as the live app's
     // frame loop does. Under software rendering a frame can take seconds;

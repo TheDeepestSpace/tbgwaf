@@ -47,6 +47,9 @@ script:
   - action: timeline_play
     seconds: 2.0
     comment: Late collapse.
+  - action: timeline_play
+    until_tick: 1
+    comment: Play on to the end of the turn.
   - action: camera
     yaw_degrees: -60
     comment: Overview orbit of the damaged building.

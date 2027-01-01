@@ -37,3 +37,6 @@ script:
   - action: timeline_pause
   - assert: {unit: 0, position: [3.17, 3.35, 0], tolerance: 0.15}
   - assert: {unit: 0, alive: false}
+  - action: timeline_play
+    until_tick: 1
+    comment: Play on to the end of the turn.

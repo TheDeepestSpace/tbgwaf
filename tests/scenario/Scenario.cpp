@@ -155,6 +155,10 @@ ScenarioAction ParseAction(const YAML::Node& node) {
   if (kind == "timeline_play") {
     action.kind = ScenarioAction::Kind::TimelinePlay;
     if (node["seconds"]) action.playSeconds = node["seconds"].as<float>();
+    if (node["until_tick"]) action.playUntilTick = node["until_tick"].as<int>();
+    if (node["seconds"] && node["until_tick"]) {
+      throw std::runtime_error("timeline_play takes 'seconds' or 'until_tick', not both");
+    }
     if (node["speed"]) {
       action.playSpeed = node["speed"].as<float>();
       if (action.playSpeed != 1.0f && action.playSpeed != TimelinePlayback::kHalfReplaySpeed) {
@@ -522,12 +526,40 @@ bool ExecuteActionImpl(GameLogic& game, const Scene& scene, const ScenarioAction
     if (!playback.Active()) return Fail("timeline_play: nothing recorded to play");
     // Optional speed sets the (persistent) half-speed toggle; omitted keeps it.
     if (action.playSpeed) playback.SetHalfSpeed(*action.playSpeed < 1.0f);
-    // Advance the replay the way the app's frame loop would, emitting
-    // frames so video mode captures the replay in motion.
-    const float step = hooks.tickSeconds > 0.0f ? hooks.tickSeconds : 0.05f;
-    for (float elapsed = 0.0f; elapsed < action.playSeconds; elapsed += step) {
-      playback.Update(timeline, step);
+    // Advance the replay the way the app's frame loop would (one Update per
+    // frame), emitting frames so video mode captures the replay in motion.
+    // Logic mode steps at the same 30 Hz cadence as the videos so a
+    // mid-replay assert sees the very frame the video pauses on (it used to
+    // step 0.05 s, landing a frame apart on fast falls).
+    const float step = hooks.tickSeconds > 0.0f ? hooks.tickSeconds : constants::kSimStepSeconds;
+    auto Frame = [&] {
       if (hooks.onFrame) hooks.onFrame(playback.Active() ? playback.Game() : game);
+    };
+    if (action.playUntilTick) {
+      // Play on to the end of a turn and pause exactly there (issue #565).
+      const auto& ticks = timeline.Ticks();
+      const int tick = *action.playUntilTick;
+      if (tick < 0 || tick >= static_cast<int>(ticks.size())) {
+        return Fail("timeline_play until_tick " + std::to_string(tick) + " is out of range");
+      }
+      const size_t stop = ticks[tick].frame;
+      if (playback.FrameIndex() >= stop) {
+        return Fail("timeline_play until_tick " + std::to_string(tick) +
+                    " is not ahead of the replay");
+      }
+      while (playback.Playing()) {
+        playback.Update(timeline, step, stop);
+        Frame();
+      }
+      return true;
+    }
+    // A whole number of app frames, counted (not accumulated in float, which
+    // drifted into an extra frame) so the segment is exactly `seconds` long.
+    const int frames =
+        static_cast<int>(std::ceil(action.playSeconds / step - 1e-3f));
+    for (int i = 0; i < frames; ++i) {
+      playback.Update(timeline, step);
+      Frame();
     }
     return true;
   }
@@ -545,7 +577,9 @@ bool ExecuteActionImpl(GameLogic& game, const Scene& scene, const ScenarioAction
 
   if (action.kind == ScenarioAction::Kind::Camera) {
     // A rendering concern only: observers move their view, the state stays.
-    if (hooks.onCamera) hooks.onCamera(game, action);
+    // Glide over what is on screen: the replay while one is showing (it used
+    // to render the live, end-of-turn state here; issue #565).
+    if (hooks.onCamera) hooks.onCamera(playback.Active() ? playback.Game() : game, action);
     return true;
   }
 
@@ -1406,6 +1440,12 @@ ScenarioResult RunScenario(const Scenario& scenario, const PlaybackHooks& caller
 
   auto EmitHoldFrames = [&] {
     if (!hooks.onFrame) return;
+    // A replay that is still playing is never held: in the app its time keeps
+    // running, so a frozen "playing" frame (what this used to emit after
+    // every timeline_play) reads as a stall (issue #565). Its motion is only
+    // emitted by timeline_play itself; once paused, the hold below shows
+    // the pause (and the timeline strip shows Play).
+    if (playback.Playing()) return;
     for (int i = 0; i < std::max(1, hooks.holdFramesAfterAction); ++i) {
       hooks.onFrame(Display());
       // Video mode: planning time passes across the held frames exactly as
@@ -1414,10 +1454,16 @@ ScenarioResult RunScenario(const Scenario& scenario, const PlaybackHooks& caller
       // the cover-pose blend behave as they would live -- a figure that just
       // stopped on a cover tile eases into its crouch/lean right here, not
       // in some test-only tail.
-      if (hooks.tickSeconds > 0.0f && !playback.Active()) {
-        game.Update(hooks.tickSeconds);
-        game.UpdateSightingMemory(hooks.tickSeconds);
-        timeline.Observe(game, hooks.tickSeconds);
+      if (hooks.tickSeconds > 0.0f) {
+        if (!playback.Active()) {
+          game.Update(hooks.tickSeconds);
+          game.UpdateSightingMemory(hooks.tickSeconds);
+          timeline.Observe(game, hooks.tickSeconds);
+        } else {
+          // Paused replay: the app still calls Update every frame, which
+          // only lets ghosts/bullets settle at the live end.
+          playback.Update(timeline, hooks.tickSeconds);
+        }
       }
     }
   };

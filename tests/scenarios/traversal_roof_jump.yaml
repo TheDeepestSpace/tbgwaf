@@ -47,3 +47,6 @@ script:
     seconds: 2.0
   - action: timeline_pause
   - assert: {unit: 0, position: [0.75, 4.7, 0], tolerance: 0.15, comment: Mid-air over the gap at the top of the arc}
+  - action: timeline_play
+    until_tick: 2
+    comment: Play on to the end of the turn.

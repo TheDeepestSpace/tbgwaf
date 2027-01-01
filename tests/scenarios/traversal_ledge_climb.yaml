@@ -44,6 +44,9 @@ script:
     seconds: 0.85
   - action: timeline_pause
   - assert: {unit: 0, position: [-1.98, 0.57, 0], tolerance: 0.15, comment: Mid-climb onto the crate}
+  - action: timeline_play
+    until_tick: 1
+    comment: Play on to the end of the turn.
   - action: timeline_seek
     tick: 1
     comment: Replay turn 2 to show the drop.
@@ -51,3 +54,6 @@ script:
     seconds: 0.55
   - action: timeline_pause
   - assert: {unit: 0, position: [1.88, 0.71, 0], tolerance: 0.15, comment: Mid-drop off the crate}
+  - action: timeline_play
+    until_tick: 2
+    comment: Play on to the end of the turn.

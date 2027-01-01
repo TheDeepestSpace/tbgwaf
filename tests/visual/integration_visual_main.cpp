@@ -358,7 +358,13 @@ class Recorder : public RunnerHooks {
     if (!actor) return;
     actor->dirty = true;
     Emit(1);  // Lays the menu out (and shows it) before the cursor moves in.
-    if (const auto* b = actor->menu.Find(label, std::max(row, 0))) Click(*actor, b->x, b->y);
+    const bool logButton = label == "Download log" || label == "Log";
+    if (logButton) LayOut(*actor);
+    if (const auto* b = actor->menu.Find(label, std::max(row, 0))) {
+      Click(*actor, b->x, b->y);
+    } else if (logButton) {
+      NotDrawn(*actor, label);  // The app would have nothing to press.
+    }
     actor->dirty = true;
   }
 
@@ -389,12 +395,31 @@ class Recorder : public RunnerHooks {
     if (!actor) return;
     actor->dirty = true;
     Emit(1);
+    if (std::string(label) == "Download log") LayOut(*actor);
     if (const glm::vec2* p = actor->hud.FindButton(label)) {
       Click(*actor, p->x, p->y);
     } else if (const auto p = SquadOrderButton(*actor, label)) {
       Click(*actor, p->x, p->y);  // The selected figure's squad card.
+    } else if (std::string(label) == "Download log") {
+      NotDrawn(*actor, label);
     }
     actor->dirty = true;
+  }
+
+  // Without video, Emit skips rendering, so the layouts are stale: draw the
+  // actor's screen once so a press can be checked against what it shows.
+  void LayOut(Actor& actor) {
+    if (options_.video) return;
+    Render(actor);
+    actor.dirty = true;
+  }
+
+  // A press the runner is about to apply on a button this frame did not draw.
+  void NotDrawn(Actor& actor, const std::string& label) {
+    if (!actor.missingPanel.empty()) return;
+    actor.missingPanel = "frame " + std::to_string(frames_) + ": " + actor.name + " pressed \"" +
+                         label + "\", which its screen does not show";
+    std::fprintf(stderr, "%s\n", actor.missingPanel.c_str());
   }
 
   bool OnScreenshot(App& a, const std::string& name, std::string* why) override {
@@ -738,6 +763,10 @@ class Recorder : public RunnerHooks {
         // Actors reach a match through the menus (Create / Join / Resume),
         // which is the app's connectedFromMenu.
         in.leaveRoom = true;
+        // The match's Download log window (main.cpp: server mode), with the
+        // runner's download state; `download_log` clicks its button.
+        in.matchLog = ui::MatchLogInfo{tactics::net::MatchLogTrouble(*a.remote), a.logStatus,
+                                       a.bundleRequest != nullptr};
         ui::PushThermalHudStyle();
         ui::PaneHudResult result = ui::DrawPaneHud(in);
         ui::PopThermalHudStyle();
@@ -781,8 +810,11 @@ class Recorder : public RunnerHooks {
         room.fill = actor.typing ? *actor.typing : a.typedCode;
         room.error = a.error;
         uint32_t seed = 1;
+        // Online play is available, so the app's menus end in Download log.
+        tactics::ui::LogButton log;
+        log.status = a.logStatus;
         tactics::ui::DrawMenu(a.screen, w, h, &seed, /*onlineAvailable=*/true, &room, nullptr,
-                              &games, &actor.menu);
+                              &games, &actor.menu, &log);
       }
       Badge(actor);
     };

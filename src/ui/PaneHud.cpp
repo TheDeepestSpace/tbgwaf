@@ -1,8 +1,18 @@
 #include "ui/PaneHud.h"
 
 #include <imgui.h>
+#include <imgui_internal.h>  // BringWindowToDisplayFront.
 
 namespace ui {
+namespace {
+
+// The small overlay windows (status line, Leave room, Download log) overlap
+// the Round panel / timeline strip: keep them in front every frame, so what
+// shows does not depend on which window ImGui last brought forward (video and
+// --no-video films, and the app after a panel reappears, used to differ).
+void KeepInFront() { ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow()); }
+
+}  // namespace
 
 PaneHudResult DrawPaneHud(const PaneHudInput& in) {
   PaneHudResult out;
@@ -55,6 +65,7 @@ PaneHudResult DrawPaneHud(const PaneHudInput& in) {
     ImGui::Begin("##netstatus", nullptr,
                  ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |
                      ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings);
+    KeepInFront();
     ImGui::TextUnformatted(in.statusText.c_str());
     ImGui::End();
     out.drawn.statusLine = true;
@@ -69,9 +80,41 @@ PaneHudResult DrawPaneHud(const PaneHudInput& in) {
     ImGui::Begin("##leaveroom", nullptr,
                  ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
                      ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove);
+    KeepInFront();
     out.leaveRoomPressed = ImGui::Button("Leave room");
     ImGui::End();
     out.drawn.leaveRoom = true;
+  }
+
+  // Server mode: the match's debug bundle download (issue #532), offered
+  // loudly once something went wrong. Right edge, above the rotation dome
+  // (which holds the corner). The button joins the HUD layout.
+  if (in.matchLog) {
+    const MatchLogInfo& log = *in.matchLog;
+    ImGui::SetNextWindowPos(ImVec2(static_cast<float>(in.rect.x + in.rect.width) - 10.0f,
+                                   static_cast<float>(in.windowHeight) - 170.0f),
+                            ImGuiCond_Always, ImVec2(1.0f, 1.0f));
+    ImGui::SetNextWindowBgAlpha(log.trouble ? 0.85f : 0.5f);
+    ImGui::Begin("##matchlog", nullptr,
+                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+                     ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove);
+    KeepInFront();
+    if (log.trouble) {
+      ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.75f, 0.45f, 1.0f));
+      ImGui::TextUnformatted("Something went wrong? Download the log and send it to us.");
+      ImGui::PopStyleColor();
+    }
+    if (!log.status.empty()) ImGui::TextUnformatted(log.status.c_str());
+    if (log.preparing) {
+      ImGui::TextUnformatted("Preparing log...");
+    } else {
+      out.downloadLogPressed = ImGui::Button("Download log");
+      const ImVec2 lo = ImGui::GetItemRectMin(), hi = ImGui::GetItemRectMax();
+      out.layout.buttons.emplace_back("Download log",
+                                      glm::vec2((lo.x + hi.x) * 0.5f, (lo.y + hi.y) * 0.5f));
+    }
+    ImGui::End();
+    out.drawn.matchLog = true;
   }
   return out;
 }
@@ -96,6 +139,7 @@ const char* MissingPaneHudPanel(const PaneHudInput& in, const PaneHudPanels& dra
   if (in.rotationDome && !drawn.rotationDome) return "rotation dome";
   if (!in.statusText.empty() && !drawn.statusLine) return "net status line";
   if (in.leaveRoom && !drawn.leaveRoom) return "Leave room button";
+  if (in.matchLog && !drawn.matchLog) return "Download log window";
   return "";
 }
 

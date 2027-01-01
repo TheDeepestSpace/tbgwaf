@@ -12,6 +12,7 @@
 //   5. rotation dome     (ui::DrawRotationDome; `rotationDome`, default on)
 //   6. net status line   (server mode: RemoteClient::StatusText(), if any)
 //   7. Leave room button (web client that entered the match from the menu)
+//   8. Download log      (server mode: the match's debug bundle, issue #532)
 // Everything the player sees over a gameplay pane goes through here; what
 // src/main.cpp still draws on its own is listed, with the reason, in
 // tests/hud_tests.cpp (kAppOnlyOverlays), which fails on anything else.
@@ -28,6 +29,13 @@
 #include "ui/Hud.h"
 
 namespace ui {
+
+// The in-match "Download log" window (issue #532), right edge above the dome.
+struct MatchLogInfo {
+  bool trouble = false;   // tactics::net::MatchLogTrouble: show the hint, louder.
+  std::string status;     // Last save ("Saved debug-....json"); empty = none.
+  bool preparing = false; // A bundle is in flight: "Preparing log..." instead of the button.
+};
 
 // The app's "Rotation dome" debug-panel flag starts on (issue #298); callers
 // without a debug panel (the films) use this value.
@@ -54,6 +62,7 @@ struct PaneHudInput {
   int paneId = 0;             // Per-pane ImGui window ids (dome).
   std::string statusText;     // Net status line, bottom centre; empty = none.
   bool leaveRoom = false;     // "Leave room" button, top-left.
+  std::optional<MatchLogInfo> matchLog;  // Download log window; unset = none.
 };
 
 // Which panels actually drew something this frame (a panel the game shows
@@ -66,6 +75,7 @@ struct PaneHudPanels {
   bool rotationDome = false;
   bool statusLine = false;
   bool leaveRoom = false;
+  bool matchLog = false;
 };
 
 struct PaneHudResult {
@@ -76,6 +86,7 @@ struct PaneHudResult {
   SquadPanelLayout squadLayout;
   float roundPanelBottom = 2.0f;  // Round panel's bottom edge (unchanged at game over).
   bool leaveRoomPressed = false;
+  bool downloadLogPressed = false;  // The caller starts the bundle (main.cpp: startDebugBundle).
   PaneHudPanels drawn;
 };
 
@@ -85,7 +96,8 @@ PaneHudResult DrawPaneHud(const PaneHudInput& in);
 // from what was drawn): the HUD and round/game-over panel always; trackers
 // when a living figure the pane shows projects inside the pane; the squad
 // panel when enabled and the team has figures; the timeline once it has a
-// tick; the rotation dome, status line and Leave room button when asked for.
+// tick; the rotation dome, status line, Leave room and Download log when
+// asked for.
 // Returns a short reason naming the first missing panel, or empty.
 const char* MissingPaneHudPanel(const PaneHudInput& in, const PaneHudPanels& drawn);
 

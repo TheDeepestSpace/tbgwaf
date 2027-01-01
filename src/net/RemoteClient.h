@@ -2,6 +2,7 @@
 
 #include <deque>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -10,6 +11,8 @@
 
 #include "game/GameLogic.h"
 #include "game/TurnTimeline.h"
+#include "net/DebugBundle.h"
+#include "net/GamesClient.h"
 #include "net/Json.h"
 #include "net/Protocol.h"
 
@@ -38,6 +41,10 @@ class RemoteClient {
   // the transport-level mem_watch, see SetMemoryWatch).
   RemoteClient(tactics::GameLogic* game, std::string room, std::string intent = "",
                bool spectate = false);
+  // Detaches the debug log's input recorder from the game (if still attached).
+  ~RemoteClient();
+  RemoteClient(const RemoteClient&) = delete;
+  RemoteClient& operator=(const RemoteClient&) = delete;
 
   // Ask the server to seat Jev: "player-v-ai" (we play Blue against Jev's Red)
   // or, with `spectate`, "ai-v-ai" (watch two Jevs). Empty = a normal match.
@@ -141,6 +148,14 @@ class RemoteClient {
   // not the server's, and no later change is shown.
   bool worldOutOfSync() const { return worldOutOfSync_; }
 
+  // Debug bundle (issue #532): this client's half -- the match, its status,
+  // every frame in and out, the world changes applied and refused, a
+  // checksum per round, the player's inputs and the client log lines. Valid
+  // at any moment, whatever the status.
+  Json DebugJson() const;
+  ClientDebugLog& debugLog() { return debug_; }
+  const std::string& token() const { return token_; }
+
  private:
   struct Sample {
     int id = -1;
@@ -194,9 +209,17 @@ class RemoteClient {
     Json finalState;
     std::vector<tactics::WorldChange> world;  // Ordered; applied as the clock passes `at`.
     size_t worldApplied = 0;
+    // Throwers whose grenade was already in flight when the round began
+    // (carried over from last round, issue #513): not a fresh throw beat.
+    std::vector<int> carriedThrowers;
   };
 
-  void Queue(const Json& message) { outgoing_.push_back(message.Dump()); }
+  void Queue(const Json& message) {
+    outgoing_.push_back(message.Dump());
+    debug_.NoteMessage(true, outgoing_.back());
+  }
+  // Applies one change from the server, recording it in the debug log.
+  bool AcceptChange(const tactics::WorldChange& change, bool decoded, const Json* raw);
   // Assigns the next seq, queues the action, and returns that seq.
   int QueueAction(Action action);
   void HandleStart(const Json& m);
@@ -212,7 +235,7 @@ class RemoteClient {
   void ApplyState(const Json& state, bool roundEnded = false);
   // Applies every change of `list` (JSON) the local log does not have yet.
   void ApplyWorldList(const Json& list);
-  void NoteWorldRejected(int id);
+  void NoteWorldRejected(int id, const std::string& reason);
   void ApplyWorldUpTo(Playback* pb, float clock);
   void AdvancePlayback(float dt);
   void SyncPlans();
@@ -263,9 +286,51 @@ class RemoteClient {
   bool memWatch_ = false;
   bool socketOpen_ = false;
   std::deque<MemorySample> serverMemory_;
+  ClientDebugLog debug_;
+  tactics::InputRecorder* previousRecorder_ = nullptr;
 };
 
 // Where unseen enemies are parked in the local mirror (beyond any shot range).
 constexpr float kHiddenCoord = 10000.0f;
+
+// The client half of a debug bundle (net/DebugBundle.h): `remote`'s
+// recording when there is a match client (may be null: a menu), the host's
+// `context` (screen, the My games row, ...) and the build / client log.
+// Without a match client, a `context` "row" (a My games entry: id, seed,
+// map, ctf, team) stands in for the match so the bundle still replays.
+Json DebugClientHalf(const RemoteClient* remote, Json context);
+
+// A "Download log" press (issue #532): the one start path shared by the app
+// (src/main.cpp) and the integration runner, so a filmed press takes the
+// app's own route. What the host knows at the press:
+struct DebugBundlePress {
+  int screen = 0;           // tbgwaf_flow::State, as an int.
+  bool inMatch = false;     // On the gameplay screen.
+  bool onlineMenu = false;  // A game server is configured.
+  int round = 0;            // The page's game round.
+  // The match in progress (server mode), or null. Ignored for a row press.
+  const RemoteClient* match = nullptr;
+  // A My games card's "Log": that stored game, over the list's socket.
+  const GamesClient::Entry* row = nullptr;
+  bool matchSocket = false;  // The match's WebSocket exists (the web build).
+  bool gamesSocket = false;  // My games' socket is open and the list loaded.
+  // Non-empty: there is no server connection at all (the native app), why.
+  std::string noServer;
+  // Tests only: ask for this game instead (another device's game id).
+  std::string gameIdOverride;
+};
+// Which socket the request frame must go out on (with the device token).
+enum class DebugBundleSocket { None, Games, Match };
+struct DebugBundleStart {
+  std::unique_ptr<DebugBundleRequest> request;
+  DebugBundleSocket socket = DebugBundleSocket::None;  // None: already finished.
+};
+DebugBundleStart StartDebugBundle(const DebugBundlePress& press, int64_t nowMs);
+// The status line shown next to the button once a bundle is saved to
+// `where` (empty: the save failed).
+std::string DebugBundleSavedStatus(const DebugBundleRequest& request, const std::string& where);
+// The in-match Download log window shouts its hint: the map out of sync with
+// the server, a refused action, a lost connection.
+bool MatchLogTrouble(const RemoteClient& remote);
 
 }  // namespace tactics::net

@@ -417,8 +417,10 @@ HudActions DrawHud(const GameLogic& game, Team team, bool planning, const PaneRe
         break;
       case InputMode::AwaitingThrowTarget:
         ImGui::TextWrapped(
-            "Click a surface point within throw range to place the landing mark; the arc "
-            "and blast radius preview. Then Throw to confirm. Esc cancels.");
+            "Click a surface point to place the landing mark (past throw range it stops at "
+            "the farthest reachable point); the arc and blast radius preview, dotted where "
+            "it plays out next turn. Shift+scroll or drag the Blast slider to set it off earlier "
+            "(airburst). Then Throw to confirm. Esc cancels.");
         break;
       case InputMode::Executing:
         ImGui::TextWrapped("Round executing: both teams' plans are playing out...");
@@ -545,6 +547,25 @@ HudActions DrawHud(const GameLogic& game, Team team, bool planning, const PaneRe
             ImGui::SameLine();
           }
           if (IconButton(OrderIcon::Cancel)) actions.cancel = true;
+          if (game.Mode() == InputMode::AwaitingThrowTarget) {
+            // Airburst (issue #513): the drag/touch twin of Shift+scroll --
+            // slide left to set the grenade off earlier along its arc.
+            float fuse = game.ThrowAimFuse();
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(6.0f, 8.0f));
+            ImGui::PushStyleVar(ImGuiStyleVar_GrabMinSize, 22.0f);
+            ImGui::SetNextItemWidth(150.0f);
+            if (ImGui::SliderFloat("##blast", &fuse, tactics::constants::kMinThrowFuseSeconds,
+                                   tactics::constants::kGrenadeFuseSeconds, "Blast %.1f s",
+                                   ImGuiSliderFlags_AlwaysClamp)) {
+              actions.throwFuse = fuse;
+            }
+            ImGui::PopStyleVar(2);
+            if (layout) {
+              const ImVec2 mn = ImGui::GetItemRectMin();
+              const ImVec2 mx = ImGui::GetItemRectMax();
+              layout->buttons.emplace_back("Blast", glm::vec2((mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f));
+            }
+          }
         }
         ImGui::End();
 

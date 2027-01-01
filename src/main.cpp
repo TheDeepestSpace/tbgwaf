@@ -47,6 +47,7 @@
 #include "gfx/FigureSkin.h"
 #include "gfx/SceneRenderer.h"
 #include "gfx/VisualPreset.h"
+#include "net/DebugBundle.h"
 #include "net/GamesClient.h"
 #include "net/Protocol.h"
 #include "net/RemoteClient.h"
@@ -101,11 +102,23 @@ EM_JS(void, tbgwaf_bind_canvas, (), {
   // Gesture input SDL doesn't expose: touch pinch/drag and trackpad wheel
   // gestures. Accumulated here, drained once per frame by tbgwaf_take_gesture.
   const c = Module.canvas;
-  const g = Module.tbgwafGesture = {legacyRotate: false, rotX: 0, rotY: 0, zoom: 0, panX: 0, panY: 0, x: 0, active: false};
+  const g = Module.tbgwafGesture = {legacyRotate: false, aimWheel: false, rotX: 0, rotY: 0, zoom: 0, fuse: 0, panX: 0, panY: 0, x: 0, active: false};
   c.style.touchAction = "none";
   // Capture phase + stopImmediatePropagation keeps SDL's own wheel handler
   // from also acting on events we consume.
   c.addEventListener("wheel", (e) => {
+    // Aiming a throw: Shift+scroll (mouse wheel or trackpad) slides the
+    // blast point along the arc (airburst, issue #513), in wheel ticks with
+    // scroll up = later. Browsers often turn Shift+wheel into a horizontal
+    // scroll, so deltaX counts when deltaY is 0. Plain scroll is untouched.
+    if (g.aimWheel && e.shiftKey && !e.ctrlKey) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      const d = e.deltaY !== 0 ? e.deltaY : e.deltaX;
+      g.fuse -= d / (e.deltaMode === 0 ? 100 : e.deltaMode === 1 ? 3 : 1);
+      g.x = e.clientX - c.getBoundingClientRect().left;
+      return;
+    }
     const trackpadScroll = e.deltaMode === 0 && !e.ctrlKey &&
         (e.deltaX !== 0 || !Number.isInteger(e.deltaY) || Math.abs(e.deltaY) < 50);
     if (!e.ctrlKey && !trackpadScroll) return;  // Mouse wheel: SDL zooms as before.
@@ -145,18 +158,26 @@ EM_JS(void, tbgwaf_bind_canvas, (), {
     c.addEventListener(t, (e) => e.preventDefault(), {passive: false});
 });
 
+// While a throw is being aimed, Shift+scroll sets the airburst fuse (see
+// tbgwaf_bind_canvas); plain scroll keeps rotating/zooming the camera.
+EM_JS(void, tbgwaf_set_aim_wheel, (int on), {
+  if (Module.tbgwafGesture) Module.tbgwafGesture.aimWheel = !!on;
+});
+
 // Two-finger touch rotation is only active while the rotation dome is off.
 EM_JS(void, tbgwaf_set_legacy_rotate, (int on), {
   if (Module.tbgwafGesture) Module.tbgwafGesture.legacyRotate = !!on;
 });
 
-// Drains accumulated gesture deltas (CSS px / wheel units). Returns 1 if any.
+// Drains accumulated gesture deltas (CSS px / wheel units; out[4] = the
+// Shift+scroll fuse ticks). Returns 1 if any.
 EM_JS(int, tbgwaf_take_gesture, (float* out), {
   const g = Module.tbgwafGesture;
-  if (!g || (!g.rotX && !g.rotY && !g.zoom)) return 0;
+  if (!g || (!g.rotX && !g.rotY && !g.zoom && !g.fuse)) return 0;
   HEAPF32[out >> 2] = g.rotX; HEAPF32[(out >> 2) + 1] = g.rotY;
   HEAPF32[(out >> 2) + 2] = g.zoom; HEAPF32[(out >> 2) + 3] = g.x;
-  g.rotX = g.rotY = g.zoom = 0;
+  HEAPF32[(out >> 2) + 4] = g.fuse;
+  g.rotX = g.rotY = g.zoom = g.fuse = 0;
   return 1;
 });
 
@@ -436,6 +457,18 @@ EM_JS(void, tbgwaf_ai_local_error, (const char* message), {
 // download.
 EM_JS(void, tbgwaf_download_text, (const char* filename, const char* text), {
   const blob = new Blob([UTF8ToString(text)], {type: "application/x-ndjson"});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = UTF8ToString(filename);
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+});
+// Debug bundle download (issue #532): same as above, as a JSON file.
+EM_JS(void, tbgwaf_download_json, (const char* filename, const char* text), {
+  const blob = new Blob([UTF8ToString(text)], {type: "application/json"});
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
@@ -770,6 +803,30 @@ std::string DownloadReproLog(tactics::ReproRecorder& recorder, const std::string
 #endif
 }
 
+// Hands a finished debug bundle to the user: a browser download on the web,
+// a file (TBGWAF_REPRO_DIR, else the working directory) natively. Returns
+// where it went.
+std::string SaveDebugBundle(const tactics::net::DebugBundleRequest& request) {
+  const std::string filename =
+      tactics::net::DebugBundleFilename(request.gameId(), UtcTimestamp(true));
+  const std::string text = request.Text(UtcTimestamp(false));
+#ifdef __EMSCRIPTEN__
+  tbgwaf_download_json(filename.c_str(), text.c_str());
+  return filename;
+#else
+  std::string path = filename;
+  if (const char* dir = std::getenv("TBGWAF_REPRO_DIR")) path = std::string(dir) + "/" + filename;
+  std::ofstream out(path, std::ios::binary);
+  out << text;
+  if (!out) {
+    tactics::net::ClientLogLine("ERROR", "could not write debug log " + path);
+    return "";
+  }
+  std::fprintf(stderr, "debug log written to %s\n", path.c_str());
+  return path;
+#endif
+}
+
 // Visual preset persistence (issue #515): localStorage on the web, a one-word
 // file in SDL's per-user pref dir natively. TBGWAF_VISUAL_PRESET=dark|light
 // overrides the stored choice at startup (headless runs, screenshots).
@@ -985,6 +1042,8 @@ int main() {
   // can review the match while the other keeps planning (view-only; never
   // posts to the bus).
   std::array<tactics::TimelinePlayback, kMaxPanes> timelinePlayback;
+  // Mouse-wheel airburst input not yet worth a whole fuse step (issue #513).
+  float throwFuseWheel = 0.0f;
   bool halfSpeedToggleRequested = false;
 
   // Builder: the player-built scenes (in memory for the session; the first
@@ -1499,6 +1558,53 @@ int main() {
   // App-level screen (Splash -> Map Select -> gameplay), generated from
   // flow/app_flow.yaml.
   tbgwaf_flow::State screen = tbgwaf_flow::kInitialState;
+  // "Download log" (issue #532): a debug bundle of whatever the client has
+  // right now, plus the server's record when it answers within a few seconds
+  // over whichever socket is open (the match's or My games'). Never blocks:
+  // without a server the client half is saved alone, saying why.
+  enum class BundleSocket { None, Games, Remote };
+  std::unique_ptr<tactics::net::DebugBundleRequest> debugBundle;
+  BundleSocket debugBundleSocket = BundleSocket::None;
+  tactics::ui::LogButton menuLog;   // The menus' button and its status line.
+  std::string matchLogStatus;       // The match panel's.
+  // The press itself goes through tactics::net::StartDebugBundle, the path
+  // the integration films' `download_log` presses take too (issue #540).
+  auto startDebugBundle = [&](int row) {
+    if (debugBundle) return;  // One at a time.
+    tactics::net::DebugBundlePress press;
+    press.screen = static_cast<int>(screen);
+    press.inMatch = screen == tbgwaf_flow::State::Gameplay;
+    press.onlineMenu = !onlineServerUrl.empty();
+    press.round = game.RoundNumber();
+    press.match = remoteMode ? remote.get() : nullptr;
+    const auto& entries = gamesClient.entries();
+    if (row >= 0 && row < static_cast<int>(entries.size())) press.row = &entries[row];
+#ifdef __EMSCRIPTEN__
+    press.matchSocket = remoteMode;
+    press.gamesSocket = gamesSocketOpen && gamesMenu.loaded;
+#else
+    press.noServer = "native build: no server connection";
+#endif
+    tactics::net::DebugBundleStart start = tactics::net::StartDebugBundle(press, SDL_GetTicks());
+    debugBundle = std::move(start.request);
+    debugBundleSocket = BundleSocket::None;
+#ifdef __EMSCRIPTEN__
+    if (start.socket != tactics::net::DebugBundleSocket::None) {
+      tbgwaf_ws_send(debugBundle->RequestFrame(deviceToken).c_str());
+      debugBundleSocket = start.socket == tactics::net::DebugBundleSocket::Match
+                              ? BundleSocket::Remote
+                              : BundleSocket::Games;
+    }
+#endif
+  };
+  // Saves the bundle once it is complete (answer, refusal, closed socket or timeout).
+  auto pollDebugBundle = [&]() {
+    if (!debugBundle || !debugBundle->Poll(SDL_GetTicks())) return;
+    const std::string where = SaveDebugBundle(*debugBundle);
+    menuLog.status = matchLogStatus = tactics::net::DebugBundleSavedStatus(*debugBundle, where);
+    debugBundle.reset();
+    debugBundleSocket = BundleSocket::None;
+  };
 #ifndef __EMSCRIPTEN__
   // TBGWAF_REPRO_LOG=<file>: replay a recorded session (a Builder log, or a
   // registry demo-scene log) into the live game (the turn timeline records
@@ -1678,6 +1784,7 @@ int main() {
           gamesClient.OnOpen();
           for (const std::string& frame : gamesClient.TakeOutgoing()) tbgwaf_ws_send(frame.c_str());
         } else if (event == "C") {
+          if (debugBundle && debugBundleSocket == BundleSocket::Games) debugBundle->OnClose();
           if (gamesClient.OnClose()) {
             syncGameRows();
             gamesMenu.status = "Disconnected: reopen My games to check the delete.";
@@ -1685,6 +1792,7 @@ int main() {
           gamesSocketOpen = false;
           if (!gamesMenu.loaded) gamesMenu.status = "Could not reach the server.";
         } else if (event.size() > 1 && event[0] == 'M') {
+          if (debugBundle && debugBundle->OnMessage(event.substr(1))) continue;
           if (gamesClient.OnMessage(event.substr(1))) {
             gamesMenu.loaded = gamesClient.loaded();
             gamesMenu.confirmDeleteId.clear();
@@ -1709,15 +1817,22 @@ int main() {
         tbgwaf_ws_close();
         gamesClient.OnClose();
         gamesSocketOpen = false;
+        if (debugBundle && debugBundleSocket == BundleSocket::Games) debugBundle->OnClose();
       }
     }
     if (remoteMode) {
       while (char* raw = tbgwaf_ws_next()) {
         const std::string event(raw);
         std::free(raw);
-        if (event == "O") remote->OnOpen();
-        else if (event == "C") remote->OnClose();
-        else if (event.size() > 1 && event[0] == 'M') remote->OnMessage(event.substr(1));
+        if (event == "O") {
+          remote->OnOpen();
+        } else if (event == "C") {
+          if (debugBundle && debugBundleSocket == BundleSocket::Remote) debugBundle->OnClose();
+          remote->OnClose();
+        } else if (event.size() > 1 && event[0] == 'M') {
+          if (debugBundle && debugBundle->OnMessage(event.substr(1))) continue;
+          remote->OnMessage(event.substr(1));
+        }
       }
       if (remote->team()) fixedTeam = remote->team();
       if (remote->ConsumeMatchStarted()) {
@@ -1804,6 +1919,27 @@ int main() {
     auto cameraForPane = [&](int pane) -> gfx::OrbitCamera& {
       return builderEditing ? builderCamera : cameras[pane];
     };
+    // Shift+scroll while aiming a throw (issue #513): slides the blast point
+    // along the arc -- back toward the hand scrolling down (an airburst),
+    // forward up to the full fuse. `ticks` are wheel notches (fractional
+    // for trackpads); whole sim steps only, so fractions accumulate. False
+    // (nothing done) unless `pane`'s team is aiming a throw live.
+    auto aimFuseWheel = [&](int pane, float ticks) {
+      const tactics::Unit* aimer = game.FindUnit(game.SelectedUnitId().value_or(-1));
+      if (builderEditing || game.Mode() != InputMode::AwaitingThrowTarget || !aimer ||
+          aimer->team != paneTeam(pane) || timelinePlayback[pane].Active()) {
+        return false;
+      }
+      constexpr float kFuseSecondsPerTick = 0.1f;
+      const float step = tactics::constants::kSimStepSeconds;
+      throwFuseWheel += ticks * kFuseSecondsPerTick;
+      const float steps = std::trunc(throwFuseWheel / step);
+      if (steps != 0.0f) {
+        throwFuseWheel -= steps * step;
+        game.SetThrowFuse(game.ThrowAimFuse() + steps * step, paneTeam(pane));
+      }
+      return true;
+    };
     std::array<PaneRect, kMaxPanes> paneRects;
     for (int pane = 0; pane < paneCount; ++pane) {
       paneRects[pane] = ComputePaneRect(pane, paneCount, windowWidth);
@@ -1825,19 +1961,22 @@ int main() {
 
 #ifdef __EMSCRIPTEN__
     tbgwaf_set_legacy_rotate(showRotationDome ? 0 : 1);
+    tbgwaf_set_aim_wheel(game.Mode() == InputMode::AwaitingThrowTarget ? 1 : 0);
     {
       // Touch pinch/drag and trackpad scroll/pinch gestures (see
       // tbgwaf_bind_canvas). Scroll/two-finger drag rotates; pinch zooms.
-      float g[4];
+      float g[5];
       if (tbgwaf_take_gesture(g) && !ImGui::GetIO().WantCaptureMouse) {
         constexpr float kRotateSpeed = 0.005f;
         constexpr float kPinchZoom = 0.01f;  // Fraction of distance per unit.
         const float scale = tbgwaf_canvas_css_width() > 0
                                 ? static_cast<float>(windowWidth / tbgwaf_canvas_css_width())
                                 : 1.0f;
-        gfx::OrbitCamera& camera = cameras[PaneForX(static_cast<int>(g[3] * scale), paneCount, windowWidth)];
+        const int gesturePane = PaneForX(static_cast<int>(g[3] * scale), paneCount, windowWidth);
+        gfx::OrbitCamera& camera = cameras[gesturePane];
         camera.Rotate(-g[0] * kRotateSpeed, g[1] * kRotateSpeed);
         camera.Zoom(g[2] * kPinchZoom * camera.TargetDistance());
+        if (g[4] != 0.0f) aimFuseWheel(gesturePane, g[4]);
       }
     }
 #endif
@@ -1974,8 +2113,21 @@ int main() {
 #else
           const float wheelY = static_cast<float>(event.wheel.y);
 #endif
-          gfx::OrbitCamera& camera = cameraForPane(PaneForX(mouseX, paneCount, windowWidth));
-          camera.Zoom(-wheelY * kZoomSpeed * camera.TargetDistance());
+          const int wheelPane = PaneForX(mouseX, paneCount, windowWidth);
+          // Shift+scroll while aiming a throw sets the airburst fuse (issue
+          // #513); any other scroll zooms, aiming or not. Shift often turns
+          // the wheel horizontal (macOS), so x counts when y is 0.
+#if SDL_VERSION_ATLEAST(2, 0, 18)
+          const float wheelX = event.wheel.preciseX;
+#else
+          const float wheelX = static_cast<float>(event.wheel.x);
+#endif
+          const float fuseTicks = wheelY != 0.0f ? wheelY : -wheelX;
+          if (!((SDL_GetModState() & KMOD_SHIFT) && fuseTicks != 0.0f &&
+                aimFuseWheel(wheelPane, fuseTicks))) {
+            gfx::OrbitCamera& camera = cameraForPane(wheelPane);
+            camera.Zoom(-wheelY * kZoomSpeed * camera.TargetDistance());
+          }
         }
       } else if (event.type == SDL_MOUSEBUTTONUP && event.button.button == SDL_BUTTON_LEFT) {
         // A drag that panned the camera must not also fire a click.
@@ -2205,7 +2357,11 @@ int main() {
       // app-only overlay: menu-screens
       std::optional<tbgwaf_flow::Event> flowEvent =
           tactics::ui::DrawMenu(screen, windowWidth, windowHeight, &mapSeed,
-                                !onlineServerUrl.empty(), &roomForm, &builderMenu, &gamesMenu);
+                                !onlineServerUrl.empty(), &roomForm, &builderMenu, &gamesMenu,
+                                nullptr, onlineServerUrl.empty() ? nullptr : &menuLog);
+      if (menuLog.pressed) startDebugBundle(-1);
+      if (gamesMenu.downloadLogIndex >= 0) startDebugBundle(gamesMenu.downloadLogIndex);
+      pollDebugBundle();  // Menu frames return before the gameplay update below.
       if (builderMenu.downloadLastLog) {
         const std::string where = DownloadReproLog(reproRecorder, builderLogSceneId);
         builderStatus = where.empty() ? "Download failed" : "Saved " + where;
@@ -2431,6 +2587,7 @@ int main() {
     // Sighting memory is per-page derived state: tick it unconditionally so
     // a follower (which skips Update() while Executing) still builds it.
     if (remoteMode) remote->Update(dt);
+    pollDebugBundle();
     game.UpdateSightingMemory(dt);
     for (auto& camera : cameras) {
       camera.Update(dt);
@@ -2697,10 +2854,16 @@ int main() {
       // belong to the (single) first pane.
       if (pane == 0 && remoteMode) hudIn.statusText = remote->StatusText();
       hudIn.leaveRoom = pane == 0 && connectedFromMenu;
+      // Debug bundle (issue #532): the match's Download log window.
+      if (pane == 0 && remoteMode) {
+        hudIn.matchLog = ui::MatchLogInfo{tactics::net::MatchLogTrouble(*remote), matchLogStatus,
+                                          debugBundle != nullptr};
+      }
       const ui::PaneHudResult paneHud = ui::DrawPaneHud(hudIn);
 #ifdef __EMSCRIPTEN__
       if (paneHud.leaveRoomPressed) tbgwaf_reload_page();
 #endif
+      if (paneHud.downloadLogPressed) startDebugBundle(-1);
       if (pane == 0) {
         hudLayout0 = paneHud.layout;
         squadPanelLayout = paneHud.squadLayout;
@@ -2775,6 +2938,7 @@ int main() {
             }
           }
           if (hud.shots) game.SetPlannedShotCount(*hud.shots, paneTeam(pane));
+          if (hud.throwFuse) game.SetThrowFuse(*hud.throwFuse, paneTeam(pane));
         }
       }
 

@@ -249,6 +249,7 @@ void TestPaneHudDrawsEveryPanel() {
   in.playback = &playback;
   in.statusText = "Opponent is ready.";
   in.leaveRoom = true;
+  in.matchLog = ui::MatchLogInfo{true, "Saved debug-g1-x.json", false};
   ui::PaneHudResult result;
   for (int i = 0; i < 3; ++i) {  // Auto-resize windows settle over a couple of frames.
     BeginFrame(960.0f, 540.0f);
@@ -263,6 +264,10 @@ void TestPaneHudDrawsEveryPanel() {
   CHECK(result.drawn.statusLine);
   CHECK(result.drawn.leaveRoom);
   CHECK(!result.leaveRoomPressed);
+  CHECK(result.drawn.matchLog);
+  CHECK(!result.downloadLogPressed);
+  // The films move the cursor to it (`download_log` mid-match).
+  CHECK(result.layout.FindButton("Download log") != nullptr);
   CHECK(result.squadLayout.cards.size() == 3);
   CHECK(result.layout.FindButton("Commit Round") != nullptr);
   CHECK(result.layout.FindButton("Live") != nullptr);  // Timeline buttons join the layout.
@@ -290,6 +295,17 @@ void TestPaneHudDrawsEveryPanel() {
   missing = result.drawn;
   missing.leaveRoom = false;
   CHECK(std::string(ui::MissingPaneHudPanel(in, missing)) == "Leave room button");
+  missing = result.drawn;
+  missing.matchLog = false;
+  CHECK(std::string(ui::MissingPaneHudPanel(in, missing)) == "Download log window");
+
+  // A bundle in flight: "Preparing log...", no button to press.
+  in.matchLog->preparing = true;
+  BeginFrame(960.0f, 540.0f);
+  result = ui::DrawPaneHud(in);
+  ImGui::EndFrame();
+  CHECK(result.drawn.matchLog);
+  CHECK(result.layout.FindButton("Download log") == nullptr);
 
   // The app's debug-panel toggle turns the dome off.
   in.rotationDome = false;
@@ -406,7 +422,8 @@ void TestFilmSetsEveryPaneHudInputTheAppSets() {
   };
   const std::set<std::string> app = fields("src/main.cpp", "hudIn");
   const std::set<std::string> film = fields("tests/visual/integration_visual_main.cpp", "in");
-  CHECK(app.count("rotationDome") && app.count("statusText") && app.count("leaveRoom"));
+  CHECK(app.count("rotationDome") && app.count("statusText") && app.count("leaveRoom") &&
+        app.count("matchLog"));
   for (const std::string& field : app) {
     if (!film.count(field)) {
       std::fprintf(stderr, "main.cpp sets PaneHudInput::%s; the film does not\n", field.c_str());
@@ -422,6 +439,38 @@ void TestFilmSetsEveryPaneHudInputTheAppSets() {
   CHECK(domeDefault);
 }
 
+// Issue #544 (after #536): a Download log press starts its bundle through
+// net::StartDebugBundle in both the app and the integration runner, so the
+// filmed `download_log` presses take the app's route (context, socket,
+// "why no server" reason); neither may build a DebugBundleRequest itself.
+void TestDownloadLogPressIsShared() {
+  for (const char* path : {"src/main.cpp", "tests/net/IntegrationRunner.cpp"}) {
+    int starts = 0;
+    for (const std::string& line : ReadLines(path)) {
+      const std::string code = CodeOf(line);
+      if (code.find("StartDebugBundle(press") != std::string::npos) ++starts;
+      if (code.find("make_unique<tactics::net::DebugBundleRequest>") != std::string::npos ||
+          code.find("make_unique<net::DebugBundleRequest>") != std::string::npos ||
+          code.find("DebugClientHalf(") != std::string::npos) {
+        std::fprintf(stderr, "%s builds a debug bundle itself: use net::StartDebugBundle\n  %s\n",
+                     path, line.c_str());
+        CHECK(false && "debug bundle started outside net::StartDebugBundle");
+      }
+    }
+    if (starts != 1) std::fprintf(stderr, "%s: %d net::StartDebugBundle calls\n", path, starts);
+    CHECK(starts == 1);
+  }
+  // The match's press comes from the pane HUD's button.
+  bool pressed = false;
+  for (const std::string& line : ReadLines("src/main.cpp")) {
+    if (CodeOf(line).find("if (paneHud.downloadLogPressed) startDebugBundle(-1);") !=
+        std::string::npos) {
+      pressed = true;
+    }
+  }
+  CHECK(pressed);
+}
+
 int main(int argc, char** argv) {
   IMGUI_CHECKVERSION();
   ImGui::CreateContext();
@@ -435,6 +484,7 @@ int main(int argc, char** argv) {
       TBG_TEST(TestPaneHudDrawsEveryPanel),
       TBG_TEST(TestMainDrawsOverlaysOnlyThroughPaneHud),
       TBG_TEST(TestFilmSetsEveryPaneHudInputTheAppSets),
+      TBG_TEST(TestDownloadLogPressIsShared),
   };
   const bool ok = RunSelectedTests(argc, argv, cases);
   ImGui::DestroyContext();

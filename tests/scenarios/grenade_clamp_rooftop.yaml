@@ -1,0 +1,35 @@
+name: grenade_clamp_rooftop
+tags: [combat, grenade]
+description: >
+  Issue #513: out-of-range clamp. Blue 0 aims at red 1 far beyond the 25 m throw range; the aim
+  locks to the farthest reachable point that way, which is on the roof of the building in
+  between, so the planned arc ends up there and the grenade blasts on the rooftop.
+
+camera:
+  target: [16, 0]
+  zoom: -6
+
+map:
+  half_extent: 40
+  obstacles:
+    - {center: [26, 0], half_extent: [4, 4], height: 6}   # Its roof spans the 25 m mark.
+
+friendly_fire: false
+
+units:
+  - {id: 0, team: blue, position: [0, 0, 0], facing_degrees: 0}
+  - {id: 1, team: red, position: [36, 0, 0], facing_degrees: 0}    # 36 away, past the building.
+  - {id: 2, team: red, position: [-20, 0, 20], facing_degrees: 0}
+
+script:
+  - action: throw
+    description: 36 away -- clamped to 25 m, onto the roof.
+    actor: 0
+    at: [36, 0, 0]
+  - action: pass
+    actor: 1
+  - action: pass
+    actor: 2
+  - action: commit
+  - assert: {unit: 0, grenades: 1}
+  - assert: {unit: 1, alive: true, comment: The blast stays on the roof}

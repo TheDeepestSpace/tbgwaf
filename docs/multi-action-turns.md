@@ -11,6 +11,7 @@ one, so they behave as before.
 | Move | path move cost / run speed (zipline rides priced at `kZiplineCostFactor`) |
 | Peek | fixed `kPeekTotalSeconds` (0.7 out, 1.6 hold, 0.7 back) |
 | Shoot | `shots × weapon interval` (bullet *k* leaves *k* intervals in) |
+| Throw | fixed `kThrowAnimDuration` (0.8 s); the grenade leaves at the start and flies on its own clock |
 | Pass | 0 (ends the chain) |
 
 - The chain starts at t = 0. Each action starts when the previous one ends,
@@ -40,6 +41,12 @@ one, so they behave as before.
   the rest of the chain. A chained shot with more actions behind it gets one
   look at its target: if blocked, it is skipped. A final shot waits for its
   gates as before, and if it never opens fire it is dropped, not carried.
+- **Grenades across the mark** (issue #513): a throw may be chained anywhere
+  in the turn. A grenade still in flight at 5 s hangs frozen in the air
+  through planning (snapshots and server frames carry it) and detonates in
+  the next round on its fixed flight. The planning preview draws the part
+  of the arc, the bounce marks and the blast ring that fall past the mark
+  dotted.
 - Window aim and wall lean are part of the move. The end facing and pitch
   cost no time of their own.
 - Figure overlap (#267/#388): everyone's whole chain is swept on the same
@@ -103,5 +110,7 @@ one, so they behave as before.
 ## Tests
 
 `tests/action_chain_tests.cpp` and `tests/scenarios/turn_*.yaml`.
+`grenade_chain_move_throw_move.yaml` throws mid-chain (move → throw → move)
+and `grenade_chain_next_turn.yaml` throws late enough to blast next turn.
 The zipline-queue scenarios now show a rider frozen mid-walk at 5 s that
 finishes next round.

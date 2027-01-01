@@ -361,6 +361,14 @@ ScenarioAssertion ParseAssertion(const YAML::Node& node) {
         ParseTeam(n["team"].as<std::string>(), "assert.artifact_score.team"), n["count"].as<int>());
   }
   if (node["artifacts_loose"]) assertion.artifactsLoose = node["artifacts_loose"].as<int>();
+  if (node["artifact_marker"]) {
+    const YAML::Node n = node["artifact_marker"];
+    ScenarioAssertion::ArtifactMarkerCheck check;
+    check.team = ParseTeam(n["team"].as<std::string>(), "assert.artifact_marker.team");
+    check.index = n["index"] ? n["index"].as<int>() : 0;
+    check.visible = n["visible"] ? n["visible"].as<bool>() : true;
+    assertion.artifactMarker = check;
+  }
   if (node["flag_visible_to"]) {
     assertion.flagVisibleTo =
         ParseTeam(node["flag_visible_to"].as<std::string>(), "assert.flag_visible_to");
@@ -1123,6 +1131,15 @@ void CheckAssertionImpl(const GameLogic& game, const ScenarioAssertion& a, int s
   if (a.artifactsLoose && game.ArtifactsLoose() != *a.artifactsLoose) {
     Fail("expected artifacts_loose " + std::to_string(*a.artifactsLoose) + " but was " +
          std::to_string(game.ArtifactsLoose()));
+  }
+  if (a.artifactMarker) {
+    const auto& m = *a.artifactMarker;
+    const bool shown = m.index >= 0 && game.ArtifactMarkerVisible(m.team, static_cast<size_t>(m.index));
+    if (shown != m.visible) {
+      Fail("expected artifact " + std::to_string(m.index) + " marker " +
+           (m.visible ? "shown" : "hidden") + " for " + ToString(m.team) + " but it was " +
+           (shown ? "shown" : "hidden"));
+    }
   }
   if (a.flagVisibleTo && !game.FlagVisibleTo(*a.flagVisibleTo)) {
     Fail("expected the flag to be visible to " + ToString(a.flagVisibleTo));

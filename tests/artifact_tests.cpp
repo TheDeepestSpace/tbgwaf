@@ -1,5 +1,5 @@
 // Artifact collection (regular mode): seeded placement, pickup / capacity,
-// drop on death, end-of-game score, pulse-outline visibility rules, and the
+// drop on death, end-of-game score, position-marker visibility rules, and the
 // snapshot round trip.
 
 #include <cmath>
@@ -114,43 +114,40 @@ void TestPickupCapacityAndScore() {
   }
 }
 
-void TestPulseRules() {
+void TestMarkerRules() {
   int checked = 0;
   for (uint32_t seed = 1; seed < 40 && checked < 1; ++seed) {
     const Scene& scene = UrbanWithBuildings(seed);
     if (!HasEnterable(scene)) continue;
     ++checked;
     GameLogic game(scene);
-    const int b = game.Artifacts()[0].building;
-    CHECK(game.ArtifactPulseVisible(Team::Blue, b));
-    CHECK(game.ArtifactPulseVisible(Team::Red, b));
-    CHECK(!game.ArtifactPulseVisible(Team::Red, -1));
-    // Blue picks it up: the outline stops for Blue only.
+    CHECK(game.Artifacts()[0].building >= 0);
+    CHECK(game.ArtifactMarkerVisible(Team::Blue, 0));
+    CHECK(game.ArtifactMarkerVisible(Team::Red, 0));
+    CHECK(!game.ArtifactMarkerVisible(Team::Red, game.Artifacts().size()));
     Unit* blue = nullptr;
     for (Unit& u : const_cast<std::vector<Unit>&>(game.GetScene().units)) {
       if (u.team == Team::Blue) { blue = &u; break; }
     }
     CHECK(blue != nullptr);
-    // Teleport the figure onto the ball (test only).
+    // Teleport the figure onto the ball (test only): carried, the marker is
+    // hidden for both teams (it would track the carrier through walls).
     blue->position = game.Artifacts()[0].position - glm::vec3(0.0f, constants::kArtifactRestHeight, 0.0f);
     game.Update(0.016f);
     CHECK(game.Artifacts()[0].carrierId == blue->id);
-    bool others = false;
-    for (size_t i = 1; i < game.Artifacts().size(); ++i) {
-      others |= game.Artifacts()[i].building == b;
-    }
-    if (!others) {
-      CHECK(!game.ArtifactPulseVisible(Team::Blue, b));
-      CHECK(game.ArtifactPulseVisible(Team::Red, b));
-    }
-    // Dropped (dies) inside a building: the pulse resumes for Blue; outside
-    // (building -1) there is none.
+    CHECK(!game.ArtifactMarkerVisible(Team::Blue, 0));
+    CHECK(!game.ArtifactMarkerVisible(Team::Red, 0));
+    // Dropped (dies) inside a building: the marker is back (unless the team
+    // sees the ball, which makes it a ghost); outside (building -1) never.
     blue->alive = false;
     game.Update(0.016f);
     CHECK(game.Artifacts()[0].carrierId < 0);
     for (int i = 0; i < 100; ++i) game.Update(0.05f);
     const int landed = game.Artifacts()[0].building;
-    CHECK(game.ArtifactPulseVisible(Team::Blue, landed) == (landed >= 0));
+    for (Team t : {Team::Blue, Team::Red}) {
+      const bool known = game.ArtifactGhost(t, 0, nullptr);
+      CHECK(game.ArtifactMarkerVisible(t, 0) == (landed >= 0 && !known));
+    }
   }
   CHECK(checked > 0);
 }
@@ -210,7 +207,7 @@ int main() {
   TestPlacementDeterministic();
   TestNoBuildingsNoArtifacts();
   TestPickupCapacityAndScore();
-  TestPulseRules();
+  TestMarkerRules();
   TestSeenArtifactStaysAsGhost();
   TestSnapshotRoundTrip();
   if (g_failures) {

@@ -156,8 +156,7 @@ struct FlagState {
 // One artifact (regular-mode collectible green ball). Carried (carrierId >= 0:
 // it rides in that figure's backpack) or loose (a ball obeying simple physics
 // until it rests). `building` is the Scene::buildings index it lies in (-1
-// outside); while carried it keeps the last loose value so the opposing team's
-// pulsing outline lead persists (see GameLogic::ArtifactPulseVisible).
+// outside); while carried it keeps the last loose value.
 struct ArtifactState {
   glm::vec3 position{0.0f};
   glm::vec3 velocity{0.0f};
@@ -378,16 +377,18 @@ class GameLogic {
   int ArtifactScore(Team team) const;
   // Loose artifacts still lying on the map.
   int ArtifactsLoose() const;
-  // Pulsing green outline rule for building `building`: some artifact lies
-  // (or last lay) there and is loose (both teams see it), or is carried (only
-  // the team that did NOT pick it up keeps seeing it). Outside: never.
-  bool ArtifactPulseVisible(Team viewer, int building) const;
+  // Pulsing position marker rule (ui::DrawArtifactMarkers): artifact `index`
+  // lies loose inside a building and `viewer` does not yet know its exact
+  // spot (no ghost). Hidden for both teams while carried -- the marker sits
+  // on the ball, so showing it would track the carrier through walls -- and
+  // back once it is dropped indoors. Outdoors: never.
+  bool ArtifactMarkerVisible(Team viewer, size_t index) const;
   // The ball itself follows normal FOV: a loose one is drawn when it is in
   // `team`'s sight (own figures' FOV); a carried one never (it is stowed).
   bool ArtifactVisibleTo(Team team, size_t index) const;
   // Once `team` has seen a loose artifact it stays known (at the spot last
   // seen) until picked up by anyone: true + `position` while it is. Such an
-  // artifact no longer pulses its building (we know where it is).
+  // artifact no longer gets a position marker (we know where it is).
   // Updated by UpdateSightingMemory; not serialized.
   bool ArtifactGhost(Team team, size_t index, glm::vec3* position) const;
   // Re-draws the placement from the match seed (a no-op when disabled).

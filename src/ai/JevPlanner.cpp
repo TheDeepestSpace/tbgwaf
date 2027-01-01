@@ -614,8 +614,8 @@ std::vector<JevCandidate> GenerateCandidateSpecs(const GameLogic& game, Team tea
     candidate.description = "Fall back toward your own deployment area to guard the approach and cover the squad.";
     candidates.push_back(std::move(candidate));
   }
-  // Artifacts: offer the nearest one this team knows of (in its FOV, or in a
-  // building whose green outline it can see) while the backpack has room.
+  // Artifacts: offer the nearest one this team knows of (in its FOV, or
+  // under a building position marker it can see) while the backpack has room.
   if (actor->backpack < constants::kBackpackCapacity) {
     const auto& artifacts = game.Artifacts();
     int bestIdx = -1;
@@ -623,7 +623,7 @@ std::vector<JevCandidate> GenerateCandidateSpecs(const GameLogic& game, Team tea
     for (size_t i = 0; i < artifacts.size(); ++i) {
       const ArtifactState& a = artifacts[i];
       if (a.carrierId >= 0) continue;
-      if (!game.ArtifactVisibleTo(team, i) && !game.ArtifactPulseVisible(team, a.building)) continue;
+      if (!game.ArtifactVisibleTo(team, i) && !game.ArtifactMarkerVisible(team, i)) continue;
       const float d = glm::length(glm::vec2(a.position.x - actor->position.x,
                                             a.position.z - actor->position.z));
       if (d >= 0.3f && d < bestDist) {
@@ -995,7 +995,7 @@ std::string ArtifactsJson(const GameLogic& game, Team team) {
   for (size_t i = 0; i < artifacts.size(); ++i) {
     const ArtifactState& a = artifacts[i];
     if (a.carrierId >= 0) continue;
-    if (!game.ArtifactVisibleTo(team, i) && !game.ArtifactPulseVisible(team, a.building)) continue;
+    if (!game.ArtifactVisibleTo(team, i) && !game.ArtifactMarkerVisible(team, i)) continue;
     out << (first ? "" : ",") << PointJson(a.position);
     first = false;
   }

@@ -165,6 +165,7 @@ bool DumpSees(const Json& dump, Team viewer, int unitId) {
 
 struct AssertionStats {
   int skippedMemory = 0;
+  int skippedArtifactMarker = 0;
 };
 
 void CheckNetAssertion(const Scenario& scenario, Rig& rig, const Json& dump,
@@ -181,6 +182,7 @@ void CheckNetAssertion(const Scenario& scenario, Rig& rig, const Json& dump,
   truth.rememberedByTeam.reset();
   truth.remembered.reset();
   truth.ghostAlpha.reset();
+  truth.artifactMarker.reset();  // Depends on artifact sighting memory; see 5.
   truth.planLegs.reset();  // Plans are not part of the oracle; checked below.
   truth.planThroughGap.reset();
   scenario::CheckAssertion(oracle, truth, step, &result);
@@ -299,6 +301,11 @@ void CheckNetAssertion(const Scenario& scenario, Rig& rig, const Json& dump,
       for (auto& f : mirrorResult.failures) result.failures.push_back("client " + f);
     }
   }
+  // 5. Artifact position markers are not checked here: artifact state is
+  //    not synced to clients (each mirror simulates the balls itself, and
+  //    misses pickups by figures it cannot see), and the marker also hangs
+  //    off artifact sighting memory, which is not serialized either.
+  if (a.artifactMarker) ++stats->skippedArtifactMarker;
   for (auto& f : result.failures) rig.failures.push_back(std::move(f));
 }
 
@@ -528,6 +535,10 @@ int main(int argc, char** argv) {
   if (stats.skippedMemory > 0) {
     std::printf("note: %d sighting-memory assertion(s) with memory_age > 0 are only checked in-process\n",
                 stats.skippedMemory);
+  }
+  if (stats.skippedArtifactMarker > 0) {
+    std::printf("note: %d artifact_marker assertion(s) are only checked in-process (artifact state is not synced)\n",
+                stats.skippedArtifactMarker);
   }
 
   control.Send(R"({"t":"shutdown"})");

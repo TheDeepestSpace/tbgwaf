@@ -5272,17 +5272,11 @@ bool GameLogic::ArtifactGhost(Team viewer, size_t index, glm::vec3* position) co
   return true;
 }
 
-bool GameLogic::ArtifactPulseVisible(Team viewer, int building) const {
-  if (building < 0) return false;
-  for (size_t i = 0; i < artifacts_.size(); ++i) {
-    const ArtifactState& a = artifacts_[i];
-    if (a.building != building) continue;
-    if (ArtifactGhost(viewer, i, nullptr)) continue;  // Location known: ghost instead.
-    if (a.carrierId < 0) return true;
-    const Unit* carrier = FindUnit(a.carrierId);
-    if (carrier && carrier->team != viewer) return true;
-  }
-  return false;
+bool GameLogic::ArtifactMarkerVisible(Team viewer, size_t index) const {
+  if (index >= artifacts_.size()) return false;
+  const ArtifactState& a = artifacts_[index];
+  if (a.carrierId >= 0 || a.building < 0) return false;
+  return !ArtifactGhost(viewer, index, nullptr);  // Location known: ghost instead.
 }
 
 bool GameLogic::ArtifactVisibleTo(Team team, size_t index) const {

@@ -226,6 +226,15 @@ struct ScenarioAssertion {
   std::optional<std::pair<int, int>> artifactsCarried;
   std::optional<std::pair<Team, int>> artifactScore;
   std::optional<int> artifactsLoose;
+  // `artifact_marker: {team: blue, index: 0, visible: true}`: whether that
+  // team's pane shows the pulsing position marker on artifact `index`
+  // (GameLogic::ArtifactMarkerVisible).
+  struct ArtifactMarkerCheck {
+    Team team = Team::Blue;
+    int index = 0;
+    bool visible = true;
+  };
+  std::optional<ArtifactMarkerCheck> artifactMarker;
 
   // Multi-action turns (issue #399), paired with `unit`:
   //   chain_actions: actions planned this turn (planPrefix + plan).

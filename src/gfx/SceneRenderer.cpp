@@ -2833,7 +2833,7 @@ void DrawWireRounded(const Shader& shader, LineMesh& lines, const glm::mat4& vie
 }
 
 // Artifacts: the green ball where this pane's team can see it. (The pulsing
-// building outline is DrawArtifactOutlines, thin lines in the overlay pass.)
+// position marker inside buildings is a HUD overlay: ui::DrawArtifactMarkers.)
 void DrawArtifacts(const Shader& shader, const SphereMesh& sphere,
                    const glm::mat4& viewProj, const glm::mat4& lightSpaceMatrix,
                    const tactics::GameLogic& game, tactics::Team team, bool fogActive) {
@@ -2847,54 +2847,6 @@ void DrawArtifacts(const Shader& shader, const SphereMesh& sphere,
     m = glm::scale(m, glm::vec3(tactics::constants::kArtifactBallRadius * 1.35f));
     DrawLitModel(shader, sphere, viewProj, lightSpaceMatrix, m, glm::vec4(0.2f, 1.0f, 0.35f, 1.0f));
   }
-}
-
-// A subtle pulsing green wireframe (base, roof edge, corner posts) on each
-// building the team knows holds an artifact (GameLogic::ArtifactPulseVisible:
-// stops only for the team that picked it up, resumes if dropped inside a
-// building, never outdoors). Thin lines, not bars.
-void DrawArtifactOutlines(const Shader& unlit, LineMesh& line, const glm::mat4& viewProj,
-                          const tactics::GameLogic& game, tactics::Team team,
-                          float pinnedSeconds) {
-  const auto& artifacts = game.Artifacts();
-  if (artifacts.empty()) return;
-  const tactics::Scene& scene = game.GetScene();
-  const double seconds =
-      pinnedSeconds >= 0.0f
-          ? static_cast<double>(pinnedSeconds)
-          : std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
-  const float pulse = 0.5f + 0.5f * static_cast<float>(std::sin(seconds * 3.2));
-  std::vector<glm::vec3> pts;
-  std::vector<char> done(scene.buildings.size(), 0);
-  for (const tactics::ArtifactState& a : artifacts) {
-    const int b = a.building;
-    if (b < 0 || b >= static_cast<int>(scene.buildings.size()) || done[b]) continue;
-    if (!game.ArtifactPulseVisible(team, b)) continue;
-    done[b] = 1;
-    const tactics::Building& building = scene.buildings[b];
-    if (building.obstacle < 0 || building.obstacle >= static_cast<int>(scene.obstacles.size())) {
-      continue;
-    }
-    const tactics::Obstacle& roof = scene.obstacles[building.obstacle];
-    const std::vector<glm::vec2> footprint = tactics::ObstacleFootprint(roof);
-    const size_t n = footprint.size();
-    if (n < 3) continue;
-    const float yLo = building.baseY + 0.1f;
-    const float yHi = roof.bounds.max.y + 0.1f;
-    for (size_t i = 0; i < n; ++i) {
-      const glm::vec2 p0 = footprint[i];
-      const glm::vec2 p1 = footprint[(i + 1) % n];
-      pts.insert(pts.end(), {{p0.x, yLo, p0.y}, {p1.x, yLo, p1.y},
-                             {p0.x, yHi, p0.y}, {p1.x, yHi, p1.y},
-                             {p0.x, yLo, p0.y}, {p0.x, yHi, p0.y}});
-    }
-  }
-  if (pts.empty()) return;
-  line.SetPoints(pts);
-  unlit.SetMat4("uMVP", viewProj);
-  unlit.SetVec4("uColor", glm::vec4(0.25f + 0.2f * pulse, 0.9f + 0.1f * pulse, 0.3f + 0.2f * pulse,
-                                    0.55f + 0.45f * pulse));
-  line.DrawSegments();
 }
 
 void DrawPlantedFlagDepth(const Shader& shader, const CubeMesh& cube, const SphereMesh& sphere,
@@ -8413,16 +8365,6 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   }
   glDepthMask(GL_TRUE);
   glDisable(GL_BLEND);
-
-  if (!debug.disableArtifacts) {
-    unlitShader_.Use();
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    glDepthMask(GL_FALSE);
-    DrawArtifactOutlines(unlitShader_, pathLine_, viewProj, game, team, debug.artifactPulseSeconds);
-    glDepthMask(GL_TRUE);
-    glDisable(GL_BLEND);
-  }
 
   // Enemy ghosts: 50% see-through figures shown during the turn, fading after it.
   if (fogActive) {

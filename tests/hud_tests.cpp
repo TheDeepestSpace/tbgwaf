@@ -6,6 +6,7 @@
 
 #include <unistd.h>
 
+#include <algorithm>
 #include <cfloat>
 #include <cmath>
 #include <optional>
@@ -169,6 +170,31 @@ void TestTrackerRectHitTesting() {
   CHECK(ui::PickFigureByTracker({near, far}, camera, rect, 540, p) == 10);
 }
 
+// Artifact position marker: a square, centred on the ball, far larger than
+// the ball's own projection (the margin says "roughly here"), growing with
+// the pulse scale.
+void TestArtifactMarkerRect() {
+  gfx::OrbitCamera camera;
+  const ui::PaneRect rect{0, 960};
+  const glm::vec3 at(1.0f, 0.2f, -1.0f);
+  glm::vec2 mn, mx;
+  CHECK(ui::ArtifactMarkerRect(at, 1.0f, camera, rect, 540, &mn, &mx));
+  const glm::vec2 size = mx - mn;
+  CHECK(std::fabs(size.x - size.y) < 0.5f);
+  const glm::vec2 c = ui::WorldToWindow(at, camera, rect, 540);
+  CHECK(glm::length((mn + mx) * 0.5f - c) < 0.5f);
+  // The ball's projected radius, measured along screen-ish axes.
+  float ball = 0.0f;
+  for (const glm::vec3& d : {glm::vec3(1, 0, 0), glm::vec3(0, 1, 0), glm::vec3(0, 0, 1)}) {
+    const glm::vec2 p = ui::WorldToWindow(at + d * tactics::constants::kArtifactBallRadius, camera, rect, 540);
+    ball = std::max(ball, glm::length(p - c));
+  }
+  CHECK(size.x * 0.5f > 3.0f * ball);
+  glm::vec2 bmn, bmx;
+  CHECK(ui::ArtifactMarkerRect(at, 1.2f, camera, rect, 540, &bmn, &bmx));
+  CHECK(bmx.x - bmn.x > size.x);
+}
+
 // Visual presets (issue #515): the Round panel's Visual button opens a
 // popup with only Dark / Light, and a tap on the other preset reports it.
 // Without a preset pointer (the visual goldens) there is no button.
@@ -227,6 +253,7 @@ int main(int argc, char** argv) {
       TBG_TEST(TestSquadPanelReportsCardLayout),
       TBG_TEST(TestSquadPanelCollapsedLayout),
       TBG_TEST(TestTrackerRectHitTesting),
+      TBG_TEST(TestArtifactMarkerRect),
       TBG_TEST(TestVisualPresetPopup),
   };
   const bool ok = RunSelectedTests(argc, argv, cases);

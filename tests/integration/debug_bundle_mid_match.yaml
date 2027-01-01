@@ -1,0 +1,42 @@
+name: debug_bundle_mid_match
+description: >
+  "Download log" mid-match saves one debug bundle with both halves: the client's recording
+  (frames, rounds, world changes) and the server's record of the same game (world log, rounds,
+  plans), and it replays cleanly. On My games the same works per row, for a finished game too,
+  over the list's own socket. Another device asking for that game with its own token gets the
+  client half only: the server refuses it.
+round_limit: 2
+steps:
+  - server: start
+  - app: [alice, bob, carol]
+  - click: {app: alice, button: New Game}
+  - click: {app: alice, button: Regular}
+  - click: {app: alice, button: Urban}
+  - click: {app: alice, button: Online (2 players)}
+  - click: {app: alice, button: New room}
+  - click: {app: bob, button: New Game}
+  - click: {app: bob, button: Regular}
+  - click: {app: bob, button: Urban}
+  - click: {app: bob, button: Online (2 players)}
+  - type_room_code: {app: bob, from: alice}
+  - click: {app: bob, button: Join}
+  - round: {apps: [alice, bob]}
+  - download_log: {app: alice}
+  - assert: {app: alice, bundle_server: true, bundle_game: alice, bundle_rounds: 1, bundle_replays: true}
+  # Mid-planning, after only Bob committed: still a full bundle.
+  - commit: bob
+  - download_log: {app: bob}
+  - assert: {app: bob, bundle_server: true, bundle_game: alice, bundle_rounds: 1}
+  - assert: {app: alice, status: playing, round: 2, peer_ready: true}
+  - round: {apps: [alice]}
+  - assert: {app: alice, game_over: true}
+  # The finished game, from a My games row.
+  - reload: bob
+  - click: {app: bob, button: My games}
+  - assert: {app: bob, games_total: 1, games_finished: 1}
+  - download_log: {app: bob, row: 0}
+  - assert: {app: bob, bundle_server: true, bundle_game: alice, bundle_replays: true}
+  # Carol's device holds no seat in it.
+  - click: {app: carol, button: My games}
+  - download_log: {app: carol, game_of: alice}
+  - assert: {app: carol, bundle_server: false, bundle_server_missing: no such game}

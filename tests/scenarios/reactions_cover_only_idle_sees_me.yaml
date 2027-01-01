@@ -4,8 +4,8 @@ tags: [reactions, reactions-idle-sees-me]
 description: >
   Reactions cover_only x idle_sees_me (issue #492): the blue subject has
   Shoot on sight off, Return fire off, Take cover on; the red figure has all three off.
-  Shot rolls are pinned to hits; a passive red reserve waits outside the room so
-  downing the stimulus doesn't end the game.
+  Shot rolls are pinned to hits; a passive red reserve hides behind its own blocker
+  so downing the stimulus doesn't end the game.
   Red stands in view facing the subject: fires only with Shoot on sight.
 
 reactions:
@@ -14,27 +14,24 @@ reactions:
 shot_rolls: [0.0]
 
 camera:
-  target: [4, 0]
+  target: [1, -2]
   zoom: 14
   yaw_degrees: -135
   pitch_degrees: 30
 
 map:
-  half_extent: 28
+  half_extent: 13
   obstacles:
-    # Room walls.
-    - {center: [0, 6.2], half_extent: [26.4, 0.2], height: 3, climbable: false}
-    - {center: [0, -6.2], half_extent: [26.4, 0.2], height: 3, climbable: false}
-    - {center: [-26.2, 0], half_extent: [0.2, 6.4], height: 3, climbable: false}
-    - {center: [26.2, 0], half_extent: [0.2, 6.4], height: 3, climbable: false}
+    # Reserve blocker: hides the reserve from the subject and the stimulus.
+    - {center: [-7.5, 0], half_extent: [0.3, 4], height: 3, climbable: false}
     # Low barrier south of the subject: the nearest cover to dive to.
-    - {center: [-18, -3], half_extent: [2, 0.4], height: 1, climbable: false}
+    - {center: [0, -1], half_extent: [2, 0.4], height: 1, climbable: false}
 
 units:
-  - {id: 3, team: blue, position: [-18, 0, 0], facing_degrees: 0}
-  - {id: 4, team: red, position: [-8, 0, 0], facing_degrees: 180}
+  - {id: 3, team: blue, position: [0, 0, 2], facing_degrees: 0}
+  - {id: 4, team: red, position: [10, 0, 2], facing_degrees: 180}
   # Reserve: keeps red in the game if the stimulus falls.
-  - {id: 5, team: red, position: [10, 0, -10], facing_degrees: 180}
+  - {id: 5, team: red, position: [-9, 0, 0], facing_degrees: 180}
 
 script:
   - action: pass
@@ -49,5 +46,7 @@ script:
   - assert: {unit: 3, alive: true}
   - assert: {unit: 4, alive: true}
   - assert: {unit: 3, on_cover: false}
-  - assert: {unit: 3, position: [-18, 0, 0], tolerance: 0.05}
+  - assert: {unit: 3, position: [0, 0, 2], tolerance: 0.05}
   - assert: {unit: 5, alive: true}
+  - assert: {unit: 5, remembered_by: blue, remembered: false}
+  - assert: {unit: 5, fired: false}

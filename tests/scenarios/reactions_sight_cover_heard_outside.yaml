@@ -4,8 +4,8 @@ tags: [reactions, reactions-heard-outside]
 description: >
   Reactions sight_cover x heard_outside (issue #492): the blue subject has
   Shoot on sight on, Return fire off, Take cover on; the red figure has all three off.
-  Shot rolls are pinned to hits; a passive red reserve waits outside the room so
-  downing the stimulus doesn't end the game.
+  Shot rolls are pinned to hits; a passive red reserve hides behind its own blocker
+  so downing the stimulus doesn't end the game.
   Same shot from 16.5 m: outside the 15 m hearing radius and nowhere near the subject, so only Shoot on sight fires.
 
 reactions:
@@ -14,34 +14,33 @@ reactions:
 shot_rolls: [0.0]
 
 camera:
-  target: [4, 0]
-  zoom: 14
+  target: [2, -3]
+  zoom: 19
   yaw_degrees: -135
   pitch_degrees: 30
 
 map:
-  half_extent: 28
+  half_extent: 17
   obstacles:
-    # Room walls.
-    - {center: [0, 6.2], half_extent: [26.4, 0.2], height: 3, climbable: false}
-    - {center: [0, -6.2], half_extent: [26.4, 0.2], height: 3, climbable: false}
-    - {center: [-26.2, 0], half_extent: [0.2, 6.4], height: 3, climbable: false}
-    - {center: [26.2, 0], half_extent: [0.2, 6.4], height: 3, climbable: false}
+    # Reserve blocker: hides the reserve from the subject and the stimulus.
+    - {center: [-11.5, -2], half_extent: [0.3, 4], height: 3, climbable: false}
     # Low barrier south of the subject: the nearest cover to dive to.
-    - {center: [-18, -3], half_extent: [2, 0.4], height: 1, climbable: false}
+    - {center: [-4, -3], half_extent: [2, 0.4], height: 1, climbable: false}
+    # Backstop the red fires into: stops the round 5.5 m from it, well clear of the subject.
+    - {center: [12.5, 6.2], half_extent: [1, 0.2], height: 3, climbable: false}
 
 units:
-  - {id: 9, team: blue, position: [-18, 0, 0], facing_degrees: 0}
-  - {id: 10, team: red, position: [-1.5, 0, 0], facing_degrees: 90}
+  - {id: 9, team: blue, position: [-4, 0, 0], facing_degrees: 0}
+  - {id: 10, team: red, position: [12.5, 0, 0], facing_degrees: 90}
   # Reserve: keeps red in the game if the stimulus falls.
-  - {id: 11, team: red, position: [10, 0, -10], facing_degrees: 180}
+  - {id: 11, team: red, position: [-13, 0, -2], facing_degrees: 180}
 
 script:
   - action: pass
     actor: 9
   - action: shoot
     actor: 10
-    at: [-1.5, 0.9, 5.5]
+    at: [12.5, 0.9, 5.5]
   - action: pass
     actor: 11
   - action: commit
@@ -50,5 +49,7 @@ script:
   - assert: {unit: 9, alive: true}
   - assert: {unit: 10, alive: false}
   - assert: {unit: 9, on_cover: false}
-  - assert: {unit: 9, position: [-18, 0, 0], tolerance: 0.05}
+  - assert: {unit: 9, position: [-4, 0, 0], tolerance: 0.05}
   - assert: {unit: 11, alive: true}
+  - assert: {unit: 11, remembered_by: blue, remembered: false}
+  - assert: {unit: 11, fired: false}

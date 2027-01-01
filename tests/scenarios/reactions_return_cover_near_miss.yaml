@@ -4,8 +4,8 @@ tags: [reactions, reactions-near-miss]
 description: >
   Reactions return_cover x near_miss (issue #492): the blue subject has
   Shoot on sight off, Return fire on, Take cover on; the red figure has all three off.
-  Shot rolls are pinned to hits; a passive red reserve waits outside the room so
-  downing the stimulus doesn't end the game.
+  Shot rolls are pinned to hits; a passive red reserve hides behind its own blocker
+  so downing the stimulus doesn't end the game.
   A sniper 40 m out (far outside the hearing radius) puts a round 1.2 m past the subject: a near miss, so Return fire / Take cover react.
 
 reactions:
@@ -14,34 +14,31 @@ reactions:
 shot_rolls: [0.0]
 
 camera:
-  target: [4, 0]
-  zoom: 14
+  target: [3, -4]
+  zoom: 31
   yaw_degrees: -135
   pitch_degrees: 30
 
 map:
   half_extent: 28
   obstacles:
-    # Room walls.
-    - {center: [0, 6.2], half_extent: [26.4, 0.2], height: 3, climbable: false}
-    - {center: [0, -6.2], half_extent: [26.4, 0.2], height: 3, climbable: false}
-    - {center: [-26.2, 0], half_extent: [0.2, 6.4], height: 3, climbable: false}
-    - {center: [26.2, 0], half_extent: [0.2, 6.4], height: 3, climbable: false}
+    # Reserve blocker: hides the reserve from the subject and the stimulus.
+    - {center: [-23.5, 0], half_extent: [0.3, 4], height: 3, climbable: false}
     # Low barrier south of the subject: the nearest cover to dive to.
-    - {center: [-18, -3], half_extent: [2, 0.4], height: 1, climbable: false}
+    - {center: [-16, -1], half_extent: [2, 0.4], height: 1, climbable: false}
 
 units:
-  - {id: 12, team: blue, position: [-18, 0, 0], facing_degrees: 0}
-  - {id: 13, team: red, position: [22, 0, 0], facing_degrees: 180}
+  - {id: 12, team: blue, position: [-16, 0, 2], facing_degrees: 0}
+  - {id: 13, team: red, position: [24, 0, 2], facing_degrees: 180}
   # Reserve: keeps red in the game if the stimulus falls.
-  - {id: 14, team: red, position: [10, 0, -10], facing_degrees: 180}
+  - {id: 14, team: red, position: [-25, 0, 0], facing_degrees: 180}
 
 script:
   - action: pass
     actor: 12
   - action: shoot
     actor: 13
-    at: [-18, 1.2, 1.2]
+    at: [-16, 1.2, 3.2]
   - action: pass
     actor: 14
   - action: commit
@@ -51,3 +48,5 @@ script:
   - assert: {unit: 13, alive: false}
   - assert: {unit: 12, on_cover: true}
   - assert: {unit: 14, alive: true}
+  - assert: {unit: 14, remembered_by: blue, remembered: false}
+  - assert: {unit: 14, fired: false}

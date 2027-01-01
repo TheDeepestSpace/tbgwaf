@@ -682,13 +682,17 @@ void TestJevAdvanceRoutesOffTerrainIsland() {
     game.CommitRound();
     game.Update(10.0f);
   }
+  int descended = 0;
   for (const Unit& unit : game.GetScene().units) {
     if (unit.team != Team::Blue) continue;
     // Off the spawn plateau (the tiers east of it moved with the spilling
-    // block relayout, issue #398, so "ground" is relative to the spawn)...
-    CHECK(unit.position.y < spawn[unit.id].y - 1.0f);
-    CHECK(unit.position.x > spawn[unit.id].x + 10.0f);  // ...and east of the plateau.
+    // block relayout, issue #398, so "ground" is relative to the spawn).
+    // A crossing (#434) can instead carry a figure on to high ground further
+    // east, so only two of the three have to come down.
+    if (unit.position.y < spawn[unit.id].y - 1.0f) ++descended;
+    CHECK(unit.position.x > spawn[unit.id].x + 10.0f);  // East of the plateau.
   }
+  CHECK(descended >= 2);
 }
 
 // Wait is withheld only while no enemy is seen or remembered.

@@ -114,6 +114,45 @@ float PortalCrossingParam(glm::vec2 a, glm::vec2 b, glm::vec2 p, glm::vec2 q, fl
   return std::clamp((w.x * e.y - w.y * e.x) / denom, 0.0f, 1.0f);
 }
 
+// The stretch of boundary two level-adjacent patches share without sharing
+// both its corners: an edge of one lying along an edge of the other (a
+// balcony slab whose inner edge is the middle of a room floor's facade
+// edge). Writes the overlap's XZ ends and returns true when it is longer
+// than a few centimetres and both patches sit at one height along it.
+bool PartialSharedSeam(const WalkSurface& a, const WalkSurface& b, glm::vec2* u, glm::vec2* v) {
+  constexpr float kOnLine = 1e-3f, kLevel = 0.01f, kMinSeam = 0.05f;
+  const size_t na = a.vertices.size(), nb = b.vertices.size();
+  if (na < 3 || nb < 3) return false;
+  for (size_t i = 0; i < na; ++i) {
+    const glm::vec3 a0 = a.vertices[i], a1 = a.vertices[(i + 1) % na];
+    const glm::vec2 p(a0.x, a0.z), d = glm::vec2(a1.x, a1.z) - p;
+    const float len = glm::length(d);
+    if (len < kMinSeam) continue;
+    const glm::vec2 dir = d / len;
+    for (size_t j = 0; j < nb; ++j) {
+      const glm::vec3 b0 = b.vertices[j], b1 = b.vertices[(j + 1) % nb];
+      const glm::vec2 q0 = glm::vec2(b0.x, b0.z) - p, q1 = glm::vec2(b1.x, b1.z) - p;
+      if (std::fabs(dir.x * q0.y - dir.y * q0.x) > kOnLine ||
+          std::fabs(dir.x * q1.y - dir.y * q1.x) > kOnLine) {
+        continue;
+      }
+      const float t0 = std::max(0.0f, std::min(glm::dot(q0, dir), glm::dot(q1, dir)));
+      const float t1 = std::min(len, std::max(glm::dot(q0, dir), glm::dot(q1, dir)));
+      if (t1 - t0 < kMinSeam) continue;
+      const glm::vec2 s0 = p + dir * t0, s1 = p + dir * t1;
+      bool level = true;
+      for (const glm::vec2& s : {s0, s1}) {
+        level &= std::fabs(SurfaceHeightAt(a, s.x, s.y) - SurfaceHeightAt(b, s.x, s.y)) < kLevel;
+      }
+      if (!level) continue;
+      *u = s0;
+      *v = s1;
+      return true;
+    }
+  }
+  return false;
+}
+
 // True if axis-aligned rectangle `cell` and `rect` share a border segment of
 // positive length (touching along one axis while overlapping on the other).
 bool RectsAdjacent(const NavCell& cell, const AABB& rect) {
@@ -1709,8 +1748,16 @@ glm::vec3 SurfaceTransition(const WalkSurface& a, const WalkSurface& b) {
         }
       }
     }
+    glm::vec2 seamU, seamV;
     if (count) {
       transition /= static_cast<float>(count);
+    } else if (PartialSharedSeam(a, b, &seamU, &seamV)) {
+      // Part of an edge shared (a balcony's doorway): its middle, whichever
+      // way round. The contained-vertex fallback below only finds it from
+      // the slab side; from the floor side it fell back to the centres'
+      // midpoint and the leg from there cut through the wall (issue #530).
+      const glm::vec2 m = 0.5f * (seamU + seamV);
+      transition = glm::vec3(m.x, 0.0f, m.y);
     } else {
       for (const glm::vec3& v : a.vertices) {
         if (SurfaceContainsXZ(b, v.x, v.z)) {
@@ -1890,11 +1937,28 @@ bool NavMesh::FindRoutePath(const std::vector<int>& route, glm::vec3 start, glm:
         if (glm::distance(av, bv) < 1e-3f) shared.push_back((av + bv) * 0.5f);
       }
     }
+    glm::vec2 u, v;
+    bool seam = false;
     if (shared.size() == 2) {
-      // Full shared seam: a funnel portal, oriented left/right for the
-      // direction of travel (from the previous portal, or the funnel start).
-      const glm::vec2 u(shared[0].x, shared[0].z);
-      const glm::vec2 v(shared[1].x, shared[1].z);
+      u = glm::vec2(shared[0].x, shared[0].z);
+      v = glm::vec2(shared[1].x, shared[1].z);
+      seam = true;
+    } else if (PartialSharedSeam(a, b, &u, &v)) {
+      // Part of an edge only (a balcony's doorway in a room's facade edge):
+      // the seam ends sit on the jambs, so keep the portal a figure's radius
+      // clear of them -- never collapsing it -- or the funnel shaves the wall.
+      const float len = glm::distance(u, v);
+      const float inset = std::min(constants::kAgentRadius, 0.5f * len - 0.05f);
+      const glm::vec2 dir = (v - u) / len;
+      if (inset > 0.0f) {
+        u += dir * inset;
+        v -= dir * inset;
+      }
+      seam = true;
+    }
+    if (seam) {
+      // Shared seam: a funnel portal, oriented left/right for the direction
+      // of travel (from the previous portal, or the funnel start).
       const glm::vec2 mid = (u + v) * 0.5f;
       const glm::vec2 ref = portals.empty()
                                 ? glm::vec2(from.x, from.z)

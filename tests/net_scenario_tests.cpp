@@ -162,6 +162,7 @@ void CheckNetAssertion(const Scenario& scenario, Rig& rig, const Json& dump,
   truth.remembered.reset();
   truth.ghostAlpha.reset();
   truth.planLegs.reset();  // Plans are not part of the oracle; checked below.
+  truth.planThroughGap.reset();
   scenario::CheckAssertion(oracle, truth, step, &result);
 
   // 1b. Remaining move plan (issue #470): the server's own plan, and the
@@ -196,6 +197,23 @@ void CheckNetAssertion(const Scenario& scenario, Rig& rig, const Json& dump,
     mirror.unit = a.unit;
     mirror.planLegs = a.planLegs;
     mirror.tolerance = a.tolerance;
+    ScenarioResult mirrorResult;
+    scenario::CheckAssertion(rig.For(owner).game, mirror, step, &mirrorResult);
+    for (auto& f : mirrorResult.failures) {
+      result.failures.push_back(std::string(net::TeamName(owner)) + " client " + f);
+    }
+  }
+  // 1c. The planned route's crossing of a wall gap (issue #530), on the
+  //     owning client's mirror of the plan.
+  if (a.unit && a.planThroughGap) {
+    Team owner = Team::Blue;
+    for (const Json& e : dump["units"].AsArray()) {
+      if (static_cast<int>(e["id"].AsNumber(-1)) != *a.unit) continue;
+      if (const auto team = net::ParseTeamName(e["team"].AsString())) owner = *team;
+    }
+    ScenarioAssertion mirror;
+    mirror.unit = a.unit;
+    mirror.planThroughGap = a.planThroughGap;
     ScenarioResult mirrorResult;
     scenario::CheckAssertion(rig.For(owner).game, mirror, step, &mirrorResult);
     for (auto& f : mirrorResult.failures) {

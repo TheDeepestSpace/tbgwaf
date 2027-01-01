@@ -85,6 +85,10 @@ class InputRecorder {
   // Free-form simulation log line (a shot fired, a figure knocked down, a
   // round finished), emitted while an input is being applied.
   virtual void OnLog(const GameLogic& game, const std::string& message) = 0;
+  // False: ImportState / ImportTeamPlans events arrive without their
+  // snapshot text (serializing it every frame is costly; a recorder that
+  // skips those ops should say so).
+  virtual bool WantsSnapshots() const { return true; }
 };
 
 enum class InputMode {

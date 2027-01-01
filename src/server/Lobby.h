@@ -99,6 +99,16 @@ class Lobby {
     std::string tokens[2];   // Device tokens by Team, as sent on join.
     int turn = 1;            // Next round to resolve, from 1 (the store's round numbering).
     std::string lastRound[2];  // Latest resolved round message per team (resume).
+    // Debug bundles: every round resolved since this room's match started
+    // (stored games also have them in the store).
+    struct RoundRecord {
+      int round = 0;
+      std::string stateHash;
+      net::Json states[3];  // Blue's / Red's fogged state, the unfiltered one.
+      net::Json orders[2];  // Each team's committed plans + reactions.
+    };
+    std::vector<RoundRecord> history;
+    int64_t startedMs = 0;
   };
   struct Member {
     std::string room;
@@ -117,6 +127,16 @@ class Lobby {
   // delete_game: drops the token's seat in a stored game (GameStore::Forget),
   // then answers with the refreshed list, like my_games.
   void HandleDeleteGame(int conn, const net::Json& message);
+  // debug_bundle (issue #532): the server's record of one game, for a seat of
+  // it only -- by stored game id + that seat's device token, or (no game id)
+  // the room this connection plays in. See DebugRecord.
+  void HandleDebugBundle(int conn, const net::Json& message);
+  // `room` (live, may be null) and/or `game` (stored, may be null) seen from
+  // `seat`: build, seed, world log, per-round states and plans, squads and
+  // this game's server log lines. Until the game is over only `seat`'s own
+  // view is included (fogged states, own plans), so a mid-match download
+  // reveals nothing the player could not already see.
+  net::Json DebugRecord(const Room* room, const GameStore::Game* game, Team seat) const;
   // Replays a stored active game into a room (false if the room name is taken or
   // the replay fails).
   bool LoadStoredRoom(const GameStore::Game& game);

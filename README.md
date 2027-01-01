@@ -673,6 +673,14 @@ matches in SQLite so they survive reconnects and restarts; the menu gets
 The `integration` scenario suite (`tests/integration/`, ctest `integration_tests`)
 exercises this against a real server.
 
+**Debug logs:** **Download log** (in every online match, on the menus, and as **Log** on
+each My games card) saves a debug bundle: the client's recording of the game (frames in and
+out, world changes applied and refused, per-round checksums, inputs, warnings) plus the
+server's record of it when the server answers in time; a seat of the game only.
+`build/tactics_debug_bundle_replay <bundle.json>` replays the server's world log on the
+client's map and reports the first change that does not apply. See
+[docs/debug-bundle.md](docs/debug-bundle.md).
+
 `-DTBGWAF_BUILD_CLIENT=OFF` skips the SDL2/GLES app and GL-based tests;
 `-DTBGWAF_BUILD_SERVER=OFF` skips the server. Both default to ON.
 

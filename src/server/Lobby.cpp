@@ -4,6 +4,9 @@
 #include <chrono>
 #include <cstdio>
 
+#include "game/MapGenerator.h"
+#include "game/ReproLog.h"
+#include "net/DebugBundle.h"
 #include "net/SceneSpec.h"
 #include "server/Log.h"
 
@@ -14,6 +17,13 @@ using net::Json;
 namespace {
 
 constexpr int kMaxBotRetries = 3;  // Automatic Jev re-asks in a human-v-Jev match.
+
+// Wall clock (ms since the epoch), the log ring's time base.
+int64_t WallMs() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::system_clock::now().time_since_epoch())
+      .count();
+}
 
 bool ValidRoomName(const std::string& s) {
   if (s.empty() || s.size() > 32) return false;
@@ -87,6 +97,10 @@ void Lobby::OnMessage(int conn, const std::string& text) {
   }
   if (message["t"].IsString() && message["t"].AsString() == "delete_game") {
     HandleDeleteGame(conn, message);
+    return;
+  }
+  if (message["t"].IsString() && message["t"].AsString() == "debug_bundle") {
+    HandleDebugBundle(conn, message);
     return;
   }
   auto it = members_.find(conn);
@@ -316,8 +330,12 @@ void Lobby::StartMatch(Room& room) {
   // A new match: answers still in flight belong to the old one.
   room.id = nextRoomId_++;
   room.nextBotMs = 0;
-  log::Info("room %s: match started (mode=%s, seed=%u, rooms=%zu)", room.name.c_str(),
-            room.botMode.empty() ? "pvp" : room.botMode.c_str(), room.session->seed(), rooms_.size());
+  room.history.clear();
+  room.startedMs = WallMs();
+  log::Info("room %s: match started (mode=%s, seed=%u, map=%s, game=%s, rooms=%zu)", room.name.c_str(),
+            room.botMode.empty() ? "pvp" : room.botMode.c_str(), room.session->seed(),
+            room.session->mapKind().empty() ? "default" : room.session->mapKind().c_str(),
+            room.gameId.empty() ? "-" : room.gameId.c_str(), rooms_.size());
   for (BotSeat& seat : room.bot) {
     seat.inFlight = false;
     seat.error.clear();
@@ -411,7 +429,13 @@ void Lobby::MaybeRunRound(Room& room) {
   GameSession& session = *room.session;
   if (!session.BothReady()) return;
   const auto t0 = NowMs();
+  Room::RoundRecord record;
+  record.round = session.game().RoundNumber();
+  for (int ti = 0; ti < 2; ++ti) record.orders[ti] = session.OrdersFor(static_cast<Team>(ti));
   const auto reports = session.RunRound();
+  record.stateHash = session.StateChecksum();
+  for (int i = 0; i < 3; ++i) record.states[i] = reports[i]["state"];
+  room.history.push_back(std::move(record));
   PersistTurn(room, reports);
   const auto roundMs = NowMs() - t0;
   // The server is single-threaded: a slow round stalls every other room.
@@ -831,17 +855,18 @@ void Lobby::PersistNewGame(Room& room) {
   game.ctf = room.session->ctf();
   game.roundLimit = room.session->roundLimit();
   if (!gameStore_->CreateGame(game, blue, red)) {
-    std::fprintf(stderr, "tbgwaf_server: cannot store game: %s\n", gameStore_->error().c_str());
+    log::Error("room %s: cannot store game: %s", room.name.c_str(), gameStore_->error().c_str());
     return;
   }
   room.gameId = game.id;
+  log::Info("room %s: stored as game %s", room.name.c_str(), game.id.c_str());
 }
 
 void Lobby::PersistCommit(Room& room, Team team) {
   if (room.gameId.empty()) return;
   if (!gameStore_->PutOrders(room.gameId, room.turn, static_cast<int>(team),
                              room.session->OrdersFor(team).Dump(/*exact=*/true))) {
-    std::fprintf(stderr, "tbgwaf_server: cannot store orders: %s\n", gameStore_->error().c_str());
+    log::Error("game %s: cannot store orders: %s", room.gameId.c_str(), gameStore_->error().c_str());
   }
 }
 
@@ -858,7 +883,7 @@ void Lobby::PersistTurn(Room& room, const std::array<Json, 3>& reports) {
   const std::string winner =
       !over ? "" : (session.game().Winner() ? net::TeamName(*session.game().Winner()) : "none");
   if (!gameStore_->PutTurn(room.gameId, turn, over, winner)) {
-    std::fprintf(stderr, "tbgwaf_server: cannot store turn: %s\n", gameStore_->error().c_str());
+    log::Error("game %s: cannot store turn: %s", room.gameId.c_str(), gameStore_->error().c_str());
   }
 }
 
@@ -912,8 +937,7 @@ bool Lobby::LoadStoredRoom(const GameStore::Game& game) {
   int nextTurn = 1;
   auto session = ReplayGame(game, true, &nextTurn, &error);
   if (!session) {
-    std::fprintf(stderr, "tbgwaf_server: game %s not restored: %s\n", game.id.c_str(),
-                 error.c_str());
+    log::Error("game %s not restored: %s", game.id.c_str(), error.c_str());
     return false;
   }
   Room& room = rooms_[game.room];
@@ -982,6 +1006,7 @@ void Lobby::Resume(int conn, const std::string& gameId, const std::string& token
   }
   seatConn = conn;
   members_[conn] = Member{room->name, seat};
+  log::Info("game %s: %s resumed (conn %d)", gameId.c_str(), net::TeamName(seat), conn);
   Json start = StartMessage(*room, seat);
   start.Set("resumed", Json(true));
   Send(conn, start);
@@ -1113,6 +1138,230 @@ void Lobby::HandleMyGames(int conn, const Json& message) {
   }
   list.Set("games", std::move(games));
   Send(conn, list);
+}
+
+// ---- Debug bundles (issue #532) ----
+
+namespace {
+
+const char* WeaponName(WeaponType w) {
+  switch (w) {
+    case WeaponType::DesertEagle: return "desert_eagle";
+    case WeaponType::AssaultRifle: return "assault_rifle";
+    case WeaponType::SniperRifle: return "sniper_rifle";
+  }
+  return "?";
+}
+
+Json ParsedOr(const std::string& text) {
+  Json j;
+  if (!Json::Parse(text, &j)) return Json();
+  return j;
+}
+
+}  // namespace
+
+void Lobby::HandleDebugBundle(int conn, const Json& message) {
+  Json reply = Typed("debug_bundle");
+  reply.Set("req", message["req"]);
+  auto refuse = [&](const std::string& why) {
+    reply.Set("ok", Json(false));
+    reply.Set("error", why);
+    Send(conn, reply);
+    log::Info("conn %d: debug bundle refused: %s", conn, why.c_str());
+  };
+  const std::string gameId = message["game"].IsString() ? message["game"].AsString() : "";
+  const Room* room = nullptr;
+  std::optional<GameStore::Game> stored;
+  Team seat = Team::Blue;
+  if (!gameId.empty()) {
+    // A stored game: only a device holding one of its seats (its own token).
+    const std::string token = TokenOf(message);
+    if (token.empty()) return refuse("a device token is required");
+    if (!gameStore_) return refuse("game storage is not available");
+    const auto team = gameStore_->TeamOf(gameId, token);
+    if (team) stored = gameStore_->Find(gameId);
+    // Same answer for "no such game" and "not your game": ids are not probeable.
+    if (!stored) return refuse("no such game");
+    seat = static_cast<Team>(*team);
+    for (const auto& [name, candidate] : rooms_) {
+      if (candidate.gameId == gameId) room = &candidate;
+    }
+  } else {
+    // No id: the (possibly unstored) match this connection is seated in.
+    const auto member = members_.find(conn);
+    if (member == members_.end() || member->second.spectator) {
+      return refuse("not seated in a game (name a stored game and its device token)");
+    }
+    const auto it = rooms_.find(member->second.room);
+    if (it == rooms_.end() || !it->second.session) return refuse("the match is not running");
+    room = &it->second;
+    seat = member->second.team;
+    if (!room->gameId.empty() && gameStore_) stored = gameStore_->Find(room->gameId);
+  }
+  reply.Set("ok", Json(true));
+  reply.Set("server", DebugRecord(room, stored ? &*stored : nullptr, seat));
+  log::Info("game %s: debug bundle sent to the %s seat (conn %d)",
+            stored ? stored->id.c_str() : (room ? ("room " + room->name).c_str() : "-"),
+            net::TeamName(seat), conn);
+  Send(conn, reply);
+}
+
+Json Lobby::DebugRecord(const Room* room, const GameStore::Game* game, Team seat) const {
+  const GameSession* session = room && room->session ? room->session.get() : nullptr;
+  Json r;
+  r.Set("build", tactics::ReproBuildId());
+  r.Set("protocol", net::kProtocolVersion);
+  r.Set("generator_version", tactics::kMapGeneratorVersion);
+  r.Set("server_ms", static_cast<double>(WallMs()));
+  r.Set("seat", net::TeamName(seat));
+  const bool over = game ? game->finished
+                         : session && session->game().Mode() == InputMode::GameOver;
+  // Fog: mid-match the record shows only what this seat may see.
+  const bool full = over;
+  r.Set("view", full ? "full" : "own-team");
+  if (game) {
+    r.Set("game", game->id);
+    r.Set("room", game->room);
+    r.Set("seed", static_cast<double>(game->seed));
+    r.Set("map", game->mapKind);
+    r.Set("ctf", Json(game->ctf));
+    r.Set("round_limit", game->roundLimit);
+    r.Set("status", game->finished ? "finished" : "active");
+    if (game->finished) r.Set("winner", game->winner);
+    r.Set("round", game->round);
+    r.Set("created_ms", static_cast<double>(game->createdMs));
+    r.Set("updated_ms", static_cast<double>(game->updatedMs));
+    r.Set("vs", gameStore_->TeamOf(game->id, GameStore::kJevToken) ? "ai" : "human");
+  } else if (session) {
+    r.Set("game", "");
+    r.Set("room", room->name);
+    r.Set("seed", static_cast<double>(session->seed()));
+    r.Set("map", session->mapKind());
+    r.Set("ctf", Json(session->ctf()));
+    r.Set("round_limit", session->roundLimit());
+    r.Set("status", over ? "over (not stored)" : "active (not stored)");
+    r.Set("round", session->game().RoundNumber());
+    r.Set("vs", room->botMode.empty() ? "human" : room->botMode);
+  }
+  r.Set("live", Json(session != nullptr));
+
+  // World log: the live session's own (complete, debug blasts included), else
+  // the stored rounds' changes in order.
+  Json world{Json::Array{}};
+  if (session) {
+    world = session->FullWorldLog();
+    r.Set("world_source", "live session");
+  } else if (game) {
+    for (const GameStore::Turn& turn : gameStore_->Turns(game->id)) {
+      for (const Json& change : ParsedOr(turn.messages[2])["world"].AsArray()) world.Push(change);
+    }
+    r.Set("world_source", "stored rounds");
+  }
+  r.Set("world", std::move(world));
+
+  if (session) {
+    Json live;
+    live.Set("round", session->game().RoundNumber());
+    live.Set("state_checksum", session->StateChecksum());
+    live.Set("ready", Json(Json::Object{{"blue", Json(session->Ready(Team::Blue))},
+                                        {"red", Json(session->Ready(Team::Red))}}));
+    live.Set("state", session->DebugState(full ? std::nullopt : std::optional<Team>(seat)));
+    Json plans;
+    for (int ti = 0; ti < 2; ++ti) {
+      const Team t = static_cast<Team>(ti);
+      if (full || t == seat) plans.Set(net::TeamName(t), session->OrdersFor(t));
+    }
+    live.Set("plans", std::move(plans));
+    r.Set("current", std::move(live));
+    // The map the server generated (compare with the client's fingerprint).
+    r.Set("map_fingerprint", net::MapFingerprint(session->game().BaseScene()));
+  }
+
+  // Per resolved round: the state hash, the state (fogged to the seat until
+  // the end) and each team's committed plans.
+  const int seatSlot = static_cast<int>(seat);
+  Json rounds{Json::Array{}};
+  Json lastUnits;
+  if (game) {
+    const std::vector<GameStore::Order> orders = gameStore_->Orders(game->id);
+    auto ordersJson = [&](int round) {
+      Json plans;
+      for (const GameStore::Order& o : orders) {
+        if (o.round != round || (!full && o.team != seatSlot)) continue;
+        plans.Set(net::TeamName(static_cast<Team>(o.team)), ParsedOr(o.json));
+      }
+      return plans;
+    };
+    int maxRound = 0;
+    for (const GameStore::Turn& turn : gameStore_->Turns(game->id)) {
+      const Json message = ParsedOr(turn.messages[full ? 2 : seatSlot]);
+      Json entry;
+      entry.Set("round", turn.round);
+      entry.Set("state_hash", turn.stateHash);
+      entry.Set("state", message["state"]);
+      entry.Set("world_changes", static_cast<double>(message["world"].AsArray().size()));
+      entry.Set("plans", ordersJson(turn.round));
+      if (message["state"].Has("units")) lastUnits = message["state"]["units"];
+      rounds.Push(std::move(entry));
+      maxRound = std::max(maxRound, turn.round);
+    }
+    // Commits of the round in progress.
+    r.Set("pending_plans", ordersJson(maxRound + 1));
+    r.Set("rounds_source", "store");
+  } else if (room) {
+    for (const Room::RoundRecord& rec : room->history) {
+      Json entry;
+      entry.Set("round", rec.round);
+      entry.Set("state_hash", rec.stateHash);
+      entry.Set("state", rec.states[full ? 2 : seatSlot]);
+      Json plans;
+      for (int ti = 0; ti < 2; ++ti) {
+        if (full || ti == seatSlot) plans.Set(net::TeamName(static_cast<Team>(ti)), rec.orders[ti]);
+      }
+      entry.Set("plans", std::move(plans));
+      if (entry["state"].Has("units")) lastUnits = entry["state"]["units"];
+      rounds.Push(std::move(entry));
+    }
+    r.Set("rounds_source", "room history");
+  }
+  r.Set("rounds", std::move(rounds));
+
+  // Squads: each figure's team and loadout (enemy figures only once it is over).
+  Json squads{Json::Array{}};
+  if (session) {
+    for (const Unit& u : session->game().GetScene().units) {
+      if (!full && u.team != seat) continue;
+      Json j;
+      j.Set("id", u.id);
+      j.Set("team", net::TeamName(u.team));
+      j.Set("weapon", WeaponName(u.weapon));
+      j.Set("alive", Json(u.alive));
+      j.Set("grenades", u.grenades);
+      j.Set("pos", net::EncodeVec3(u.position));
+      squads.Push(std::move(j));
+    }
+    r.Set("squads_source", "live session");
+  } else {
+    squads = lastUnits.IsArray() ? lastUnits : Json(Json::Array{});
+    r.Set("squads_source", "last stored round state");
+  }
+  r.Set("squads", std::move(squads));
+
+  // This game's lines from the server log (in-memory ring).
+  std::vector<std::string> needles;
+  int64_t since = 0;
+  if (game) {
+    needles.push_back(game->id);
+    since = game->createdMs - 1000;
+  }
+  const std::string roomName = game ? game->room : room ? room->name : "";
+  if (!roomName.empty()) needles.push_back("room " + roomName + ":");
+  if (room && !game) since = room->startedMs - 1000;
+  Json lines{Json::Array{}};
+  for (const std::string& line : log::RecentMatching(needles, since)) lines.Push(line);
+  r.Set("log", std::move(lines));
+  return r;
 }
 
 }  // namespace tactics::server

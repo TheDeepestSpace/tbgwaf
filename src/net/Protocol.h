@@ -93,6 +93,10 @@ class GameLogic;
 //   {"t":"scene_put","id":"..","scene":"<json>"} -> {"t":"scene_saved","id":".."} (create or replace)
 //   {"t":"scene_delete","id":".."}              -> {"t":"scene_deleted","id":".."} (also if absent)
 //                              failures answer {"t":"error","error":".."}
+//   {"t":"debug_bundle","req":N[,"game":"<id>","token":"<token>"]}   debug bundle (issue #532, docs/debug-bundle.md):
+//                                 the server's record of a game, for a seat of it only (stored game id + that
+//                                 seat's token, from any socket; or no id: the match this socket is seated in)
+//                                 -> {"t":"debug_bundle","req":N,"ok":true,"server":{...}} | {..,"ok":false,"error":".."}
 //   {"t":"mem_watch","on":bool}   debug memory graph: handled by the transport (server/Server.cpp),
 //                                 never the lobby, so it is valid at any time (spectators too)
 //                                 and is not acked

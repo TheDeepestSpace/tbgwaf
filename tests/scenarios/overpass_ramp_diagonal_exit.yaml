@@ -1,0 +1,29 @@
+# Issue #562: blue walks down the overpass's west ramp from its north lane
+# and off it diagonally to the south-west. The path leaves the foot edge
+# where the straight line meets it instead of first swinging to the middle
+# of the foot (17.5 -> 16.8 units).
+name: overpass_ramp_diagonal_exit
+tags: [movement, elevated-highway]
+
+map:
+  generate: {type: urban, seed: 7, arteries: 2, elevated: true, elevated_layout: ramp-up-ramp-down, features: {furniture: off, terrain: off}}
+
+units:
+  - {id: 0, team: blue, position: [-55.0, 0.54, 20.0], facing_degrees: 200}
+  - {id: 1, team: red, position: [60, 0, -18], facing_degrees: 180}
+
+camera:
+  target: [-60, 14]
+  zoom: 26
+
+script:
+  - action: move
+    actor: 0
+    destination: [-68.5, 0, 10.0]
+  # Leaves the foot edge south of its middle (-64.14, 16.17).
+  - assert: {unit: 0, plan_through_gap: [[-64.67, 14.24], [-65.73, 10.39]], comment: Off the foot's south part}
+  - action: pass
+    actor: 1
+  - action: commit
+  - assert: {unit: 0, position: [-68.5, 0, 10.0], tolerance: 0.05}
+  - assert: {round: 2}

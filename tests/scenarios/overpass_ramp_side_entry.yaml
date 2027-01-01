@@ -1,0 +1,31 @@
+# Issue #562: blue stands at grade off to the north of the overpass's west
+# ramp foot (a 14-unit edge) and walks up the ramp's north lane. The ramp
+# foot is a whole-edge portal, so the path steps on near the north end of
+# the foot and heads straight up; it used to dog-leg south to the middle of
+# the foot and back (17.0 -> 13.7 units).
+name: overpass_ramp_side_entry
+tags: [movement, elevated-highway]
+
+map:
+  generate: {type: urban, seed: 7, arteries: 2, elevated: true, elevated_layout: ramp-up-ramp-down, features: {furniture: off, terrain: off}}
+
+units:
+  - {id: 0, team: blue, position: [-67.5, 0, 21.5], facing_degrees: 0}
+  - {id: 1, team: red, position: [60, 0, -18], facing_degrees: 180}
+
+camera:
+  target: [-60, 18]
+  zoom: 26
+
+script:
+  - action: move
+    actor: 0
+    destination: [-54.0, 0.66, 19.5]
+  # Steps onto the foot edge in its northern part, well clear of the middle
+  # (-64.14, 16.17) and of the edge's north end.
+  - assert: {unit: 0, plan_through_gap: [[-62.41, 22.44], [-63.34, 19.06]], comment: Onto the foot's north part}
+  - action: pass
+    actor: 1
+  - action: commit
+  - assert: {unit: 0, position: [-54.0, 0.66, 19.5], tolerance: 0.05}
+  - assert: {round: 2}

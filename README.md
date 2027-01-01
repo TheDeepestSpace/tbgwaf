@@ -214,21 +214,19 @@ second rider waits at the anchor), and a rider can't shoot. Scenarios add
 lines with `map.ziplines: [{from: [x,y,z], to: [x,y,z]}]` and assert an
 out-of-reach move with `expect_unreachable: true`.
 
-Empty urban blocks now carry **trees** (issue #270): up to 2–4 per block,
-space permitting, with canopies set back behind the wrapping sidewalk.
-Blocks with buildings, furniture or deck structures stay bare; existing
-corner traffic signs on the sidewalk are retained. Three procedural blob
-canopies and trunks vary in size, rotation and color from a separate seeded
-stream. Trees are decoration only: they never enter collision, navigation,
-LOS, FOV shadow geometry or replay snapshots. No external assets are used.
-Disable placement with `MapGeneratorConfig::features.trees` or scenario
-`map.generate.features: {trees: off}`.
+Large, level vacant blocks in arterial cities become **parks**. Four
+paths connect the surrounding sidewalks to an octagonal plaza. The seed
+varies the paving width, plaza size and whether the paths follow the
+street grid or cross it diagonally. Both lawns and paths use the existing
+walkable ground. Trees grow on the lawns, keeping all four routes open.
+Smaller lots and the legacy grid retain their groves.
 
-Tree meshes and instance buffers are cached, with at most three draws per
-pane in AO view (plus three sunlight-shadow draws in color view), and no
-additional camera probes. Existing screenshot goldens omit this decoration;
-`tree_render_tests` covers instancing, scene changes and both AO polarities.
-For a native review capture, run
+Trees (issue #270) block movement and sight. Their three procedural meshes
+vary in scale and rotation, and their crowns can overlap. Disable parks
+and trees together with `MapGeneratorConfig::features.trees` or scenario
+`map.generate.features: {trees: off}`. The `city_park_seed_*` map views
+cover the park layout. `tree_render_tests` covers mesh caching, field of
+view tint and both AO polarities. For a native review capture, run
 `xvfb-run -a build/tactics_tree_render_tests /tmp/urban-trees.png`.
 
 The app defaults to the prototype per-unit shadow-map FOV mask (tints
@@ -443,6 +441,16 @@ visibility, round number, winner). They run as the
 `scenario_tests` ctest target; see `tests/scenario/Scenario.h` for the full
 field reference and `tests/scenarios/*.yaml` for examples.
 
+Each scenario also gets a *Script* breakdown pane on the review page (see
+below). CI's `scenario-breakdowns` job fails the PR if any scenario's
+breakdown can't be built (invalid YAML, or a flow-mapping value with an
+unquoted `, ` such as `{comment: a, b}`, which YAML reads as an extra `b` key);
+run the same check locally before pushing:
+
+```sh
+python3 scripts/generate_scenario_review_page.py --check-breakdowns
+```
+
 ### Visual regression tests
 
 The same scenarios also run in an expensive *visual* mode (the
@@ -653,6 +661,14 @@ matches in SQLite so they survive reconnects and restarts; the menu gets
 The `integration` scenario suite (`tests/integration/`, ctest `integration_tests`)
 exercises this against a real server.
 
+**Debug logs:** **Download log** (in every online match, on the menus, and as **Log** on
+each My games card) saves a debug bundle: the client's recording of the game (frames in and
+out, world changes applied and refused, per-round checksums, inputs, warnings) plus the
+server's record of it when the server answers in time; a seat of the game only.
+`build/tactics_debug_bundle_replay <bundle.json>` replays the server's world log on the
+client's map and reports the first change that does not apply. See
+[docs/debug-bundle.md](docs/debug-bundle.md).
+
 `-DTBGWAF_BUILD_CLIENT=OFF` skips the SDL2/GLES app and GL-based tests;
 `-DTBGWAF_BUILD_SERVER=OFF` skips the server. Both default to ON.
 
@@ -797,12 +813,18 @@ flowchart TD
     cone with a clear line of sight -- including mid-round, if the target
     only walks into view while the round plays out. If that never happens
     before everything stops moving, the shot expires as a miss.
-  - Throw: click a surface point within 25 units to place the landing
-    mark; the predicted flight (arc, bounces off geometry) and blast radius
-    preview, then confirm with **Throw**. Needs a grenade in the figure's
-    supply (2 each; committing the throw spends one). When the round
-    executes the grenade flies the previewed arc and detonates on a fixed
-    2 s fuse: every figure whose torso is inside the 4-unit blast radius
+  - Throw: click a surface point to place the landing mark (past 25 units
+    the aim stops at the farthest reachable point that way, e.g. on a
+    rooftop); the predicted flight (arc, bounces off geometry), a small ball
+    at the blast point and the blast radius preview, then confirm with
+    **Throw**. **Shift+scroll** (mouse wheel or trackpad; or drag the
+    **Blast** slider) to slide the blast point back along the arc for an
+    airburst. Plain scroll still moves the camera while aiming. Needs a grenade in the
+    figure's supply (2 each; committing the throw spends one). When the
+    round executes the grenade flies the previewed arc and detonates on its
+    fuse (2 s unless shortened). A throw chained late in the turn may go
+    off after the 5 s mark: that part of the preview is dotted, and the
+    grenade hangs in the air through planning and blasts next round. Every figure whose torso is inside the 4-unit blast radius
     dies unless cover blocks the line from the blast centre (the friendly
     fire setting applies). Walls and terrain are untouched. Enemy grenades
     are fogged like figures: visible only while inside your squad's FOV;

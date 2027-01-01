@@ -679,8 +679,14 @@ constexpr float kAimTraceRange = kSightRange;
 // kSimStepSeconds (30 Hz), bouncing off obstacles/walk surfaces/terrain
 // (restitution kGrenadeRestitution vertically, kGrenadeFriction kept
 // tangentially; slower than kGrenadeRestSpeed on a floor contact = at
-// rest), and the grenade detonates kGrenadeFuseSeconds after release --
-// always within the round window. The blast kills figures whose torso is
+// rest), and the grenade detonates kGrenadeFuseSeconds after release (or
+// earlier, an airburst: the planner may shorten the fuse down to
+// kMinThrowFuseSeconds, in kSimStepSeconds steps, so it goes off at that
+// point of the arc, possibly mid-air). A throw chained late in the turn may
+// detonate after the 5 s mark: the grenade then hangs frozen in flight
+// through planning and goes off early in the next round (issue #513). An
+// aim point past kThrowRange is clamped back to the farthest reachable
+// point in that direction (issue #513). The blast kills figures whose torso is
 // within kGrenadeBlastRadius of the detonation point unless geometry blocks
 // the line from the blast centre (lifted kGrenadeBlastLift off the surface
 // so the resting grenade doesn't occlude itself on the floor).
@@ -692,6 +698,7 @@ constexpr float kThrowGravity = 20.0f;  // Constant, so pace is independent of t
 constexpr float kThrowFlightSpeed = 16.0f;
 constexpr float kThrowMinFlightSeconds = 0.5f;
 constexpr float kGrenadeFuseSeconds = 2.0f;
+constexpr float kMinThrowFuseSeconds = 0.3f;  // Shortest airburst fuse.
 constexpr float kGrenadeRadius = 0.12f;
 constexpr float kGrenadeRestitution = 0.4f;
 constexpr float kGrenadeFriction = 0.3f;

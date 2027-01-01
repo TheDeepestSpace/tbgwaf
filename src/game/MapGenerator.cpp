@@ -48,7 +48,8 @@ namespace {
 //   0x4c4f4e47u   long blocks      apartment row vs. street-divided block subdivisions
 //   0x7d3a94c5u   pier form        T-bent vs twin-column bent draw (ResolvePierForm)
 //   0x732fc581u   exterior         facade and rooftop decoration
-//   0x74ee270bu   trees            visual-only placement, variant, scale, yaw, tint
+//   0x74ee270bu   trees            placement, variant, scale, yaw, tint
+//   0x5a74db31u   parks            path orientation, width and plaza size
 constexpr uint32_t kStreetStream = 0xb10c5eedu;
 constexpr uint32_t kPierFormStream = 0x7d3a94c5u;
 constexpr uint32_t kRampChannelStream = 0x6a09e667u;
@@ -8747,10 +8748,52 @@ void DedupeRoadOverlaps(Scene* scene) {
   scene->roads = std::move(result);
 }
 
+// Cut a level, vacant block into four lawns and a continuous paved cross.
+// Each path meets one face of the plaza and runs right out to the sidewalk,
+// including where the street cuts across it obliquely.
+std::optional<UrbanPark> PlanPark(const Scene& scene, const std::vector<glm::vec2>& interior,
+                                  Rng* rng) {
+  const glm::vec2 center = PolygonCenter(interior);
+  const float room = DistanceToPolygonEdges(center, interior);
+  if (room < 6.0f || PolygonSignedArea(interior) < 200.0f) return std::nullopt;
+  const float y = scene.ground.HeightAt(center.x, center.y);
+  for (const glm::vec2 p : interior) {
+    // Reject folded insets, slopes and blocks cut by the playable circle.
+    if (!PointInConvexPolygon(p, interior, 0.001f) || !InsidePlayableArea(scene, p.x, p.y) ||
+        std::fabs(scene.ground.HeightAt(p.x, p.y) - y) > 0.01f) return std::nullopt;
+  }
+  for (const auto& cut : scene.terrainCutouts) {
+    if (PolygonsOverlap(cut, interior)) return std::nullopt;
+  }
+
+  UrbanPark park;
+  park.center = {center.x, y, center.y};
+  glm::vec2 along = LongBlockAxis(interior).direction;
+  if (rng->Chance(0.5f)) along = Rotate(along, kPi * 0.25f);
+  const float w = rng->Float(0.95f, 1.30f);  // Half the paved width.
+  const float reach = std::min(4.5f, room * rng->Float(0.34f, 0.44f));
+  for (int i = 0; i < 4; ++i) {
+    const glm::vec2 across(-along.y, along.x);
+    const float u = glm::dot(center, along), v = glm::dot(center, across);
+    park.plaza.push_back(center + along * reach - across * w);
+    park.plaza.push_back(center + along * reach + across * w);
+    auto path = KeepSide(interior, along, u + reach);
+    path = KeepSide(path, across, v - w);
+    park.paths[i] = KeepSide(path, -across, -v - w);
+    // In this quadrant the plaza's diagonal joins (reach,w) to (w,reach).
+    auto lawn = KeepSide(interior, along, u + w);
+    lawn = KeepSide(lawn, across, v + w);
+    park.lawns[i] = KeepSide(lawn, along + across, u + v + reach + w);
+    along = across;
+  }
+  return park;
+}
+
 void EmitTrees(Scene* scene, const std::vector<UrbanBlock>& blocks,
                uint32_t seed, const MapGeneratorConfig& c) {
   if (c.features.trees.mode == FeatureMode::Off) return;
   Rng rng(seed ^ 0x74ee270bu);
+  Rng parks(seed ^ 0x5a74db31u);
   for (const UrbanBlock& block : blocks) {
     const auto& polygon = block.vertices;
     if (polygon.size() < 3) continue;
@@ -8793,11 +8836,17 @@ void EmitTrees(Scene* scene, const std::vector<UrbanBlock>& blocks,
     }
     if (occupied) continue;
 
+    // Legacy lots are already paved across their entire interior.
+    auto park = c.arteryCount > 0 ? PlanPark(*scene, blockInterior, &parks) : std::nullopt;
     const size_t first = scene->trees.size();
     // Density, not a flat count: blocks larger than a typical one (~500 m^2
     // of interior) get proportionally more trees, so they aren't sparse.
     const int baseCount = rng.Int(10, 16);
-    const float areaScale = std::max(1.0f, PolygonSignedArea(blockInterior) / 500.0f);
+    float areaScale = std::max(1.0f, PolygonSignedArea(blockInterior) / 500.0f);
+    if (park) {
+      areaScale = 0.0f;
+      for (const auto& lawn : park->lawns) areaScale += PolygonArea(lawn) / 500.0f;
+    }
     const int count = static_cast<int>(std::lround(baseCount * areaScale));
     const int maxAttempts = std::max(600, count * 50);
     for (int attempt = 0; attempt < maxAttempts && scene->trees.size() < first + count; ++attempt) {
@@ -8813,6 +8862,11 @@ void EmitTrees(Scene* scene, const std::vector<UrbanBlock>& blocks,
       // Trees stay on the playable disc (issue #398): they are detail, and
       // gameplay occluders.
       if (!InsidePlayableArea(*scene, p.x, p.y, radius)) continue;
+      // Keep the full crown (and hence the smaller collision prism plus
+      // agent padding) clear of the paths and plaza.
+      if (park && std::none_of(park->lawns.begin(), park->lawns.end(), [&](const auto& lawn) {
+            return PointInConvexPolygon(p, lawn) && DistanceToPolygonEdges(p, lawn) >= radius;
+          })) continue;
       bool clear = true;
       // Measure the original edges directly: offset-line intersections can
       // fold back inside a very narrow/sliver block when the inset is too large.
@@ -8846,6 +8900,7 @@ void EmitTrees(Scene* scene, const std::vector<UrbanBlock>& blocks,
       scene->obstacles.push_back(TreeOccluder(tree));
       scene->trees.push_back(tree);
     }
+    if (park) scene->parks.push_back(std::move(*park));
   }
 }
 

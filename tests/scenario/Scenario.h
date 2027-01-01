@@ -29,7 +29,10 @@
 // is given.
 //
 // See tests/scenarios/*.yaml for the file format by example, and
-// tests/scenario_tests.cpp for how these are run in CI.
+// tests/scenario_tests.cpp for how these are run in CI. CI also requires
+// every scenario to render a review-page Script breakdown: check locally with
+// `python3 scripts/generate_scenario_review_page.py --check-breakdowns`
+// (quote flow-mapping strings containing ", ").
 
 #include <functional>
 #include <optional>
@@ -63,8 +66,12 @@ struct ScenarioAction {
   // following `shoot` step by the same actor confirms it (the Fire button).
   // Throw (grenades) plans a throw at `at`: select + Throw, place the
   // landing mark, confirm. `expect_noop` (reusing expectNoop) asserts the
-  // throw is rejected -- no grenades, or `at` beyond kThrowRange -- and
-  // leaves no plan.
+  // throw is rejected -- no grenades -- and leaves no plan (an `at` beyond
+  // kThrowRange is clamped back into range, issue #513). `fuse` (seconds)
+  // sets an airburst fuse before confirming. `aim_throw` (throwAimOnly) is
+  // its tap-to-place half, like `aim` for shots: it stops mid-aim, mark
+  // placed and fuse set but unconfirmed (for captures of the aiming UI); a
+  // following `throw` step by the same actor continues and confirms it.
   // BeginMove opens move planning (select + Move) and deliberately stops
   // there, leaving the movement frontier up for the visual runner's
   // post-action capture; no destination is clicked and no plan is recorded.
@@ -116,6 +123,8 @@ struct ScenarioAction {
   // a real click, so unit-under-cursor/surface precedence is what the
   // player would get; a ray with no aimable surface places nothing.
   std::optional<glm::vec3> shootAt;
+  std::optional<float> throwFuse;  // Throw only: airburst fuse (issue #513).
+  bool throwAimOnly = false;       // Throw only: the `aim_throw` form.
   std::optional<glm::vec3> aimRayFrom;
   std::optional<glm::vec3> aimRayDir;
   // Shoot/Aim only (issue #138): burst size dialed in on the shot-level bar
@@ -186,6 +195,9 @@ struct ScenarioAssertion {
 
   bool checkWinner = false;
   std::optional<Team> expectedWinner;  // nullopt means "no winner yet".
+  // Grenades in flight right now (issue #513: one still airborne at the 5 s
+  // mark carries over into the next round).
+  std::optional<int> grenadesInFlight;
 
   // Sighting memory: `remembered_by` team has (remembered=true) or has no
   // (false) remembered trail of `unit`; `ghost_alpha` is the oldest
@@ -252,6 +264,12 @@ struct ScenarioAssertion {
   // `no_orphan_openings: true` (issue #437): every live window/door frame and
   // awning has standing wall material against it -- nothing hangs in air.
   bool noOrphanOpenings = false;
+  // Paired with `unit`, `ragdoll_clear_of_rails: true` (issue #522): the
+  // downed figure's drawn body (head, torso, limbs) stays out of every live
+  // deck rail / roof parapet in every frame of its ragdoll fall, within
+  // `tolerance` (deepest sample, metres). Colliders are set from the scene the
+  // same way the renderer sets them.
+  bool ragdollClearOfRails = false;
 };
 
 struct ScenarioStep {

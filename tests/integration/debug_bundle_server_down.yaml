@@ -1,0 +1,27 @@
+name: debug_bundle_server_down
+description: >
+  With the server gone, "Download log" still saves a bundle at once: the client half only,
+  recording why the server half is missing. It still names the game and replays from the
+  frames the client kept. From the splash (no game, no socket) it works too.
+steps:
+  - server: start
+  - app: [alice, bob]
+  - click: {app: alice, button: New Game}
+  - click: {app: alice, button: Regular}
+  - click: {app: alice, button: Urban}
+  - click: {app: alice, button: Online (2 players)}
+  - click: {app: alice, button: New room}
+  - click: {app: bob, button: New Game}
+  - click: {app: bob, button: Regular}
+  - click: {app: bob, button: Urban}
+  - click: {app: bob, button: Online (2 players)}
+  - type_room_code: {app: bob, from: alice}
+  - click: {app: bob, button: Join}
+  - round: {apps: [alice, bob]}
+  - server: stop
+  - assert: {app: alice, status: disconnected}
+  - download_log: {app: alice}
+  - assert: {app: alice, bundle_server: false, bundle_server_missing: not connected, bundle_game: alice, bundle_rounds: 1, bundle_replays: true}
+  - reload: bob
+  - download_log: {app: bob}
+  - assert: {app: bob, screen: splash, bundle_server: false, bundle_server_missing: not connected}

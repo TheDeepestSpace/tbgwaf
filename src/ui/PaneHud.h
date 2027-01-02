@@ -4,7 +4,8 @@
 // the interactive app (src/main.cpp) and the filmed integration scenarios
 // (tests/visual/integration_visual_main.cpp), so the films can never drift
 // from what a player sees again. Draws, in order:
-//   1. figure trackers   (ui::DrawFigureTrackers)
+//   1. figure trackers   (ui::DrawFigureTrackers), opponent warnings and
+//                         grenade markers
 //   2. HUD               (ui::DrawHud: Round / Game Over panel, floating
 //                         action menu, team label, Visual button)
 //   3. squad panel       (ui::DrawSquadPanel; only when `squadPanel`)
@@ -19,6 +20,7 @@
 // Const w.r.t. the game / timeline: every press comes back in PaneHudResult
 // for the caller to apply (only a rotation-dome drag writes `camera`). Must run between ImGui::NewFrame() and Render().
 
+#include <functional>
 #include <optional>
 #include <string>
 
@@ -91,6 +93,23 @@ struct PaneHudResult {
 };
 
 PaneHudResult DrawPaneHud(const PaneHudInput& in);
+
+// --- The whole match screen: one DrawPaneHud per pane ---
+using MatchPaneParams = PaneHudInput;
+
+struct MatchHudParams {
+  const MatchPaneParams* panes = nullptr;
+  int paneCount = 0;
+  int windowHeight = 0;  // Overrides each pane's windowHeight.
+  bool thermal = false;  // Sensor-green HUD style, pushed for the draws below.
+  bool thermalBlackHot = false;
+};
+
+// Draws every pane through DrawPaneHud, then the pane divider (two panes).
+// Pushes/pops the thermal style around it. `apply`, when given, is called
+// right after each pane is drawn with that pane's presses.
+void DrawMatchHud(const MatchHudParams& params,
+                  const std::function<void(int pane, const PaneHudResult&)>& apply = {});
 
 // The panels DrawPaneHud must draw for `in`, from the game state alone (not
 // from what was drawn): the HUD and round/game-over panel always; trackers

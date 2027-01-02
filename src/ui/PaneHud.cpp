@@ -23,6 +23,8 @@ PaneHudResult DrawPaneHud(const PaneHudInput& in) {
   // every seen enemy figure; these replaced the 3D ground rings).
   out.drawn.trackers = DrawFigureTrackers(game, in.team, in.planning, in.rect, in.windowHeight,
                                           camera, in.time, in.visibility);
+  DrawOpponentWarnings(game, in.team, in.rect, in.windowHeight, camera, in.visibility);
+  DrawGrenadeMarkers(game, in.team, in.rect, in.windowHeight, camera, in.visibility);
 
   float roundBottom = -1.0f;
   out.hud = DrawHud(game, in.team, in.planning, in.rect, in.windowHeight, camera, &out.layout,
@@ -33,7 +35,7 @@ PaneHudResult DrawPaneHud(const PaneHudInput& in) {
   // Squad profile cards panel (issue #425): the pane player's own squad,
   // bottom-left, above the timeline strip.
   if (in.squadPanel) {
-    out.squad = DrawSquadPanel(game, in.team, in.planning, in.rect, in.windowHeight, camera,
+    out.squad = DrawSquadPanel(game, in.team, in.planning, in.rect, in.windowHeight,
                                in.squadForceCollapsed, in.squadForceHoverUnit, in.time,
                                &out.squadLayout);
     out.drawn.squadPanel = out.squadLayout.collapsed || !out.squadLayout.cards.empty();
@@ -117,6 +119,26 @@ PaneHudResult DrawPaneHud(const PaneHudInput& in) {
     out.drawn.matchLog = true;
   }
   return out;
+}
+
+void DrawMatchHud(const MatchHudParams& params,
+                  const std::function<void(int pane, const PaneHudResult&)>& apply) {
+  if (params.thermal) PushThermalHudStyle(params.thermalBlackHot);
+  for (int i = 0; i < params.paneCount; ++i) {
+    PaneHudInput in = params.panes[i];
+    in.windowHeight = params.windowHeight;
+    const PaneHudResult result = DrawPaneHud(in);
+    if (apply) apply(i, result);
+  }
+  // Pane divider. Both teams plan at once, so there's no "inactive side" to
+  // dim -- each pane is always its own player's live view.
+  if (params.paneCount == 2) {
+    const float x = static_cast<float>(params.panes[1].rect.x);
+    ImGui::GetForegroundDrawList()->AddLine(
+        ImVec2(x, 0.0f), ImVec2(x, static_cast<float>(params.windowHeight)),
+        IM_COL32(255, 255, 255, 60), 2.0f);
+  }
+  if (params.thermal) PopThermalHudStyle();
 }
 
 const char* MissingPaneHudPanel(const PaneHudInput& in, const PaneHudPanels& drawn) {

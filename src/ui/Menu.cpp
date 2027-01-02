@@ -1,6 +1,7 @@
 #include "ui/Menu.h"
 
 #include <imgui.h>
+#include <imgui_internal.h>
 
 #include "ui/MenuButtons.h"
 
@@ -19,14 +20,15 @@ using tbgwaf_flow::State;
 
 std::optional<Event> DrawMenu(State state, int windowWidth, int windowHeight,
                                   uint32_t* mapSeed, bool onlineAvailable, RoomForm* room,
-                                  BuilderMenu* builder, GamesMenu* games, MenuLayout* layout,
-                                  LogButton* log) {
+                                  BuilderMenu* builder, GamesMenu* games, SquadMenu* squad,
+                                  MenuLayout* layout, LogButton* log) {
   if (layout) layout->buttons.clear();
   if (games) {
     games->openIndex = -1;
     games->deleteIndex = -1;
     games->downloadLogIndex = -1;
   }
+  if (squad) squad->changedFigure = -1;
   if (log) log->pressed = false;
   if (builder) {
     builder->openIndex = -1;
@@ -35,7 +37,8 @@ std::optional<Event> DrawMenu(State state, int windowWidth, int windowHeight,
     builder->downloadLastLog = false;
   }
   if (state != State::Splash && state != State::GameMode && state != State::MapSelect &&
-      state != State::Builder && state != State::Opponent && state != State::Room && state != State::MyGames) {
+      state != State::Builder && state != State::Opponent && state != State::Room && state != State::MyGames &&
+      state != State::Squad) {
     return std::nullopt;
   }
 
@@ -64,6 +67,7 @@ std::optional<Event> DrawMenu(State state, int windowWidth, int windowHeight,
     ImGui::Spacing();
     if (Button(kButtonNewGame, button)) fired = Event::NewGame;
     if (onlineAvailable && Button(kButtonMyGames, button)) fired = Event::SelectMyGames;
+    if (onlineAvailable && Button(kButtonSquad, button)) fired = Event::SelectSquad;
     ImGui::End();
   } else if (state == State::GameMode) {
     ImGui::Begin("Game Mode", nullptr, flags);
@@ -201,6 +205,66 @@ std::optional<Event> DrawMenu(State state, int windowWidth, int windowHeight,
         }
       }
       if (games->loaded && !games->status.empty()) ImGui::TextUnformatted(games->status.c_str());
+    }
+    ImGui::Spacing();
+    if (Button(kButtonBack, ImVec2(100.0f, 0.0f))) fired = Event::Back;
+    ImGui::End();
+  } else if (state == State::Squad) {
+    ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f),
+                                        ImVec2(windowWidth - 20.0f, windowHeight - 20.0f));
+    ImGui::Begin("Squad", nullptr, flags);
+    constexpr float kPreviewWidth = 720.0f, kPreviewHeight = 270.0f;
+    const float scale = std::min(1.0f, (windowWidth - 60.0f) / kPreviewWidth);
+    const ImVec2 previewSize(kPreviewWidth * scale, kPreviewHeight * scale);
+    if (squad && squad->previewTexture != 0) {
+      // Offscreen renders come out bottom-up; flip the V axis.
+      ImGui::Image(static_cast<ImTextureID>(static_cast<std::uintptr_t>(squad->previewTexture)),
+                   previewSize, ImVec2(0.0f, 1.0f), ImVec2(1.0f, 0.0f));
+    } else {
+      ImGui::Dummy(previewSize);
+    }
+    if (!squad || !squad->loaded) {
+      ImGui::TextUnformatted(squad && !squad->status.empty() ? squad->status.c_str()
+                                                              : "Loading...");
+    } else {
+      const float columnWidth = previewSize.x / kSquadSize;
+      for (int i = 0; i < kSquadSize; ++i) {
+        if (i > 0) ImGui::SameLine(i * columnWidth + ImGui::GetStyle().WindowPadding.x);
+        ImGui::PushID(i);
+        ImGui::BeginGroup();
+        ImGui::Text("Figure %d", i + 1);
+        ImGui::SetNextItemWidth(columnWidth - 16.0f);
+        const WeaponType current = squad->squad.figures[i].weapon;
+        if (layout) {
+          const ImVec2 lo = ImGui::GetCursorScreenPos();
+          const std::string label = "Figure " + std::to_string(i + 1);
+          layout->buttons.push_back(
+              {label, lo.x + (columnWidth - 16.0f) * 0.5f, lo.y + ImGui::GetFrameHeight() * 0.5f});
+        }
+        if (squad->openFigure == i) {
+          // The popup id BeginCombo uses for "##gun".
+          const ImGuiID popup = ImHashStr("##ComboPopup", 0, ImGui::GetID("##gun"));
+          if (!ImGui::IsPopupOpen(popup, ImGuiPopupFlags_None)) ImGui::OpenPopupEx(popup);
+        }
+        if (ImGui::BeginCombo("##gun", WeaponLabel(current))) {
+          for (WeaponType type : kSelectableWeapons) {
+            if (ImGui::Selectable(WeaponLabel(type), type == current) && type != current) {
+              squad->changedFigure = i;
+              squad->changedWeapon = type;
+            }
+            if (layout) {
+              const ImVec2 lo = ImGui::GetItemRectMin(), hi = ImGui::GetItemRectMax();
+              layout->buttons.push_back({WeaponLabel(type), (lo.x + hi.x) * 0.5f, (lo.y + hi.y) * 0.5f});
+            }
+          }
+          ImGui::EndCombo();
+        }
+        ImGui::EndGroup();
+        ImGui::PopID();
+      }
+      ImGui::TextUnformatted(!squad->status.empty() ? squad->status.c_str()
+                             : squad->saved          ? "Saved"
+                                                     : "Saving...");
     }
     ImGui::Spacing();
     if (Button(kButtonBack, ImVec2(100.0f, 0.0f))) fired = Event::Back;

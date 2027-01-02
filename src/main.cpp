@@ -44,12 +44,14 @@
 #include "game/Cover.h"
 #include "gfx/AimGizmo.h"
 #include "gfx/Camera.h"
+#include "gfx/Ragdoll.h"
 #include "gfx/FigureSkin.h"
 #include "gfx/SceneRenderer.h"
 #include "gfx/VisualPreset.h"
 #include "net/DebugBundle.h"
 #include "net/GamesClient.h"
 #include "net/Protocol.h"
+#include "net/SquadCodec.h"
 #include "net/RemoteClient.h"
 #include "AppFlow.h"
 #include "net/BuilderSceneSync.h"
@@ -59,6 +61,7 @@
 #include "ui/GameThumbnail.h"
 #include "ui/ThumbnailCache.h"
 #include "ui/Menu.h"
+#include "ui/SquadPreview.h"
 #ifndef __EMSCRIPTEN__
 #include "tools/HudTestDriver.h"
 #endif
@@ -662,43 +665,122 @@ void FitCameraToBuilderScene(gfx::OrbitCamera* camera, const tactics::BuilderSce
 using tactics::ui::kThumbnailHeight;
 using tactics::ui::kThumbnailWidth;
 using tactics::ui::RenderGameThumbnail;
-using tactics::ui::RenderIntoThumbnail;
+
+// Renders `render(fbo)` into `*texture` (created on first use, `width` x
+// `height`, re-rendered in place) through an offscreen framebuffer with the
+// depth+stencil the scene pass needs. `afterRender(fbo)` runs while the
+// framebuffer is still valid (debug readback).
+template <typename Render, typename After>
+void RenderToTexture(GLuint* texture, int width, int height, Render render, After afterRender) {
+  if (*texture == 0) {
+    glGenTextures(1, texture);
+    glBindTexture(GL_TEXTURE_2D, *texture);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glBindTexture(GL_TEXTURE_2D, 0);
+  }
+  GLuint fbo = 0, depthStencil = 0;
+  glGenRenderbuffers(1, &depthStencil);
+  glBindRenderbuffer(GL_RENDERBUFFER, depthStencil);
+  glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, width, height);
+  glBindRenderbuffer(GL_RENDERBUFFER, 0);
+  glGenFramebuffers(1, &fbo);
+  glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, *texture, 0);
+  glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER,
+                            depthStencil);
+  const bool complete = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  if (complete) {
+    render(fbo);
+    afterRender(fbo);
+  } else {
+    std::fprintf(stderr, "offscreen framebuffer incomplete\n");
+  }
+  glDeleteFramebuffers(1, &fbo);
+  glDeleteRenderbuffers(1, &depthStencil);
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+}
 
 void RenderBuilderThumbnail(gfx::SceneRenderer& renderer, const tactics::BuilderScene& bs,
                             GLuint* texture, int index,
                             gfx::RenderDebugOptions options) {
-  RenderIntoThumbnail(texture, [&](GLuint fbo) {
-  GameLogic preview(tactics::BuildScene(bs));
-  preview.UpdateSightingMemory(0.0f);
-  gfx::OrbitCamera camera;
-  FitCameraToBuilderScene(&camera, bs);
-  gfx::PaneOverlays overlays = gfx::BuildPaneOverlays(preview, Team::Blue, std::nullopt);
-  overlays.spectatorFov = true;
-  renderer.RenderPane(preview, Team::Blue, /*fogActive=*/false, TeamVisibility{}, camera, 0, 0,
-                      kThumbnailWidth, kThumbnailHeight, overlays, fbo, options);
+  RenderToTexture(
+      texture, kThumbnailWidth, kThumbnailHeight,
+      [&](GLuint fbo) {
+        GameLogic preview(tactics::BuildScene(bs));
+        preview.UpdateSightingMemory(0.0f);
+        gfx::OrbitCamera camera;
+        FitCameraToBuilderScene(&camera, bs);
+        gfx::PaneOverlays overlays = gfx::BuildPaneOverlays(preview, Team::Blue, std::nullopt);
+        overlays.spectatorFov = true;
+        renderer.RenderPane(preview, Team::Blue, /*fogActive=*/false, TeamVisibility{}, camera, 0,
+                            0, kThumbnailWidth, kThumbnailHeight, overlays, fbo, options);
+      },
+      [&](GLuint fbo) {
 #ifndef __EMSCRIPTEN__
-  // TBGWAF_THUMBNAIL_DUMP=<dir>: write each card's render as
-  // <dir>/builder-<index>.ppm (debug aid for the offscreen path, which no
-  // golden covers).
-  if (const char* dumpDir = std::getenv("TBGWAF_THUMBNAIL_DUMP")) {
-    std::vector<unsigned char> pixels(static_cast<size_t>(kThumbnailWidth) * kThumbnailHeight * 4);
-    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-    glReadPixels(0, 0, kThumbnailWidth, kThumbnailHeight, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
-    std::ofstream out(std::string(dumpDir) + "/builder-" + std::to_string(index) + ".ppm",
-                      std::ios::binary);
-    out << "P6\n" << kThumbnailWidth << ' ' << kThumbnailHeight << "\n255\n";
-    for (int y = kThumbnailHeight - 1; y >= 0; --y) {  // GL rows are bottom-up.
-      for (int x = 0; x < kThumbnailWidth; ++x) {
-        const unsigned char* p = &pixels[(static_cast<size_t>(y) * kThumbnailWidth + x) * 4];
-        out.write(reinterpret_cast<const char*>(p), 3);
-      }
-    }
-  }
+        // TBGWAF_THUMBNAIL_DUMP=<dir>: write each card's render as
+        // <dir>/builder-<index>.ppm (debug aid for the offscreen path, which no
+        // golden covers).
+        if (const char* dumpDir = std::getenv("TBGWAF_THUMBNAIL_DUMP")) {
+          std::vector<unsigned char> pixels(static_cast<size_t>(kThumbnailWidth) * kThumbnailHeight * 4);
+          glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+          glReadPixels(0, 0, kThumbnailWidth, kThumbnailHeight, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+          glBindFramebuffer(GL_FRAMEBUFFER, 0);
+          std::ofstream out(std::string(dumpDir) + "/builder-" + std::to_string(index) + ".ppm",
+                            std::ios::binary);
+          out << "P6\n" << kThumbnailWidth << ' ' << kThumbnailHeight << "\n255\n";
+          for (int y = kThumbnailHeight - 1; y >= 0; --y) {  // GL rows are bottom-up.
+            for (int x = 0; x < kThumbnailWidth; ++x) {
+              const unsigned char* p = &pixels[(static_cast<size_t>(y) * kThumbnailWidth + x) * 4];
+              out.write(reinterpret_cast<const char*>(p), 3);
+            }
+          }
+        }
 #else
-  (void)index;
+        (void)fbo;
+        (void)index;
 #endif
-  });
+      });
+}
+
+// Squad menu preview (layout and camera: ui/SquadPreview.h). Re-rendered
+// every frame the Squad screen is up.
+using tactics::ui::kSquadPreviewHeight;
+using tactics::ui::kSquadPreviewWidth;
+
+void RenderSquadPreview(gfx::SceneRenderer& renderer, const tactics::Squad& squad, GLuint* texture,
+                        gfx::RenderDebugOptions options) {
+  RenderToTexture(
+      texture, kSquadPreviewWidth, kSquadPreviewHeight,
+      [&](GLuint fbo) {
+        // app-only overlay: menu-screens
+        tactics::ui::DrawSquadPreview(renderer, squad, fbo, options);
+      },
+      [&](GLuint fbo) {
+#ifndef __EMSCRIPTEN__
+        // TBGWAF_THUMBNAIL_DUMP=<dir>: also write <dir>/squad.ppm.
+        if (const char* dumpDir = std::getenv("TBGWAF_THUMBNAIL_DUMP")) {
+          std::vector<unsigned char> pixels(static_cast<size_t>(kSquadPreviewWidth) * kSquadPreviewHeight * 4);
+          glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+          glReadPixels(0, 0, kSquadPreviewWidth, kSquadPreviewHeight, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+          glBindFramebuffer(GL_FRAMEBUFFER, 0);
+          std::ofstream out(std::string(dumpDir) + "/squad.ppm", std::ios::binary);
+          out << "P6\n" << kSquadPreviewWidth << ' ' << kSquadPreviewHeight << "\n255\n";
+          for (int y = kSquadPreviewHeight - 1; y >= 0; --y) {
+            for (int x = 0; x < kSquadPreviewWidth; ++x) {
+              out.write(reinterpret_cast<const char*>(
+                            &pixels[(static_cast<size_t>(y) * kSquadPreviewWidth + x) * 4]), 3);
+            }
+          }
+        }
+#else
+        (void)fbo;
+#endif
+      });
 }
 
 // The Builder's first card, and the scene TBGWAF_SMOKE_BUILDER plays: two
@@ -871,6 +953,8 @@ void StoreVisualPreset(gfx::VisualPreset preset) {
 }  // namespace
 
 int main() {
+  // Dead-figure HUD marks follow the drawn ragdoll body.
+  gfx::InstallRagdollBodyLocator();
 #ifdef __EMSCRIPTEN__
   tbgwaf_bind_canvas();
 #endif
@@ -1012,10 +1096,14 @@ int main() {
 #ifdef __EMSCRIPTEN__
   bool ctfFromPreview = false;
 #endif
-  auto makeMap = [&mapSeed, &mapType, &ctfMode, &makeBaseMap]() {
+  // The player's saved squad (once the Squad screen fetched it) arms Blue in
+  // a local game; online matches get theirs from the server.
+  std::optional<tactics::Squad> localSquad;
+  auto makeMap = [&mapSeed, &mapType, &ctfMode, &makeBaseMap, &localSquad]() {
     tactics::Scene scene = makeBaseMap(mapSeed, mapType);
     tactics::ApplySpawnHints(&scene);
     scene.flag.enabled = ctfMode;
+    if (localSquad) tactics::ApplySquad(&scene, Team::Blue, *localSquad);
     return scene;
   };
   GameLogic game(makeMap());
@@ -1196,6 +1284,12 @@ int main() {
   }
 #endif
   tactics::net::GamesClient gamesClient(deviceToken);
+  // Squad menu: the device's saved guns, autosaved over a short-lived socket
+  // while the Squad screen is up (and until the last change is acknowledged).
+  tactics::net::SquadClient squadClient(deviceToken);
+  tactics::ui::SquadMenu squadMenu;
+  bool squadSocketOpen = false;  // Web build only.
+  GLuint squadPreviewTexture = 0;
   auto syncGameRows = [&]() {
     gamesMenu.rows.clear();
     for (const auto& entry : gamesClient.entries()) {
@@ -1767,7 +1861,8 @@ int main() {
     if (!onlineServerUrl.empty() && !remoteMode) {
       const bool wantGamesSocket = screen == tbgwaf_flow::State::MyGames;
       if (!wantGamesSocket) gamesAttempted = false;
-      if (wantGamesSocket && !gamesSocketOpen && !gamesAttempted && !sceneSocketOpen) {
+      if (wantGamesSocket && !gamesSocketOpen && !gamesAttempted && !sceneSocketOpen &&
+          !squadSocketOpen) {
         gamesAttempted = true;
         gamesMenu.loaded = false;
         gamesMenu.status.clear();
@@ -1819,6 +1914,40 @@ int main() {
         gamesSocketOpen = false;
         if (debugBundle && debugBundleSocket == BundleSocket::Games) debugBundle->OnClose();
       }
+    }
+    // Squad: another short-lived socket; it stays up after leaving the
+    // screen until the last change is acknowledged.
+    if (!onlineServerUrl.empty() && !remoteMode) {
+      const bool wantSquadSocket = screen == tbgwaf_flow::State::Squad;
+      if (wantSquadSocket && !squadSocketOpen && !sceneSocketOpen && !gamesSocketOpen) {
+        squadMenu.status.clear();
+        tbgwaf_ws_open(onlineServerUrl.c_str());
+        squadSocketOpen = true;
+      }
+      while (squadSocketOpen) {
+        char* raw = tbgwaf_ws_next();
+        if (!raw) break;
+        const std::string event(raw);
+        std::free(raw);
+        if (event == "O") {
+          squadClient.OnOpen();
+        } else if (event == "C") {
+          squadClient.OnClose();
+          squadSocketOpen = false;
+          if (!squadClient.loaded()) squadMenu.status = "Could not reach the server.";
+        } else if (event.size() > 1 && event[0] == 'M') {
+          squadClient.OnMessage(event.substr(1));
+        }
+      }
+      if (squadSocketOpen) {
+        for (const std::string& frame : squadClient.TakeOutgoing()) tbgwaf_ws_send(frame.c_str());
+        if (!wantSquadSocket && squadClient.saved()) {
+          tbgwaf_ws_close();
+          squadClient.OnClose();
+          squadSocketOpen = false;
+        }
+      }
+      if (squadClient.loaded()) localSquad = squadClient.squad();
     }
     if (remoteMode) {
       while (char* raw = tbgwaf_ws_next()) {
@@ -2354,11 +2483,26 @@ int main() {
         gamesListChanged = false;
         for (auto& row : gamesMenu.rows) row.thumbnailTexture = gameThumbnails.Texture(row.id);
       }
+      if (screen == tbgwaf_flow::State::Squad) {
+        squadMenu.squad = squadClient.squad();
+        squadMenu.loaded = squadClient.loaded();
+        squadMenu.saved = squadClient.saved();
+        if (!squadClient.lastError().empty()) squadMenu.status = "Server: " + squadClient.lastError();
+        if (squadClient.loaded()) {
+          gfx::RenderDebugOptions previewOptions = debugOptions;
+          previewOptions.stats = nullptr;
+          RenderSquadPreview(renderer, squadClient.squad(), &squadPreviewTexture, previewOptions);
+        }
+        squadMenu.previewTexture = squadPreviewTexture;
+      }
       // app-only overlay: menu-screens
       std::optional<tbgwaf_flow::Event> flowEvent =
           tactics::ui::DrawMenu(screen, windowWidth, windowHeight, &mapSeed,
                                 !onlineServerUrl.empty(), &roomForm, &builderMenu, &gamesMenu,
-                                nullptr, onlineServerUrl.empty() ? nullptr : &menuLog);
+                                &squadMenu, nullptr, onlineServerUrl.empty() ? nullptr : &menuLog);
+      if (squadMenu.changedFigure >= 0) {
+        squadClient.SetWeapon(squadMenu.changedFigure, squadMenu.changedWeapon);
+      }
       if (menuLog.pressed) startDebugBundle(-1);
       if (gamesMenu.downloadLogIndex >= 0) startDebugBundle(gamesMenu.downloadLogIndex);
       pollDebugBundle();  // Menu frames return before the gameplay update below.
@@ -2793,8 +2937,11 @@ int main() {
 
     // --- UI ---
     // Thermal view restyles the whole HUD (both panes and the debug panel
-    // below) to sensor-green symbology; popped after the debug panel.
-    if (debugOptions.thermal) ui::PushThermalHudStyle(debugOptions.thermalBlackHot);
+    // below) to sensor-green symbology. Every push below is matched by a pop
+    // keyed on the same flag, so a mid-frame toggle can't unbalance the
+    // style stack (ImGui: "missing PopStyleColor").
+    bool hudThermalPushed = debugOptions.thermal;
+    if (hudThermalPushed) ui::PushThermalHudStyle(debugOptions.thermalBlackHot);
     float roundPanelBottom = 2.0f;
     // Visual preset picked this frame (Round panel popup / debug checkbox).
     std::optional<gfx::VisualPreset> nextVisualPreset;
@@ -2812,54 +2959,66 @@ int main() {
                                  windowHeight, cameras[pane]);
       }
     }
+    // The in-match HUD (trackers, warning triangles, HUD, squad cards,
+    // timeline, pane divider, thermal style) is one shared function, also
+    // used by the visual scenario recorder; presses come back per pane.
+    std::array<ui::MatchPaneParams, kMaxPanes> matchPanes;
+    // Server mode: the HUD shows the commit handshake (greyed button +
+    // waiting line) that the local mirror alone cannot know about.
+    ui::NetHudInfo netInfo;
+    if (remoteMode && !remote->spectating()) {
+      netInfo.committed = remote->CommitLocked();
+      netInfo.peerReady = remote->peerReady();
+    }
     for (int pane = 0; pane < paneCount; ++pane) {
-      // Server mode: the HUD shows the commit handshake (greyed button +
-      // waiting line) that the local mirror alone cannot know about.
-      ui::NetHudInfo netInfo;
-      const ui::NetHudInfo* netInfoPtr = nullptr;
-      if (remoteMode && !remote->spectating()) {
-        netInfo.committed = remote->CommitLocked();
-        netInfo.peerReady = remote->peerReady();
-        netInfoPtr = &netInfo;
-      }
       // The pane's whole HUD -- trackers, Round panel + action menu, squad
       // cards, timeline strip -- through the one draw path the integration
       // films use too (ui::DrawPaneHud, issue #540). Presses are applied below.
-      ui::PaneHudInput hudIn;
-      hudIn.game = paneGame[pane];
-      hudIn.team = paneTeam(pane);
-      hudIn.planning = hudHumanPlanning && !replayActive[pane];
-      hudIn.rect = paneRects[pane];
-      hudIn.windowHeight = windowHeight;
-      hudIn.camera = &cameras[pane];
-      hudIn.time = ImGui::GetTime();
-      hudIn.visibility = fogActive ? &paneVisibility[pane] : nullptr;
-      hudIn.net = netInfoPtr;
-      hudIn.lightPreset = &lightPresetActive;
+      ui::MatchPaneParams& mp = matchPanes[pane];
+      mp.game = paneGame[pane];
+      mp.team = paneTeam(pane);
+      mp.planning = hudHumanPlanning && !replayActive[pane];
+      mp.rect = paneRects[pane];
+      mp.windowHeight = windowHeight;
+      mp.camera = &cameras[pane];
+      mp.time = ImGui::GetTime();
+      mp.visibility = fogActive ? &paneVisibility[pane] : nullptr;
+      mp.net = remoteMode && !remote->spectating() ? &netInfo : nullptr;
+      mp.lightPreset = &lightPresetActive;
       // Squad profile cards panel (issue #425): not drawn where there is no
       // human squad owner -- Jev's instance, the Jev-vs-Jev spectator, a
       // spectating remote client, or the builder hotseat (one screen plays
       // both teams; its scenes also carry arbitrary casts the panel isn't
       // sized for).
-      hudIn.squadPanel = squadPanelAllowed;
+      mp.squadPanel = squadPanelAllowed;
       // Turn timeline strip (issue #143). Each pane drives its own playback:
       // one player can replay while the other plans.
-      hudIn.timeline = &timeline;
-      hudIn.playback = &timelinePlayback[pane];
+      mp.timeline = &timeline;
+      mp.playback = &timelinePlayback[pane];
       // Camera-rotation dome (issue #298): debug-panel flag, on by default.
-      hudIn.rotationDome = showRotationDome;
-      hudIn.domeBlackHot = debugOptions.thermal && debugOptions.thermalBlackHot;
-      hudIn.paneId = pane;
+      mp.rotationDome = showRotationDome;
+      mp.domeBlackHot = debugOptions.thermal && debugOptions.thermalBlackHot;
+      mp.paneId = pane;
       // Server mode's status line and the web client's Leave room button
       // belong to the (single) first pane.
-      if (pane == 0 && remoteMode) hudIn.statusText = remote->StatusText();
-      hudIn.leaveRoom = pane == 0 && connectedFromMenu;
+      if (pane == 0 && remoteMode) mp.statusText = remote->StatusText();
+      mp.leaveRoom = pane == 0 && connectedFromMenu;
       // Debug bundle (issue #532): the match's Download log window.
       if (pane == 0 && remoteMode) {
-        hudIn.matchLog = ui::MatchLogInfo{tactics::net::MatchLogTrouble(*remote), matchLogStatus,
+        mp.matchLog = ui::MatchLogInfo{tactics::net::MatchLogTrouble(*remote), matchLogStatus,
                                           debugBundle != nullptr};
       }
-      const ui::PaneHudResult paneHud = ui::DrawPaneHud(hudIn);
+    }
+    // DrawMatchHud pushes/pops its own thermal style.
+    if (hudThermalPushed) ui::PopThermalHudStyle();
+    hudThermalPushed = false;
+    ui::MatchHudParams matchHud;
+    matchHud.panes = matchPanes.data();
+    matchHud.paneCount = paneCount;
+    matchHud.windowHeight = windowHeight;
+    matchHud.thermal = debugOptions.thermal;
+    matchHud.thermalBlackHot = debugOptions.thermalBlackHot;
+    ui::DrawMatchHud(matchHud, [&](int pane, const ui::PaneHudResult& paneHud) {
 #ifdef __EMSCRIPTEN__
       if (paneHud.leaveRoomPressed) tbgwaf_reload_page();
 #endif
@@ -2942,7 +3101,6 @@ int main() {
         }
       }
 
-      // Squad card presses: the pane player's own squad.
       {
         const ui::SquadPanelActions& squadUi = paneHud.squad;
         if (squadUi.card) {
@@ -2993,8 +3151,6 @@ int main() {
           }
         }
       }
-
-      // Timeline strip presses drive this pane's own playback.
       auto& playback = timelinePlayback[pane];
       const ui::TimelineActions& timelineUi = paneHud.timeline;
       if (timelineUi.seekTick) playback.SeekTick(timeline, game, *timelineUi.seekTick);
@@ -3002,17 +3158,11 @@ int main() {
       if (timelineUi.togglePlay) playback.TogglePlay(timeline, game);
       if (timelineUi.toggleSpeed) halfSpeedToggleRequested = true;
       if (timelineUi.live) playback.Deactivate();
-    }
-
-    // Pane divider. Both teams plan at once, so there's no "inactive side"
-    // to dim -- each pane is always its own player's live view.
-    // app-only overlay: pane-divider
-    if (paneCount == 2) {
-      ImGui::GetForegroundDrawList()->AddLine(
-          ImVec2(static_cast<float>(paneRects[1].x), 0.0f),
-          ImVec2(static_cast<float>(paneRects[1].x), static_cast<float>(windowHeight)),
-          IM_COL32(255, 255, 255, 60), 2.0f);
-    }
+    });
+    // The rest of the frame's UI (leave room, net status, debug panel) keeps
+    // the thermal style until the pop after the debug panel.
+    hudThermalPushed = debugOptions.thermal;
+    if (hudThermalPushed) ui::PushThermalHudStyle(debugOptions.thermalBlackHot);
 
 
     // --- Dispatch deferred input, now that WantCaptureMouse reflects the UI
@@ -3323,7 +3473,6 @@ int main() {
 #ifdef __EMSCRIPTEN__
     wasmHeapBytes = emscripten_get_heap_size();
 #endif
-    const bool hudWasThermal = debugOptions.thermal;
     if (remoteMode) {
       // An armed bomb is spent once its blast arrives, or the round it was
       // armed for has played out (nothing in range leaves no world change).
@@ -3507,9 +3656,10 @@ int main() {
         }
       }
     }
-    // Pop against the pre-panel state: the checkbox may have just toggled
-    // `thermal`, but the push at the top of this frame is what must unwind.
-    if (hudWasThermal) ui::PopThermalHudStyle();
+    // Pop against what was pushed: the checkbox may have just toggled
+    // `thermal`, but the push above is what must unwind.
+    if (hudThermalPushed) ui::PopThermalHudStyle();
+    hudThermalPushed = false;
     // Builder panel (builder games): which scene is in play, Download log
     // (the recording so far; works mid-game and after game over) and Stop,
     // back to the Builder's cards.
@@ -3571,6 +3721,17 @@ int main() {
                           debugOptions);
     }
 
+    // Every HUD style push must be popped by now; ImGui would otherwise
+    // assert at end of frame ("missing PopStyleColor").
+    if (const int leaked = ui::StyleStackDepth(); leaked != 0) {
+      static bool reported = false;
+      if (!reported) {
+        std::fprintf(stderr, "HUD: ImGui style stack holds %d entries at end of frame\n", leaked);
+        reported = true;
+      }
+      IM_ASSERT(leaked == 0 && "HUD style push without a matching pop");
+      if (isSmokeTest) std::exit(3);  // ctest smoke_test fails on a leak.
+    }
     ImGui::Render();
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
 

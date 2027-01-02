@@ -19,7 +19,7 @@ export default defineConfig({
   timeout: record ? 180_000 : 120_000,
   workers: 1,
   retries: process.env.CI ? 1 : 0,
-  // Full recorded runs for the PR HUD review page (pr-preview.yml,
+  // Full recorded runs for the PR HUD review page (ci.yml publish_hud,
   // scripts/generate_hud_review_page.py): every test's video and trace land
   // in test-results/, and the JSON report indexes them with status, duration
   // and the hud-taps attachment.

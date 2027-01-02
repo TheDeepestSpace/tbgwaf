@@ -1,15 +1,22 @@
 // Exercise the actual GLES focus and composite passes, including changes
 // of pane size, and check that figures and aim markers bypass both effects.
+// Shot tracers blur by their own distance, not the world behind them.
+// TBGWAF_DIORAMA_SHOTS=<dir> also writes the tracer frames there as PNGs.
 #include <SDL.h>
 #include <GLES3/gl3.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
+#include <glm/gtc/matrix_transform.hpp>
+
 #include "gfx/SceneRenderer.h"
+#include "visual/ImageUtil.h"
 
 namespace {
 void Require(bool ok, const char* message) {
@@ -184,6 +191,168 @@ void CheckDiorama(gfx::SceneRenderer& renderer, bool ao, bool npr) {
     Require(green > 0, "No visible aim marker at zoom limit");
   }
 }
+
+// Issue #563. A tracer hovering in front of the ground is rendered with the
+// focus on the tracer, then on the ground behind it, then along one long
+// tracer from near to far. Line pixels are where a tracer changes the plain
+// (diorama off) frame; a line pixel is "sharp" when the diorama frame keeps
+// the plain frame's colour there.
+void CheckTracerFocus(gfx::SceneRenderer& renderer, bool ao, bool npr) {
+  tactics::Scene scene;
+  scene.mapHalfExtent = 20.0f;
+  tactics::Obstacle block;  // Detail behind the tracers for the blur to act on.
+  block.bounds = {{-1.5f, 0.0f, -1.5f}, {1.5f, 2.0f, 1.5f}};
+  scene.obstacles.push_back(block);
+  for (int i = 0; i < 2; ++i) {
+    tactics::Unit unit;
+    unit.id = i + 1;
+    unit.team = i == 0 ? tactics::Team::Red : tactics::Team::Blue;
+    unit.position = i == 0 ? glm::vec3(18.0f, 0.0f, 18.0f) : glm::vec3(-18.0f, 0.0f, -18.0f);
+    scene.units.push_back(unit);
+  }
+  tactics::GameLogic game(scene);
+  const auto overlays = gfx::BuildPaneOverlays(game, tactics::Team::Red);
+  gfx::OrbitCamera camera;
+  gfx::RenderDebugOptions options;
+  options.thermal = ao;
+  options.npr = npr;
+  if (ao && npr) gfx::ApplyThermalProfile(true, &options);
+  options.disableFov = true;
+  options.disableShadows = true;
+  const int w = 480, h = 360;
+  const glm::vec3 eye = camera.Position();
+  const glm::vec3 forward = glm::normalize(camera.target - eye);
+  const glm::vec3 right = glm::normalize(glm::cross(forward, glm::vec3(0.0f, 1.0f, 0.0f)));
+  const float orbit = glm::length(eye - camera.target);
+  const glm::mat4 viewProj =
+      camera.ProjectionMatrix(static_cast<float>(w) / h) * camera.ViewMatrix();
+  const auto viewDepth = [&](const glm::vec3& p) { return glm::dot(p - eye, forward); };
+  const auto screen = [&](const glm::vec3& p) {
+    const glm::vec4 c = viewProj * glm::vec4(p, 1.0f);
+    return glm::vec2((c.x / c.w * 0.5f + 0.5f) * w, (c.y / c.w * 0.5f + 0.5f) * h);
+  };
+
+  const auto base = game.ExportState();
+  const auto render = [&](const std::vector<tactics::Tracer>& tracers) {
+    auto state = base;
+    state.tracers = tracers;
+    Require(game.ImportState(state), "Could not stage the tracers");
+    glClearColor(1, 0, 1, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    renderer.RenderPane(game, tactics::Team::Red, false, {}, camera, 0, 0, w, h, overlays, 0,
+                        options);
+    std::vector<unsigned char> image(w * h * 4);
+    glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, image.data());
+    Require(glGetError() == GL_NO_ERROR, "GL error during tracer render");
+    return image;
+  };
+  const char* shots = std::getenv("TBGWAF_DIORAMA_SHOTS");
+  const auto save = [&](const std::string& name) {
+    if (!shots || !*shots) return;
+    const std::string mode = std::string(ao ? "ao" : "lit") + (npr ? "-npr" : "");
+    visual::SavePng(visual::fs::path(shots) / (name + "-" + mode + ".png"),
+                    visual::CaptureFramebuffer(w, h));
+  };
+  const auto diff = [](const std::vector<unsigned char>& a, const std::vector<unsigned char>& b,
+                       size_t i) {
+    int d = 0;
+    for (int c = 0; c < 3; ++c) d += std::abs(a[i + c] - b[i + c]);
+    return d;
+  };
+  struct Result {
+    int line = 0, sharp = 0, spread = 0;
+    std::vector<size_t> pixels;  // Line pixel indices (RGBA byte offsets).
+    std::vector<char> sharpAt;
+  };
+  // Age 0: both the dots and the white-hot flash line are at full strength.
+  const auto measure = [&](const tactics::Tracer& tracer, const char* name) {
+    options.diorama = false;
+    const auto plainEmpty = render({});
+    const auto plain = render({tracer});
+    options.diorama = true;
+    const auto softEmpty = render({});
+    const auto soft = render({tracer});
+    save(name);
+    Result r;
+    for (size_t i = 0; i < plain.size(); i += 4) {
+      const bool line = diff(plain, plainEmpty, i) > 60;
+      if (line) {
+        ++r.line;
+        const bool sharp = diff(soft, plain, i) <= 6;
+        r.sharp += sharp;
+        r.pixels.push_back(i);
+        r.sharpAt.push_back(sharp);
+      } else if (diff(soft, softEmpty, i) > 10 && diff(plain, plainEmpty, i) == 0) {
+        ++r.spread;
+      }
+    }
+    return r;
+  };
+
+  auto& settings = options.dioramaSettings;
+  settings.vignetteStrength = 0.0f;
+  settings.maxBlurPx = 12.0f;
+  settings.bandWidth = 2.0f;
+  // A short tracer across the view, well in front of the block and ground.
+  const float nearDepth = orbit * 0.55f;
+  const glm::vec3 centre = eye + forward * nearDepth;
+  tactics::Tracer across{tactics::Team::Blue, centre - right * 2.0f, centre + right * 2.0f, 0.0f,
+                         0.0f};
+
+  // Focus on the tracer: the world behind it is far out of focus.
+  settings.focusOffset = nearDepth - orbit;
+  options.diorama = false;
+  const auto plainWorld = render({});
+  options.diorama = true;
+  Require(render({}) != plainWorld, "Background behind the tracer was not blurred");
+  const Result inFocus = measure(across, "tracer-in-focus");
+  Require(inFocus.line > 50, "In-focus tracer is not visible");
+  if (inFocus.sharp < inFocus.line * 9 / 10) {
+    std::fprintf(stderr, "in focus: %d of %d line pixels sharp\n", inFocus.sharp, inFocus.line);
+    throw std::runtime_error("Tracer in the focus band blurred with the world behind it");
+  }
+
+  // Focus on the ground behind it: the tracer itself is out of focus.
+  settings.focusOffset = 0.0f;
+  const Result outOfFocus = measure(across, "tracer-out-of-focus");
+  Require(outOfFocus.line > 50, "Out-of-focus tracer is not visible");
+  if (outOfFocus.sharp > outOfFocus.line / 5 || outOfFocus.spread < outOfFocus.line) {
+    std::fprintf(stderr, "out of focus: %d of %d sharp, %d spread\n", outOfFocus.sharp,
+                 outOfFocus.line, outOfFocus.spread);
+    throw std::runtime_error("Tracer far from the focus band stayed sharp");
+  }
+
+  // One long tracer from in front of the focus band to well behind it.
+  const glm::vec3 nearEnd = eye + forward * (orbit * 0.45f) - right * 2.5f;
+  const glm::vec3 ahead = glm::normalize(glm::vec3(forward.x, 0.0f, forward.z));
+  const glm::vec3 farEnd =
+      camera.target + glm::vec3(0.0f, 2.5f, 0.0f) + ahead * 4.0f + right * 3.5f;
+  Require(viewDepth(farEnd) > viewDepth(nearEnd) + orbit * 0.4f, "Long tracer is not deep");
+  settings.focusOffset = viewDepth(nearEnd) + 1.0f - orbit;
+  const tactics::Tracer along{tactics::Team::Red, nearEnd, farEnd, 0.0f, 0.0f};
+  const Result gradient = measure(along, "tracer-gradient");
+  const glm::vec2 a = screen(nearEnd), b = screen(farEnd);
+  int nearLine = 0, nearSharp = 0, farLine = 0, farSharp = 0;
+  for (size_t k = 0; k < gradient.pixels.size(); ++k) {
+    const size_t pixel = gradient.pixels[k] / 4;
+    const glm::vec2 p(static_cast<float>(pixel % w) + 0.5f, static_cast<float>(pixel / w) + 0.5f);
+    const float t = glm::dot(p - a, b - a) / glm::dot(b - a, b - a);
+    if (t < 0.2f) {
+      ++nearLine;
+      nearSharp += gradient.sharpAt[k];
+    } else if (t > 0.6f) {
+      ++farLine;
+      farSharp += gradient.sharpAt[k];
+    }
+  }
+  if (nearLine < 10 || farLine < 10 || nearSharp < nearLine * 8 / 10 ||
+      farSharp > farLine / 5) {
+    std::fprintf(stderr, "gradient: near %d of %d sharp, far %d of %d sharp\n", nearSharp,
+                 nearLine, farSharp, farLine);
+    throw std::runtime_error("Long tracer did not blur with its own depth");
+  }
+  Require(game.ImportState(base), "Could not clear the tracers");
+}
 }  // namespace
 
 int main() {
@@ -208,6 +377,9 @@ int main() {
     CheckDiorama(renderer, false, false);
     CheckDiorama(renderer, false, true);
     CheckDiorama(renderer, true, false);
+    for (const bool ao : {false, true}) {
+      for (const bool npr : {false, true}) CheckTracerFocus(renderer, ao, npr);
+    }
     renderer.Destroy();
   } catch (const std::exception& e) {
     std::fprintf(stderr, "FAIL diorama: %s\n", e.what());

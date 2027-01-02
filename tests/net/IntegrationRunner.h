@@ -20,6 +20,7 @@
 #include "net/DebugBundle.h"
 #include "net/GamesClient.h"
 #include "net/RemoteClient.h"
+#include "net/SquadCodec.h"
 #include "ui/ThumbnailCache.h"
 #include "ui/MenuButtons.h"
 
@@ -43,6 +44,7 @@ inline const char* ScreenName(flow::State s) {
     case flow::State::Opponent: return "opponent";
     case flow::State::Room: return "room";
     case flow::State::MyGames: return "my_games";
+    case flow::State::Squad: return "squad";
     case flow::State::Gameplay: return "gameplay";
   }
   return "?";
@@ -77,9 +79,11 @@ struct App {
   GameLogic game{Scene{}};  // A match's start replaces this placeholder.
   std::unique_ptr<net::RemoteClient> remote;
   net::GamesClient games;
+  net::SquadClient squad;
   WsClient ws;
   bool wsOpen = false;
   bool wsIsGames = false;
+  bool wsIsSquad = false;
   // "localStorage": survives a reload.
   std::string lastGameId;
   // Room screen: the typed code; the code shown while waiting.
@@ -100,7 +104,7 @@ struct App {
   Json bundle;
   std::string logStatus;  // The Download log buttons' status line (the app's matchLogStatus).
 
-  App(std::string n, std::string t) : name(std::move(n)), token(std::move(t)), games(token) {}
+  App(std::string n, std::string t) : name(std::move(n)), token(std::move(t)), games(token), squad(token) {}
   net::RemoteClient* client() { return remote.get(); }
 };
 
@@ -124,6 +128,13 @@ struct RunnerHooks {
   virtual void OnUnitClick(App& /*a*/, int /*unitId*/) {}
   virtual void OnGroundClick(App& /*a*/, const glm::vec3& /*point*/) {}
   virtual void OnHudClick(App& /*a*/, const char* /*label*/) {}
+  // A `squad` step: the gun about to be picked for `figure` (0-based), then,
+  // once the change is queued and before the server's ack, the change itself.
+  virtual void OnSquadPick(App& /*a*/, int /*figure*/, WeaponType /*weapon*/) {}
+  virtual void OnSquadChanged(App& /*a*/) {}
+  // Before a `squad` step, or an assert / screenshot of an app on the Squad
+  // screen: false + `why` when the screen is not drawn loaded (still "Loading...").
+  virtual bool CheckSquadShown(App& /*a*/, std::string* /*why*/) { return true; }
   // After every round-playback tick (all apps that were playing back advanced).
   virtual void OnPlaybackTick() {}
   // A `screenshot` step: the filming driver compares the app's picture with
@@ -174,7 +185,7 @@ class Runner {
   void Dispatch(App& a, const std::string& text);
   void CheckResumedMap(App& a);
   void SendOutgoing(App& a);
-  bool Connect(App& a, bool games);
+  bool Connect(App& a, bool games, bool squad = false);
   void Disconnect(App& a);
   bool Barrier(App& a);
   bool Sync(App& a);
@@ -183,6 +194,7 @@ class Runner {
   void PlanAllLocally(App& a);
   bool PlayRound(const std::vector<App*>& who);
   bool Click(App& a, const std::string& button, int row);
+  bool SquadShown(App& a);
   bool StartMatchClient(App& a, std::unique_ptr<net::RemoteClient> client, bool waitForMatch);
   bool Reload(App& a);
   // "Download log": in a match, on a menu, or for My games row `row`.

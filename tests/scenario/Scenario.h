@@ -71,6 +71,10 @@ struct ScenarioAction {
   // BeginMove opens move planning (select + Move) and deliberately stops
   // there, leaving the movement frontier up for the visual runner's
   // post-action capture; no destination is clicked and no plan is recorded.
+  // Optional (issue #539): `place` taps that spot (the touch flow's
+  // tap-to-place: a planned leg, no Done) and `hover` then rests the mouse
+  // on that spot (the live preview), so a capture shows the planning state
+  // with the arrival cue up.
   // Bomb (issue #350) is the debug-bomb flow: place it at `destination`
   // (field `bombRadius`), then either detonate immediately or -- with
   // `bombAt` set -- arm it to go off that many seconds into the next
@@ -100,6 +104,8 @@ struct ScenarioAction {
   std::optional<float> finalPitchDegrees;   // Move only: up/down look at an
                                              // attack position (issue #370);
                                              // level anywhere else.
+  std::optional<glm::vec3> beginMovePlace;  // BeginMove only: tap-to-place spot.
+  std::optional<glm::vec3> beginMoveHover;  // BeginMove only: hovered spot.
   bool expectUnreachable = false;           // Move only: `destination` must be
                                              // rejected (no walk or zipline
                                              // plan fits the budget); nothing

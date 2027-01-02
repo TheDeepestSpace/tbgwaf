@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
@@ -95,8 +96,10 @@ constexpr float kAttackLeanForward = constants::kAttackLeanReach;  // Head/muzzl
 // True when standing at `feet` is an attack position. `normalYaw` (if given)
 // receives the yaw pointing from the figure into the obstacle face: the
 // centre of the allowed facing arc.
+// `obstacleIndex` (if given) receives the index in `obstacles` of the
+// leanable obstacle leaned on.
 bool ClassifyAttackPosition(const std::vector<Obstacle>& obstacles, const glm::vec3& feet,
-                            float* normalYaw = nullptr);
+                            float* normalYaw = nullptr, size_t* obstacleIndex = nullptr);
 
 // `yaw` limited to within kAttackArc of `normalYaw` (result in the same
 // 2*pi window around normalYaw).
@@ -136,6 +139,32 @@ struct PeekOption {
 };
 std::vector<PeekOption> PeekOptions(const std::vector<Obstacle>& obstacles,
                                     const glm::vec3& feet);
+
+// Arrival cue (issue #539): what a figure can do once it stands at `feet`,
+// shown as icons beside the planned move marker. It is derived from the
+// exact classifiers the figure acts on when it arrives (GameLogic's cover
+// pose and EndFacing, the action menu's peek buttons), at the same feet
+// position (the planned path's last point), so it never promises an action
+// that is not there. First match wins:
+//  1. Window: ClassifyAttackPosition -- the figure leans on a leanable edge
+//     (window sill, roof ledge, parapet, railing) and fires over it. It wins
+//     over cover because the sim gives the attack pose precedence on the same
+//     tile (UpdateCoverPoses, EndFacing).
+//  2. Peek: cover (ClassifyCover != None) with any peek offered -- every
+//     PeekOptions side the action menu enables (left, right, over), all of
+//     them. Low (crouch) cover always offers over.
+//  3. Lean: any other cover tile (tall flat cover along a wall: nothing to
+//     peek around or over).
+//  4. None: open ground.
+enum class ArrivalCueKind : uint8_t { None = 0, Peek = 1, Lean = 2, Window = 3 };
+struct ArrivalCue {
+  ArrivalCueKind kind = ArrivalCueKind::None;
+  // Peek only: the offered peeks (PeekOption::side 0, 1, kPeekOver).
+  bool peekLeft = false;
+  bool peekRight = false;
+  bool peekOver = false;
+};
+ArrivalCue ClassifyArrivalCue(const std::vector<Obstacle>& obstacles, const glm::vec3& feet);
 
 // Per-node cover for every node of `field` (same grid and indexing). Nodes
 // the field does not reach stay None.

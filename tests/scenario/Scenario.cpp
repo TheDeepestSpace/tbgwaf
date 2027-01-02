@@ -267,6 +267,8 @@ ScenarioAction ParseAction(const YAML::Node& node) {
     action.expectNoop = node["expect_noop"] && node["expect_noop"].as<bool>();
   } else if (kind == "begin_move") {
     action.kind = ScenarioAction::Kind::BeginMove;
+    if (node["place"]) action.beginMovePlace = ParseVec3(node["place"], "script[].place");
+    if (node["hover"]) action.beginMoveHover = ParseVec3(node["hover"], "script[].hover");
   } else if (kind == "throw" || kind == "aim_throw") {
     action.kind = ScenarioAction::Kind::Throw;
     action.throwAimOnly = kind == "aim_throw";
@@ -701,6 +703,22 @@ bool ExecuteActionImpl(GameLogic& game, const Scene& scene, const ScenarioAction
       game.ChooseMove();
       if (game.Mode() != InputMode::AwaitingMoveDestination) {
         return Fail("could not open move planning (begin_move)");
+      }
+      if (action.beginMovePlace) {
+        NotifyClick(actorTeam, *action.beginMovePlace);
+        game.ClickGround(*action.beginMovePlace, actorTeam);
+        if (game.Mode() != InputMode::AwaitingMoveDestination ||
+            glm::distance(game.MoveChainEnd(), *action.beginMovePlace) > 0.01f) {
+          return Fail("begin_move place " + ToString(*action.beginMovePlace) +
+                      " was rejected (no path, or beyond the round's reach)");
+        }
+      }
+      if (action.beginMoveHover) {
+        game.HoverGround(*action.beginMoveHover, actorTeam);
+        if (!game.MovePreviewValid()) {
+          return Fail("begin_move hover " + ToString(*action.beginMoveHover) +
+                      " gave no valid move preview");
+        }
       }
       if (hooks.onMoveFrontier) {
         for (int i = 0; i < std::max(1, hooks.holdFramesAfterAction); ++i) {

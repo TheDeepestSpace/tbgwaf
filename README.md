@@ -385,6 +385,30 @@ way). Free-aim area fire does not trigger it. Scenarios: `cover_peek_left`, `cov
 `cover_take_cover_on_fire`; playbook YAML keys `take_cover_on_fire`,
 protocol playbook list element 6.
 
+### Arrival cue while planning a move
+
+Issue #539. While a figure awaits a move destination, a row of small glyph
+tiles sits up-right of the planned move marker (the hovered spot, and every
+placed/tapped leg end) saying what the figure can do once it stands there
+(`tactics::ClassifyArrivalCue`, at the path's last point -- the same feet
+position and classifiers the figure acts on when it arrives). First match
+wins:
+
+1. **Shooting position** (crosshair inside a circle): an attack position
+   (`ClassifyAttackPosition`) -- window sill, roof ledge, parapet, railing.
+   Wins over cover, as the arrival pose does.
+2. **Peek**: cover with any peek offered. Every offered peek gets its own
+   tile, left to right: Peek L, Peek over, Peek R (the action menu's
+   glyphs, `PeekOptions`). Low (crouch) cover always offers Peek over.
+3. **Lean on wall** (figure leaning on a wall bar): any other cover tile.
+4. Nothing on open ground.
+
+Scenarios (hover and placed): `arrival_cue_peek_left`, `_peek_right`,
+`_peek_left_right`, `_peek_over`, `_peek_over_left`, `_peek_over_right`,
+`_peek_over_left_right`, `_window_sill`, `_roof_ledge`, `_wall_lean`,
+`_open_none`. Hand-authored map obstacles accept `leanable: true` to make a
+sill or parapet.
+
 ### Builder
 
 Game Mode → **Builder** shows one card per scene you have built (a rendered

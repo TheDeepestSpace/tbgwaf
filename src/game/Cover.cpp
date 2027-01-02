@@ -163,13 +163,15 @@ CoverTile ClassifyCover(const std::vector<Obstacle>& obstacles, const glm::vec3&
 }
 
 bool ClassifyAttackPosition(const std::vector<Obstacle>& obstacles, const glm::vec3& feet,
-                            float* normalYaw) {
+                            float* normalYaw, size_t* obstacleIndex) {
   const glm::vec2 c(feet.x, feet.z);
   bool found = false;
   float bestOffset = kAttackProbeDistance + 1.0f;
   glm::vec2 bestToward(0.0f);
+  size_t bestIndex = 0;
   std::vector<glm::vec2> poly;
-  for (const Obstacle& ob : obstacles) {
+  for (size_t index = 0; index < obstacles.size(); ++index) {
+    const Obstacle& ob = obstacles[index];
     if (!ob.leanable || ob.navOnly || ob.dead) continue;
     const AABB& b = ob.bounds;
     const float height = b.max.y - feet.y;
@@ -201,11 +203,13 @@ bool ClassifyAttackPosition(const std::vector<Obstacle>& obstacles, const glm::v
       if (o < bestOffset) {
         bestOffset = o;
         bestToward = -n;
+        bestIndex = index;
         found = true;
       }
     }
   }
   if (found && normalYaw) *normalYaw = std::atan2(bestToward.y, bestToward.x);
+  if (found && obstacleIndex) *obstacleIndex = bestIndex;
   return found;
 }
 
@@ -390,6 +394,23 @@ CoverMap ComputeCoverMap(const std::vector<Obstacle>& obstacles, const ReachFiel
     }
   }
   return map;
+}
+
+ArrivalCue ClassifyArrivalCue(const std::vector<Obstacle>& obstacles, const glm::vec3& feet) {
+  ArrivalCue cue;
+  if (ClassifyAttackPosition(obstacles, feet)) {
+    cue.kind = ArrivalCueKind::Window;
+    return cue;
+  }
+  if (ClassifyCover(obstacles, feet).kind == CoverKind::None) return cue;
+  for (const PeekOption& option : PeekOptions(obstacles, feet)) {
+    if (option.side == 0) cue.peekLeft = true;
+    if (option.side == 1) cue.peekRight = true;
+    if (option.side == kPeekOver) cue.peekOver = true;
+  }
+  cue.kind = cue.peekLeft || cue.peekRight || cue.peekOver ? ArrivalCueKind::Peek
+                                                           : ArrivalCueKind::Lean;
+  return cue;
 }
 
 }  // namespace tactics

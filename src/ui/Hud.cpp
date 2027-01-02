@@ -197,7 +197,12 @@ void DrawShotLevelBar(const GameLogic& game, const Unit& shooter,
 // action menu over the selected figure and the squad cards' order rows. Every
 // glyph is laid out on a 16 x 16 design grid and scaled into the button.
 
-enum class OrderIcon { Move, Shoot, Throw, Peek, PeekLeft, PeekRight, PeekOver, Pass, Done, Fire, Cancel };
+enum class OrderIcon {
+  Move, Shoot, Throw, Peek, PeekLeft, PeekRight, PeekOver, Pass, Done, Fire, Cancel,
+  // Arrival cues (issue #539): status glyphs beside the planned move marker,
+  // never buttons.
+  LeanWall, WindowShoot,
+};
 
 const char* OrderIconLabel(OrderIcon icon) {
   switch (icon) {
@@ -212,6 +217,8 @@ const char* OrderIconLabel(OrderIcon icon) {
     case OrderIcon::Done: return "Done";
     case OrderIcon::Fire: return "Fire";
     case OrderIcon::Cancel: return "Cancel";
+    case OrderIcon::LeanWall: return "Lean on wall";
+    case OrderIcon::WindowShoot: return "Shooting position";
   }
   return "";
 }
@@ -318,6 +325,19 @@ void DrawOrderIcon(ImDrawList* dl, OrderIcon icon, const ImVec2& mn, const ImVec
       Line(3.0f, 3.0f, 13.0f, 13.0f);
       Line(13.0f, 3.0f, 3.0f, 13.0f);
       break;
+    case OrderIcon::LeanWall:  // Figure leaning its back on a wall (Peek L's wall bar).
+      dl->AddRectFilled(P(11.0f, 1.0f), P(14.0f, 15.0f), color);
+      Dot(8.0f, 3.5f, 2.0f);                                      // Head against the wall.
+      Stroke({P(8.5f, 6.0f), P(6.5f, 10.0f), P(3.5f, 15.0f)}, t);  // Back, then the leg.
+      Line(6.5f, 10.0f, 7.5f, 15.0f);                              // Bracing leg.
+      break;
+    case OrderIcon::WindowShoot:  // Shooting position: cross hairs held inside a ring.
+      Ring(8.0f, 8.0f, 6.5f);
+      Line(8.0f, 3.0f, 8.0f, 6.0f);
+      Line(8.0f, 10.0f, 8.0f, 13.0f);
+      Line(3.0f, 8.0f, 6.0f, 8.0f);
+      Line(10.0f, 8.0f, 13.0f, 8.0f);
+      break;
   }
 }
 
@@ -340,8 +360,116 @@ bool OrderIconButton(OrderIcon icon, float side, const char* idSuffix = "") {
   return pressed;
 }
 
+// Classification behind each arrival cue, cached per (game, sight revision,
+// feet): the hover re-resolves to the same spot most frames, and the placed
+// leg ends only change on a click.
+tactics::ArrivalCue CachedArrivalCue(const GameLogic& game, const glm::vec3& feet) {
+  struct Entry {
+    const GameLogic* game;
+    unsigned long long revision;
+    glm::vec3 feet;
+    tactics::ArrivalCue cue;
+  };
+  constexpr size_t kCacheSize = 16;
+  static std::vector<Entry> cache;
+  const unsigned long long revision = game.SightRevision();
+  for (const Entry& e : cache) {
+    if (e.game == &game && e.revision == revision && e.feet == feet) return e.cue;
+  }
+  if (cache.size() >= kCacheSize) cache.erase(cache.begin());
+  cache.push_back({&game, revision, feet, tactics::ClassifyArrivalCue(game.SightObstacles(), feet)});
+  return cache.back().cue;
+}
+
+// The icons of one arrival cue, left to right: every offered peek (Peek L,
+// over, Peek R), else the single lean / window glyph.
+std::vector<OrderIcon> ArrivalCueIcons(const tactics::ArrivalCue& cue) {
+  switch (cue.kind) {
+    case tactics::ArrivalCueKind::Window: return {OrderIcon::WindowShoot};
+    case tactics::ArrivalCueKind::Lean: return {OrderIcon::LeanWall};
+    case tactics::ArrivalCueKind::Peek: {
+      std::vector<OrderIcon> icons;
+      if (cue.peekLeft) icons.push_back(OrderIcon::PeekLeft);
+      if (cue.peekOver) icons.push_back(OrderIcon::PeekOver);
+      if (cue.peekRight) icons.push_back(OrderIcon::PeekRight);
+      return icons;
+    }
+    case tactics::ArrivalCueKind::None: break;
+  }
+  return {};
+}
+
+// The cue tiles: one order-button-sized square per icon (frame colour, square
+// corners) with the glyph in the text colour, as on the action menu's peek
+// buttons, in a row tucked up-right of the move marker's ring so the ring
+// stays clear. On the
+// background list: under every HUD window, over the 3D view.
+void DrawArrivalCues(const GameLogic& game, Team team, const PaneRect& rect, int windowHeight,
+                     const gfx::OrbitCamera& camera) {
+  const std::vector<ArrivalCueMark> marks = ArrivalCueMarks(game, team);
+  if (marks.empty()) return;
+  ImDrawList* dl = ImGui::GetBackgroundDrawList();
+  constexpr float kTile = 28.0f;  // The floating action menu's icon size.
+  constexpr float kTileGap = 2.0f;  // Between the tiles of one spot.
+  constexpr float kRingRadius = 0.5f;  // The move marker ring's outer radius (world).
+  const ImU32 frame = ImGui::GetColorU32(ImGuiCol_Button, 1.0f);
+  const ImU32 border = ImGui::GetColorU32(ImGuiCol_Border);
+  const ImU32 glyph = ImGui::GetColorU32(ImGuiCol_Text);
+  for (const ArrivalCueMark& mark : marks) {
+    const glm::vec2 c = WorldToWindow(mark.feet, camera, rect, windowHeight);
+    // Ring radius on screen: the larger of its projected X/Z half-axes.
+    float ring = 0.0f;
+    for (const glm::vec3 offset : {glm::vec3(kRingRadius, 0.0f, 0.0f),
+                                   glm::vec3(0.0f, 0.0f, kRingRadius)}) {
+      ring = std::max(ring, glm::length(WorldToWindow(mark.feet + offset, camera, rect,
+                                                      windowHeight) - c));
+    }
+    ring = std::min(ring, 120.0f);
+    const float gap = std::round(ring * 0.75f + 4.0f);
+    float x = std::round(c.x + gap);
+    const float y = std::round(c.y - gap - kTile);
+    for (const OrderIcon icon : ArrivalCueIcons(mark.cue)) {
+      const ImVec2 mn(x, y);
+      const ImVec2 mx(mn.x + kTile, mn.y + kTile);
+      dl->AddRectFilled(mn, mx, frame);
+      dl->AddRect(mn, mx, border);
+      const float pad = std::round(kTile * 0.16f);
+      DrawOrderIcon(dl, icon, ImVec2(mn.x + pad, mn.y + pad), ImVec2(mx.x - pad, mx.y - pad),
+                    glyph);
+      x += kTile + kTileGap;
+    }
+  }
+}
+
 }  // namespace
 
+std::vector<ArrivalCueMark> ArrivalCueMarks(const GameLogic& game, Team team) {
+  std::vector<ArrivalCueMark> marks;
+  if (game.Mode() != InputMode::AwaitingMoveDestination) return marks;
+  const auto selectedId = game.SelectedUnitId();
+  const Unit* selected = selectedId ? game.FindUnit(*selectedId) : nullptr;
+  if (!selected || selected->team != team) return marks;
+  const auto add = [&](const glm::vec3& feet, bool hover) {
+    // A hover resting on a placed leg end is the same spot: one tile.
+    for (const ArrivalCueMark& m : marks) {
+      if (glm::distance(m.feet, feet) < 1e-3f) return;
+    }
+    const tactics::ArrivalCue cue = CachedArrivalCue(game, feet);
+    if (cue.kind != tactics::ArrivalCueKind::None) marks.push_back({feet, cue, hover});
+  };
+  // Placed legs: the same ends the scene marks with numbered rings.
+  if (selected->plan.type == tactics::PlannedActionType::Move &&
+      selected->plan.movePath.size() >= 2) {
+    add(selected->plan.movePath.back(), false);
+    for (const auto& leg : selected->plan.queuedLegs) {
+      if (leg.size() >= 2) add(leg.back(), false);
+    }
+  }
+  if (game.MovePreviewValid() && game.MovePreviewPath().size() >= 2) {
+    add(game.MovePreviewPath().back(), true);
+  }
+  return marks;
+}
 
 HudActions DrawHud(const GameLogic& game, Team team, bool planning, const PaneRect& rect,
                    int windowHeight, const gfx::OrbitCamera& camera, HudLayout* layout,
@@ -568,6 +696,10 @@ HudActions DrawHud(const GameLogic& game, Team team, bool planning, const PaneRe
           }
         }
         ImGui::End();
+
+        if (planning && game.Mode() == InputMode::AwaitingMoveDestination) {
+          DrawArrivalCues(game, team, rect, windowHeight, camera);
+        }
 
         // Shooting mode only: the burst-size bar beside the aiming figure.
         if (game.Mode() == InputMode::AwaitingShootTarget) {

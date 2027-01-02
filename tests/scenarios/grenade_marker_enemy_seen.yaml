@@ -1,0 +1,36 @@
+name: grenade_marker_enemy_seen
+tags: [hud, grenade, visibility]
+description: >
+  In-flight grenade marker, seen from blue: red lobs a grenade into open ground that blue0 is
+  watching. The turn is replayed to catch it mid-flight: blue's HUD brackets it and puts the
+  warning triangle above it (red, the thrower, gets brackets only). Both are gone once it
+  explodes.
+
+camera:
+  zoom: -6
+
+units:
+  - {id: 0, team: blue, position: [-8, 0, 0], facing_degrees: 0}
+  - {id: 1, team: red, position: [8, 0, 0], facing_degrees: 180}
+
+map:
+  obstacles: []
+
+script:
+  - action: pass
+    actor: 0
+  - action: throw
+    actor: 1
+    at: [0, 0, 6]
+  - action: commit
+  - assert: {unit: 1, grenade_marker_for: blue, grenade_marker: false, comment: Already exploded}
+  - action: timeline_seek
+    tick: 0
+  - action: timeline_play
+    seconds: 1.0
+  - assert: {unit: 1, grenade_marker_for: blue, grenade_marker: true, grenade_warning: true}
+  - assert: {unit: 1, grenade_marker_for: red, grenade_marker: true, grenade_warning: false}
+  - action: timeline_play
+    seconds: 10
+  - assert: {unit: 1, grenade_marker_for: blue, grenade_marker: false}
+  - assert: {unit: 1, grenade_marker_for: red, grenade_marker: false}

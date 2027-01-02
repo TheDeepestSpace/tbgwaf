@@ -1393,8 +1393,8 @@ Json BetaSession::ToolList() {
     p.Set("details", Prop("string", "What you did, expected vs observed."));
     p.Set("rules_ref", Prop("string", "Doc/section the expectation comes from."));
     tools.Push(Tool("report_finding",
-                    "Record a judgement-call finding (listed on the beta page as needs-triage, "
-                    "never auto-filed). Saves the current game's repro YAML + ReproLog with it.",
+                    "Record a judgement-call finding (filed as a needs-triage issue by the router, "
+                    "the owner decides). Saves the current game's repro YAML + ReproLog with it.",
                     p, {"kind", "title"}));
   }
   tools.Push(Tool("end_session", "Finish: write the last game's artifacts and summary.json.", Json(Json::Object{})));

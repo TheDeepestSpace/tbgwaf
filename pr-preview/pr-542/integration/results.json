@@ -1,0 +1,14 @@
+{
+ "head": "70820a320e79df81aa08094c3593142fd9dc118a",
+ "scenarios": {
+  "commit_survives_restart": "pass",
+  "debug_bundle_mid_match": "pass",
+  "debug_bundle_server_down": "pass",
+  "delete_game_drops_own_seat": "pass",
+  "my_games_delete_and_resume": "pass",
+  "my_games_lists_only_own": "pass",
+  "replay_matches_live": "pass",
+  "restart_rejoin_same_state": "pass"
+ },
+ "failed": []
+}

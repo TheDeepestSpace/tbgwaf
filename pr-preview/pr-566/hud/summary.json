@@ -1,5 +1,5 @@
 {
-  "head": "99323e8281a1ec5240b620d5b98e9abaee40f0fa",
+  "head": "d982794f2b900627a86197fd1b0dea2221536acb",
   "counts": {
     "passed": 6
   },
@@ -11,7 +11,7 @@
       "test": "figure/card tap alternation keeps selection in sync and never freezes",
       "label": "Browser \u00b7 desktop",
       "status": "passed",
-      "duration": 18.236
+      "duration": 18.429
     },
     {
       "key": "browser-mobile-figure-card-tap-alternation-keeps-selection-in-sync-and-never-fre",
@@ -19,7 +19,7 @@
       "test": "figure/card tap alternation keeps selection in sync and never freezes",
       "label": "Browser \u00b7 mobile",
       "status": "passed",
-      "duration": 11.755
+      "duration": 12.005
     },
     {
       "key": "native-hud_tests",
@@ -27,7 +27,7 @@
       "test": "hud_tests",
       "label": "Native \u00b7 unit",
       "status": "passed",
-      "duration": 1.00859
+      "duration": 1.00804
     },
     {
       "key": "native-hud_input_mouse",
@@ -35,7 +35,7 @@
       "test": "hud_input_mouse",
       "label": "Native \u00b7 mouse",
       "status": "passed",
-      "duration": 9.39742
+      "duration": 9.60848
     },
     {
       "key": "native-hud_input_throw_aim",
@@ -43,7 +43,7 @@
       "test": "hud_input_throw_aim",
       "label": "Native \u00b7 throw aiming",
       "status": "passed",
-      "duration": 4.25879
+      "duration": 4.421
     },
     {
       "key": "native-hud_input_touch",
@@ -51,7 +51,7 @@
       "test": "hud_input_touch",
       "label": "Native \u00b7 touch",
       "status": "passed",
-      "duration": 9.27156
+      "duration": 9.46307
     }
   ]
 }

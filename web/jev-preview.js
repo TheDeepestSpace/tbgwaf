@@ -37,7 +37,9 @@ export class JevPreviewController {
   get serverBots() { return this.serverMode && this.mode !== "human"; }
 
   // Server Jev modes: watch the module's WebSocket for the server's `bots`
-  // status. The socket opens after the WASM runtime starts, so poll for it.
+  // status. The socket opens after the WASM runtime starts, so poll for it;
+  // keep polling, since a lobby with room machines swaps the socket for one
+  // to the room right after the join (redirect, see tbgwaf_ws_open).
   watchServer(module) {
     const attach = () => {
       const socket = module.tbgwafWs;
@@ -52,8 +54,9 @@ export class JevPreviewController {
       });
       return true;
     };
-    if (attach()) return;
-    const timer = setInterval(() => { if (attach()) clearInterval(timer); }, 100);
+    attach();
+    const timer = setInterval(attach, 100);
+    if (typeof timer?.unref === "function") timer.unref();  // Never keeps node tests alive.
   }
 
   applyBotStatus(message) {

@@ -19,6 +19,7 @@
 
 #include "net/Protocol.h"
 #include "server/Log.h"
+#include "server/RoomTicket.h"
 #include <dirent.h>
 #include <fstream>
 #include <sstream>
@@ -28,6 +29,9 @@ namespace tactics::server {
 namespace {
 constexpr size_t kMaxHandshakeBytes = 8192;
 constexpr size_t kMaxControlBytes = 1 << 20;
+// Internal POST bodies: a stored game pushed to a room, or a room's turn
+// event (a collapse round's three messages run to several MB each).
+constexpr size_t kMaxInternalBody = 256u << 20;
 
 void SetNonBlocking(int fd) { fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK); }
 
@@ -91,33 +95,76 @@ Server::~Server() {
 
 bool Server::BindListener(const std::string& address, int port, int* fd, uint16_t* bound,
                           std::string* error) {
-  *fd = socket(AF_INET, SOCK_STREAM, 0);
+  // An IPv6 address (e.g. "::", dual-stack) is needed on Fly, where the lobby
+  // and its room machines talk over the IPv6 private network.
+  const bool v6 = address.find(':') != std::string::npos;
+  *fd = socket(v6 ? AF_INET6 : AF_INET, SOCK_STREAM, 0);
   if (*fd < 0) {
     *error = std::string("socket: ") + std::strerror(errno);
     return false;
   }
-  int one = 1;
+  int one = 1, zero = 0;
   setsockopt(*fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
-  sockaddr_in addr{};
-  addr.sin_family = AF_INET;
-  addr.sin_port = htons(static_cast<uint16_t>(port));
-  if (inet_pton(AF_INET, address.c_str(), &addr.sin_addr) != 1) {
-    *error = "bad bind address: " + address;
-    return false;
+  sockaddr_storage storage{};
+  socklen_t len = 0;
+  if (v6) {
+    setsockopt(*fd, IPPROTO_IPV6, IPV6_V6ONLY, &zero, sizeof zero);
+    auto* addr = reinterpret_cast<sockaddr_in6*>(&storage);
+    addr->sin6_family = AF_INET6;
+    addr->sin6_port = htons(static_cast<uint16_t>(port));
+    len = sizeof *addr;
+    if (inet_pton(AF_INET6, address.c_str(), &addr->sin6_addr) != 1) {
+      *error = "bad bind address: " + address;
+      return false;
+    }
+  } else {
+    auto* addr = reinterpret_cast<sockaddr_in*>(&storage);
+    addr->sin_family = AF_INET;
+    addr->sin_port = htons(static_cast<uint16_t>(port));
+    len = sizeof *addr;
+    if (inet_pton(AF_INET, address.c_str(), &addr->sin_addr) != 1) {
+      *error = "bad bind address: " + address;
+      return false;
+    }
   }
-  if (bind(*fd, reinterpret_cast<sockaddr*>(&addr), sizeof addr) != 0 || listen(*fd, 64) != 0) {
+  if (bind(*fd, reinterpret_cast<sockaddr*>(&storage), len) != 0 || listen(*fd, 64) != 0) {
     *error = std::string("bind/listen: ") + std::strerror(errno);
     return false;
   }
-  socklen_t len = sizeof addr;
-  getsockname(*fd, reinterpret_cast<sockaddr*>(&addr), &len);
-  *bound = ntohs(addr.sin_port);
+  getsockname(*fd, reinterpret_cast<sockaddr*>(&storage), &len);
+  *bound = v6 ? ntohs(reinterpret_cast<sockaddr_in6*>(&storage)->sin6_port)
+              : ntohs(reinterpret_cast<sockaddr_in*>(&storage)->sin_port);
   SetNonBlocking(*fd);
   return true;
 }
 
 bool Server::Listen(std::string* error) {
-  if (!config_.dbPath.empty() && !games_) {
+  if (config_.mode != "lobby" && config_.mode != "room") {
+    *error = "unknown server mode '" + config_.mode + "' (lobby | room)";
+    return false;
+  }
+  if (config_.mode == "room" && !games_) {
+    // A room holds no database: an in-memory store (seeded by the lobby on
+    // resume) whose writes are mirrored to the lobby.
+    if (config_.roomSecret.empty() || config_.lobbyUrl.empty()) {
+      *error = "room mode needs TBGWAF_ROOM_SECRET and TBGWAF_LOBBY_URL";
+      return false;
+    }
+    games_ = std::make_unique<GameStore>(":memory:");
+    link_ = std::make_unique<LobbyLink>(config_.lobbyUrl, config_.roomSecret, config_.roomName,
+                                        config_.machineId);
+    games_->SetWriteHook([this](const std::string& event) { link_->Post(event); });
+    lobby_.SetGameStore(games_.get());
+    roomBusyMs_ = NowMs();
+    log::Info("room mode: room %s on machine %s, lobby %s", config_.roomName.c_str(),
+              config_.machineId.empty() ? "-" : config_.machineId.c_str(), config_.lobbyUrl.c_str());
+  }
+  if (config_.mode == "lobby" && config_.roomLauncher != "inprocess" &&
+      config_.roomLauncher != "machines") {
+    *error = "unknown room launcher '" + config_.roomLauncher + "' (inprocess | machines)";
+    return false;
+  }
+  if (config_.mode == "lobby" && !config_.dbPath.empty() && !games_) {
     games_ = std::make_unique<GameStore>(config_.dbPath);
     if (!games_->ok()) {
       *error = "game database: " + games_->error();
@@ -129,6 +176,24 @@ bool Server::Listen(std::string* error) {
     const int restored = lobby_.SetGameStore(games_.get());
     std::printf("tbgwaf_server: game database %s (%d active game(s) restored)\n",
                 config_.dbPath.c_str(), restored);
+  }
+  if (config_.mode == "lobby" && config_.roomLauncher == "machines" && !router_) {
+    if (config_.roomSecret.empty()) {
+      *error = "the machines room launcher needs TBGWAF_ROOM_SECRET";
+      return false;
+    }
+    RouterConfig rc = config_.router;
+    rc.secret = config_.roomSecret;
+    if (rc.roomsApp.empty()) rc.roomsApp = config_.machines.app;
+    router_ = std::make_unique<RoomRouter>(
+        rc, MakeMachinesLauncher(config_.machines), games_.get(),
+        [this](int conn, const std::string& text) {
+          auto it = conns_.find(conn);
+          if (it == conns_.end() || !it->second.open) return;
+          Queue(it->second, ws::EncodeFrame(ws::Opcode::Text, text));
+        },
+        RandomSeed, bots_.enabled());
+    log::Info("rooms: machines launcher (app %s, cap %d)", config_.machines.app.c_str(), rc.roomCap);
   }
   if (!BindListener(config_.bindAddress, config_.port, &listenFd_, &port_, error)) return false;
   if (config_.controlPort >= 0 &&
@@ -166,6 +231,12 @@ void Server::Run() {
   log::Info("server running: port=%u maxConnections=%zu idleTimeoutMs=%d rssKb=%ld", port_,
             config_.maxConnections, config_.idleTimeoutMs, RssKb());
   while (!stop_) RunOnce(250);
+  if (link_) {
+    // Deliver the last writes (and say goodbye) before the machine goes away.
+    if (!roomClosedSent_) link_->Post(R"({"op":"closed"})");
+    roomClosedSent_ = true;
+    if (!link_->Flush(15000)) log::Error("room: %zu write(s) never reached the lobby", link_->Pending());
+  }
   log::Info("server stopping: connections=%zu rooms=%zu uptimeS=%lld", conns_.size(),
             lobby_.RoomCount(), static_cast<long long>((NowMs() - startMs_) / 1000));
 }
@@ -257,21 +328,70 @@ void Server::Drop(int id) {
   close(it->second.fd);
   conns_.erase(it);
   lobby_.OnDisconnect(id);
+  if (router_) router_->OnDisconnect(id);
 }
 
 void Server::ProcessHandshake(int id, Conn& c) {
-  (void)id;
   ws::HttpRequest req;
   size_t consumed = 0;
   const ws::ParseStatus status = ws::ParseHttpRequest(c.inbuf, kMaxHandshakeBytes, &req, &consumed);
   if (status == ws::ParseStatus::NeedMore) return;
+  if (status == ws::ParseStatus::Ok && req.method == "POST" &&
+      req.path.rfind("/internal/", 0) == 0 && req.contentLength <= kMaxInternalBody &&
+      c.inbuf.size() < consumed + req.contentLength) {
+    c.awaitingBody = true;  // Wait for the rest of the body.
+    return;
+  }
   BeginClose(c, "http-response");
   if (status == ws::ParseStatus::Bad) {
     log::Warn("bad handshake request (%zu bytes)", c.inbuf.size());
     Queue(c, ws::HttpTextResponse(400, "Bad Request", "bad request"));
     return;
   }
-  if (req.method == "GET" && req.upgrade == "websocket" && !req.key.empty() && req.version == "13") {
+  if (req.method == "POST" && req.path.rfind("/internal/", 0) == 0) {
+    if (req.contentLength > kMaxInternalBody) {
+      Queue(c, ws::HttpTextResponse(413, "Payload Too Large", "too large"));
+      return;
+    }
+    Queue(c, HandleInternalPost(req, c.inbuf.substr(consumed, req.contentLength)));
+    return;
+  }
+  const bool upgrade =
+      req.method == "GET" && req.upgrade == "websocket" && !req.key.empty() && req.version == "13";
+  if (upgrade && req.path == "/room") {
+    // A player sent here by the lobby with a signed ticket.
+    const std::string ticket = ws::QueryParam(req.query, "ticket");
+    RoomTicket t;
+    std::string why;
+    if (router_) {
+      // Lobby on Fly: hand the request to the ticket's room machine.
+      std::string replay;
+      if (!router_->ReplayFor(ticket, &replay, &why)) {
+        log::Warn("conn %d: room ticket refused: %s", id, why.c_str());
+        Queue(c, ws::HttpTextResponse(403, "Forbidden", why));
+      } else {
+        Queue(c, ws::HttpTextResponse(200, "OK", "replaying to the room", "fly-replay: " + replay + "\r\n"));
+      }
+      return;
+    }
+    if (config_.mode != "room") {
+      Queue(c, ws::HttpTextResponse(404, "Not Found", "this server has no room machines"));
+      return;
+    }
+    if (!VerifyRoomTicket(config_.roomSecret, ticket, WallClockMs(), &t, &why) ||
+        (!config_.machineId.empty() && t.machine != config_.machineId) ||
+        (!config_.roomName.empty() && t.room != config_.roomName)) {
+      if (why.empty()) why = "ticket is for another room";
+      log::Warn("conn %d: room ticket refused: %s", id, why.c_str());
+      Queue(c, ws::HttpTextResponse(403, "Forbidden", why));
+      return;
+    }
+    c.ticketRoom = t.room;
+  } else if (upgrade && config_.mode == "room") {
+    Queue(c, ws::HttpTextResponse(403, "Forbidden", "join through the lobby (room ticket required)"));
+    return;
+  }
+  if (upgrade) {
     Queue(c, ws::HandshakeResponse(req.key));
     c.open = true;
     c.closing = false;
@@ -317,6 +437,17 @@ void Server::ProcessFrames(int id, Conn& c, int64_t now) {
         ++c.messages;
         if (HandleTransportMessage(c, msg->payload)) break;
         try {
+          if (router_ && msg->payload.find("\"join\"") != std::string::npos) {
+            net::Json message;
+            if (net::Json::Parse(msg->payload, &message) && message.IsObject() &&
+                router_->OnMessage(id, message)) {
+              break;
+            }
+          }
+          if (!c.ticketRoom.empty()) {
+            lobby_.OnMessage(id, PinJoinToTicket(c, msg->payload));
+            break;
+          }
           lobby_.OnMessage(id, msg->payload);
         } catch (const std::exception& e) {
           // Don't let one bad message take the whole server (and every match) down.
@@ -386,6 +517,65 @@ void Server::HandleControl(Conn& c, const std::string& text) {
   Queue(c, ws::EncodeFrame(ws::Opcode::Text, reply.Dump()));
 }
 
+std::string Server::PinJoinToTicket(const Conn& c, const std::string& text) const {
+  if (text.find("\"join\"") == std::string::npos) return text;
+  net::Json message;
+  if (!net::Json::Parse(text, &message) || !message.IsObject() || !message["t"].IsString() ||
+      message["t"].AsString() != "join" || message["game"].IsString()) {
+    return text;
+  }
+  // The lobby chose the room (it may have picked the code for a "create"):
+  // whatever the player asked for, the ticket's room is the one it gets.
+  message.Set("room", c.ticketRoom);
+  return message.Dump(/*exact=*/true);
+}
+
+std::string Server::HandleInternalPost(const ws::HttpRequest& req, const std::string& body) {
+  if (router_ && req.path == "/internal/room-events") {
+    std::string reply;
+    const int status = router_->OnRoomEvents(req.secret, body, &reply);
+    return ws::HttpTextResponse(status, status == 200 ? "OK" : "Refused", reply);
+  }
+  if (config_.mode == "room" && req.path == "/internal/load") {
+    if (!ConstantTimeEqual(req.secret, config_.roomSecret)) {
+      return ws::HttpTextResponse(403, "Forbidden", "forbidden");
+    }
+    net::Json message;
+    if (!net::Json::Parse(body, &message) || !message["events"].IsArray() ||
+        message["events"].AsArray().empty()) {
+      return ws::HttpTextResponse(400, "Bad Request", "malformed");
+    }
+    const net::Json::Array& events = message["events"].AsArray();
+    const std::string gameId = events.front()["id"].IsString() ? events.front()["id"].AsString() : "";
+    if (games_->Find(gameId)) return ws::HttpTextResponse(200, "OK", "already loaded");
+    // Seeding from the lobby's own rows: nothing to mirror back.
+    games_->SetWriteHook(nullptr);
+    bool ok = true;
+    for (const net::Json& event : events) ok = ok && games_->ApplyWriteEvent(event.Dump(/*exact=*/true));
+    games_->SetWriteHook([this](const std::string& event) { link_->Post(event); });
+    log::Info("room: game %s loaded from the lobby (%zu rows)%s", gameId.c_str(), events.size(),
+              ok ? "" : " with errors");
+    return ok ? ws::HttpTextResponse(200, "OK", "loaded")
+              : ws::HttpTextResponse(500, "Internal Server Error", games_->error());
+  }
+  return ws::HttpTextResponse(404, "Not Found", "no such endpoint");
+}
+
+void Server::RoomIdleCheck(int64_t now) {
+  if (config_.mode != "room" || roomClosedSent_) return;
+  bool busy = lobby_.RoomCount() > 0;
+  for (const auto& [id, c] : conns_) busy = busy || (c.open && !c.control);
+  if (busy) {
+    roomBusyMs_ = now;
+    return;
+  }
+  if (now - roomBusyMs_ < config_.roomIdleMs) return;
+  log::Info("room: idle for %d ms; shutting down", config_.roomIdleMs);
+  link_->Post(R"({"op":"closed"})");
+  roomClosedSent_ = true;
+  stop_ = true;
+}
+
 void Server::OnReadable(int id, Conn& c, int64_t now) {
   char buf[4096];
   while (true) {
@@ -395,7 +585,9 @@ void Server::OnReadable(int id, Conn& c, int64_t now) {
       c.bytesIn += static_cast<size_t>(n);
       c.inbuf.append(buf, static_cast<size_t>(n));
       // Bound buffering before a handshake completes.
-      if (!c.open && c.inbuf.size() > kMaxHandshakeBytes + sizeof buf) {
+      // (An internal POST carries a body: a room's turn event is megabytes.)
+      const bool internalPost = c.awaitingBody || c.inbuf.rfind("POST /internal/", 0) == 0;
+      if (!c.open && c.inbuf.size() > (internalPost ? kMaxInternalBody : 0) + kMaxHandshakeBytes + sizeof buf) {
         BeginClose(c, "handshake-too-large");
         return;
       }
@@ -432,7 +624,8 @@ void Server::RunOnce(int timeoutMs) {
   // While Jev is thinking, wake often enough to deliver its answer promptly.
   phase_ = "poll";
   passStartMs_ = 0;
-  poll(fds.data(), fds.size(), lobby_.BotsBusy() ? std::min(timeoutMs, 50) : timeoutMs);
+  const bool busy = lobby_.BotsBusy() || (router_ && router_->Busy());
+  poll(fds.data(), fds.size(), busy ? std::min(timeoutMs, 50) : timeoutMs);
   const int64_t now = NowMs();
   passStartMs_ = now;
   phase_ = "accept";
@@ -458,6 +651,7 @@ void Server::RunOnce(int timeoutMs) {
   phase_ = "lobby-tick";
   try {
     lobby_.Tick();
+    if (router_) router_->Tick();
   } catch (const std::exception& e) {
     log::Error("exception in lobby tick: %s", e.what());
   }
@@ -476,7 +670,8 @@ void Server::RunOnce(int timeoutMs) {
         c.lastPingMs = now;
         Queue(c, ws::EncodeFrame(ws::Opcode::Ping, ""));
       }
-    } else if (!c.open && !c.closing && now - c.connectedMs > config_.handshakeTimeoutMs) {
+    } else if (!c.open && !c.closing &&
+               now - c.connectedMs > (c.awaitingBody ? 120000 : config_.handshakeTimeoutMs)) {
       BeginClose(c, "handshake-timeout");
     }
     if (c.outbuf.size() > config_.maxOutbufBytes) {
@@ -501,6 +696,7 @@ void Server::RunOnce(int timeoutMs) {
               conns_.size(), lobby_.RoomCount());
   }
   Heartbeat(now);
+  RoomIdleCheck(now);
   passStartMs_ = 0;
   phase_ = "poll";
 }

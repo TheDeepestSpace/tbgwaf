@@ -109,6 +109,11 @@ ParseStatus ParseHttpRequest(const std::string& buf, size_t maxBytes, HttpReques
       if (s2 == std::string::npos) return ParseStatus::Bad;
       req.method = line.substr(0, s1);
       req.path = line.substr(s1 + 1, s2 - s1 - 1);
+      const size_t q = req.path.find('?');
+      if (q != std::string::npos) {
+        req.query = req.path.substr(q + 1);
+        req.path.resize(q);
+      }
       continue;
     }
     const size_t colon = line.find(':');
@@ -118,6 +123,14 @@ ParseStatus ParseHttpRequest(const std::string& buf, size_t maxBytes, HttpReques
     if (name == "upgrade") req.upgrade = Lower(value);
     else if (name == "sec-websocket-key") req.key = value;
     else if (name == "sec-websocket-version") req.version = value;
+    else if (name == "x-tbgwaf-secret") req.secret = value;
+    else if (name == "content-length") {
+      if (value.empty() || value.size() > 12 ||
+          value.find_first_not_of("0123456789") != std::string::npos) {
+        return ParseStatus::Bad;
+      }
+      req.contentLength = static_cast<size_t>(std::stoull(value));
+    }
   }
   *out = std::move(req);
   *consumed = end + 4;
@@ -129,10 +142,24 @@ std::string HandshakeResponse(const std::string& clientKey) {
          "Sec-WebSocket-Accept: " + AcceptKey(clientKey) + "\r\n\r\n";
 }
 
-std::string HttpTextResponse(int status, const std::string& reason, const std::string& body) {
+std::string HttpTextResponse(int status, const std::string& reason, const std::string& body,
+                             const std::string& extraHeaders) {
   return "HTTP/1.1 " + std::to_string(status) + " " + reason +
          "\r\nContent-Type: text/plain\r\nConnection: close\r\nContent-Length: " +
-         std::to_string(body.size()) + "\r\n\r\n" + body;
+         std::to_string(body.size()) + "\r\n" + extraHeaders + "\r\n" + body;
+}
+
+std::string QueryParam(const std::string& query, const std::string& key) {
+  size_t pos = 0;
+  while (pos <= query.size()) {
+    const size_t amp = query.find('&', pos);
+    const std::string pair = query.substr(pos, amp == std::string::npos ? std::string::npos : amp - pos);
+    const size_t eq = pair.find('=');
+    if (pair.substr(0, eq) == key) return eq == std::string::npos ? "" : pair.substr(eq + 1);
+    if (amp == std::string::npos) break;
+    pos = amp + 1;
+  }
+  return "";
 }
 
 std::string EncodeFrame(Opcode op, const std::string& payload) {

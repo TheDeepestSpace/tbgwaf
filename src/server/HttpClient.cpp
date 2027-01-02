@@ -83,8 +83,18 @@ bool ParseHttpUrl(const std::string& url, HttpUrl* out) {
 bool HttpPostJson(const HttpUrl& url, const std::string& path, const std::string& body,
                   int timeoutMs, HttpResponse* response, std::string* error,
                   const std::function<bool()>& cancelled) {
+  HttpOptions options;
+  options.cancelled = cancelled;
+  return HttpRequestJson("POST", url, path, body, timeoutMs, response, error, options);
+}
+
+bool HttpRequestJson(const std::string& method, const HttpUrl& url, const std::string& path,
+                     const std::string& body, int timeoutMs, HttpResponse* response,
+                     std::string* error, const HttpOptions& options) {
+  const auto& cancelled = options.cancelled;
   const auto deadline = Clock::now() + std::chrono::milliseconds(timeoutMs);
-  auto Fail = [&](const char* why) {
+  const std::string peer = options.peer;
+  auto Fail = [&](const std::string& why) {
     *error = why;
     return false;
   };
@@ -93,7 +103,7 @@ bool HttpPostJson(const HttpUrl& url, const std::string& path, const std::string
   hints.ai_socktype = SOCK_STREAM;
   addrinfo* found = nullptr;
   if (getaddrinfo(url.host.c_str(), url.port.c_str(), &hints, &found) != 0 || !found) {
-    return Fail("cannot resolve the Jev adapter host");
+    return Fail("cannot resolve the " + peer + " host");
   }
   Fd sock;
   bool connected = false;
@@ -117,40 +127,42 @@ bool HttpPostJson(const HttpUrl& url, const std::string& path, const std::string
     }
   }
   freeaddrinfo(found);
-  if (!connected) return Fail("cannot connect to the Jev adapter");
+  if (!connected) return Fail("cannot connect to the " + peer);
 
-  std::string request = "POST " + url.basePath + path + " HTTP/1.1\r\nHost: " + url.host +
+  std::string request = method + " " + url.basePath + path + " HTTP/1.1\r\nHost: " + url.host +
                         "\r\nContent-Type: application/json\r\nContent-Length: " +
-                        std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+                        std::to_string(body.size()) + "\r\nConnection: close\r\n";
+  for (const auto& [name, value] : options.headers) request += name + ": " + value + "\r\n";
+  request += "\r\n" + body;
   size_t sent = 0;
   while (sent < request.size()) {
-    if (WaitFor(sock.fd, POLLOUT, deadline, cancelled) <= 0) return Fail("Jev adapter request timed out");
+    if (WaitFor(sock.fd, POLLOUT, deadline, cancelled) <= 0) return Fail(peer + " request timed out");
     const ssize_t n = send(sock.fd, request.data() + sent, request.size() - sent, MSG_NOSIGNAL);
     if (n < 0) {
       if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) continue;
-      return Fail("Jev adapter connection failed");
+      return Fail(peer + " connection failed");
     }
     sent += static_cast<size_t>(n);
   }
 
   std::string raw;
-  constexpr size_t kMaxResponse = 1 << 20;
+  const size_t kMaxResponse = options.maxResponseBytes;
   for (;;) {
-    if (WaitFor(sock.fd, POLLIN, deadline, cancelled) <= 0) return Fail("Jev adapter request timed out");
+    if (WaitFor(sock.fd, POLLIN, deadline, cancelled) <= 0) return Fail(peer + " request timed out");
     char buf[4096];
     const ssize_t n = recv(sock.fd, buf, sizeof(buf), 0);
     if (n == 0) break;
     if (n < 0) {
       if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) continue;
-      return Fail("Jev adapter connection failed");
+      return Fail(peer + " connection failed");
     }
     raw.append(buf, static_cast<size_t>(n));
-    if (raw.size() > kMaxResponse) return Fail("Jev adapter response is too large");
+    if (raw.size() > kMaxResponse) return Fail(peer + " response is too large");
   }
 
   const size_t headEnd = raw.find("\r\n\r\n");
   if (raw.compare(0, 5, "HTTP/") != 0 || headEnd == std::string::npos) {
-    return Fail("Jev adapter returned a malformed response");
+    return Fail(peer + " returned a malformed response");
   }
   const size_t sp = raw.find(' ');
   response->status = sp == std::string::npos ? 0 : std::atoi(raw.c_str() + sp + 1);
@@ -161,11 +173,11 @@ bool HttpPostJson(const HttpUrl& url, const std::string& path, const std::string
     size_t pos = 0;
     for (;;) {
       const size_t eol = payload.find("\r\n", pos);
-      if (eol == std::string::npos) return Fail("Jev adapter returned a malformed response");
+      if (eol == std::string::npos) return Fail(peer + " returned a malformed response");
       const unsigned long size = std::strtoul(payload.c_str() + pos, nullptr, 16);
       pos = eol + 2;
       if (size == 0) break;
-      if (pos + size > payload.size()) return Fail("Jev adapter returned a malformed response");
+      if (pos + size > payload.size()) return Fail(peer + " returned a malformed response");
       decoded.append(payload, pos, size);
       pos += size + 2;
     }

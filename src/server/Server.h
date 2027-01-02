@@ -9,6 +9,9 @@
 
 #include "server/GameStore.h"
 #include "server/Lobby.h"
+#include "server/LobbyLink.h"
+#include "server/RoomLauncher.h"
+#include "server/RoomRouter.h"
 #include "server/SceneStore.h"
 #include "server/WebSocket.h"
 
@@ -48,6 +51,26 @@ struct ServerConfig {
   // Human matches end as a draw after this many rounds (0 = unlimited). Only
   // the test-control build sets it (--round-limit).
   int roundLimit = 0;
+
+  // Lobby / room split (docs/persistence.md, "Rooms"). mode "lobby" (the
+  // default) is the public server that owns the database; with
+  // roomLauncher "inprocess" it also plays every match itself (the
+  // single-machine setup, PR previews), with "machines" each room gets its
+  // own machine through the Fly Machines API (see RoomRouter). mode "room"
+  // is such a machine: it plays the one room it was started for, accepts
+  // players only with a lobby-signed ticket (GET /room?ticket=...), keeps an
+  // in-memory store and streams every write to the lobby, and exits once it
+  // has been empty for roomIdleMs.
+  std::string mode = "lobby";
+  std::string roomLauncher = "inprocess";
+  std::string roomSecret;  // Shared lobby<->room secret (tickets, internal calls).
+  RouterConfig router;     // machines launcher only (secret filled from roomSecret).
+  MachinesConfig machines;
+  // Room mode.
+  std::string machineId;   // This machine (FLY_MACHINE_ID); tickets must name it.
+  std::string lobbyUrl;    // http base of the lobby for store writes.
+  std::string roomName;
+  int roomIdleMs = 120000;
 };
 
 // Single-threaded poll() WebSocket server feeding a Lobby. Also answers
@@ -88,7 +111,15 @@ class Server {
     size_t bytesIn = 0, bytesOut = 0;
     uint64_t messages = 0;
     bool memWatch = false;  // Opted in to the 1 Hz "mem" push (debug memory graph).
+    bool awaitingBody = false;  // An internal POST whose body is still arriving.
+    std::string ticketRoom;     // Room mode: the room this player's ticket is for.
   };
+
+  // POST /internal/...: room events (lobby) and stored-game loads (room).
+  std::string HandleInternalPost(const ws::HttpRequest& req, const std::string& body);
+  // Room mode: pins a ticket holder's join to the ticket's room.
+  std::string PinJoinToTicket(const Conn& c, const std::string& text) const;
+  void RoomIdleCheck(int64_t now);
 
   void Accept(int listenFd, bool control);
   void HandleControl(Conn& c, const std::string& text);
@@ -128,7 +159,11 @@ class Server {
   JevBotRunner bots_;  // Declared before lobby_, which holds a pointer to it.
   SceneStore scenes_;  // Declared before lobby_, which holds a pointer to it.
   std::unique_ptr<GameStore> games_;  // Likewise; null without ServerConfig::dbPath.
+  std::unique_ptr<LobbyLink> link_;   // Room mode: writes to the lobby (declared before lobby_).
   Lobby lobby_;
+  std::unique_ptr<RoomRouter> router_;  // Lobby with the machines launcher.
+  int64_t roomBusyMs_ = 0;
+  bool roomClosedSent_ = false;
 };
 
 }  // namespace tactics::server

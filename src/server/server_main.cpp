@@ -11,6 +11,12 @@
 // between two players who joined with a device token are stored there and
 // restored on startup. Unset, matches live in memory only.
 //
+// Lobby + room machines (docs/persistence.md, "Rooms"): TBGWAF_MODE=lobby
+// (default) or room. A lobby with TBGWAF_ROOM_LAUNCHER=machines starts one Fly
+// machine per room in TBGWAF_ROOMS_APP (token TBGWAF_ROOMS_FLY_TOKEN, cap
+// TBGWAF_ROOM_CAP, secret TBGWAF_ROOM_SECRET); the default "inprocess" plays
+// every room in this process. Room machines get their settings from the lobby.
+//
 // Builder scene storage: set TBGWAF_SCENES_DIR to keep scenes on disk (one JSON
 // file each, survives restarts); unset, they live in memory until restart.
 //
@@ -81,6 +87,48 @@ int main(int argc, char** argv) {
   if (const char* scenes = std::getenv("TBGWAF_SCENES_DIR")) config.scenesDir = scenes;
   if (const char* db = std::getenv("TBGWAF_DB_PATH")) config.dbPath = db;
   if (const char* rooms = std::getenv("TBGWAF_JEV_MAX_ROOMS")) config.maxBotRooms = std::atoi(rooms);
+  auto env = [](const char* name, const std::string& fallback = "") {
+    const char* v = std::getenv(name);
+    return v && *v ? std::string(v) : fallback;
+  };
+  config.bindAddress = env("TBGWAF_BIND", config.bindAddress);
+  config.mode = env("TBGWAF_MODE", "lobby");
+  config.roomLauncher = env("TBGWAF_ROOM_LAUNCHER", "inprocess");
+  config.roomSecret = env("TBGWAF_ROOM_SECRET");
+  if (config.mode == "room") {
+    config.machineId = env("FLY_MACHINE_ID");
+    config.lobbyUrl = env("TBGWAF_LOBBY_URL");
+    config.roomName = env("TBGWAF_ROOM_NAME");
+    config.roomIdleMs = std::atoi(env("TBGWAF_ROOM_IDLE_MS", "120000").c_str());
+  } else if (config.roomLauncher == "machines") {
+    config.router.roomCap = std::atoi(env("TBGWAF_ROOM_CAP", "10").c_str());
+    config.router.maxBotRooms = config.maxBotRooms;
+    config.machines.apiUrl = env("TBGWAF_MACHINES_API", config.machines.apiUrl);
+    config.machines.app = env("TBGWAF_ROOMS_APP");
+    config.machines.token = env("TBGWAF_ROOMS_FLY_TOKEN");
+    config.machines.image = env("TBGWAF_ROOM_IMAGE", env("FLY_IMAGE_REF"));
+    config.machines.region = env("TBGWAF_ROOM_REGION", env("FLY_REGION", "iad"));
+    config.machines.memoryMb = std::atoi(env("TBGWAF_ROOM_MEMORY_MB", "1024").c_str());
+    config.machines.roomUrlTemplate = env("TBGWAF_ROOM_URL_TEMPLATE", config.machines.roomUrlTemplate);
+    config.machines.clientUrlTemplate = env("TBGWAF_ROOM_CLIENT_URL_TEMPLATE");
+    // What a room needs to reach back: the lobby over the private network
+    // (the lobby stays running while it has rooms, see server-deploy.yml),
+    // the shared secret, Jev.
+    const std::string app = env("FLY_APP_NAME", "tbgwaf-server");
+    config.machines.env = {
+        {"TBGWAF_LOBBY_URL", env("TBGWAF_LOBBY_URL", "http://" + app + ".internal:8080")},
+        {"TBGWAF_ROOM_SECRET", config.roomSecret},
+        {"TBGWAF_BIND", "::"},
+    };
+    if (!env("TBGWAF_JEV_API_KEY").empty()) {
+      config.machines.env.push_back({"TBGWAF_JEV_API_KEY", env("TBGWAF_JEV_API_KEY")});
+    }
+    if (config.machines.app.empty() || config.machines.image.empty()) {
+      std::fprintf(stderr, "tbgwaf_server: the machines launcher needs TBGWAF_ROOMS_APP and an image "
+                           "(TBGWAF_ROOM_IMAGE / FLY_IMAGE_REF)\n");
+      return 1;
+    }
+  }
   for (int i = 1; i < argc; ++i) {
     const std::string arg = argv[i];
     if (arg == "--port" && i + 1 < argc) {

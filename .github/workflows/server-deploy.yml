@@ -4,6 +4,12 @@ name: Deploy game server (Fly.io)
 # (tbgwaf-server). Apps scale to zero, so idle ones cost ~nothing, and each PR
 # runs its own server build (protocol changes can't clash with other PRs).
 # Cleanup: PR closed -> destroy here; nightly -> server-janitor.yml.
+#
+# Rooms (docs/persistence.md, "Rooms"): master's server is a lobby that starts
+# one Fly machine per match in tbgwaf-rooms (TBGWAF_ROOM_LAUNCHER=machines,
+# cap 10). PR previews play every match inside their one app (inprocess)
+# unless the PR has the `preview-room-machines` label: then they get their own
+# rooms app, tbgwaf-rooms-pr-<N>, capped at 2.
 
 on:
   push:
@@ -14,7 +20,7 @@ on:
       - CMakeLists.txt
       - .github/workflows/server-deploy.yml
   pull_request:
-    types: [opened, reopened, synchronize, closed]
+    types: [opened, reopened, synchronize, closed, labeled, unlabeled]
   workflow_dispatch:
 
 permissions:
@@ -29,11 +35,19 @@ env:
   FLY_ORG: tbgwaf
   TBGWAF_JEV_API_KEY: ${{ secrets.TBGWAF_JEV_API_KEY }}
   FLY_APP: ${{ github.event_name == 'pull_request' && format('tbgwaf-server-pr-{0}', github.event.pull_request.number) || 'tbgwaf-server' }}
+  ROOMS_APP: ${{ github.event_name == 'pull_request' && format('tbgwaf-rooms-pr-{0}', github.event.pull_request.number) || 'tbgwaf-rooms' }}
+  ROOM_LAUNCHER: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'preview-room-machines')) && 'machines' || 'inprocess' }}
+  ROOM_CAP: ${{ github.event_name == 'pull_request' && '2' || '10' }}
 
 jobs:
   deploy:
     # Forked PRs get no secrets; previews are limited to same-repo branches.
-    if: github.event_name != 'pull_request' || (github.event.action != 'closed' && github.event.pull_request.head.repo.full_name == github.repository)
+    # Label changes only matter for the room-machines label.
+    if: >-
+      github.event_name != 'pull_request' || (github.event.action != 'closed' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      ((github.event.action != 'labeled' && github.event.action != 'unlabeled') ||
+       github.event.label.name == 'preview-room-machines'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -99,11 +113,48 @@ jobs:
         if: steps.has_server.outputs.present == 'true' && env.TBGWAF_JEV_API_KEY != ''
         run: flyctl secrets set --stage --app "$FLY_APP" TBGWAF_JEV_API_KEY="$TBGWAF_JEV_API_KEY"
 
+      # Room machines: a rooms app (machines are created by the lobby through
+      # the Machines API, never deployed), a deploy token scoped to that app
+      # only, and the lobby<->room secret. Token and secret are created once
+      # and kept (rotating the secret would orphan running rooms).
+      - name: Prepare the rooms app
+        if: steps.has_server.outputs.present == 'true' && env.ROOM_LAUNCHER == 'machines'
+        run: |
+          flyctl apps list --org "$FLY_ORG" --json | jq -e --arg a "$ROOMS_APP" 'any(.[]; .Name == $a)' > /dev/null \
+            || flyctl apps create "$ROOMS_APP" --org "$FLY_ORG"
+          # Players reach a room through fly-replay from the lobby; give the
+          # rooms app the usual shared addresses so the proxy routes to it.
+          if [ "$(flyctl ips list --app "$ROOMS_APP" --json | jq 'length')" -eq 0 ]; then
+            flyctl ips allocate-v6 --app "$ROOMS_APP"
+            flyctl ips allocate-v4 --shared --app "$ROOMS_APP" --yes
+          fi
+          has_secret() {
+            flyctl secrets list --app "$FLY_APP" --json | jq -e --arg n "$1" 'any(.[]; (.Name // .name) == $n)' > /dev/null
+          }
+          if ! has_secret TBGWAF_ROOMS_FLY_TOKEN; then
+            token=$(flyctl tokens create deploy --app "$ROOMS_APP" --name "$FLY_APP lobby" | tail -n 1)
+            echo "::add-mask::$token"
+            flyctl secrets set --stage --app "$FLY_APP" TBGWAF_ROOMS_FLY_TOKEN="$token"
+          fi
+          if ! has_secret TBGWAF_ROOM_SECRET; then
+            flyctl secrets set --stage --app "$FLY_APP" TBGWAF_ROOM_SECRET="$(openssl rand -hex 32)"
+          fi
+          # The lobby must not scale to zero while players are on its rooms.
+          # (Written next to fly.toml so its relative paths still resolve.)
+          sed 's/^  min_machines_running = 0/  min_machines_running = 1/' server/fly.toml > server/fly.lobby.toml
+          grep -q '^  min_machines_running = 1' server/fly.lobby.toml
+
       - name: Deploy
         if: steps.has_server.outputs.present == 'true'
         run: |
-          flyctl deploy --remote-only --ha=false --app "$FLY_APP" --config server/fly.toml --dockerfile server/Dockerfile .
+          config=server/fly.toml
+          [ "$ROOM_LAUNCHER" = "machines" ] && config=server/fly.lobby.toml
+          flyctl deploy --remote-only --ha=false --app "$FLY_APP" --config "$config" --dockerfile server/Dockerfile \
+            --env TBGWAF_ROOM_LAUNCHER="$ROOM_LAUNCHER" \
+            --env TBGWAF_ROOMS_APP="$ROOMS_APP" \
+            --env TBGWAF_ROOM_CAP="$ROOM_CAP" .
           echo "Server URL: wss://$FLY_APP.fly.dev (open the page with ?server=wss://$FLY_APP.fly.dev)" >> "$GITHUB_STEP_SUMMARY"
+          echo "Rooms: $ROOM_LAUNCHER$([ "$ROOM_LAUNCHER" = machines ] && echo " in $ROOMS_APP, cap $ROOM_CAP")" >> "$GITHUB_STEP_SUMMARY"
 
   cleanup:
     if: github.event_name == 'pull_request' && github.event.action == 'closed' && github.event.pull_request.head.repo.full_name == github.repository
@@ -112,11 +163,13 @@ jobs:
     steps:
       - uses: superfly/flyctl-actions/setup-flyctl@master
 
-      - name: Destroy PR app
+      - name: Destroy PR apps (server and, if it had room machines, rooms)
         run: |
           [ -n "$FLY_API_TOKEN" ] || { echo "::error::TBGWAF_FLYIO_TBGWAF_ORG_TOKEN is not available"; exit 1; }
-          if flyctl apps list --org "$FLY_ORG" --json | jq -e --arg a "$FLY_APP" 'any(.[]; .Name == $a)' > /dev/null; then
-            flyctl apps destroy "$FLY_APP" --yes
-          else
-            echo "$FLY_APP does not exist; nothing to clean up"
-          fi
+          for app in "$FLY_APP" "$ROOMS_APP"; do
+            if flyctl apps list --org "$FLY_ORG" --json | jq -e --arg a "$app" 'any(.[]; .Name == $a)' > /dev/null; then
+              flyctl apps destroy "$app" --yes
+            else
+              echo "$app does not exist; nothing to clean up"
+            fi
+          done

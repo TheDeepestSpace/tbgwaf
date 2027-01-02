@@ -1,7 +1,9 @@
 name: Server janitor (Fly.io)
 
 # Safety net for server-deploy.yml's close-time cleanup (missed events, failed
-# runs): destroy every tbgwaf-server-pr-<N> app whose PR is no longer open.
+# runs): destroy every tbgwaf-server-pr-<N> / tbgwaf-rooms-pr-<N> app whose PR
+# is no longer open, and room machines that are no longer running (a room
+# exits when its match is over; the lobby also sweeps these itself).
 
 on:
   schedule:
@@ -34,7 +36,7 @@ jobs:
       - name: Destroy apps of closed/merged PRs
         run: |
           [ -n "$FLY_API_TOKEN" ] || { echo "::error::TBGWAF_FLYIO_TBGWAF_ORG_TOKEN is not available"; exit 1; }
-          apps=$(flyctl apps list --org tbgwaf --json | jq -r '.[].Name | select(test("^tbgwaf-server-pr-[0-9]+$"))')
+          apps=$(flyctl apps list --org tbgwaf --json | jq -r '.[].Name | select(test("^tbgwaf-(server|rooms)-pr-[0-9]+$"))')
           for app in $apps; do
             pr="${app##*-}"
             state=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${pr}" --jq .state 2>/dev/null || echo unknown)
@@ -44,4 +46,17 @@ jobs:
               if [ "$DRY_RUN" = "true" ]; then echo "  would destroy $app"
               else flyctl apps destroy "$app" --yes; fi
             fi
+          done
+
+      - name: Destroy room machines that are not running
+        run: |
+          apps=$(flyctl apps list --org tbgwaf --json | jq -r '.[].Name | select(test("^tbgwaf-rooms(-pr-[0-9]+)?$"))')
+          for app in $apps; do
+            flyctl machines list --app "$app" --json \
+              | jq -r '.[] | select(.state != "started" and .state != "starting" and .state != "created") | "\(.id) \(.state)"' \
+              | while read -r id state; do
+                  echo "$app: machine $id is $state"
+                  if [ "$DRY_RUN" = "true" ]; then echo "  would destroy $id"
+                  else flyctl machine destroy "$id" --app "$app" --force; fi
+                done
           done

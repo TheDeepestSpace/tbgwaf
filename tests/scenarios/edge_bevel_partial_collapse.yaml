@@ -1,0 +1,41 @@
+name: edge_bevel_partial_collapse
+tags: [other, rendering, bomb, destruction]
+description: >
+  Issue #531: an untouched block edge keeps its look after a collapse elsewhere on the block.
+  A bomb at the north face of a lone box knocks a hole out of it; the close-up shows the
+  untouched south-west corner and roofline under the desktop look (soft edge bevel on).
+  turn_00 is the intact box, turn_04 the same edges after the blast. The fracture splits the
+  box into stacked layer pieces. Each piece bevels with the intact box's frame, so the untouched
+  faces show no seams between layers and the original edges match turn_00.
+
+camera:
+  target: [-1.5, -3]
+  zoom: -14
+
+map:
+  half_extent: 12
+  obstacles:
+    - {center: [0, -1.5], half_extent: [2.5, 2.5], height: 6}
+
+units:
+  - {id: 0, team: blue, position: [-10, 0, -9], facing_degrees: 0}
+  - {id: 1, team: red, position: [10, 0, 9], facing_degrees: 180}
+
+render:
+  thermal: true
+  ao_preset: desktop
+  ao_mode: hybrid
+
+script:
+  - action: pass
+    actor: 0
+  - action: pass
+    actor: 1
+  - action: bomb
+    position: [0, 3, 1]
+    radius: 3.5
+    at: 0.5
+    comment: Breaches the north face; the south-west corner in view is untouched.
+  - action: commit
+  - assert: {unit: 0, alive: true}
+  - assert: {unit: 1, alive: true}

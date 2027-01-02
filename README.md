@@ -299,13 +299,18 @@ small edge bevel: within a constant world-space radius of a block edge the
 fragment normal turns toward the adjacent face, following a rounded-edge
 falloff, so edges catch light, shadow and AO softly instead of ending in
 hard cube seams (the geometry itself stays a hard prism -- silhouettes are
-unchanged). It applies in both the normal and the AO view; figures, spheres
-and torn fracture pieces are untouched. The debug panel's **Edge bevel**
+unchanged). It applies in both the normal and the AO view; figures and
+spheres are untouched. Pieces left standing after a blast (issue #531) bevel
+with the frame of the intact block they were cut from, and only on faces
+still on that block's surface: an untouched edge looks the same before and
+after a collapse elsewhere on the block, the seams between pieces add no
+edges, and torn faces stay hard. The debug panel's **Edge bevel**
 checkbox (on by default via the AO quality presets) carries a radius slider
 (default 0.06 m, up to 0.25 m) and a strength slider; off restores the
 legacy hard-edge output bit-exactly. The visual runner's `--bevel on|off`
 flag overrides it for before/after sweeps, and the `edge_bevel_corner`
-scenario pins a building-corner close-up of the default-on look.
+scenario pins a building-corner close-up of the default-on look
+(`edge_bevel_partial_collapse`: one box before and after a breach).
 
 **Debug → Diorama** adds a soft vignette and shallow depth of field to
 the current view. It starts on and works with AO and NPR enabled

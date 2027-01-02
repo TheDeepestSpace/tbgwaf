@@ -5599,6 +5599,43 @@ void TestExplosionFractureHasAngledEdges() {
   CHECK(sawProfiledPiece);
 }
 
+// Issue #531: every piece left standing remembers the intact block it was
+// cut from (Obstacle::intact, the soft edge bevel's frame), through later
+// re-cuts too; the blasts never mark anything else.
+void TestFracturePiecesRememberIntactBlock() {
+  const auto check = [](const Scene& start, const glm::vec3& at, const glm::vec3& again) {
+    const AABB block = start.obstacles[0].bounds;
+    GameLogic game(start);
+    game.SetMatchSeed(7u);
+    for (const glm::vec3& p : {at, again}) {
+      game.DebugPlaceBomb(p, 3.0f);
+      CHECK(game.DebugDetonateBomb());
+    }
+    int pieces = 0;
+    const std::vector<Obstacle>& obstacles = game.GetScene().obstacles;
+    for (size_t i = 0; i < obstacles.size(); ++i) {
+      const Obstacle& o = obstacles[i];
+      if (o.dead) continue;  // Re-cut pieces die with their record.
+      if (o.kind == ObstacleKind::Rubble || i < start.obstacles.size()) {
+        CHECK(!o.intact.valid);
+        continue;
+      }
+      ++pieces;
+      CHECK(o.intact.valid);
+      CHECK(o.intact.bounds.min == block.min && o.intact.bounds.max == block.max);
+      CHECK(o.intact.footprint.empty());
+    }
+    CHECK(pieces > 1);
+  };
+  // A wall (2D wall-plane cells), hit twice so pieces of pieces are cut.
+  check(BombWallScene(), {0.0f, 1.0f, 0.0f}, {0.0f, 1.0f, 1.5f});
+  // A thick solid block (stacked layers of XZ cells).
+  Scene box = BombWallScene();
+  box.obstacles[0].kind = ObstacleKind::Generic;
+  box.obstacles[0].bounds = AABB{glm::vec3(-2.5f, 0.0f, -4.0f), glm::vec3(2.5f, 6.0f, 1.0f)};
+  check(box, {0.0f, 3.0f, 1.5f}, {-1.0f, 2.0f, 1.5f});
+}
+
 // The debris is the destroyed part of the wall: every chunk is one
 // knocked-out fracture cell, shipped as the prism it was cut from -- upright,
 // inside the wall slab, exactly where the applied scene now has a hole --
@@ -7803,6 +7840,7 @@ int main() {
   TestBombImpulseLaunchesDebrisHigher();
   TestWallHoleOutlineCutsAngledPieces();
   TestExplosionFractureHasAngledEdges();
+  TestFracturePiecesRememberIntactBlock();
   TestExplosionDebrisMatchesKnockedOutCells();
   TestExplosionBreaksPostsAndStrips();
   TestFloorHoleFromCells();

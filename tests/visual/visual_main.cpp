@@ -52,6 +52,7 @@
 #include "NetRig.h"
 #include "scenario/Scenario.h"
 #include "ui/Hud.h"
+#include "ui/PaneHud.h"
 
 namespace fs = std::filesystem;
 
@@ -454,7 +455,8 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
         mp.planning = g.Mode() != InputMode::Executing && g.Mode() != InputMode::GameOver;
         mp.time = 0.0;
         mp.visibility = paneFogActive[pane] ? &paneVisibility[pane] : nullptr;
-        mp.hudLayout = &layouts[pane];
+        mp.windowHeight = kWindowHeight;
+        mp.rotationDome = false;  // App chrome the scenario goldens leave out.
         mp.squadPanel = scenario.squadPanel;  // Opt-in: pre-panel goldens unchanged.
         mp.squadForceCollapsed = scenario.squadPanelCollapsed;
         mp.squadForceHoverUnit = scenario.squadHoverUnit;
@@ -469,7 +471,9 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
       params.windowHeight = kWindowHeight;
       params.thermal = renderDebug.thermal;
       params.thermalBlackHot = renderDebug.thermalBlackHot;
-      ui::DrawMatchHud(params);
+      ui::DrawMatchHud(params, [&](int pane, const ui::PaneHudResult& result) {
+        layouts[pane] = result.layout;
+      });
       // Every HUD push must be popped again (the app asserts on the same).
       if (const int leaked = ui::StyleStackDepth(); leaked != 0) {
         std::fprintf(stderr, "FAIL %s: ImGui style stack holds %d entries after the HUD\n",

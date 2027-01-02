@@ -24,4 +24,6 @@ steps:
   - assert: {app: alice, bundle_server: false, bundle_server_missing: not connected, bundle_game: alice, bundle_rounds: 1, bundle_replays: true}
   - reload: bob
   - download_log: {app: bob}
-  - assert: {app: bob, screen: splash, bundle_server: false, bundle_server_missing: not connected}
+  # What the app says on a menu with no game (src/main.cpp, net::StartDebugBundle).
+  - assert: {app: bob, screen: splash, bundle_server: false, bundle_server_missing: no game selected}
+  - screenshot: {app: bob, name: download_log_splash}

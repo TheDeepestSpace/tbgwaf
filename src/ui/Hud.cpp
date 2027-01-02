@@ -1012,11 +1012,11 @@ int PickFigureByTracker(const std::vector<Unit>& units, const gfx::OrbitCamera& 
   return bestId;
 }
 
-void DrawFigureTracker(const Unit& unit, FigureTrackerState state, bool animate, double time,
+bool DrawFigureTracker(const Unit& unit, FigureTrackerState state, bool animate, double time,
                        const PaneRect& rect, int windowHeight, const gfx::OrbitCamera& camera,
                        int squadNumber) {
   glm::vec2 boxMin, boxMax;
-  if (!FigureTrackerRect(unit, camera, rect, windowHeight, &boxMin, &boxMax)) return;
+  if (!FigureTrackerRect(unit, camera, rect, windowHeight, &boxMin, &boxMax)) return false;
   const ImVec2 mn(boxMin.x, boxMin.y), mx(boxMax.x, boxMax.y);
   const ImVec2 clipMin(static_cast<float>(rect.x), 0.0f);
   const ImVec2 clipMax(static_cast<float>(rect.x + rect.width), static_cast<float>(windowHeight));
@@ -1057,11 +1057,13 @@ void DrawFigureTracker(const Unit& unit, FigureTrackerState state, bool animate,
   }
   if (squadNumber > 0) DrawSquadNumber(dl, mn, squadNumber, pal.confirmed, pal.tagBg);
   dl->PopClipRect();
+  return true;
 }
 
-void DrawFigureTrackers(const GameLogic& game, Team team, bool planning, const PaneRect& rect,
-                        int windowHeight, const gfx::OrbitCamera& camera, double time,
-                        const tactics::TeamVisibility* visibility) {
+int DrawFigureTrackers(const GameLogic& game, Team team, bool planning, const PaneRect& rect,
+                       int windowHeight, const gfx::OrbitCamera& camera, double time,
+                       const tactics::TeamVisibility* visibility) {
+  int drawn = 0;
   // Own living figures (never fogged from their own team) carry the full
   // state symbology; a seen living enemy figure gets the plain Pending box
   // (its plan/state is never shown). Pulse/marching only while planning is
@@ -1071,14 +1073,15 @@ void DrawFigureTrackers(const GameLogic& game, Team team, bool planning, const P
     if (!unit.alive) continue;
     if (unit.team != team) {
       if (visibility && !visibility->UnitVisible(unit.id)) continue;
-      DrawFigureTracker(unit, FigureTrackerState::Pending, planning, time, rect, windowHeight,
-                        camera);
+      drawn += DrawFigureTracker(unit, FigureTrackerState::Pending, planning, time, rect,
+                                 windowHeight, camera);
       continue;
     }
-    DrawFigureTracker(unit, TrackerStateFor(game, unit, planning), planning, time, rect,
+    drawn += DrawFigureTracker(unit, TrackerStateFor(game, unit, planning), planning, time, rect,
                       windowHeight, camera, SquadNumber(game.GetScene().units, unit));
   }
   DrawDeadFigureMarks(game, team, rect, windowHeight, camera, visibility);
+  return drawn;
 }
 
 namespace {
@@ -2088,41 +2091,6 @@ void DrawRotationDome(gfx::OrbitCamera& camera, const PaneRect& rect, float wind
   ImGui::PopID();
   ImGui::PopStyleColor(2);
   ImGui::PopStyleVar();
-}
-
-void DrawMatchHud(const MatchHudParams& params,
-                  const std::function<void(int pane, const MatchPaneActions&)>& apply) {
-  if (params.thermal) PushThermalHudStyle(params.thermalBlackHot);
-  for (int i = 0; i < params.paneCount; ++i) {
-    const MatchPaneParams& p = params.panes[i];
-    const GameLogic& game = *p.game;
-    const gfx::OrbitCamera& camera = *p.camera;
-    MatchPaneActions out;
-    DrawFigureTrackers(game, p.team, p.planning, p.rect, params.windowHeight, camera, p.time,
-                       p.visibility);
-    DrawOpponentWarnings(game, p.team, p.rect, params.windowHeight, camera, p.visibility);
-    DrawGrenadeMarkers(game, p.team, p.rect, params.windowHeight, camera, p.visibility);
-    out.hud = DrawHud(game, p.team, p.planning, p.rect, params.windowHeight, camera, p.hudLayout,
-                      p.roundPanelBottom, p.net, p.lightPreset);
-    if (p.squadPanel) {
-      out.squad = DrawSquadPanel(game, p.team, p.planning, p.rect, params.windowHeight,
-                                 p.squadForceCollapsed, p.squadForceHoverUnit, p.time,
-                                 p.squadLayout);
-    }
-    if (p.timeline && p.playback) {
-      out.timeline = DrawTimeline(*p.timeline, *p.playback, p.team, p.rect, params.windowHeight,
-                                  p.hudLayout);
-    }
-    if (apply) apply(i, out);
-  }
-  // Pane divider. Both teams plan at once, so there's no "inactive side" to
-  // dim -- each pane is always its own player's live view.
-  if (params.paneCount == 2) {
-    const float x = static_cast<float>(params.panes[1].rect.x);
-    ImGui::GetForegroundDrawList()->AddLine(ImVec2(x, 0.0f), ImVec2(x, static_cast<float>(params.windowHeight)),
-                                            IM_COL32(255, 255, 255, 60), 2.0f);
-  }
-  if (params.thermal) PopThermalHudStyle();
 }
 
 void PushThermalHudStyle(bool blackHot) {

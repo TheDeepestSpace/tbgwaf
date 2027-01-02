@@ -1016,4 +1016,59 @@ Json DebugClientHalf(const RemoteClient* remote, Json context) {
   return ClientContext(std::move(half));
 }
 
+DebugBundleStart StartDebugBundle(const DebugBundlePress& press, int64_t nowMs) {
+  Json context;
+  context.Set("screen", press.screen);
+  context.Set("in_match", Json(press.inMatch));
+  context.Set("online_menu", Json(press.onlineMenu));
+  context.Set("round", press.round);
+  std::string gameId;
+  const RemoteClient* match = press.row ? nullptr : press.match;
+  if (const GamesClient::Entry* e = press.row) {
+    gameId = e->id;
+    context.Set("row", Json(Json::Object{{"id", Json(e->id)},
+                                         {"room", Json(e->room)},
+                                         {"team", Json(e->team)},
+                                         {"seed", Json(static_cast<double>(e->seed))},
+                                         {"map", Json(e->map)},
+                                         {"ctf", Json(e->ctf)},
+                                         {"finished", Json(e->finished)},
+                                         {"round", Json(e->round)}}));
+  } else if (match) {
+    gameId = match->game_id();
+  }
+  if (!press.gameIdOverride.empty()) gameId = press.gameIdOverride;
+  DebugBundleStart out;
+  out.request = std::make_unique<DebugBundleRequest>(DebugClientHalf(match, std::move(context)),
+                                                     gameId, nowMs);
+  using Status = RemoteClient::Status;
+  const bool matchLive = match && press.matchSocket &&
+                         (match->status() == Status::Playing ||
+                          match->status() == Status::Waiting ||
+                          match->status() == Status::OpponentLeft);
+  if (!press.noServer.empty()) {
+    out.request->ServerUnavailable(press.noServer);
+  } else if (matchLive) {
+    out.socket = DebugBundleSocket::Match;
+  } else if (!gameId.empty() && press.gamesSocket) {
+    out.socket = DebugBundleSocket::Games;
+  } else if (gameId.empty() && !match) {
+    out.request->ServerUnavailable("no game selected (a menu)");
+  } else {
+    out.request->ServerUnavailable("not connected to the server");
+  }
+  return out;
+}
+
+std::string DebugBundleSavedStatus(const DebugBundleRequest& request, const std::string& where) {
+  if (where.empty()) return "Download failed";
+  return "Saved " + where + (request.hasServer() ? "" : " (client only)");
+}
+
+bool MatchLogTrouble(const RemoteClient& remote) {
+  using Status = RemoteClient::Status;
+  return remote.worldOutOfSync() || !remote.lastError().empty() ||
+         remote.status() == Status::Disconnected || remote.status() == Status::Rejected;
+}
+
 }  // namespace tactics::net

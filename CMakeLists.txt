@@ -150,6 +150,7 @@ target_link_libraries(tactics_figure PUBLIC tactics_logic glm::glm)
 set(APP_GFX_SOURCES
   src/main.cpp
   src/ui/Hud.cpp
+  src/ui/PaneHud.cpp
   src/ui/Menu.cpp
   src/ui/BuilderPanel.cpp
   src/gfx/Shader.cpp
@@ -552,7 +553,7 @@ else()
 
     # Per-team HUD (Turn panel, action menu, team label), shared by the
     # interactive app and the visual scenario runner.
-    add_library(tactics_ui STATIC src/ui/Hud.cpp src/ui/Menu.cpp src/ui/BuilderPanel.cpp)
+    add_library(tactics_ui STATIC src/ui/Hud.cpp src/ui/PaneHud.cpp src/ui/Menu.cpp src/ui/BuilderPanel.cpp)
     target_include_directories(tactics_ui PUBLIC src ${FLOW_GEN_DIR})
     add_dependencies(tactics_ui app_flow_gen)
     target_link_libraries(tactics_ui PUBLIC tactics_logic tactics_gfx imgui glm::glm)
@@ -595,6 +596,8 @@ else()
     # below (CI runs them in a dedicated job via `ctest -R '^hud_'`).
     add_executable(tactics_hud_tests tests/hud_tests.cpp)
     target_include_directories(tactics_hud_tests PRIVATE src tests)
+    # Reads src/main.cpp and the film source (overlay drift guard, issue #544).
+    target_compile_definitions(tactics_hud_tests PRIVATE TBGWAF_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
     target_link_libraries(tactics_hud_tests PRIVATE
       tactics_ui
       tactics_gfx

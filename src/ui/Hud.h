@@ -7,7 +7,6 @@
 // via HudActions for the caller to apply.
 
 #include <cstddef>
-#include <functional>
 #include <optional>
 #include <string>
 #include <utility>
@@ -146,8 +145,9 @@ enum class FigureTrackerState { Pending, Selected, Confirmed };
 
 // One figure's tracker into the background draw list (over the 3D scene,
 // under HUD windows), clipped to the pane. `animate` drives the pulse and
-// the marching dashes from `time` (seconds); off, both hold still.
-void DrawFigureTracker(const tactics::Unit& unit, FigureTrackerState state, bool animate,
+// the marching dashes from `time` (seconds); off, both hold still. False
+// when nothing was drawn (figure off the pane / behind the camera).
+bool DrawFigureTracker(const tactics::Unit& unit, FigureTrackerState state, bool animate,
                        double time, const PaneRect& rect, int windowHeight,
                        const gfx::OrbitCamera& camera, int squadNumber = 0);
 
@@ -173,10 +173,10 @@ int PickFigureByTracker(const std::vector<tactics::Unit>& units, const gfx::Orbi
 // fog-of-war set; null means fog is off and every enemy is seen). The
 // Selected/Confirmed symbology only shows while `planning`; otherwise
 // (round executing / replay showing) every box -- own and enemy -- is the
-// static Pending style.
-void DrawFigureTrackers(const tactics::GameLogic& game, tactics::Team team, bool planning,
-                        const PaneRect& rect, int windowHeight, const gfx::OrbitCamera& camera,
-                        double time, const tactics::TeamVisibility* visibility = nullptr);
+// static Pending style. Returns how many trackers were drawn.
+int DrawFigureTrackers(const tactics::GameLogic& game, tactics::Team team, bool planning,
+                       const PaneRect& rect, int windowHeight, const gfx::OrbitCamera& camera,
+                       double time, const tactics::TeamVisibility* visibility = nullptr);
 
 // Warning triangle size in screen pixels: an odd width, so the 3 px "!"
 // cutout sits exactly on the centre column.
@@ -321,56 +321,6 @@ glm::vec2 GrenadeWarningCenter(const glm::vec2& boxMin, const glm::vec2& boxMax,
 void DrawGrenadeMarkers(const tactics::GameLogic& game, tactics::Team team, const PaneRect& rect,
                         int windowHeight, const gfx::OrbitCamera& camera,
                         const tactics::TeamVisibility* visibility = nullptr);
-
-// --- The in-match HUD, shared by the interactive app and the visual runner ---
-// One pane's worth of in-match HUD input. Everything the app alone owns (menu,
-// debug panel, builder, server memory, leave room, net status, debug
-// bomb/grenade markers, rotation dome) stays outside DrawMatchHud.
-struct MatchPaneParams {
-  const tactics::GameLogic* game = nullptr;  // The state this pane shows.
-  tactics::Team team = tactics::Team::Blue;
-  PaneRect rect;
-  const gfx::OrbitCamera* camera = nullptr;
-  bool planning = false;  // Figure symbology / HUD buttons live.
-  double time = 0.0;      // Animation clock (the visual runner pins 0).
-  // The pane team's fog-of-war set; null means fog is off (everything seen).
-  const tactics::TeamVisibility* visibility = nullptr;
-  HudLayout* hudLayout = nullptr;     // Filled with button positions.
-  float* roundPanelBottom = nullptr;  // Receives the Round panel's bottom edge.
-  const NetHudInfo* net = nullptr;
-  // Visual preset button (see DrawHud); null means no button.
-  const bool* lightPreset = nullptr;
-  // Squad cards panel (off by default; see DrawSquadPanel).
-  bool squadPanel = false;
-  std::optional<bool> squadForceCollapsed;
-  std::optional<int> squadForceHoverUnit;
-  SquadPanelLayout* squadLayout = nullptr;
-  // Timeline strip; drawn only when both are set.
-  const tactics::TurnTimeline* timeline = nullptr;
-  const tactics::TimelinePlayback* playback = nullptr;
-};
-
-// What the player pressed in one pane this frame, for the caller to apply.
-struct MatchPaneActions {
-  HudActions hud;
-  std::optional<SquadPanelActions> squad;  // Set only when the panel was drawn.
-  std::optional<TimelineActions> timeline;  // Set only when the strip was drawn.
-};
-
-struct MatchHudParams {
-  const MatchPaneParams* panes = nullptr;
-  int paneCount = 0;
-  int windowHeight = 0;
-  bool thermal = false;  // Sensor-green HUD style, pushed for the draws below.
-  bool thermalBlackHot = false;
-};
-
-// Draws the whole in-match HUD: per pane the figure trackers, opponent
-// warning triangles, grenade markers, HUD, squad panel and timeline, then the pane divider
-// (two panes). Pushes/pops the thermal style around it. `apply`, when given,
-// is called right after each pane is drawn with that pane's presses.
-void DrawMatchHud(const MatchHudParams& params,
-                  const std::function<void(int pane, const MatchPaneActions&)>& apply = {});
 
 // Interactive-app-only debug panel (render toggles + FPS). Not called by the
 // visual runner. `fps` is a smoothed frames-per-second value; `top` is the

@@ -57,6 +57,7 @@
 #include "net/BuilderSceneSync.h"
 #include "ui/BuilderPanel.h"
 #include "ui/Hud.h"
+#include "ui/PaneHud.h"
 #include "ui/GameThumbnail.h"
 #include "ui/ThumbnailCache.h"
 #include "ui/Menu.h"
@@ -609,6 +610,7 @@ int PaneForX(int x, int paneCount, int windowWidth) {
 // disc with its unit id -- to keep the recorded runs reviewable. Drawn on
 // ImGui's background list, under every HUD window and tracker. Enemy figures
 // follow the pane's fog like the real render does.
+// app-only overlay: hud-only-figure-markers
 void DrawHudOnlyFigureMarkers(const tactics::GameLogic& game, Team paneTeam,
                               const TeamVisibility* visibility, const PaneRect& rect,
                               int windowHeight, const gfx::OrbitCamera& camera) {
@@ -755,6 +757,7 @@ void RenderSquadPreview(gfx::SceneRenderer& renderer, const tactics::Squad& squa
   RenderToTexture(
       texture, kSquadPreviewWidth, kSquadPreviewHeight,
       [&](GLuint fbo) {
+        // app-only overlay: menu-screens
         tactics::ui::DrawSquadPreview(renderer, squad, fbo, options);
       },
       [&](GLuint fbo) {
@@ -1412,7 +1415,8 @@ int main() {
 #endif
 
   // Local-only debug panel state (defaults: FOV and shadows on, FPS shown).
-  bool showRotationDome = true;  // Debug-panel flag (issue #298); on by default.
+  // Debug-panel flag (issue #298); on by default, like the films (ui::DrawPaneHud).
+  bool showRotationDome = ui::kRotationDomeDefault;
   gfx::RenderDebugOptions debugOptions;
   debugOptions.diorama = true;  // PR #485: tilt-shift + vignette on by default.
   debugOptions.distantCity = true;  // Issue #397: skyline beyond the playable map.
@@ -1657,62 +1661,41 @@ int main() {
   BundleSocket debugBundleSocket = BundleSocket::None;
   tactics::ui::LogButton menuLog;   // The menus' button and its status line.
   std::string matchLogStatus;       // The match panel's.
+  // The press itself goes through tactics::net::StartDebugBundle, the path
+  // the integration films' `download_log` presses take too (issue #540).
   auto startDebugBundle = [&](int row) {
     if (debugBundle) return;  // One at a time.
-    tactics::net::Json context;
-    context.Set("screen", static_cast<int>(screen));
-    context.Set("in_match", tactics::net::Json(screen == tbgwaf_flow::State::Gameplay));
-    context.Set("online_menu", tactics::net::Json(!onlineServerUrl.empty()));
-    context.Set("round", game.RoundNumber());
-    std::string gameId;
-    const tactics::net::RemoteClient* match = remoteMode ? remote.get() : nullptr;
+    tactics::net::DebugBundlePress press;
+    press.screen = static_cast<int>(screen);
+    press.inMatch = screen == tbgwaf_flow::State::Gameplay;
+    press.onlineMenu = !onlineServerUrl.empty();
+    press.round = game.RoundNumber();
+    press.match = remoteMode ? remote.get() : nullptr;
     const auto& entries = gamesClient.entries();
-    if (row >= 0 && row < static_cast<int>(entries.size())) {
-      const auto& e = entries[row];
-      gameId = e.id;
-      context.Set("row", tactics::net::Json(tactics::net::Json::Object{
-                             {"id", tactics::net::Json(e.id)},
-                             {"room", tactics::net::Json(e.room)},
-                             {"team", tactics::net::Json(e.team)},
-                             {"seed", tactics::net::Json(static_cast<double>(e.seed))},
-                             {"map", tactics::net::Json(e.map)},
-                             {"ctf", tactics::net::Json(e.ctf)},
-                             {"finished", tactics::net::Json(e.finished)},
-                             {"round", tactics::net::Json(e.round)}}));
-      match = nullptr;
-    } else if (match) {
-      gameId = match->game_id();
-    }
-    debugBundle = std::make_unique<tactics::net::DebugBundleRequest>(
-        tactics::net::DebugClientHalf(match, std::move(context)), gameId, SDL_GetTicks());
+    if (row >= 0 && row < static_cast<int>(entries.size())) press.row = &entries[row];
+#ifdef __EMSCRIPTEN__
+    press.matchSocket = remoteMode;
+    press.gamesSocket = gamesSocketOpen && gamesMenu.loaded;
+#else
+    press.noServer = "native build: no server connection";
+#endif
+    tactics::net::DebugBundleStart start = tactics::net::StartDebugBundle(press, SDL_GetTicks());
+    debugBundle = std::move(start.request);
     debugBundleSocket = BundleSocket::None;
 #ifdef __EMSCRIPTEN__
-    const bool remoteSocket =
-        remoteMode && (remote->status() == tactics::net::RemoteClient::Status::Playing ||
-                       remote->status() == tactics::net::RemoteClient::Status::Waiting ||
-                       remote->status() == tactics::net::RemoteClient::Status::OpponentLeft);
-    if (match && remoteSocket) {
+    if (start.socket != tactics::net::DebugBundleSocket::None) {
       tbgwaf_ws_send(debugBundle->RequestFrame(deviceToken).c_str());
-      debugBundleSocket = BundleSocket::Remote;
-    } else if (!gameId.empty() && gamesSocketOpen && gamesMenu.loaded) {
-      tbgwaf_ws_send(debugBundle->RequestFrame(deviceToken).c_str());
-      debugBundleSocket = BundleSocket::Games;
-    } else if (gameId.empty() && !match) {
-      debugBundle->ServerUnavailable("no game selected (a menu)");
-    } else {
-      debugBundle->ServerUnavailable("not connected to the server");
+      debugBundleSocket = start.socket == tactics::net::DebugBundleSocket::Match
+                              ? BundleSocket::Remote
+                              : BundleSocket::Games;
     }
-#else
-    debugBundle->ServerUnavailable("native build: no server connection");
 #endif
   };
   // Saves the bundle once it is complete (answer, refusal, closed socket or timeout).
   auto pollDebugBundle = [&]() {
     if (!debugBundle || !debugBundle->Poll(SDL_GetTicks())) return;
     const std::string where = SaveDebugBundle(*debugBundle);
-    std::string status = where.empty() ? "Download failed" : "Saved " + where;
-    if (!where.empty() && !debugBundle->hasServer()) status += " (client only)";
-    menuLog.status = matchLogStatus = status;
+    menuLog.status = matchLogStatus = tactics::net::DebugBundleSavedStatus(*debugBundle, where);
     debugBundle.reset();
     debugBundleSocket = BundleSocket::None;
   };
@@ -2323,6 +2306,7 @@ int main() {
     // holds whatever map was there before, so none of the scene is drawn.
     if (screen == tbgwaf_flow::State::Gameplay && remoteMode && remote->resumeLoading()) {
       const bool lost = remote->status() == tactics::net::RemoteClient::Status::Disconnected;
+      // app-only overlay: resume-loading
       const bool back = tactics::ui::DrawResumeLoading(
           windowWidth, windowHeight, resumeThumbnail,
           lost ? "Could not reach the server." : "Resuming...");
@@ -2363,6 +2347,7 @@ int main() {
       builderCamera.Update(static_cast<float>(nowTicks - lastFrameTicks) / 1000.0f);
       lastFrameTicks = nowTicks;
 
+      // app-only overlay: builder-editor
       const tactics::ui::BuilderEditorActions editor =
           tactics::ui::DrawBuilderEditor(&bs, &builderEditor, windowWidth, windowHeight);
 
@@ -2440,6 +2425,7 @@ int main() {
         builderPreview.UpdateSightingMemory(0.0f);
         builderPreviewKey = key;
       }
+      // app-only overlay: builder-editor
       tactics::ui::DrawBuilderViewportOverlay(bs, builderEditor, builderCamera, editorRect,
                                               windowHeight);
       gfx::PaneOverlays overlays;
@@ -2447,6 +2433,7 @@ int main() {
       if (const Unit* selected = builderPreview.FindUnit(builderEditor.selectedFigure)) {
         overlays.selectionHighlight = selected->position;
         // The selected figure gets the same tracker box as in a match.
+        // app-only overlay: builder-editor
         ui::DrawFigureTracker(*selected, ui::FigureTrackerState::Selected, /*animate=*/true,
                               ImGui::GetTime(), editorRect, windowHeight, builderCamera);
       }
@@ -2508,6 +2495,7 @@ int main() {
         }
         squadMenu.previewTexture = squadPreviewTexture;
       }
+      // app-only overlay: menu-screens
       std::optional<tbgwaf_flow::Event> flowEvent =
           tactics::ui::DrawMenu(screen, windowWidth, windowHeight, &mapSeed,
                                 !onlineServerUrl.empty(), &roomForm, &builderMenu, &gamesMenu,
@@ -2965,6 +2953,7 @@ int main() {
     ui::HudLayout hudLayout0;
     if (hudOnlyRender) {
       for (int pane = 0; pane < paneCount; ++pane) {
+        // app-only overlay: hud-only-figure-markers
         DrawHudOnlyFigureMarkers(*paneGame[pane], paneTeam(pane),
                                  fogActive ? &paneVisibility[pane] : nullptr, paneRects[pane],
                                  windowHeight, cameras[pane]);
@@ -2982,29 +2971,43 @@ int main() {
       netInfo.peerReady = remote->peerReady();
     }
     for (int pane = 0; pane < paneCount; ++pane) {
+      // The pane's whole HUD -- trackers, Round panel + action menu, squad
+      // cards, timeline strip -- through the one draw path the integration
+      // films use too (ui::DrawPaneHud, issue #540). Presses are applied below.
       ui::MatchPaneParams& mp = matchPanes[pane];
       mp.game = paneGame[pane];
       mp.team = paneTeam(pane);
-      mp.rect = paneRects[pane];
-      mp.camera = &cameras[pane];
       mp.planning = hudHumanPlanning && !replayActive[pane];
+      mp.rect = paneRects[pane];
+      mp.windowHeight = windowHeight;
+      mp.camera = &cameras[pane];
       mp.time = ImGui::GetTime();
       mp.visibility = fogActive ? &paneVisibility[pane] : nullptr;
-      mp.hudLayout = pane == 0 ? &hudLayout0 : nullptr;
-      mp.roundPanelBottom = pane == 0 ? &roundPanelBottom : nullptr;
       mp.net = remoteMode && !remote->spectating() ? &netInfo : nullptr;
       mp.lightPreset = &lightPresetActive;
-      // Squad profile cards panel (issue #425): the pane player's own squad,
-      // bottom-left. Not drawn where there is no human squad owner -- Jev's
-      // instance, the Jev-vs-Jev spectator, a spectating remote client, or
-      // the builder hotseat (one screen plays both teams; its scenes also
-      // carry arbitrary casts the panel isn't sized for).
+      // Squad profile cards panel (issue #425): not drawn where there is no
+      // human squad owner -- Jev's instance, the Jev-vs-Jev spectator, a
+      // spectating remote client, or the builder hotseat (one screen plays
+      // both teams; its scenes also carry arbitrary casts the panel isn't
+      // sized for).
       mp.squadPanel = squadPanelAllowed;
-      mp.squadLayout = pane == 0 ? &squadPanelLayout : nullptr;
       // Turn timeline strip (issue #143). Each pane drives its own playback:
       // one player can replay while the other plans.
       mp.timeline = &timeline;
       mp.playback = &timelinePlayback[pane];
+      // Camera-rotation dome (issue #298): debug-panel flag, on by default.
+      mp.rotationDome = showRotationDome;
+      mp.domeBlackHot = debugOptions.thermal && debugOptions.thermalBlackHot;
+      mp.paneId = pane;
+      // Server mode's status line and the web client's Leave room button
+      // belong to the (single) first pane.
+      if (pane == 0 && remoteMode) mp.statusText = remote->StatusText();
+      mp.leaveRoom = pane == 0 && connectedFromMenu;
+      // Debug bundle (issue #532): the match's Download log window.
+      if (pane == 0 && remoteMode) {
+        mp.matchLog = ui::MatchLogInfo{tactics::net::MatchLogTrouble(*remote), matchLogStatus,
+                                          debugBundle != nullptr};
+      }
     }
     // DrawMatchHud pushes/pops its own thermal style.
     if (hudThermalPushed) ui::PopThermalHudStyle();
@@ -3015,8 +3018,17 @@ int main() {
     matchHud.windowHeight = windowHeight;
     matchHud.thermal = debugOptions.thermal;
     matchHud.thermalBlackHot = debugOptions.thermalBlackHot;
-    ui::DrawMatchHud(matchHud, [&](int pane, const ui::MatchPaneActions& actions) {
-      const ui::HudActions& hud = actions.hud;
+    ui::DrawMatchHud(matchHud, [&](int pane, const ui::PaneHudResult& paneHud) {
+#ifdef __EMSCRIPTEN__
+      if (paneHud.leaveRoomPressed) tbgwaf_reload_page();
+#endif
+      if (paneHud.downloadLogPressed) startDebugBundle(-1);
+      if (pane == 0) {
+        hudLayout0 = paneHud.layout;
+        squadPanelLayout = paneHud.squadLayout;
+        roundPanelBottom = paneHud.roundPanelBottom;
+      }
+      const ui::HudActions& hud = paneHud.hud;
       // A look setting, not a match action: honoured during replay too.
       if (hud.lightPreset) {
         nextVisualPreset = *hud.lightPreset ? gfx::VisualPreset::Light : gfx::VisualPreset::Dark;
@@ -3089,8 +3101,8 @@ int main() {
         }
       }
 
-      if (actions.squad) {
-        const ui::SquadPanelActions& squadUi = *actions.squad;
+      {
+        const ui::SquadPanelActions& squadUi = paneHud.squad;
         if (squadUi.card) {
           const ui::SquadCardAction& card = *squadUi.card;
           using CardKind = ui::SquadCardAction::Kind;
@@ -3140,7 +3152,7 @@ int main() {
         }
       }
       auto& playback = timelinePlayback[pane];
-      const ui::TimelineActions& timelineUi = *actions.timeline;
+      const ui::TimelineActions& timelineUi = paneHud.timeline;
       if (timelineUi.seekTick) playback.SeekTick(timeline, game, *timelineUi.seekTick);
       if (timelineUi.seekFrame) playback.SeekFrame(timeline, game, *timelineUi.seekFrame);
       if (timelineUi.togglePlay) playback.TogglePlay(timeline, game);
@@ -3152,58 +3164,6 @@ int main() {
     hudThermalPushed = debugOptions.thermal;
     if (hudThermalPushed) ui::PushThermalHudStyle(debugOptions.thermalBlackHot);
 
-    if (connectedFromMenu) {
-#ifdef __EMSCRIPTEN__
-      ImGui::SetNextWindowPos(ImVec2(10.0f, 8.0f), ImGuiCond_Always);
-      ImGui::SetNextWindowBgAlpha(0.5f);
-      ImGui::Begin("##leaveroom", nullptr,
-                   ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
-                       ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove);
-      if (ImGui::Button("Leave room")) tbgwaf_reload_page();
-      ImGui::End();
-#endif
-    }
-    if (remoteMode) {
-      // Debug bundle (issue #532): always available in an online match, and
-      // offered loudly once something went wrong (the map out of sync with
-      // the server, a refused action, a lost connection).
-      using RStatus = tactics::net::RemoteClient::Status;
-      const bool trouble = remote->worldOutOfSync() || !remote->lastError().empty() ||
-                           remote->status() == RStatus::Disconnected ||
-                           remote->status() == RStatus::Rejected;
-      // Right edge, above the rotation dome (ui::DrawRotationDome holds the corner).
-      ImGui::SetNextWindowPos(ImVec2(windowWidth - 10.0f, windowHeight - 170.0f), ImGuiCond_Always,
-                              ImVec2(1.0f, 1.0f));
-      ImGui::SetNextWindowBgAlpha(trouble ? 0.85f : 0.5f);
-      ImGui::Begin("##matchlog", nullptr,
-                   ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
-                       ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove);
-      if (trouble) {
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.75f, 0.45f, 1.0f));
-        ImGui::TextUnformatted("Something went wrong? Download the log and send it to us.");
-        ImGui::PopStyleColor();
-      }
-      if (!matchLogStatus.empty()) ImGui::TextUnformatted(matchLogStatus.c_str());
-      if (debugBundle) {
-        ImGui::TextUnformatted("Preparing log...");
-      } else if (ImGui::Button("Download log")) {
-        startDebugBundle(-1);
-      }
-      ImGui::End();
-      const std::string statusText = remote->StatusText();
-      if (!statusText.empty()) {
-        ImGui::SetNextWindowPos(
-            ImVec2(static_cast<float>(paneRects[0].x + paneRects[0].width / 2),
-                   static_cast<float>(windowHeight) - 12.0f),
-            ImGuiCond_Always, ImVec2(0.5f, 1.0f));
-        ImGui::SetNextWindowBgAlpha(0.7f);
-        ImGui::Begin("##netstatus", nullptr,
-                     ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |
-                         ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings);
-        ImGui::TextUnformatted(statusText.c_str());
-        ImGui::End();
-      }
-    }
 
     // --- Dispatch deferred input, now that WantCaptureMouse reflects the UI
     // actually built this frame. ---
@@ -3506,11 +3466,6 @@ int main() {
       tbgwaf_hud_publish(json.c_str());
     }
 #endif
-    if (showRotationDome) {
-      for (int pane = 0; pane < paneCount; ++pane)
-        ui::DrawRotationDome(cameraForPane(pane), paneRects[pane], static_cast<float>(windowHeight),
-                             pane, debugOptions.thermal && debugOptions.thermalBlackHot);
-    }
     // Anchored under the Round panel so it follows collapse/expand.
     // emscripten_get_heap_size() just reads the current memory size, so it is
     // cheap enough to call every frame.
@@ -3541,6 +3496,7 @@ int main() {
     const int wasAoPreset = aoPresetIndex;
     const gfx::VoxelAoSettings wasVoxelAo = debugOptions.voxelAo;
     bool lightingReset = false;
+    // app-only overlay: debug-panel
     ui::DrawDebugPanel(debugOptions, aoPresetIndex, lightingReset, darkMode,
                        showFps, showRotationDome,
                        showServerMemory, smoothedFps, frameMs, fovMs, frameStats, &bombPanel,
@@ -3586,6 +3542,7 @@ int main() {
         const bool connected =
             remote->status() != tactics::net::RemoteClient::Status::Disconnected &&
             remote->status() != tactics::net::RemoteClient::Status::Rejected;
+        // app-only overlay: server-memory-panel
         ui::DrawServerMemoryPanel(serverMemoryMib, static_cast<float>(windowWidth),
                                   connected ? "Waiting for server samples..."
                                             : "Not connected to the server");
@@ -3658,6 +3615,7 @@ int main() {
       const glm::vec3 bombAt = remoteMode ? bombPanel.position : game.GetDebugBomb()->position;
       const bool bombArmed =
           remoteMode ? remoteBombArmed : game.GetDebugBomb()->detonateAt >= 0.0f;
+      // app-only overlay: debug-bomb-marker
       ImDrawList* fg = ImGui::GetForegroundDrawList();
       for (int pane = 0; pane < paneCount; ++pane) {
         const glm::vec2 at = ui::WorldToWindow(bombAt, cameraForPane(pane),
@@ -3678,6 +3636,7 @@ int main() {
         const tactics::ThrowPreview flight = tactics::SimulateDebugGrenade(
             eye, dir, game.GetScene().obstacles, game.GetScene().walkSurfaces,
             game.GetScene().ground);
+        // app-only overlay: debug-grenade-aim
         ImDrawList* fg = ImGui::GetForegroundDrawList();
         const ImU32 color = IM_COL32(255, 200, 40, 230);
         const PaneRect& rect = paneRects[debugGrenadeAimPane];
@@ -3708,6 +3667,7 @@ int main() {
       // Top-right: the Round panel holds the top-left corner.
       ImGui::SetNextWindowPos(ImVec2(windowWidth - 10.0f, 10.0f), ImGuiCond_Always,
                               ImVec2(1.0f, 0.0f));
+      // app-only overlay: builder-game-panel
       ImGui::Begin("Builder game", nullptr,
                    ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
                        ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings |

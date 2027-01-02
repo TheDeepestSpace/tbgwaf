@@ -431,6 +431,7 @@ bool Runner::Reload(App& a) {
   a.screen = flow::kInitialState;
   a.typedCode.clear();
   a.error.clear();
+  a.logStatus.clear();
   a.reveal.clear();
   a.games = net::GamesClient(a.token);
   a.squad = net::SquadClient(a.token);
@@ -439,35 +440,42 @@ bool Runner::Reload(App& a) {
 }
 
 bool Runner::DownloadLog(App& a, int row, App* gameOf) {
-  Json context;
-  context.Set("screen", ScreenName(a.screen));
-  std::string gameId;
-  const net::RemoteClient* match = nullptr;
+  // The press, as the app sees it (src/main.cpp startDebugBundle): the same
+  // net::StartDebugBundle call, with the sockets this app has open.
+  net::DebugBundlePress press;
+  press.screen = static_cast<int>(a.screen);
+  press.inMatch = a.screen == flow::State::Gameplay;
+  press.onlineMenu = true;
+  press.round = a.game.RoundNumber();
+  press.match = a.remote.get();
   if (row >= 0) {
     if (a.screen != flow::State::MyGames || row >= static_cast<int>(a.games.entries().size())) {
       return Fail(a.name + ": no My games row " + std::to_string(row) + " to download a log for");
     }
-    const net::GamesClient::Entry& e = a.games.entries()[row];
-    gameId = e.id;
-    context.Set("row", Json(Json::Object{{"id", Json(e.id)}, {"room", Json(e.room)},
-                                         {"team", Json(e.team)}, {"seed", Json(double(e.seed))},
-                                         {"map", Json(e.map)}, {"ctf", Json(e.ctf)},
-                                         {"finished", Json(e.finished)}}));
-  } else if (a.remote) {
-    match = a.remote.get();
-    gameId = a.remote->game_id();
+    press.row = &a.games.entries()[row];
   }
-  if (gameOf) gameId = gameOf->lastGameId;
-  hooks_->OnMenuClick(a, "Download log", row);
-  a.bundleRequest = std::make_unique<net::DebugBundleRequest>(net::DebugClientHalf(match, context),
-                                                              gameId, NowMs());
-  if (!a.wsOpen) {
-    a.bundleRequest->ServerUnavailable("not connected to the server");
+  press.matchSocket = a.wsOpen && !a.wsIsGames;
+  press.gamesSocket = a.wsOpen && a.wsIsGames && a.games.loaded();
+  if (gameOf) press.gameIdOverride = gameOf->lastGameId;
+  // Which button the app offers for it: the match's Download log window
+  // (ui::DrawPaneHud), a My games card's "Log", or the menus' Download log.
+  if (row >= 0) {
+    hooks_->OnMenuClick(a, "Log", row);
+  } else if (press.inMatch) {
+    if (!a.remote) return Fail(a.name + ": no match to download a log for");
+    hooks_->OnHudClick(a, "Download log");
   } else {
+    hooks_->OnMenuClick(a, "Download log", row);
+  }
+  net::DebugBundleStart start = net::StartDebugBundle(press, NowMs());
+  a.bundleRequest = std::move(start.request);
+  if (start.socket != net::DebugBundleSocket::None) {
     Send(a, a.bundleRequest->RequestFrame(a.token));
     // Bounded by the request's own timeout: the download never waits longer.
     while (!a.bundleRequest->Poll(NowMs())) Pump(5);
   }
+  a.logStatus = net::DebugBundleSavedStatus(
+      *a.bundleRequest, net::DebugBundleFilename(a.bundleRequest->gameId(), "integration"));
   std::string error;
   const std::string text = a.bundleRequest->Text("integration");
   a.bundleRequest.reset();

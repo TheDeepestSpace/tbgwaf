@@ -371,9 +371,12 @@ std::optional<Event> DrawMenu(State state, int windowWidth, int windowHeight,
     ImGui::SetNextWindowPos(ImVec2(windowWidth - 10.0f, windowHeight - 10.0f), ImGuiCond_Always,
                             ImVec2(1.0f, 1.0f));
     ImGui::SetNextWindowBgAlpha(0.6f);
+    // Never takes focus: which window's title bar is lit must not depend on the
+    // order the two appeared in (video and --no-video films differed).
     ImGui::Begin("##menulog", nullptr,
                  ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
-                     ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove);
+                     ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove |
+                     ImGuiWindowFlags_NoFocusOnAppearing);
     if (!log->status.empty()) {
       ImGui::TextUnformatted(log->status.c_str());
       ImGui::SameLine();

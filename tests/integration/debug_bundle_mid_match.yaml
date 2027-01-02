@@ -23,6 +23,8 @@ steps:
   - round: {apps: [alice, bob]}
   - download_log: {app: alice}
   - assert: {app: alice, bundle_server: true, bundle_game: alice, bundle_rounds: 1, bundle_replays: true}
+  # The press went through the match's own Download log window (ui::DrawPaneHud).
+  - screenshot: {app: alice, name: download_log_in_match}
   # Mid-planning, after only Bob committed: still a full bundle.
   - commit: bob
   - download_log: {app: bob}

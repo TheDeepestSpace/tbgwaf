@@ -2,6 +2,7 @@
 
 #include <deque>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -11,6 +12,7 @@
 #include "game/GameLogic.h"
 #include "game/TurnTimeline.h"
 #include "net/DebugBundle.h"
+#include "net/GamesClient.h"
 #include "net/Json.h"
 #include "net/Protocol.h"
 
@@ -297,5 +299,38 @@ constexpr float kHiddenCoord = 10000.0f;
 // Without a match client, a `context` "row" (a My games entry: id, seed,
 // map, ctf, team) stands in for the match so the bundle still replays.
 Json DebugClientHalf(const RemoteClient* remote, Json context);
+
+// A "Download log" press (issue #532): the one start path shared by the app
+// (src/main.cpp) and the integration runner, so a filmed press takes the
+// app's own route. What the host knows at the press:
+struct DebugBundlePress {
+  int screen = 0;           // tbgwaf_flow::State, as an int.
+  bool inMatch = false;     // On the gameplay screen.
+  bool onlineMenu = false;  // A game server is configured.
+  int round = 0;            // The page's game round.
+  // The match in progress (server mode), or null. Ignored for a row press.
+  const RemoteClient* match = nullptr;
+  // A My games card's "Log": that stored game, over the list's socket.
+  const GamesClient::Entry* row = nullptr;
+  bool matchSocket = false;  // The match's WebSocket exists (the web build).
+  bool gamesSocket = false;  // My games' socket is open and the list loaded.
+  // Non-empty: there is no server connection at all (the native app), why.
+  std::string noServer;
+  // Tests only: ask for this game instead (another device's game id).
+  std::string gameIdOverride;
+};
+// Which socket the request frame must go out on (with the device token).
+enum class DebugBundleSocket { None, Games, Match };
+struct DebugBundleStart {
+  std::unique_ptr<DebugBundleRequest> request;
+  DebugBundleSocket socket = DebugBundleSocket::None;  // None: already finished.
+};
+DebugBundleStart StartDebugBundle(const DebugBundlePress& press, int64_t nowMs);
+// The status line shown next to the button once a bundle is saved to
+// `where` (empty: the save failed).
+std::string DebugBundleSavedStatus(const DebugBundleRequest& request, const std::string& where);
+// The in-match Download log window shouts its hint: the map out of sync with
+// the server, a refused action, a lost connection.
+bool MatchLogTrouble(const RemoteClient& remote);
 
 }  // namespace tactics::net

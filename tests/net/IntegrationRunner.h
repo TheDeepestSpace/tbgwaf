@@ -102,6 +102,7 @@ struct App {
   // Debug bundle download in flight (`download_log`), and the last bundle saved.
   std::unique_ptr<net::DebugBundleRequest> bundleRequest;
   Json bundle;
+  std::string logStatus;  // The Download log buttons' status line (the app's matchLogStatus).
 
   App(std::string n, std::string t) : name(std::move(n)), token(std::move(t)), games(token), squad(token) {}
   net::RemoteClient* client() { return remote.get(); }

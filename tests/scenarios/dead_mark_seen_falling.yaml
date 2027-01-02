@@ -52,7 +52,7 @@ script:
   - assert: {unit: 2, alive: false}
   - assert: {unit: 2, dead_mark_for: blue, dead_mark: true, comment: Blue0 saw it die}
   - assert: {unit: 2, dead_mark_for: red, dead_mark: true, comment: Own dead figure}
-  - assert: {unit: 2, warning_for: blue, warning: false, comment: Seen dead, so no warning}
+  - assert: {unit: 2, warning_for: blue, warning: false, comment: "Seen dead, so no warning"}
 
   - action: move
     description: The fall resumes; the body drops off the east side, out of blue0's sight.

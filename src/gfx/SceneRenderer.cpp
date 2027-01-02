@@ -2348,7 +2348,6 @@ unsigned long long FacadeFingerprint(const tactics::Scene& scene) {
     mix(&b.kind, sizeof(b.kind));
     mix(&b.style, sizeof(b.style));
     mix(&b.obstacle, sizeof(b.obstacle));
-    mix(&b.upperObstacle, sizeof(b.upperObstacle));
     mix(&b.enterable, sizeof(b.enterable));
     mix(&b.dead, sizeof(b.dead));
     mix(&b.simplified, sizeof(b.simplified));
@@ -6347,7 +6346,6 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       const glm::vec3 delta = bounds.Center() - eye;
       if (glm::dot(delta, delta) > distance * distance) return true;
     }
-    if (detail && building.upperObstacle >= 0) bounds.max.y += building.floorHeight;
     const glm::vec3 pad = detail ? glm::vec3(1.6f, 2.8f, 1.6f) : glm::vec3(0.3f);
     return !cameraFrustum.Intersects(bounds.min - pad, bounds.max + pad);
   };

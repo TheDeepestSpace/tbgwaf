@@ -340,6 +340,30 @@ void NavMesh::GenerateLinks(const std::vector<Obstacle>& obstacles) {
     add({link.kind, link.from, link.from, link.to, link.to, link.sill});
   };
 
+  // A bank is a solid cliff, so a wader needs an explicit drop or
+  // climb across it. Sample both sides of the emitted cliff segments
+  // and use the same clearance and height limits as slab edges.
+  if (ground_.HasWater()) {
+    for (const Obstacle* o : nearby) {
+      if (!o->navOnly || o->bounds.min.y >= ground_.waterLevel || o->footprint.size() != 4) continue;
+      const auto& f = o->footprint;
+      const glm::vec2 a = 0.5f * (f[0] + f[3]), b = 0.5f * (f[1] + f[2]);
+      const float length = glm::distance(a, b);
+      if (length < 0.1f) continue;
+      const glm::vec2 dir = (b - a) / length, n(-dir.y, dir.x);
+      SpanEdge(length, 0.0f, [&](float d, float) {
+        std::vector<TraversalLink> out;
+        const glm::vec2 p = a + dir * d;
+        const auto foot = [&](glm::vec2 q) { return At(q, WalkHeight(q.x, q.y)); };
+        const glm::vec3 l = foot(p - n * kInset), r = foot(p + n * kInset);
+        if ((l.y < ground_.waterLevel) != (r.y < ground_.waterLevel) &&
+            !ground_.TooDeep(l.y) && !ground_.TooDeep(r.y))
+          bridge(nearby, l, r, &out);
+        return out;
+      }, add);
+    }
+  }
+
   for (const Obstacle* o : nearby) {
     if (!o->leanable || o->navOnly || !o->profile.empty()) continue;
     const auto f = ObstacleFootprint(*o);

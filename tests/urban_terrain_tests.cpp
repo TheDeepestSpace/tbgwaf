@@ -25,6 +25,7 @@ uint32_t currentSeed = 0;
 MapGeneratorConfig TerrainConfig() {
   MapGeneratorConfig c = OldSizeConfig();
   c.features.terrain.mode = FeatureMode::On;
+  c.features.water.mode = FeatureMode::Off;  // These sweeps exercise raised steps and stairs.
   c.elevatedHighway = OverpassMode::Off;
   c.maxZiplinesPerBlock = 0;
   return c;

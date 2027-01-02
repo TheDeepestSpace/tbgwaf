@@ -56,6 +56,8 @@ struct UrbanFeatures {
   FeatureToggle curbs;
   FeatureToggle furniture;
   FeatureToggle terrain{FeatureMode::On, 0.5f};
+  // At-grade, unbranched arteries can cross a sunken level or end at a quay.
+  FeatureToggle water;
   FeatureToggle interiors;
   FeatureToggle rail;
   // Facade openings (issue #152): windows/doors as decals, entrance stoops
@@ -67,7 +69,7 @@ struct UrbanFeatures {
 };
 
 // Name lookups for scenario YAML / env plumbing. UrbanFeatureByName takes
-// lanes/curbs/furniture/terrain/interiors/rail/facades/trees; both return
+// lanes/curbs/furniture/terrain/water/interiors/rail/facades/trees; both return
 // null/false for an unknown name. ParseFeatureMode takes auto/off/on.
 FeatureToggle* UrbanFeatureByName(UrbanFeatures* features, const std::string& name);
 bool ParseFeatureMode(const std::string& text, FeatureMode* mode);
@@ -79,8 +81,6 @@ bool ParseFeatureMode(const std::string& text, FeatureMode* mode);
 // moves a wall); the rest force every block to that character.
 enum class BlockCharacter { Auto, Mixed, Downtown, Residential, Industrial };
 bool ParseBlockCharacter(const std::string& text, BlockCharacter* character);
-
-enum class Waterfront { None, River, Shore };
 
 // Tuning for GenerateUrbanMap. Defaults give an 8x8 city of ~26-unit average
 // blocks (~288 units across, ~9.6x the default scene's 30). The overall
@@ -179,8 +179,6 @@ struct MapGeneratorConfig {
   // seed; 0 keeps the city flat. Legacy arteryCount=0 stays flat.
   int terrainLevelCount = -1;
   UrbanFeatures features;
-  // Opt-in flat, square city grid with quays, in place of the arterial layout.
-  Waterfront waterfront = Waterfront::None;
 };
 
 // A block's footprint, street edge to street edge. The bounds are retained
@@ -413,7 +411,7 @@ Scene GenerateHillyMap(uint32_t seed, const HillyMapConfig& config = {});
 // heights, so ApplySpawnHints leaves them on the process deck.
 Scene GenerateOilRigMap(uint32_t seed);
 
-// Splash/protocol maps: "urban" (4x4 blocks), "river", "shore", "hills", "oil-rig", anything
+// Splash/protocol maps: "urban" (4x4 blocks), "hills", "oil-rig", anything
 // else (including "" and "urban-x4") the default 8x8 city. Server and clients
 // both build matches through this so they agree on the map.
 Scene GenerateMapByKind(uint32_t seed, const std::string& kind);

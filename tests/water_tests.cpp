@@ -9,6 +9,7 @@
 #include "game/GameLogic.h"
 #include "game/Geometry.h"
 #include "game/Raycast.h"
+#include "game/MapGenerator.h"
 #include "game/Water.h"
 #include "gfx/Ragdoll.h"
 #include "test_util.h"

@@ -3250,7 +3250,8 @@ bool GameLogic::PlanLeg(const Unit& mover, const glm::vec3& from, const glm::vec
     if (scene_.ground.TooDeep(y)) {
       const glm::vec2 back(from.x - goal.x, from.z - goal.z);
       if (glm::length(back) < 1e-4f || !InsidePlayableArea(scene_, goal.x, goal.z)) return false;
-      const glm::vec2 step = glm::normalize(back) * std::min(glm::length(back), 0.35f);
+      // Stand clear of the padded cliff at the end of the shelf.
+      const glm::vec2 step = glm::normalize(back) * std::min(glm::length(back), 0.85f);
       glm::vec3 lip(goal.x + step.x, 0, goal.z + step.y);
       lip.y = navMesh_.ResolveSurfaceY(lip.x, lip.z, 0);
       const glm::vec3 end(goal.x, y, goal.z);

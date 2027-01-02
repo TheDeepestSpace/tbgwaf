@@ -394,9 +394,10 @@ EM_JS(int, tbgwaf_ai_paused, (), { return Module.tbgwafAIPaused ? 1 : 0; });
 EM_JS(int, tbgwaf_ai_fallback, (), { return Module.tbgwafAIFallback ? 1 : 0; });
 EM_JS(int, tbgwaf_auto_commit, (), { return Module.tbgwafAutoCommit ? 1 : 0; });
 EM_JS(int, tbgwaf_auto_enter, (), { return Module.tbgwafAutoEnter ? 1 : 0; });
-// Splash-page match setup. A missing map id is 0 and a missing seed is -1.
+// Splash-page match setup: map id (0 none, 1 urban, 2 urban x4, 3 hills, 4 oil rig) and
+// seed (-1 none).
 EM_JS(int, tbgwaf_map_choice, (), {
-  const ids = {"urban": 1, "urban-x4": 2, "hills": 3, "oil-rig": 4, "river": 5, "shore": 6};
+  const ids = {"urban": 1, "urban-x4": 2, "hills": 3, "oil-rig": 4};
   return ids[Module.tbgwafMap] || 0;
 });
 EM_JS(double, tbgwaf_map_seed, (), {
@@ -962,14 +963,11 @@ int main() {
   if (const int choice = tbgwaf_map_choice(); choice == 1) mapType = "urban-auto-x1";
   else if (choice == 3) mapType = "hilly";
   else if (choice == 4) mapType = "oil-rig";
-  else if (choice == 5) mapType = "river";
-  else if (choice == 6) mapType = "shore";
 #endif
   if (const char* mapEnv = std::getenv("TBGWAF_MAP")) mapType = mapEnv;
   auto makeBaseMap = [](uint32_t mapSeed, const std::string& mapType) {
     if (mapType == "hilly") return tactics::GenerateHillyMap(mapSeed);
-    if (mapType == "oil-rig" || mapType == "river" || mapType == "shore")
-      return tactics::GenerateMapByKind(mapSeed, mapType);
+    if (mapType == "oil-rig") return tactics::GenerateOilRigMap(mapSeed);
     tactics::MapGeneratorConfig config;
     // The regular menu entry keeps the original 4x4 city. Urban x4 uses
     // the 8x8 generator default: twice each dimension, four times the area.
@@ -1181,9 +1179,7 @@ int main() {
           const double s = tbgwaf_map_seed();
           remote->SetMatchSetup(choice == 1 ? "urban" : choice == 2 ? "urban-x4"
                                                     : choice == 3 ? "hills"
-                                                    : choice == 4 ? "oil-rig"
-                                                    : choice == 5 ? "river"
-                                                    : choice == 6 ? "shore" : "",
+                                                    : choice == 4 ? "oil-rig" : "",
                                 s >= 0 ? std::optional<uint32_t>(static_cast<uint32_t>(s))
                                        : std::nullopt,
                                 tbgwaf_default_ctf() != 0);
@@ -2526,9 +2522,8 @@ int main() {
           if (*flowEvent == tbgwaf_flow::Event::SelectHills) mapType = "hilly";
           else if (*flowEvent == tbgwaf_flow::Event::SelectOilRig) mapType = "oil-rig";
           else if (*flowEvent == tbgwaf_flow::Event::SelectUrbanX4) mapType = "urban-auto";
-          else if (mapType != "river" && mapType != "shore") mapType = "urban-auto-x1";
-          onlineMapKind = (mapType == "river" || mapType == "shore") ? mapType
-                          : *flowEvent == tbgwaf_flow::Event::SelectHills     ? "hills"
+          else mapType = "urban-auto-x1";
+          onlineMapKind = *flowEvent == tbgwaf_flow::Event::SelectHills     ? "hills"
                           : *flowEvent == tbgwaf_flow::Event::SelectUrbanX4 ? "urban-x4"
                           : *flowEvent == tbgwaf_flow::Event::SelectOilRig  ? "oil-rig"
                                                                            : "urban";

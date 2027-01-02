@@ -566,12 +566,12 @@ int main(int argc, char** argv) {
                      kHillyCameraZoom, /*showNavMesh=*/true});
   }
 
-  cases.push_back({"water_river_seed_7", tactics::GenerateMapByKind(7, "river"),
-                   70, false, -0.22f, 0.4f});
-  cases.push_back({"water_shore_seed_7", tactics::GenerateMapByKind(7, "shore"),
-                   70, false, -0.27f, 1.1f, {44, 0, 0}});
-  cases.push_back({"water_depth_seed_7", tactics::GenerateMapByKind(7, "river"),
-                   12, true, 0.2f, 0.6f, {0, 0, 5}});
+  // Urban water is a seeded level variation. Frame the full circle and
+  // the continuation of the banks through the surrounding haze.
+  city("water_river_seed_9", 9, terrainAutoConfig, 215.0f, 0.24f, 0.65f);
+  city("water_shore_seed_49", 49, terrainAutoConfig, 215.0f, 0.24f, 0.4f);
+  cases.push_back({"water_depth_seed_9", tactics::GenerateMapByKind(9, "urban"),
+                   16, true, 0.2f, 0.6f, {38, 0, 27}});
 
   const auto rig = [&](const char* view, float zoom, float pitch, float yaw, glm::vec3 target,
                        bool outlines = false) {

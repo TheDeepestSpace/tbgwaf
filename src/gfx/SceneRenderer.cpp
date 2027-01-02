@@ -177,10 +177,11 @@ const char* kWaterVertex = R"(#version 300 es
 layout(location = 0) in vec3 aBed;
 uniform mat4 uVP;
 uniform float uLevel, uSeconds;
+uniform vec2 uFlow;
 out float depth;
 out vec2 xz;
 void main() {
-  xz = aBed.xz;
+  xz = vec2(dot(aBed.xz, vec2(uFlow.y, -uFlow.x)), dot(aBed.xz, uFlow));
   depth = uLevel - aBed.y;
   float swell = 0.019 * sin(dot(xz, vec2(0.57, 1.9)) - 1.7 * uSeconds)
               + 0.011 * sin(dot(xz, vec2(-1.2, 2.7)) - 2.1 * uSeconds);
@@ -194,11 +195,13 @@ precision highp float;
 in vec2 xz;
 in float depth;
 uniform float uSeconds, uWade;
+uniform vec3 uBoundary, uHazeColor;
 uniform int uDebug, uThermal;
 out vec4 color;
 void main() {
-  if (depth <= 0.0) discard;
-  if (uDebug != 0) {
+  float past = length(xz) - uBoundary.x;
+  if (past >= uBoundary.z) discard;
+  if (uDebug != 0 && past < 0.0) {
     // Half-metre depth contours, with the lethal edge in warm colours.
     vec3 band = depth > uWade ? vec3(0.95, 0.28, 0.12) : vec3(0.05, 0.85, 0.9);
     color = vec4(band * (0.6 + 0.4 * fract(2.0 * depth)), 0.85);
@@ -214,7 +217,8 @@ void main() {
   vec3 tint = mix(vec3(0.14, 0.62, 0.62), vec3(0.015, 0.19, 0.33), deep);
   if (uThermal != 0) tint = vec3(0.48 - 0.16 * deep);
   tint += vec3(0.024 * wave + 0.017 * crossWave + 0.21 * crest + 0.28 * foam);
-  color = vec4(tint, 0.45 + 0.28 * deep + 0.14 * foam);
+  float haze = (1.0 - exp(-3.0 * max(0.0, past) / uBoundary.z)) / 0.950213;
+  color = vec4(mix(tint, uHazeColor, haze), 0.45 + 0.28 * deep + 0.14 * foam);
 }
 )";
 
@@ -3413,7 +3417,17 @@ void BuildUrbanTierMeshes(const tactics::HeightField& hf,
 
   // The base plane and its skirt, as the flat city's ground slab.
   constexpr float kSkirt = 0.5f;
-  AppendPrism(square, -kSkirt, 0.0f, /*topFace=*/true, &baseVertices, &baseIndices);
+  if (hf.HasWater()) {
+    // Split the base slab at the same step lines as the raised mesh.
+    // Keep the ground under ramp cutouts, but expose the negative tiers.
+    const float bottom = *std::min_element(hf.heights.begin(), hf.heights.end()) - kSkirt;
+    for (const auto& tier : tactics::TerrainTiers(walls, {}, square)) {
+      AppendPrism(tier.polygon, bottom, std::min(0.0f, tier.height), true,
+                  &baseVertices, &baseIndices);
+    }
+  } else {
+    AppendPrism(square, -kSkirt, 0.0f, /*topFace=*/true, &baseVertices, &baseIndices);
+  }
 
   // Tier polygons: the map square split by each step line, minus the ramp
   // corridors (shared with the tests, so what they check is what is drawn).
@@ -3520,28 +3534,17 @@ void BuildUrbanTierMeshes(const tactics::HeightField& hf,
   raised->SetChunkedMesh(raisedVertices, raisedIndices, kCullGridCells);
 }
 
-// Same diagonal as the ground. Keep the last partially wet triangle
-// and let the shader clip the exact shoreline at interpolated depth 0.
-void BuildWaterMesh(const tactics::HeightField& bed, LitTriangleMesh* mesh) {
-  std::vector<LitTriangleMesh::Vertex> vertices;
+// The same tier polygons define the waterline, including the bends in
+// the distant city. Only this visual mesh extends beyond the sampled bed.
+void BuildWaterMesh(const tactics::Scene& scene, LitTriangleMesh* mesh) {
+  LitVertices vertices;
   std::vector<GLuint> indices;
-  if (bed.HasWater()) {
-    std::vector<GLuint> index(bed.heights.size(), ~0u);
-    auto emit = [&](int i) {
-      if (index[i] == ~0u) {
-        index[i] = static_cast<GLuint>(vertices.size());
-        vertices.push_back({{bed.minX + (i % bed.nx) * bed.step, bed.heights[i],
-                             bed.minZ + (i / bed.nx) * bed.step}, {0, 1, 0}});
-      }
-      indices.push_back(index[i]);
-    };
-    for (int z = 1; z < bed.nz; ++z) {
-      for (int x = 1; x < bed.nx; ++x) {
-        int d = z * bed.nx + x, c = d - 1, b = d - bed.nx, a = b - 1;
-        if (std::min({bed.heights[a], bed.heights[b], bed.heights[c], bed.heights[d]})
-            >= bed.waterLevel) continue;
-        for (int i : {a, d, b, a, c, d}) emit(i);
-      }
+  if (scene.ground.HasWater()) {
+    const float h = scene.mapRadius + kBoundaryHazeDepth;
+    const std::vector<glm::vec2> square = {{-h, -h}, {h, -h}, {h, h}, {-h, h}};
+    for (const auto& tier : tactics::TerrainTiers(scene.terrainWalls, {}, square)) {
+      if (tier.height >= scene.ground.waterLevel) continue;
+      AppendPrism(tier.polygon, tier.height, tier.height, true, &vertices, &indices);
     }
   }
   mesh->SetMesh(vertices, indices);
@@ -5416,7 +5419,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       terrainKey_.minZ != terrain.minZ || terrainKey_.step != terrain.step ||
       terrainKey_.waterLevel != terrain.waterLevel;
   if (terrainChanged) {
-    BuildWaterMesh(terrain, &waterMesh_);
+    BuildWaterMesh(game.GetScene(), &waterMesh_);
     if (!terrain.Empty()) {
       BuildTerrainMesh(terrain, game.GetScene().terrainWalls, game.GetScene().terrainCutouts,
                        game.GetScene().terrainTunnels, &terrainMesh_, &terrainRaisedMesh_);
@@ -7573,6 +7576,9 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     waterShader_.SetMat4("uVP", viewProj);
     waterShader_.SetFloat("uSeconds", static_cast<float>(game.ExecutionClock()));
     waterShader_.SetFloat("uLevel", terrain.waterLevel);
+    waterShader_.SetVec2("uFlow", game.GetScene().terrainWalls.front().dir);
+    waterShader_.SetVec3("uBoundary", boundaryLine);
+    waterShader_.SetVec3("uHazeColor", voidColor);
     waterShader_.SetFloat("uWade", tactics::HeightField::kWadeDepth);
     waterShader_.SetInt("uDebug", overlays.navMeshDebug ? 1 : 0);
     waterShader_.SetInt("uThermal", debug.thermal ? 1 : 0);

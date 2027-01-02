@@ -3,7 +3,8 @@ tags: [visibility, enemy-sighting]
 description: >
   Showcases enemy ghosts: red starts in blue's FOV, then runs out of it. The wireframe trail and
   movement arrow of where blue saw red are shown as the turn ends and then fade out in the
-  order they appeared (the wait step captures the mid-fade), while red itself is hidden.
+  order they appeared (the wait step captures the mid-fade), while red itself is hidden. The HUD
+  warning triangle marks red's last-seen spot for the two turns after.
 
 map:
   obstacles: []
@@ -23,6 +24,7 @@ script:
     comment: Crosses blue's 150 degree cone edge near the end
   - action: commit
   - assert: {unit: 1, visible_to: blue, visible: false}
+  - assert: {unit: 1, warning_for: blue, warning: true}
 
   - action: wait
     seconds: 0.3
@@ -34,3 +36,4 @@ script:
   - action: pass
     actor: 1
   - action: commit
+  - assert: {unit: 1, warning_for: blue, warning: true}

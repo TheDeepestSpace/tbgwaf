@@ -70,7 +70,7 @@ int PickBuilding(const tactics::Scene& scene, BuildingKind kind) {
 
 bool BelongsTo(const tactics::Building& b, int index, int obstacle,
                const tactics::Obstacle& o) {
-  return o.building == index || obstacle == b.obstacle || obstacle == b.upperObstacle;
+  return o.building == index || obstacle == b.obstacle;
 }
 
 }  // namespace

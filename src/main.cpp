@@ -44,6 +44,7 @@
 #include "game/Cover.h"
 #include "gfx/AimGizmo.h"
 #include "gfx/Camera.h"
+#include "gfx/Ragdoll.h"
 #include "gfx/FigureSkin.h"
 #include "gfx/SceneRenderer.h"
 #include "gfx/VisualPreset.h"
@@ -869,6 +870,8 @@ void StoreVisualPreset(gfx::VisualPreset preset) {
 }  // namespace
 
 int main() {
+  // Dead-figure HUD marks follow the drawn ragdoll body.
+  gfx::InstallRagdollBodyLocator();
 #ifdef __EMSCRIPTEN__
   tbgwaf_bind_canvas();
 #endif
@@ -2806,8 +2809,11 @@ int main() {
 
     // --- UI ---
     // Thermal view restyles the whole HUD (both panes and the debug panel
-    // below) to sensor-green symbology; popped after the debug panel.
-    if (debugOptions.thermal) ui::PushThermalHudStyle(debugOptions.thermalBlackHot);
+    // below) to sensor-green symbology. Every push below is matched by a pop
+    // keyed on the same flag, so a mid-frame toggle can't unbalance the
+    // style stack (ImGui: "missing PopStyleColor").
+    bool hudThermalPushed = debugOptions.thermal;
+    if (hudThermalPushed) ui::PushThermalHudStyle(debugOptions.thermalBlackHot);
     float roundPanelBottom = 2.0f;
     // Visual preset picked this frame (Round panel popup / debug checkbox).
     std::optional<gfx::VisualPreset> nextVisualPreset;
@@ -2824,27 +2830,53 @@ int main() {
                                  windowHeight, cameras[pane]);
       }
     }
+    // The in-match HUD (trackers, warning triangles, HUD, squad cards,
+    // timeline, pane divider, thermal style) is one shared function, also
+    // used by the visual scenario recorder; presses come back per pane.
+    std::array<ui::MatchPaneParams, kMaxPanes> matchPanes;
+    // Server mode: the HUD shows the commit handshake (greyed button +
+    // waiting line) that the local mirror alone cannot know about.
+    ui::NetHudInfo netInfo;
+    if (remoteMode && !remote->spectating()) {
+      netInfo.committed = remote->CommitLocked();
+      netInfo.peerReady = remote->peerReady();
+    }
     for (int pane = 0; pane < paneCount; ++pane) {
-      // Server mode: the HUD shows the commit handshake (greyed button +
-      // waiting line) that the local mirror alone cannot know about.
-      ui::NetHudInfo netInfo;
-      const ui::NetHudInfo* netInfoPtr = nullptr;
-      if (remoteMode && !remote->spectating()) {
-        netInfo.committed = remote->CommitLocked();
-        netInfo.peerReady = remote->peerReady();
-        netInfoPtr = &netInfo;
-      }
-      // Figure state trackers (2D boxes over the pane team's own figures and
-      // every seen enemy figure; these replaced the 3D ground rings).
-      ui::DrawFigureTrackers(*paneGame[pane], paneTeam(pane),
-                             hudHumanPlanning && !replayActive[pane], paneRects[pane],
-                             windowHeight, cameras[pane], ImGui::GetTime(),
-                             fogActive ? &paneVisibility[pane] : nullptr);
-      const ui::HudActions hud = ui::DrawHud(*paneGame[pane], paneTeam(pane), hudHumanPlanning && !replayActive[pane],
-                                             paneRects[pane], windowHeight, cameras[pane],
-                                             pane == 0 ? &hudLayout0 : nullptr,
-                                             pane == 0 ? &roundPanelBottom : nullptr,
-                                             netInfoPtr, &lightPresetActive);
+      ui::MatchPaneParams& mp = matchPanes[pane];
+      mp.game = paneGame[pane];
+      mp.team = paneTeam(pane);
+      mp.rect = paneRects[pane];
+      mp.camera = &cameras[pane];
+      mp.planning = hudHumanPlanning && !replayActive[pane];
+      mp.time = ImGui::GetTime();
+      mp.visibility = fogActive ? &paneVisibility[pane] : nullptr;
+      mp.hudLayout = pane == 0 ? &hudLayout0 : nullptr;
+      mp.roundPanelBottom = pane == 0 ? &roundPanelBottom : nullptr;
+      mp.net = remoteMode && !remote->spectating() ? &netInfo : nullptr;
+      mp.lightPreset = &lightPresetActive;
+      // Squad profile cards panel (issue #425): the pane player's own squad,
+      // bottom-left. Not drawn where there is no human squad owner -- Jev's
+      // instance, the Jev-vs-Jev spectator, a spectating remote client, or
+      // the builder hotseat (one screen plays both teams; its scenes also
+      // carry arbitrary casts the panel isn't sized for).
+      mp.squadPanel = squadPanelAllowed;
+      mp.squadLayout = pane == 0 ? &squadPanelLayout : nullptr;
+      // Turn timeline strip (issue #143). Each pane drives its own playback:
+      // one player can replay while the other plans.
+      mp.timeline = &timeline;
+      mp.playback = &timelinePlayback[pane];
+    }
+    // DrawMatchHud pushes/pops its own thermal style.
+    if (hudThermalPushed) ui::PopThermalHudStyle();
+    hudThermalPushed = false;
+    ui::MatchHudParams matchHud;
+    matchHud.panes = matchPanes.data();
+    matchHud.paneCount = paneCount;
+    matchHud.windowHeight = windowHeight;
+    matchHud.thermal = debugOptions.thermal;
+    matchHud.thermalBlackHot = debugOptions.thermalBlackHot;
+    ui::DrawMatchHud(matchHud, [&](int pane, const ui::MatchPaneActions& actions) {
+      const ui::HudActions& hud = actions.hud;
       // A look setting, not a match action: honoured during replay too.
       if (hud.lightPreset) {
         nextVisualPreset = *hud.lightPreset ? gfx::VisualPreset::Light : gfx::VisualPreset::Dark;
@@ -2917,16 +2949,8 @@ int main() {
         }
       }
 
-      // Squad profile cards panel (issue #425): the pane player's own squad,
-      // bottom-left. Not drawn where there is no human squad owner -- Jev's
-      // instance, the Jev-vs-Jev spectator, a spectating remote client, or
-      // the builder hotseat (one screen plays both teams; its scenes also
-      // carry arbitrary casts the panel isn't sized for).
-      if (squadPanelAllowed) {
-        const ui::SquadPanelActions squadUi = ui::DrawSquadPanel(
-            *paneGame[pane], paneTeam(pane), hudHumanPlanning && !replayActive[pane],
-            paneRects[pane], windowHeight, cameras[pane], std::nullopt, std::nullopt,
-            ImGui::GetTime(), pane == 0 ? &squadPanelLayout : nullptr);
+      if (actions.squad) {
+        const ui::SquadPanelActions& squadUi = *actions.squad;
         if (squadUi.card) {
           const ui::SquadCardAction& card = *squadUi.card;
           using CardKind = ui::SquadCardAction::Kind;
@@ -2975,27 +2999,18 @@ int main() {
           }
         }
       }
-
-      // Turn timeline strip (issue #143). Each pane drives its own playback:
-      // one player can replay while the other plans.
       auto& playback = timelinePlayback[pane];
-      const ui::TimelineActions timelineUi =
-          ui::DrawTimeline(timeline, playback, paneTeam(pane), paneRects[pane], windowHeight);
+      const ui::TimelineActions& timelineUi = *actions.timeline;
       if (timelineUi.seekTick) playback.SeekTick(timeline, game, *timelineUi.seekTick);
       if (timelineUi.seekFrame) playback.SeekFrame(timeline, game, *timelineUi.seekFrame);
       if (timelineUi.togglePlay) playback.TogglePlay(timeline, game);
       if (timelineUi.toggleSpeed) halfSpeedToggleRequested = true;
       if (timelineUi.live) playback.Deactivate();
-    }
-
-    // Pane divider. Both teams plan at once, so there's no "inactive side"
-    // to dim -- each pane is always its own player's live view.
-    if (paneCount == 2) {
-      ImGui::GetForegroundDrawList()->AddLine(
-          ImVec2(static_cast<float>(paneRects[1].x), 0.0f),
-          ImVec2(static_cast<float>(paneRects[1].x), static_cast<float>(windowHeight)),
-          IM_COL32(255, 255, 255, 60), 2.0f);
-    }
+    });
+    // The rest of the frame's UI (leave room, net status, debug panel) keeps
+    // the thermal style until the pop after the debug panel.
+    hudThermalPushed = debugOptions.thermal;
+    if (hudThermalPushed) ui::PushThermalHudStyle(debugOptions.thermalBlackHot);
 
     if (connectedFromMenu) {
 #ifdef __EMSCRIPTEN__
@@ -3363,7 +3378,6 @@ int main() {
 #ifdef __EMSCRIPTEN__
     wasmHeapBytes = emscripten_get_heap_size();
 #endif
-    const bool hudWasThermal = debugOptions.thermal;
     if (remoteMode) {
       // An armed bomb is spent once its blast arrives, or the round it was
       // armed for has played out (nothing in range leaves no world change).
@@ -3543,9 +3557,10 @@ int main() {
         }
       }
     }
-    // Pop against the pre-panel state: the checkbox may have just toggled
-    // `thermal`, but the push at the top of this frame is what must unwind.
-    if (hudWasThermal) ui::PopThermalHudStyle();
+    // Pop against what was pushed: the checkbox may have just toggled
+    // `thermal`, but the push above is what must unwind.
+    if (hudThermalPushed) ui::PopThermalHudStyle();
+    hudThermalPushed = false;
     // Builder panel (builder games): which scene is in play, Download log
     // (the recording so far; works mid-game and after game over) and Stop,
     // back to the Builder's cards.
@@ -3606,6 +3621,17 @@ int main() {
                           debugOptions);
     }
 
+    // Every HUD style push must be popped by now; ImGui would otherwise
+    // assert at end of frame ("missing PopStyleColor").
+    if (const int leaked = ui::StyleStackDepth(); leaked != 0) {
+      static bool reported = false;
+      if (!reported) {
+        std::fprintf(stderr, "HUD: ImGui style stack holds %d entries at end of frame\n", leaked);
+        reported = true;
+      }
+      IM_ASSERT(leaked == 0 && "HUD style push without a matching pop");
+      if (isSmokeTest) std::exit(3);  // ctest smoke_test fails on a leak.
+    }
     ImGui::Render();
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
 

@@ -1,0 +1,33 @@
+name: grenade_marker_enemy_unseen
+tags: [hud, grenade, visibility]
+description: >
+  In-flight grenade marker, unseen: blue0 looks west while red throws from the east into ground
+  behind blue0's back. Replayed mid-flight, blue's HUD shows neither brackets nor warning
+  triangle; red still brackets its own grenade.
+
+camera:
+  zoom: -6
+
+units:
+  - {id: 0, team: blue, position: [-8, 0, 0], facing_degrees: 180}
+  - {id: 1, team: red, position: [8, 0, 0], facing_degrees: 180}
+
+map:
+  obstacles: []
+
+script:
+  - action: pass
+    actor: 0
+  - action: throw
+    actor: 1
+    at: [0, 0, 6]
+  - action: commit
+  - action: timeline_seek
+    tick: 0
+  - action: timeline_play
+    seconds: 1.0
+  - assert: {unit: 1, grenade_marker_for: blue, grenade_marker: false}
+  - assert: {unit: 1, grenade_marker_for: red, grenade_marker: true, grenade_warning: false}
+  - action: timeline_play
+    seconds: 10
+  - assert: {unit: 1, grenade_marker_for: red, grenade_marker: false}

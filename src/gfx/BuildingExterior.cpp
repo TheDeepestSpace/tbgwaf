@@ -865,8 +865,7 @@ void AppendWallMaterials(const tactics::Scene& scene, size_t obstacleIndex,
 
   // The ceiling edges share the outer wall plane. Give both faces
   // the same finish, but leave indoor reveals and horizontal slabs plain.
-  const bool upper = static_cast<int>(obstacleIndex) == b.upperObstacle;
-  const auto& footprint = upper ? obstacle.footprint : scene.obstacles[b.obstacle].footprint;
+  const auto& footprint = scene.obstacles[b.obstacle].footprint;
   for (size_t j = first; j < vertices.size(); ++j) {
     const auto& v = vertices[j];
     if (b.kind == Kind::House && !obstacle.profile.empty() &&
@@ -920,11 +919,7 @@ void AppendBuildingExteriors(const tactics::Scene& scene,
     const auto& base = scene.obstacles[b.obstacle];
     auto& exterior = exteriors[i];
     if (!b.enterable) {
-      for (int k : {b.obstacle, b.upperObstacle}) {
-        if (k < 0 || k >= static_cast<int>(scene.obstacles.size())) continue;
-        const auto* o = &scene.obstacles[k];
-        if (!o->dead && o->building != i) exterior.pieces.push_back(o);
-      }
+      if (!base.dead && base.building != i) exterior.pieces.push_back(&base);
     }
     std::map<int, Edge> edges;
     EdgesOf(scene, b, exterior.walls, &edges);
@@ -992,20 +987,18 @@ void AppendBuildingExteriors(const tactics::Scene& scene,
         DressWall(scene, b, edge, e, openings, CornerOf(b, edges, edge), intact ? nullptr : &patches,
                   true, vertices, indices, materials);
       if (edge != b.frontageEdge || base.dead || b.kind == Kind::House) continue;
-      if (b.upperObstacle >= static_cast<int>(scene.obstacles.size())) continue;
-      const auto& roof = b.upperObstacle >= 0 ? scene.obstacles[b.upperObstacle] : base;
-      if (roof.dead || roof.footprint.empty()) continue;
+      if (base.footprint.empty()) continue;
       bool clear = true;
       for (const auto& line : scene.ziplines) {
         for (auto p : {line.a, line.b}) {
-          if (std::abs(p.y - roof.bounds.max.y) < 0.2f &&
-              tactics::PointInConvexPolygon({p.x, p.z}, roof.footprint)) clear = false;
+          if (std::abs(p.y - base.bounds.max.y) < 0.2f &&
+              tactics::PointInConvexPolygon({p.x, p.z}, base.footprint)) clear = false;
         }
       }
       for (const auto* fixture : exterior.fixtures) clear &= !fixture->dead;
       const Wall w{{e.a.x, 0, e.a.y}, {e.dir.x, 0, e.dir.y}, {e.dir.y, 0, -e.dir.x}, e.length,
                    *vertices, *indices, *materials};
-      if (clear) Roof(w, b, roof, exterior.fixtures);
+      if (clear) Roof(w, b, base, exterior.fixtures);
     }
     groups->resize(indices->size() / 3, count + i);
   }
@@ -1035,12 +1028,8 @@ void AppendChunkWallMaterials(const tactics::Scene& scene, const tactics::Obstac
   if (!b) return;
   const Finish finish = WallFinish(*b);
   if (finish == Finish::Plain) return;
-  // The outlines the static walls take their finish from (AppendWallMaterials):
-  // the building's, and a stepped-back top floor's.
-  std::vector<const std::vector<glm::vec2>*> outlines{&b->footprint};
-  if (b->upperObstacle >= 0 && b->upperObstacle < static_cast<int>(scene.obstacles.size()))
-    outlines.push_back(&scene.obstacles[b->upperObstacle].footprint);
-  for (const auto* outline : outlines) {
+  // The outline the static walls take their finish from (AppendWallMaterials).
+  for (const auto* outline : {&b->footprint}) {
     const auto& fp = *outline;
     if (fp.size() < 3) continue;
     glm::vec2 c(0);

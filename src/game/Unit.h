@@ -134,6 +134,14 @@ struct SquadPlaybook {
   bool operator!=(const SquadPlaybook& o) const { return !(*this == o); }
 };
 
+// One drawn piece of a posed figure in world space: the unit sphere (rounded)
+// or the unit cube [0,1]^3 under `model`. The HUD frames figures and bodies by
+// the projected bounds of these.
+struct BodyShape {
+  glm::mat4 model{1.0f};
+  bool rounded = true;
+};
+
 struct Unit {
   int id = -1;
   Team team = Team::Blue;

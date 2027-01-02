@@ -6,6 +6,7 @@
 # and it pulls back into cover.
 name: city_terrain_cover_peek_ramp
 tags: [cover, city-terrain]
+render: {fov_overlay: shadow_map}  # The CPU overlay assumes flat ground.
 map:
   generate:
     type: urban

@@ -5,6 +5,7 @@
 # Blue 2 out in the open below is seen over the brink and shot.
 name: city_terrain_cover_lean_face
 tags: [cover, city-terrain]
+render: {fov_overlay: shadow_map}  # The CPU overlay assumes flat ground.
 map:
   generate:
     type: urban

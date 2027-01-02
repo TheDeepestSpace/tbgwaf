@@ -6,6 +6,7 @@
 # exposes Blue exactly as a building corner would, and it is shot.
 name: city_terrain_cover_peek_stair
 tags: [cover, city-terrain]
+render: {fov_overlay: shadow_map}  # The CPU overlay assumes flat ground.
 map:
   generate:
     type: urban

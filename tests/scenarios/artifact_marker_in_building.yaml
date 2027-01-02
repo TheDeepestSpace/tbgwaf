@@ -1,0 +1,77 @@
+name: artifact_marker_in_building
+tags: [game-modes, artifact]
+description: >
+  Artifacts: the pulsing position marker. An artifact lies on the ground floor of a
+  building nobody can see into (turn 0): both panes show a green tracker square around
+  it, through the walls. Blue 0 walks in and picks it up (turn 1): the marker is gone
+  for both teams (it would otherwise track the carrier through walls). Red 2 steps in
+  line with the doorway (turn 2) and shoots Blue 0 (turn 3): the ball drops indoors and
+  Blue's marker is back (no Blue figure can see it), while Red's shooter sees it fall,
+  so Red gets the wireframe ghost instead.
+
+camera:
+  target: [0, 2]
+  zoom: -4
+  yaw_degrees: 180
+
+map:
+  half_extent: 20
+  buildings:
+    # Seed 3, 10 x 10 m, doorway in the +z wall (x -0.5..0.5); see grenade_series_doorway.
+    - {seed: 3, center: [0, 0], half_extent: [5, 5]}
+
+artifacts:
+  positions: [[0, 2]]
+
+shot_rolls: [0.0]
+
+units:
+  - {id: 0, team: blue, position: [0, 0, 8], facing_degrees: 90}
+  - {id: 1, team: blue, position: [-15, 0, 15], facing_degrees: 90}
+  - {id: 2, team: red, position: [10, 0, 12], facing_degrees: 0}
+  - {id: 3, team: red, position: [15, 0, -15], facing_degrees: 0}
+
+script:
+  - assert: {artifact_marker: {team: blue, index: 0, visible: true}}
+  - assert: {artifact_marker: {team: red, index: 0, visible: true}}
+
+  - action: move
+    actor: 0
+    destination: [0, 0, 2]
+  - action: pass
+    actor: 1
+  - action: pass
+    actor: 2
+  - action: pass
+    actor: 3
+  - action: commit
+  - assert: {artifacts_carried: {unit: 0, count: 1}}
+  - assert: {artifact_marker: {team: blue, index: 0, visible: false}}
+  - assert: {artifact_marker: {team: red, index: 0, visible: false}}
+
+  - action: pass
+    actor: 0
+  - action: pass
+    actor: 1
+  - action: move
+    actor: 2
+    destination: [0, 0, 11]
+    final_facing_degrees: -90
+  - action: pass
+    actor: 3
+  - action: commit
+
+  - action: pass
+    actor: 0
+  - action: pass
+    actor: 1
+  - action: shoot
+    actor: 2
+    target: 0
+  - action: pass
+    actor: 3
+  - action: commit
+  - assert: {unit: 0, alive: false}
+  - assert: {artifacts_loose: 1}
+  - assert: {artifact_marker: {team: blue, index: 0, visible: true}}
+  - assert: {artifact_marker: {team: red, index: 0, visible: false}}

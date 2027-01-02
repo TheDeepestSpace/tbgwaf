@@ -346,6 +346,9 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
   gfx::RenderDebugOptions renderDebug;
   // Decorative trees are covered separately; keep gameplay goldens unchanged.
   renderDebug.disableTrees = true;
+  // Same for artifact balls/ghosts/markers, except in the artifact_*
+  // scenarios, which exist to show them.
+  renderDebug.disableArtifacts = scenario.name.rfind("artifact_", 0) != 0;
   // Cover styling is hidden in goldens, matching the live default (outline-only).
   renderDebug.coverView = false;
   // Scenarios default to the AO view. Diorama works with any base view.
@@ -448,6 +451,11 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
                                ui::ComputePaneRect(pane, kWindowWidth), kWindowHeight,
                                cameras[pane], 0.0,
                                paneFogActive[pane] ? &paneVisibility[pane] : nullptr);
+        // Artifact position markers, same pinned clock (pulse midpoint).
+        if (!renderDebug.disableArtifacts) {
+          ui::DrawArtifactMarkers(g, PaneTeam(pane), ui::ComputePaneRect(pane, kWindowWidth),
+                                  kWindowHeight, cameras[pane], 0.0);
+        }
         ui::DrawHud(g, PaneTeam(pane), planning, ui::ComputePaneRect(pane, kWindowWidth),
                     kWindowHeight, cameras[pane], &layouts[pane]);
         if (timelineView && timelinePlayback) {

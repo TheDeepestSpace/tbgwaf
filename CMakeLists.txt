@@ -276,6 +276,11 @@ else()
   target_link_libraries(tactics_logic_tests PRIVATE tactics_logic)
   add_test(NAME logic_tests COMMAND tactics_logic_tests)
 
+  add_executable(tactics_artifact_tests tests/artifact_tests.cpp)
+  target_include_directories(tactics_artifact_tests PRIVATE src)
+  target_link_libraries(tactics_artifact_tests PRIVATE tactics_logic)
+  add_test(NAME artifact_tests COMMAND tactics_artifact_tests)
+
   # Voxel-AO occupancy bake (issue #447): CPU-side, no GL.
   add_executable(tactics_voxel_occupancy_tests tests/voxel_occupancy_tests.cpp)
   target_include_directories(tactics_voxel_occupancy_tests PRIVATE src)

@@ -57,6 +57,9 @@ bool IsUnitVisibleForRender(const tactics::Unit& unit, tactics::Team viewingTeam
 struct RenderDebugOptions {
   // Hide the park and tree layer for undecorated map views.
   bool disableTrees = false;
+  // Artifact balls/ghosts (and, by the callers, the HUD position markers).
+  // Visual goldens switch them off (like trees) to keep their pinned images.
+  bool disableArtifacts = false;
   bool disableFov = false;
   // Cover view (issue #292): style the movement frontier by cover kind (marks
   // at tactical/flat cover). Off: only the thin boundary outline is drawn.

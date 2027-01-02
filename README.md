@@ -12,6 +12,16 @@ use the same WASM game and require a server-side TypeSafe adapter; the API key
 is never sent to the browser. See [Jev gameplay preview](docs/jev-preview.md)
 for local setup, Pages/PR-preview URLs, deployment, limits, and smoke tests.
 
+## Artifacts (regular mode)
+
+Every game scatters 4-5 green artifacts (seeded from the map seed) on random
+indoor floors of enterable buildings. Until your team has seen one, a pulsing
+green tracker square (seen through walls, with a wide margin) marks roughly
+where it lies; once seen it stays as a wireframe ghost instead. Walk over one to pick it up (backpack capacity 3 per
+figure, `constants::kBackpackCapacity`); carriers drop theirs as loose balls on
+death. Win condition is unchanged; artifacts carried at game end are each
+team's artifact score (shown in the HUD). Jev goes for them when it is safe.
+
 ## Play in browser
 
 The [live Pages build](https://thedeepestspace.github.io/tbgwaf/) is the same

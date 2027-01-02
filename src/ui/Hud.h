@@ -175,6 +175,23 @@ void DrawFigureTrackers(const tactics::GameLogic& game, tactics::Team team, bool
                         const PaneRect& rect, int windowHeight, const gfx::OrbitCamera& camera,
                         double time, const tactics::TeamVisibility* visibility = nullptr);
 
+// Artifact position marker: a green tracker square (faint frame, corner
+// brackets, midpoint ticks, "ARTIFACT" tag) centred on each artifact
+// GameLogic::ArtifactMarkerVisible says `team` should be pointed at -- loose
+// inside a building, exact spot not yet seen. It spans a wide world-space
+// margin around the ball (kArtifactMarkerHalfExtent, far beyond the ball's
+// own size) so it reads as "roughly here", and pulses in size and alpha
+// from `time` (seconds; the headless runner pins 0). Background draw list:
+// over the 3D scene, so through walls, under HUD windows.
+constexpr float kArtifactMarkerHalfExtent = 1.0f;  // m (the ball is ~0.24 m).
+// The marker's square (window pixels) for an artifact at `position` at
+// pulse size `scale` (1 = rest). False when behind the camera / off-pane.
+bool ArtifactMarkerRect(const glm::vec3& position, float scale, const gfx::OrbitCamera& camera,
+                        const PaneRect& rect, int windowHeight, glm::vec2* outMin,
+                        glm::vec2* outMax);
+void DrawArtifactMarkers(const tactics::GameLogic& game, tactics::Team team, const PaneRect& rect,
+                         int windowHeight, const gfx::OrbitCamera& camera, double time);
+
 // Squad profile cards panel (issue #425): one press on a card this frame,
 // reported back for the caller to apply (like HudActions). `Focus` is a
 // click/tap on the card body: focus+orbit the camera on the figure (the

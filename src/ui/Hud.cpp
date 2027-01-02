@@ -377,6 +377,10 @@ HudActions DrawHud(const GameLogic& game, Team team, bool planning, const PaneRe
       // the same instant.
       ImGui::Text("Mutual annihilation -- draw!");
     }
+    if (!game.Artifacts().empty()) {
+      ImGui::Text("Artifacts carried -- Blue: %d  Red: %d", game.ArtifactScore(Team::Blue),
+                  game.ArtifactScore(Team::Red));
+    }
     if (Button("New Match")) actions.newMatch = true;
     ImGui::End();
   } else {
@@ -393,6 +397,19 @@ HudActions DrawHud(const GameLogic& game, Team team, bool planning, const PaneRe
                  ImGuiWindowFlags_NoResize | ImGuiWindowFlags_AlwaysAutoResize |
                      ImGuiWindowFlags_NoMove);
     ImGui::Text("Round %d", game.RoundNumber());
+    if (!game.Artifacts().empty()) {
+      // Own backpack contents plus the team's carried score; loose ones remain.
+      int carriedByTeam = 0, capacity = 0;
+      for (const Unit& unit : game.GetScene().units) {
+        if (unit.team != team || !unit.alive) continue;
+        carriedByTeam += unit.backpack;
+        capacity += tactics::constants::kBackpackCapacity;
+      }
+      ImGui::TextColored(ImVec4(0.45f, 0.95f, 0.5f, 1.0f), "Artifacts carried: %d (backpacks %d/%d)",
+                         game.ArtifactScore(team), carriedByTeam, capacity);
+      ImGui::Text("Of %zu placed (foe carries %d)", game.Artifacts().size(),
+                  game.ArtifactScore(team == Team::Blue ? Team::Red : Team::Blue));
+    }
     if (planning) {
       ImGui::Text("Both teams plan every figure, then commit the round.");
       for (int t = 0; t < 2; ++t) {
@@ -1029,6 +1046,75 @@ void DrawFigureTrackers(const GameLogic& game, Team team, bool planning, const P
     DrawFigureTracker(unit, TrackerStateFor(game, unit, planning), planning, time, rect,
                       windowHeight, camera);
   }
+}
+
+bool ArtifactMarkerRect(const glm::vec3& position, float scale, const gfx::OrbitCamera& camera,
+                        const PaneRect& rect, int windowHeight, glm::vec2* outMin,
+                        glm::vec2* outMax) {
+  const glm::mat4 viewProj =
+      camera.ProjectionMatrix(static_cast<float>(rect.width) / static_cast<float>(windowHeight)) *
+      camera.ViewMatrix();
+  if ((viewProj * glm::vec4(position, 1.0f)).w <= 1e-3f) return false;
+  const glm::vec2 centre = WorldToWindow(position, camera, rect, windowHeight);
+  // Half-side: the largest projected offset of the margin cube's corners, so
+  // the square always covers at least that much world around the ball.
+  const float h = kArtifactMarkerHalfExtent * scale;
+  float half = 0.0f;
+  for (int corner = 0; corner < 8; ++corner) {
+    const glm::vec3 world = position + glm::vec3(corner & 1 ? h : -h, corner & 2 ? h : -h,
+                                                 corner & 4 ? h : -h);
+    if ((viewProj * glm::vec4(world, 1.0f)).w <= 1e-3f) return false;
+    const glm::vec2 d = glm::abs(WorldToWindow(world, camera, rect, windowHeight) - centre);
+    half = std::max(half, std::max(d.x, d.y));
+  }
+  constexpr float kMinHalf = 18.0f;  // Far away it still reads as a marker.
+  half = std::max(half, kMinHalf * scale);
+  ImVec2 mn(centre.x - half, centre.y - half), mx(centre.x + half, centre.y + half);
+  const ImVec2 clipMin(static_cast<float>(rect.x), 0.0f);
+  const ImVec2 clipMax(static_cast<float>(rect.x + rect.width), static_cast<float>(windowHeight));
+  if (mx.x < clipMin.x || mn.x > clipMax.x || mx.y < clipMin.y || mn.y > clipMax.y) return false;
+  // Grazing projections can blow the square up; clamp near the pane (as the
+  // figure trackers do) so the draw stays cheap.
+  constexpr float kClampSlack = 64.0f;
+  mn = ImVec2(std::max(mn.x, clipMin.x - kClampSlack), std::max(mn.y, clipMin.y - kClampSlack));
+  mx = ImVec2(std::min(mx.x, clipMax.x + kClampSlack), std::min(mx.y, clipMax.y + kClampSlack));
+  *outMin = glm::vec2(mn.x, mn.y);
+  *outMax = glm::vec2(mx.x, mx.y);
+  return true;
+}
+
+void DrawArtifactMarkers(const GameLogic& game, Team team, const PaneRect& rect, int windowHeight,
+                         const gfx::OrbitCamera& camera, double time) {
+  const auto& artifacts = game.Artifacts();
+  if (artifacts.empty()) return;
+  // 1.2 s pulse; at time 0 (pinned clock) it sits at its midpoint.
+  const float pulse =
+      0.5f + 0.5f * static_cast<float>(std::sin(time * 2.0 * 3.14159265 / 1.2));
+  const float scale = 0.9f + 0.2f * pulse;
+  const float alpha = 0.45f + 0.55f * pulse;
+  // The figure trackers' confirmed green (dark green over the pale
+  // black-hot scene), faded by the pulse.
+  const TrackerPalette pal = TrackerColors(1.0f, /*overScene=*/true);
+  const auto fade = [](ImU32 c, float a) {
+    const ImU32 ca = (c >> IM_COL32_A_SHIFT) & 0xFF;
+    const ImU32 na = static_cast<ImU32>(std::round(static_cast<float>(ca) * std::clamp(a, 0.0f, 1.0f)));
+    return (c & ~IM_COL32_A_MASK) | (na << IM_COL32_A_SHIFT);
+  };
+  const ImU32 ink = fade(pal.confirmed, alpha);
+  const ImU32 faint = fade(pal.confirmed, alpha * 0.4f);
+  ImDrawList* dl = ImGui::GetBackgroundDrawList();
+  dl->PushClipRect(ImVec2(static_cast<float>(rect.x), 0.0f),
+                   ImVec2(static_cast<float>(rect.x + rect.width), static_cast<float>(windowHeight)),
+                   true);
+  for (size_t i = 0; i < artifacts.size(); ++i) {
+    if (!game.ArtifactMarkerVisible(team, i)) continue;
+    glm::vec2 mn, mx;
+    if (!ArtifactMarkerRect(artifacts[i].position, scale, camera, rect, windowHeight, &mn, &mx)) {
+      continue;
+    }
+    DrawTrackerBox(dl, ImVec2(mn.x, mn.y), ImVec2(mx.x, mx.y), ink, faint, "ARTIFACT");
+  }
+  dl->PopClipRect();
 }
 
 SquadPanelActions DrawSquadPanel(const GameLogic& game, Team team, bool planning,

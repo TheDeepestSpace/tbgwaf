@@ -103,7 +103,8 @@ bool RouteToward(const GameLogic& game, const Unit& actor, const glm::vec3& goal
   glm::vec3 toGoal = goal - origin;
   toGoal.y = 0.0f;
   const float distance = glm::length(toGoal);
-  if (distance < kMinMoveProgress) return false;
+  // A goal directly above or below still needs the walk to its stairs.
+  if (distance < kMinMoveProgress && std::fabs(goal.y - origin.y) < 1.0f) return false;
 
   const Scene& scene = game.GetScene();
   const float budget = ReachBudget(actor);
@@ -389,6 +390,66 @@ JevRole RoleOf(const GameLogic& game, Team team, int actorId) {
   return static_cast<JevRole>(rank % 4);
 }
 
+// A loose artifact `team` knows how to find: in view, remembered from an
+// earlier sighting, or under a building position marker. `position` is floor
+// level, at the remembered spot when it is out of view.
+struct KnownArtifact {
+  size_t index = 0;
+  glm::vec3 position{0.0f};
+  const char* source = "marker";
+};
+
+std::vector<KnownArtifact> KnownArtifacts(const GameLogic& game, Team team) {
+  std::vector<KnownArtifact> known;
+  const auto& artifacts = game.Artifacts();
+  for (size_t i = 0; i < artifacts.size(); ++i) {
+    if (artifacts[i].carrierId >= 0) continue;
+    KnownArtifact k{i, artifacts[i].position};
+    if (game.ArtifactVisibleTo(team, i)) {
+      k.source = "visible";
+    } else if (game.ArtifactGhost(team, i, &k.position)) {
+      k.source = "remembered";
+    } else if (!game.ArtifactMarkerVisible(team, i)) {
+      continue;
+    }
+    k.position.y -= constants::kArtifactRestHeight;
+    known.push_back(k);
+  }
+  return known;
+}
+
+// Splits the known artifacts among the squad so figures do not all run for
+// the same ball: closest (figure, artifact) pair first, one each, skipping
+// full backpacks. A change of floor counts as extra distance.
+std::optional<KnownArtifact> AssignedArtifact(const GameLogic& game, Team team, int actorId) {
+  std::vector<KnownArtifact> open = KnownArtifacts(game, team);
+  std::vector<const Unit*> free;
+  for (const Unit& unit : game.GetScene().units) {
+    if (unit.team == team && NeedsPlan(unit) && unit.backpack < constants::kBackpackCapacity) {
+      free.push_back(&unit);
+    }
+  }
+  while (!open.empty() && !free.empty()) {
+    size_t bestUnit = 0, bestBall = 0;
+    float best = std::numeric_limits<float>::infinity();
+    for (size_t u = 0; u < free.size(); ++u) {
+      for (size_t a = 0; a < open.size(); ++a) {
+        const float cost = XZDistance(free[u]->position, open[a].position) +
+                           3.0f * std::fabs(free[u]->position.y - open[a].position.y);
+        if (cost < best) {
+          best = cost;
+          bestUnit = u;
+          bestBall = a;
+        }
+      }
+    }
+    if (free[bestUnit]->id == actorId) return open[bestBall];
+    free.erase(free.begin() + static_cast<std::ptrdiff_t>(bestUnit));
+    open.erase(open.begin() + static_cast<std::ptrdiff_t>(bestBall));
+  }
+  return std::nullopt;
+}
+
 std::vector<JevCandidate> GenerateCandidateSpecs(const GameLogic& game, Team team, int actorId) {
   const Unit* actor = game.FindUnit(actorId);
   if (!actor) return {};
@@ -414,6 +475,10 @@ std::vector<JevCandidate> GenerateCandidateSpecs(const GameLogic& game, Team tea
                             " scattered shots fired over the round while the target stays in "
                             "view; current hit chance per shot " +
                             std::to_string(static_cast<int>(chance * 100.0f + 0.5f)) + "%.";
+    if (unit.backpack > 0) {
+      candidate.description += " It carries " + std::to_string(unit.backpack) +
+                               " artifact(s), which drop for you to collect if it dies.";
+    }
     candidate.kind = JevActionKind::Shoot;
     candidate.actorId = actorId;
     candidate.targetId = unit.id;
@@ -612,6 +677,31 @@ std::vector<JevCandidate> GenerateCandidateSpecs(const GameLogic& game, Team tea
     candidate.destination = actor->position;
     candidate.routeGoal = glm::vec3(-sign * half * 0.5f, actor->position.y, actor->position.z);
     candidate.description = "Fall back toward your own deployment area to guard the approach and cover the squad.";
+    candidates.push_back(std::move(candidate));
+  }
+  // Artifacts: send each figure after its own one (see AssignedArtifact).
+  if (const auto assigned = AssignedArtifact(game, team, actorId)) {
+    const glm::vec3 target = assigned->position;
+    const float dist = XZDistance(target, actor->position);
+    JevCandidate candidate;
+    candidate.id = "artifact";
+    candidate.kind = JevActionKind::Move;
+    candidate.actorId = actorId;
+    // A ball a step or two away on this floor is walked onto directly; the
+    // route search ignores moves that short.
+    if (dist >= kMinMoveProgress || std::fabs(target.y - actor->position.y) >= 1.0f) {
+      candidate.routeGoal = target;
+    }
+    candidate.destination =
+        dist <= ReachBudget(*actor)
+            ? target
+            : actor->position + (target - actor->position) * (ReachBudget(*actor) / dist);
+    candidate.description =
+        "Retrieve the artifact at " + PointJson(target) + " (" + assigned->source + ", " +
+        std::to_string(static_cast<int>(dist + 0.5f)) + " units away, backpack " +
+        std::to_string(actor->backpack) + "/" + std::to_string(constants::kBackpackCapacity) +
+        "). It is this figure's share of the squad's collection: take it unless a shot or "
+        "survival matters more.";
     candidates.push_back(std::move(candidate));
   }
   int hunted = 0;
@@ -901,7 +991,24 @@ std::vector<std::string> BuildGrid(const GameLogic& game, Team team,
   return rows;
 }
 
+// The adapter rejects candidate descriptions longer than 512 characters.
+std::string ClampDescription(const std::string& text) {
+  constexpr size_t kMax = 512;
+  if (text.size() <= kMax) return text;
+  return text.substr(0, kMax - 3) + "...";
+}
+
 const char* ObjectiveText(const GameLogic& game) {
+  if (!game.Flag().enabled && !game.Artifacts().empty()) {
+    return "Collect artifacts and eliminate the opposing squad. Artifacts are green balls, "
+           "mostly inside buildings, each marked for both teams until that team has seen it "
+           "(state.artifacts.known). Walking over one picks it up (backpack of 3). The game "
+           "ends when a squad is eliminated, and your score is the artifacts your living "
+           "figures carry at that moment, so retrieve them during the match, before "
+           "finishing off the enemy. A dead carrier drops its artifacts: recover yours, take "
+           "theirs, and keep your carriers alive. Choose a figure's 'artifact' option "
+           "whenever it has no useful shot and is not under immediate threat.";
+  }
   if (!game.Flag().enabled) return "Eliminate the opposing squad.";
   if (game.GetScene().flag.winOnGrab) {
     return "Capture the flag: a neutral flag lies on the map (state.flag, 'F' on the grid). "
@@ -931,6 +1038,21 @@ std::string FlagJson(const GameLogic& game, Team team) {
       << ",\"carrier_id\":" << flag.carrierId << ",\"win_on_grab\":"
       << (game.GetScene().flag.winOnGrab ? "true" : "false") << ",\"grab_radius\":"
       << constants::kFlagGrabRadius << "}";
+  return out.str();
+}
+
+std::string ArtifactsJson(const GameLogic& game, Team team) {
+  std::ostringstream out;
+  out << "{\"capacity\":" << constants::kBackpackCapacity << ",\"score_ally\":"
+      << game.ArtifactScore(team) << ",\"score_enemy\":"
+      << game.ArtifactScore(team == Team::Blue ? Team::Red : Team::Blue) << ",\"known\":[";
+  bool first = true;
+  for (const KnownArtifact& k : KnownArtifacts(game, team)) {
+    out << (first ? "" : ",") << "{\"position\":" << PointJson(k.position)
+        << ",\"source\":" << JsonString(k.source) << "}";
+    first = false;
+  }
+  out << "]}";
   return out.str();
 }
 
@@ -983,6 +1105,7 @@ std::string BuildVisibleState(const GameLogic& game, Team team,
                     "prefer cover from them, close in with several figures together, or "
                     "flank toward them, and discount positions that grow stale.")
       << ",\"flag\":" << FlagJson(game, team)
+      << ",\"artifacts\":" << (game.Artifacts().empty() ? "null" : ArtifactsJson(game, team))
       << ",\"acting_figures\":[";
   for (size_t i = 0; i < actorIds.size(); ++i) out << (i ? "," : "") << actorIds[i];
   out << "],\"map_half_extent\":" << std::fixed
@@ -1048,6 +1171,7 @@ std::string BuildVisibleState(const GameLogic& game, Team team,
         << ",\"move_budget\":" << ReachBudget(unit)
         << ",\"carried_over_s\":" << std::setprecision(2) << CarrySeconds(unit)
         << ",\"grenades\":" << unit.grenades
+        << ",\"artifacts_carried\":" << unit.backpack
         << ",\"role\":" << JsonString(RoleName(RoleOf(game, team, unit.id)))
         << ",\"planned\":"
         << (unit.plan.type == PlannedActionType::None ? "false" : "true") << "}";
@@ -1166,7 +1290,7 @@ std::optional<JevRequest> JevRequestBuilder::Finish() {
     if (i) out << ',';
     out << "{\"id\":" << JsonString(request_.candidates[i].id) << ",\"figure\":"
         << request_.candidates[i].actorId << ",\"description\":"
-        << JsonString(request_.candidates[i].description) << "}";
+        << JsonString(ClampDescription(request_.candidates[i].description)) << "}";
   }
   out << "]}";
   request_.json = out.str();
@@ -1210,8 +1334,14 @@ bool ApplyJevChoice(GameLogic* game, const JevRequest& request,
   std::stable_partition(picked.begin(), picked.end(), [](const JevCandidate* c) {
     return c->kind != JevActionKind::Move;
   });
+  // A mover boxed in by earlier-planned walkers (even holding is blocked)
+  // is planned first on a retry, so the others route around it instead.
   GameLogic validated = *game;
-  for (const JevCandidate* candidate : picked) {
+  for (size_t retry = 0;; ++retry) {
+  validated = *game;
+  bool restart = false;
+  for (size_t k = 0; k < picked.size(); ++k) {
+    const JevCandidate* candidate = picked[k];
     std::vector<JevCandidate> attempts{*candidate};
     if (candidate->kind == JevActionKind::Move) {
       // Squad-mates heading for the same spot: stop a little short of it.
@@ -1256,7 +1386,14 @@ bool ApplyJevChoice(GameLogic* game, const JevRequest& request,
       applied = true;
       break;
     }
-    if (!applied) return false;
+    if (!applied) {
+      if (k == 0 || retry >= picked.size()) return false;
+      std::rotate(picked.begin(), picked.begin() + k, picked.begin() + k + 1);
+      restart = true;
+      break;
+    }
+  }
+  if (!restart) break;
   }
   // Living figures that were offered nothing (so absent from the request)
   // hold in place; otherwise the commit would be refused forever.
@@ -1294,6 +1431,7 @@ std::vector<std::string> DeterministicFallbackChoice(const JevRequest& request) 
     const JevCandidate* wait = nullptr;
     const JevCandidate* objective = nullptr;
     const JevCandidate* flag = nullptr;
+    const JevCandidate* artifact = nullptr;
     auto crowded = [&](const JevCandidate& c) {
       for (const glm::vec3& t : taken) {
         if (XZDistance(t, c.routeGoal ? *c.routeGoal : c.destination) < 2.0f) return true;
@@ -1306,6 +1444,7 @@ std::vector<std::string> DeterministicFallbackChoice(const JevRequest& request) 
       if (candidate.kind == JevActionKind::Wait && !wait) wait = &candidate;
       if (candidate.kind != JevActionKind::Move) continue;
       if (endsWith(candidate.id, "_flag")) flag = &candidate;
+      if (endsWith(candidate.id, "_artifact")) artifact = &candidate;
       if (endsWith(candidate.id, "_flank") || endsWith(candidate.id, "_deck_advance")) {
         objective = &candidate;
       }
@@ -1318,7 +1457,12 @@ std::vector<std::string> DeterministicFallbackChoice(const JevRequest& request) 
       objective = flag;
       flagTaken = true;
     }
-    const JevCandidate* pick = shoot ? shoot : objective ? objective : best ? best : flag ? flag : wait;
+    const JevCandidate* pick = shoot ? shoot
+                               : objective ? objective
+                               : artifact  ? artifact
+                               : best      ? best
+                               : flag      ? flag
+                                           : wait;
     if (pick) {
       choices.push_back(pick->id);
       if (pick->kind == JevActionKind::Move) taken.push_back(pick->routeGoal ? *pick->routeGoal : pick->destination);

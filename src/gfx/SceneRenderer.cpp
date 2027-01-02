@@ -2806,6 +2806,48 @@ void DrawPlantedFlag(const Shader& shader, const CubeMesh& cube, const SphereMes
   }
 }
 
+// Three great circles form a compact wire cage for an ellipsoid (no
+// polygon-line mode on GLES/WebGL2).
+void DrawWireRounded(const Shader& shader, LineMesh& lines, const glm::mat4& viewProj,
+                     const glm::mat4& model, const glm::vec4& color) {
+  constexpr int kSegments = 20;
+  constexpr float kTwoPi = 6.28318530717958647692f;
+  shader.SetMat4("uMVP", viewProj);
+  shader.SetVec4("uColor", color);
+  for (int plane = 0; plane < 3; ++plane) {
+    std::vector<glm::vec3> points;
+    points.reserve(kSegments + 1);
+    for (int i = 0; i <= kSegments; ++i) {
+      const float angle = kTwoPi * static_cast<float>(i) / kSegments;
+      const float c = std::cos(angle);
+      const float s = std::sin(angle);
+      const glm::vec3 local = plane == 0   ? glm::vec3(c, s, 0.0f)
+                              : plane == 1 ? glm::vec3(0.0f, c, s)
+                                           : glm::vec3(c, 0.0f, s);
+      points.push_back(glm::vec3(model * glm::vec4(local, 1.0f)));
+    }
+    lines.SetPoints(points);
+    lines.Draw();
+  }
+}
+
+// Artifacts: the green ball where this pane's team can see it. (The pulsing
+// position marker inside buildings is a HUD overlay: ui::DrawArtifactMarkers.)
+void DrawArtifacts(const Shader& shader, const SphereMesh& sphere,
+                   const glm::mat4& viewProj, const glm::mat4& lightSpaceMatrix,
+                   const tactics::GameLogic& game, tactics::Team team, bool fogActive) {
+  const auto& artifacts = game.Artifacts();
+  for (size_t i = 0; i < artifacts.size(); ++i) {
+    const tactics::ArtifactState& a = artifacts[i];
+    if (a.carrierId >= 0) continue;
+    if (fogActive && !game.ArtifactVisibleTo(team, i)) continue;
+    glm::mat4 m = glm::translate(glm::mat4(1.0f), a.position);
+    // SphereMesh is unit-radius, so scale by the radius (not the diameter).
+    m = glm::scale(m, glm::vec3(tactics::constants::kArtifactBallRadius * 1.35f));
+    DrawLitModel(shader, sphere, viewProj, lightSpaceMatrix, m, glm::vec4(0.2f, 1.0f, 0.35f, 1.0f));
+  }
+}
+
 void DrawPlantedFlagDepth(const Shader& shader, const CubeMesh& cube, const SphereMesh& sphere,
                           const glm::mat4& lightSpaceMatrix, const GameLogic& game) {
   if (!FlagPlantedOnGround(game)) return;
@@ -4348,6 +4390,11 @@ std::vector<glm::vec3> CollectSeeThroughProbes(const GameLogic& game, Team team,
     }
   }
   if (fogActive) {
+    // Remembered artifacts keep their building see-through like a figure inside.
+    for (size_t i = 0; i < game.Artifacts().size(); ++i) {
+      glm::vec3 at;
+      if (game.ArtifactGhost(team, i, &at)) probes.push_back(at);
+    }
     for (const Unit& unit : game.GetScene().units) {
       if (unit.team == team) continue;
       for (const auto& s : game.Sightings(team, unit.id)) {
@@ -6476,6 +6523,13 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   litShader_.SetVec3("uBoundary", glm::vec3(0.0f));  // The line paints the world, not figures.
   thermalMaterial(ThermalMaterial::Metal);
   DrawPlantedFlag(litShader_, cubeMesh_, sphereMesh_, viewProj, lightSpaceMatrix_, game);
+  if (!debug.disableArtifacts) {
+    // Figure material keeps uColor in the AO/thermal and NPR views (which
+    // otherwise grey every surface), so the green stays green.
+    thermalMaterial(ThermalMaterial::Figure);
+    DrawArtifacts(litShader_, sphereMesh_, viewProj, lightSpaceMatrix_, game, team, fogActive);
+  }
+  thermalMaterial(ThermalMaterial::Metal);
   // In-flight grenades (issue #349): a solid team-coloured sphere. Fogged like a
   // figure: an enemy's grenade only shows while inside this pane's FOV.
   for (const auto& grenade : game.Grenades()) {
@@ -8326,6 +8380,14 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
                      unit, s, game.GetScene().sidewalks,
                      life * kSightingMaxAlpha, terrain);
       }
+    }
+    // Remembered artifacts not in sight right now: green wireframe ghost.
+    for (size_t i = 0; i < game.Artifacts().size() && !debug.disableArtifacts; ++i) {
+      glm::vec3 at;
+      if (!game.ArtifactGhost(team, i, &at) || game.ArtifactVisibleTo(team, i)) continue;
+      const float r = tactics::constants::kArtifactBallRadius * 1.35f;
+      glm::mat4 m = glm::scale(glm::translate(glm::mat4(1.0f), at), glm::vec3(r));
+      DrawWireRounded(unlitShader_, pathLine_, viewProj, m, glm::vec4(0.2f, 1.0f, 0.35f, 0.9f));
     }
     glDepthMask(GL_TRUE);
     glDisable(GL_BLEND);

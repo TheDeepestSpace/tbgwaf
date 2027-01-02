@@ -7580,7 +7580,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     waterShader_.SetVec3("uBoundary", boundaryLine);
     waterShader_.SetVec3("uHazeColor", voidColor);
     waterShader_.SetFloat("uWade", tactics::HeightField::kWadeDepth);
-    waterShader_.SetInt("uDebug", overlays.navMeshDebug ? 1 : 0);
+    waterShader_.SetInt("uDebug", overlays.waterDepthDebug ? 1 : 0);
     waterShader_.SetInt("uThermal", debug.thermal ? 1 : 0);
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);

@@ -3,14 +3,14 @@ tags: [water, grenade, combat, physics]
 friendly_fire: false
 description: A dry blast behind the defender throws the ragdoll off the bank into the river.
 map:
-  generate: {type: river, seed: 7}
-camera: {target: [-6, 8], zoom: -154}
+  generate: {type: urban, seed: 9}
+camera: {target: [32, 6], zoom: -154}
 units:
-  - {id: 0, team: blue, position: [-13, 0, 8], facing_degrees: 0}
-  - {id: 1, team: red, position: [-7.05, 0, 8], facing_degrees: 180}
-  - {id: 2, team: red, position: [8, 0, 8], facing_degrees: 180}
+  - {id: 0, team: blue, position: [25, 0, 6], facing_degrees: 0}
+  - {id: 1, team: red, position: [31.45, 0, 6], facing_degrees: 180}
+  - {id: 2, team: red, position: [45, 0, 6], facing_degrees: 180}
 script:
-  - {action: throw, actor: 0, at: [-8.35, 0, 8]}
+  - {action: throw, actor: 0, at: [30.15, 0, 6]}
   - {action: pass, actor: 1}
   - {action: pass, actor: 2}
   - {action: commit}

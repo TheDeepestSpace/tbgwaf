@@ -2,20 +2,20 @@ name: water_bridge
 tags: [water, bomb, destruction, physics]
 description: Blow out the middle span under Blue. The gap cuts the route and broken concrete sinks past the turn boundary.
 map:
-  generate: {type: river, seed: 7}
-camera: {target: [0, 0], zoom: -147}
+  generate: {type: urban, seed: 9}
+camera: {target: [38, 19], zoom: -147}
 units:
-  - {id: 0, team: blue, position: [0, 0, 0], facing_degrees: 0}
-  - {id: 1, team: red, position: [10, 0, -4], facing_degrees: 180}
-  - {id: 2, team: blue, position: [-9, 0, 0], facing_degrees: 0}
+  - {id: 0, team: blue, position: [38, 0, 19], facing_degrees: 0}
+  - {id: 1, team: red, position: [48, 0, 14], facing_degrees: 180}
+  - {id: 2, team: blue, position: [29, 0, 19], facing_degrees: 0}
 script:
-  - {action: bomb, position: [0, 0, 0], radius: 6, impulse: 0.3, at: 3.5}
+  - {action: bomb, position: [38, 0, 19], radius: 8.5, impulse: 0.3, at: 3.5}
   - {action: pass, actor: 0}
   - {action: pass, actor: 1}
   - {action: pass, actor: 2}
   - {action: commit}
   - assert: {unit: 0, alive: false}
-  - {action: move, actor: 2, destination: [9, 0, 0], expect_unreachable: true}
+  - {action: move, actor: 2, destination: [47, 0, 19], expect_unreachable: true}
   - {action: pass, actor: 2}
   - {action: pass, actor: 1}
   - {action: commit}

@@ -699,14 +699,16 @@ void NavMesh::PrepareTraversals(const std::vector<Obstacle>& obstacles, glm::vec
 
 namespace {
 
-// The u in [0, 1] minimising |a - take-off| + |landing - b|. Both ends move
-// linearly with u, so the sum is convex.
-float BestAlong(const TraversalSpan& span, glm::vec3 a, glm::vec3 b) {
+// Minimise the approach and walk-out cost together. On a bank the
+// wading leg costs twice as much, so keep that part of the walk short.
+float BestAlong(const TraversalSpan& span, glm::vec3 a, glm::vec3 b, float waterLevel) {
   if (span.fromA == span.fromB && span.toA == span.toB) return 0.0f;
+  const float in = WalkFactor(waterLevel, a.y, span.fromA.y);
+  const float out = WalkFactor(waterLevel, span.toA.y, b.y);
   const auto cost = [&](double u) {
     const glm::dvec3 from = glm::dvec3(span.fromA) + glm::dvec3(span.fromB - span.fromA) * u;
     const glm::dvec3 to = glm::dvec3(span.toA) + glm::dvec3(span.toB - span.toA) * u;
-    return glm::distance(glm::dvec3(a), from) + glm::distance(to, glm::dvec3(b));
+    return in * glm::distance(glm::dvec3(a), from) + out * glm::distance(to, glm::dvec3(b));
   };
   double lo = 0.0, hi = 1.0;
   for (int it = 0; it < 40; ++it) {
@@ -767,7 +769,7 @@ NavMesh::SlidRoute NavMesh::Slide(const LinkRoute& route, glm::vec3 goal) const 
   for (int sweep = 0; sweep < (n == 1 ? 1 : 12); ++sweep) {
     float moved = 0.0f;
     for (size_t i = 0; i < n; ++i) {
-      const float u = BestAlong(*slid.spans[i], before(i), after(i));
+      const float u = BestAlong(*slid.spans[i], before(i), after(i), ground_.waterLevel);
       moved = std::max(moved, std::abs(u - slid.u[i]));
       slid.u[i] = u;
     }
@@ -837,7 +839,7 @@ bool NavMesh::WalkSlid(const SlidRoute& slid, glm::vec3 goal, float* cost,
     std::vector<float> next = u;
     for (size_t i = 0; i < n; ++i) {
       next[i] = BestAlong(*slid.spans[i], NearestCorner(walks[i], true),
-                          NearestCorner(walks[i + 1], false));
+                          NearestCorner(walks[i + 1], false), ground_.waterLevel);
     }
     std::vector<glm::vec3> trial;
     std::vector<PathRide> trialRides;

@@ -740,7 +740,7 @@ struct TerrainWallSpec {
   std::vector<glm::vec2> pts;               // The edge, ordered along `dir`.
   std::vector<float> arc;                   // Arclength at each vertex.
   float rise = 0.0f;
-  bool bank = false;                       // Sheer water step, never ramped or tunnelled.
+  bool bank = false;                        // Sheer water step, never ramped or tunnelled.
   float cutWidth = 0.0f;                    // Band carved from the blocks around the edge.
   float arteryS = 0.0f;                     // Artery param of the street crossing.
   bool arteryRamp = false;                  // Artery ramps through (vs deck flying over).
@@ -1110,11 +1110,10 @@ struct TerrainPlan {
   float deckCruise = 0.0f;  // Absolute deck height at full overpass profile.
   std::vector<TerrainWallSpec> walls;
   std::vector<TerrainTunnelSpec> tunnels;
-  // The artery meets the water between these two stations. At a shore
-  // it ends at the first station, with no opposite bank.
-  float bankStart = 0.0f, bankEnd = 0.0f;
-  bool HasWater() const { return bankStart < bankEnd; }
-  bool Bridge() const { return HasWater() && std::isfinite(bankEnd); }
+  // A single bank ends the artery. Two banks carry a bridge.
+  int bankCount = 0;
+  bool HasWater() const { return bankCount > 0; }
+  bool HasBridge() const { return bankCount == 2; }
 };
 
 // Level height from the steps alone (sharp cliff edges), before road ramps,
@@ -1501,9 +1500,8 @@ void PlanWater(uint32_t seed, const MapGeneratorConfig& c, HighwayPlan* highway,
   }
   // Keep other levels on dry land, rising away from the basin. A level
   // that would cut through the straight quay gives way to the shore.
-  terrain->bankStart = banks.front().arteryS;
-  terrain->bankEnd = river ? banks.back().arteryS : std::numeric_limits<float>::infinity();
-  if (!river) a.s1 = a.sMax = terrain->bankStart - 0.5f;
+  terrain->bankCount = river ? 2 : 1;
+  if (!river) a.s1 = a.sMax = banks.front().arteryS - 0.5f;
   for (size_t i = 1; i < terrain->walls.size(); ++i) {
     TerrainWallSpec& w = terrain->walls[i];
     if (!river && std::any_of(w.pts.begin(), w.pts.end(), [&](glm::vec2 p) {
@@ -2360,11 +2358,7 @@ void ChooseTunnelRoutes(uint32_t seed, const MapGeneratorConfig& c, const Highwa
   }
 }
 
-glm::vec2 PolyCenter2(const std::vector<glm::vec2>& poly) {
-  glm::vec2 c(0.0f);
-  for (const glm::vec2& v : poly) c += v;
-  return c / static_cast<float>(poly.size());
-}
+glm::vec2 PolygonCenter(const std::vector<glm::vec2>& polygon);
 
 bool PolygonsOverlap(const std::vector<glm::vec2>& a, const std::vector<glm::vec2>& b);
 
@@ -2551,7 +2545,7 @@ void TrimStreetsAtWalls(const MapGeneratorConfig& c, const HighwayPlan& plan,
     if (terrain.HasWater()) {
       std::vector<float> ends{paved0, paved1};
       for (const auto& w : terrain.walls) {
-        if (!w.bank || !w.cutWidth) continue;
+        if (!w.bank || w.cutWidth == 0) continue;
         for (const auto& hit : w.Crossings(cut.origin, cut.dir))
           if (hit.t > paved0 && hit.t < paved1) ends.push_back(hit.t);
       }
@@ -2845,7 +2839,7 @@ void CarveLevelBands(std::vector<std::vector<glm::vec2>>* regions, const Terrain
   }
   if (terrain.HasWater()) {
     regions->erase(std::remove_if(regions->begin(), regions->end(), [&](const auto& region) {
-      return TierHeight(terrain, PolyCenter2(region)) < 0;
+      return TierHeight(terrain, PolygonCenter(region)) < 0;
     }), regions->end());
   }
 }
@@ -4901,7 +4895,7 @@ void EmitTerrainCliffs(Scene* scene, const CityPlan& city, const MapGeneratorCon
     // the level. `w.gaps` also holds the margins that keep other things
     // clear of a ramp; those stretches are still cliffs, so they get a wall.
     std::vector<std::pair<float, float>> open;
-    if (w.bank && terrain.Bridge()) {
+    if (w.bank && terrain.HasBridge()) {
       // The flat deck is the walkable ground between its abutments.
       open = w.BandIntervals(artery.normal, glm::dot(artery.normal, artery.origin),
                              c.arteryWidth * 0.5f);
@@ -5216,14 +5210,14 @@ void EmitHighwaySurfaces(Scene* scene, const CityPlan& city, const MapGeneratorC
                          PierForm pierForm, const GroundY& groundY) {
   const HighwayPlan& plan = city.highway;
   const std::vector<UrbanRoad>& roads = city.streets.roads;
-  if (city.terrain.Bridge()) {
+  if (city.terrain.HasBridge()) {
     // A single destructible slab. Its two ends follow the oblique
     // banks and overlap dry land so the deck meets the ground mesh.
     const auto& a = plan.artery;
     WalkSurface deck;
     deck.overpass = true;
     for (const auto& w : city.terrain.walls) {
-      if (!w.bank || !w.cutWidth) continue;
+      if (!w.bank || w.cutWidth == 0) continue;
       const float sign = w.rise < 0 ? -1.0f : 1.0f;
       const auto end = [&](float lane) {
         const glm::vec2 o = a.origin + a.normal * lane;
@@ -5351,7 +5345,7 @@ void EmitHighwaySurfaces(Scene* scene, const CityPlan& city, const MapGeneratorC
         for (auto piece : pieces) {
           SimplifyPolygon(&piece);
           RoadSurface surface;
-          if (city.terrain.Bridge() && !piece.empty() && ground(PolyCenter2(piece)) < 0) continue;
+          if (city.terrain.HasBridge() && !piece.empty() && ground(PolygonCenter(piece)) < 0) continue;
           if (PlanarPatch(piece, ground, &surface)) scene->roads.push_back(std::move(surface));
         }
         continue;
@@ -5518,7 +5512,7 @@ void EmitStreetSurfaces(Scene* scene, const CityPlan& city, const MapGeneratorCo
       for (auto surface : surfaces) {
         SimplifyPolygon(&surface);
         RoadSurface road;
-        if (city.terrain.HasWater() && !surface.empty() && ground(PolyCenter2(surface)) < 0) continue;
+        if (city.terrain.HasWater() && !surface.empty() && ground(PolygonCenter(surface)) < 0) continue;
         if (PlanarPatch(surface, ground, &road)) scene->roads.push_back(std::move(road));
       }
     }
@@ -9263,7 +9257,7 @@ std::vector<UrbanRoad> UrbanRoads(uint32_t seed, const MapGeneratorConfig& c) {
       for (auto& p : roads[i].centerline) {
         const float y = HighwayGradeAt(terrain, {p.x, p.z}, i == 0 ? plan.artery.dir : plan.branch.dir,
                                        i != 0);
-        p.y += terrain.Bridge() ? std::max(0.0f, y) : y;
+        p.y += terrain.HasBridge() ? std::max(0.0f, y) : y;
       }
     }
   }
@@ -9400,7 +9394,6 @@ std::vector<std::vector<glm::vec2>> OutsideSquare(const std::vector<glm::vec2>& 
   return pieces;
 }
 
-
 }  // namespace
 
 std::vector<DistantPrism> BuildDistantCity(uint32_t seed, const MapGeneratorConfig& c,
@@ -9499,7 +9492,7 @@ std::vector<DistantPrism> BuildDistantCity(uint32_t seed, const MapGeneratorConf
     for (const auto& region : regions) {
       for (auto piece : OutsideSquare(region, half)) {
         if (PolygonArea(piece) < 1.0f) continue;
-        const glm::vec2 center = PolyCenter2(piece);
+        const glm::vec2 center = PolygonCenter(piece);
         DistantPrism prism;
         prism.kind = DistantPrism::Kind::Ground;
         prism.top.reserve(piece.size());
@@ -9567,7 +9560,7 @@ std::vector<DistantPrism> BuildDistantCity(uint32_t seed, const MapGeneratorConf
     std::vector<float> characterRolls(distantBlocks.size(), 0.0f);
     for (size_t i = 0; i < distantBlocks.size(); ++i) {
       const UrbanBlock& block = distantBlocks[i];
-      const glm::vec2 center = PolyCenter2(block.vertices);
+      const glm::vec2 center = PolygonCenter(block.vertices);
       DistantPrism apron;
       apron.kind = DistantPrism::Kind::Sidewalk;
       apron.top.reserve(block.vertices.size());
@@ -9587,7 +9580,7 @@ std::vector<DistantPrism> BuildDistantCity(uint32_t seed, const MapGeneratorConf
     constexpr float kSetbackInset = 1.2f;  // As EmitBuildings' set-back offices.
     for (size_t i = 0; i < parcels.size(); ++i) {
       const std::vector<glm::vec2>& fp = parcels[i].footprint;
-      const glm::vec2 center = PolyCenter2(fp);
+      const glm::vec2 center = PolygonCenter(fp);
       const float ground = groundAt(center);
       // A parcel across a continued ramp channel has no level foundation;
       // leave it open, as the on-map foundation check would.
@@ -9642,25 +9635,24 @@ std::vector<DistantPrism> BuildDistantCity(uint32_t seed, const MapGeneratorConf
       strip = KeepSide(strip, -dir, -(base + segment->second));
     }
     if (strip.size() < 3) return;
-    std::vector<std::vector<glm::vec2>> strips = {std::move(strip)};
+    std::vector<std::vector<glm::vec2>> strips;
     if (city.terrain.HasWater()) {
-      // Continue the dry setback beyond the map too, including at bends.
+      // Clip to each dry side independently. A street crossing both
+      // banks may have its centre in the channel.
       for (const auto& wall : city.terrain.walls) {
-        if (!wall.bank || !wall.cutWidth) continue;
-        std::vector<std::vector<glm::vec2>> split;
-        for (const auto& part : strips) {
-          for (const auto side : {wall.raisedN, -wall.raisedN})
-            for (auto& piece : ClipToLevelEdgeSide(part, wall.pts, wall.dir, side))
-              if (groundAt(PolyCenter2(piece)) >= 0) split.push_back(std::move(piece));
-        }
-        strips = std::move(split);
+        if (!wall.bank || wall.cutWidth == 0) continue;
+        const auto dry = wall.rise < 0 ? -wall.raisedN : wall.raisedN;
+        for (auto& piece : ClipToLevelEdgeSide(strip, wall.pts, wall.dir, dry))
+          strips.push_back(std::move(piece));
       }
+    } else {
+      strips.push_back(std::move(strip));
     }
     for (const SplitLine& grade : grades) SplitRegions(&strips, grade.origin, grade.dir);
     for (const auto& piece : strips) {
       for (auto part : OutsideSquare(piece, half)) {
         if (PolygonArea(part) < 4.0f) continue;
-        const glm::vec2 center = PolyCenter2(part);
+        const glm::vec2 center = PolygonCenter(part);
         DistantPrism prism;
         prism.kind = DistantPrism::Kind::Road;
         prism.top.reserve(part.size());
@@ -9809,7 +9801,7 @@ std::vector<DistantPrism> BuildDistantCity(uint32_t seed, const MapGeneratorConf
       return ArteryElevationAt(city.highway, city.terrain, c, s) +
              HighwayGradeAt(city.terrain, p, artery.dir, false) + 0.1f;
     };
-    if (!city.terrain.HasWater() || city.terrain.Bridge())
+    if (!city.terrain.HasWater() || city.terrain.HasBridge())
       emitRibbon(artery.origin, artery.dir, c.arteryWidth, artery.s1, oMax, true, arteryTop);
     emitRibbon(artery.origin, artery.dir, c.arteryWidth, oMin, artery.s0, false, arteryTop);
   }

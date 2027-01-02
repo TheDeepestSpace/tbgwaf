@@ -36,51 +36,111 @@ void Basin() {
   }
 }
 
-NavMesh Mesh(const Scene& scene) {
+// Use the same local build as planning a move in a populated city.
+NavMesh Mesh(const Scene& scene, glm::vec2 center = {38, 19}) {
   NavMesh mesh;
-  mesh.Build(scene.obstacles, scene.mapHalfExtent, constants::kAgentRadius,
-             &scene.ground, &scene.walkSurfaces);
+  const NavRegion region{center.x - 20, center.x + 20, center.y - 20, center.y + 20};
+  mesh.Build(scene.obstacles, region, constants::kAgentRadius, &scene.ground, &scene.walkSurfaces);
   return mesh;
 }
 
-void Layout(const char* kind, bool river) {
-  for (uint32_t seed : {7u, 83u, 2024u}) {
-    Scene s = GenerateMapByKind(seed, kind);
-    const auto& bed = s.ground;
-    const auto again = GenerateMapByKind(seed, kind);
-    CHECK(bed.HasWater() && bed.waterLevel == again.ground.waterLevel);
-    CHECK(bed.heights == again.ground.heights);
-    CHECK(bed.heights != GenerateMapByKind(seed + 1, kind).ground.heights);
-    CHECK(!s.buildings.empty() && !s.roads.empty() && !s.props.empty());
-    for (int j = 0; j < bed.nz; ++j) {
-      const float z = bed.minZ + j * bed.step;
-      CHECK(bed.Depth(river ? 0 : s.mapHalfExtent, z) > HeightField::kWadeDepth);
-      CHECK(bed.Depth(-s.mapHalfExtent, z) == 0);
-      if (river) CHECK(bed.Depth(s.mapHalfExtent, z) == 0);
-    }
-    for (const auto& o : s.obstacles)
-      for (auto p : ObstacleFootprint(o)) CHECK(bed.Depth(p.x, p.y) == 0);
-    for (const auto& road : s.roads)
-      for (auto v : road.vertices) CHECK(bed.Depth(v.x, v.z) == 0);
-    for (const auto& p : s.props) CHECK(bed.Depth(p.position.x, p.position.z) == 0);
-    ApplySpawnHints(&s);
-    for (const auto& u : s.units) CHECK(bed.Depth(u.position.x, u.position.z) == 0);
-    const auto mesh = Mesh(s);
-    CHECK(!mesh.IsWalkable(river ? 0 : 55, 8));
-    CHECK(mesh.IsWalkable(river ? 5 : 47, 8));
-    for (const auto& cell : mesh.Cells()) {
-      const auto p = cell.Center();
-      CHECK(!bed.TooDeep(mesh.SurfaceY(cell, p.x, p.z)));
-    }
-    int bridges = 0;
-    for (const auto& deck : s.walkSurfaces) {
-      if (!deck.overpass) continue;
-      ++bridges;
-      for (auto v : deck.vertices) CHECK(v.y == 0.0f);
-      CHECK(mesh.IsWalkable(0, SurfaceCenter(deck).z));
-    }
-    CHECK((bridges > 0) == river);
+void Layout(uint32_t seed, bool river) {
+  Scene s = GenerateMapByKind(seed, "urban");
+  const auto& bed = s.ground;
+  const auto again = GenerateMapByKind(seed, "urban");
+  CHECK(bed.HasWater() && bed.waterLevel == again.ground.waterLevel);
+  CHECK(bed.heights == again.ground.heights);
+  CHECK(std::abs(bed.waterLevel + 0.3f) < 1e-5f);
+  CHECK(!s.buildings.empty() && !s.roads.empty() && !s.props.empty());
+  CHECK(s.mapRadius > 0 && s.mapRadius == s.mapHalfExtent);
+  // Both seeds retain a raised level in addition to their sunken steps.
+  const size_t steps = river ? 4 : 2;
+  CHECK(s.terrainWalls.size() > steps);
+  if (s.terrainWalls.size() <= steps) return;
+  const auto& bank = s.terrainWalls.front();
+  CHECK(bank.rise < 0 && s.terrainWalls[steps].rise > 0);
+  CHECK(river ? bank.points.size() > 2 : bank.points.size() == 2);
+  for (size_t i = 0; i < steps; ++i) CHECK(s.terrainWalls[i].accesses.empty());
+  // Across a straight portion away from the bridge: two flat submerged
+  // tiers with a vertical wall between each pair of adjacent levels.
+  const float x = river ? 32.55f : 53.44f;
+  const float z = river ? 31 : -14;
+  const auto height = [&](float dx) { return bed.HeightAt(x + dx, z); };
+  CHECK(std::abs(height(-0.4f)) < 1e-5f);
+  for (float dx : {0.4f, 1.5f, 2.4f}) CHECK(std::abs(height(dx) + 0.85f) < 1e-5f);
+  for (float dx : {3.3f, 5.5f, 7.8f}) CHECK(std::abs(height(dx) + 3.1f) < 1e-5f);
+  CHECK(std::abs(height(9.5f) + (river ? 0.85f : 3.1f)) < 1e-5f);
+  CHECK(std::abs(height(12) + (river ? 0.0f : 3.1f)) < 1e-5f);
+  CHECK(!LineOfSightClear({x + 1, -0.5f, z}, {x - 1, -0.5f, z}, s.obstacles));
+  CHECK(LineOfSightClear({x + 1, 0.5f, z}, {x - 1, 0.5f, z}, s.obstacles));
+  for (const auto& o : s.obstacles) {
+    if (o.navOnly) continue;
+    for (auto p : ObstacleFootprint(o))
+      if (InsidePlayableArea(s, p.x, p.y)) CHECK(bed.Depth(p.x, p.y) == 0);
   }
+  for (const auto& road : s.roads) {
+    glm::vec3 center(0);
+    for (auto v : road.vertices) {
+      CHECK(v.y >= 0);
+      center += v;
+    }
+    center /= static_cast<float>(road.vertices.size());
+    CHECK(bed.Depth(center.x, center.z) == 0);
+  }
+  for (const auto& p : s.props) CHECK(bed.Depth(p.position.x, p.position.z) == 0);
+  ApplySpawnHints(&s);
+  for (const auto& u : s.units) CHECK(bed.Depth(u.position.x, u.position.z) == 0);
+  const auto mesh = Mesh(s, {x, z});
+  CHECK(!mesh.IsWalkable(x + 5, z));
+  CHECK(mesh.IsWalkable(x + 1, z));
+  CHECK(!mesh.IsWalkable(x, z));
+  for (const auto& cell : mesh.Cells()) {
+    const auto p = cell.Center();
+    CHECK(!bed.TooDeep(mesh.SurfaceY(cell, p.x, p.z)));
+  }
+  int bridges = 0;
+  for (const auto& deck : s.walkSurfaces) {
+    if (!deck.overpass) continue;
+    ++bridges;
+    for (auto v : deck.vertices) CHECK(v.y == 0.0f);
+    auto p = SurfaceCenter(deck);
+    CHECK(bed.TooDeep(bed.HeightAt(p.x, p.z)) && mesh.IsWalkable(p.x, p.z));
+  }
+  CHECK(bridges == (river ? 1 : 0));
+  // The backdrop continues the negative tiers outside both ends of the
+  // playable square. No new ground samples or playable space are needed.
+  bool north = false, south = false;
+  for (const auto& prism : BuildDistantCityByKind(seed, "urban", s.mapHalfExtent)) {
+    if (prism.kind != DistantPrism::Kind::Ground) continue;
+    for (size_t i = 0; i < prism.top.size(); ++i) {
+      if (prism.top[i] >= bed.waterLevel) continue;
+      north |= prism.footprint[i].y < -s.mapHalfExtent;
+      south |= prism.footprint[i].y > s.mapHalfExtent;
+    }
+  }
+  CHECK(north && south);
+}
+
+void RiverFollowsLevel() {
+  MapGeneratorConfig c;
+  c.blocksX = c.blocksZ = 4;
+  c.features.water.mode = FeatureMode::Off;
+  const Scene dry = GenerateUrbanMap(9, c);
+  CHECK(!dry.ground.HasWater());
+  const Scene wet = GenerateMapByKind(9, "urban");
+  CHECK(!dry.terrainWalls.empty() && wet.terrainWalls.size() >= 4);
+  if (dry.terrainWalls.empty() || wet.terrainWalls.size() < 4) return;
+  // The mitered banks must straddle the original step, corner for corner.
+  const auto& course = dry.terrainWalls.front().points;
+  const auto& left = wet.terrainWalls[0].points;
+  const auto& right = wet.terrainWalls[3].points;
+  CHECK(course.size() == left.size() && course.size() == right.size());
+  for (size_t i = 0; i < std::min({course.size(), left.size(), right.size()}); ++i) {
+    CHECK(glm::distance(course[i], 0.5f * (left[i] + right[i])) < 0.002f);
+  }
+  c.terrainLevelCount = 0;
+  c.features.water.mode = FeatureMode::On;
+  CHECK(!GenerateUrbanMap(9, c).ground.HasWater());
 }
 
 void Pass(GameLogic& game) {
@@ -96,27 +156,33 @@ void Pass(GameLogic& game) {
 }
 
 void Wading() {
-  Scene s = GenerateMapByKind(7, "shore");
-  const vec3 start(47, -1.05f, -4), goal(47, -1.05f, 4);
+  Scene s = GenerateMapByKind(49, "urban");
+  if (s.terrainWalls.empty()) return;  // Already checked by Layout.
+  const auto& bank = s.terrainWalls.front();
+  const vec3 along(bank.dir.x, 0, bank.dir.y);
+  const vec3 start(53.8f, -0.85f, -18), goal = start + 8.0f * along;
   s.units[0].position = start;
-  auto mesh = Mesh(s);
-  mesh.PrepareTraversals(s.obstacles, start, 4, 16);
+  auto mesh = Mesh(s, {54, -14});
+  mesh.PrepareTraversals(s.obstacles, start, 4, 23);
+  // Probe exact distances along a grid axis entirely inside the shelf.
+  // Longer moves follow the angled quay.
+  const vec3 acrossGrid(0, 0, -1);
   auto field = mesh.ComputeReachField(start, 6);
-  CHECK(field.CoversPoint(start + vec3(0, 0, 3), 0.1f));
-  CHECK(!field.CoversPoint(start + vec3(0, 0, 3.5f), 0.1f));
+  CHECK(field.CoversPoint(start + 3.0f * acrossGrid, 0.1f));
+  CHECK(!field.CoversPoint(start + 3.5f * acrossGrid, 0.1f));
   auto fractional = mesh.ComputeReachField(start, 6.35f);
-  CHECK(fractional.Admits(start + vec3(0, 0, 3.15f), 0.1f));
-  CHECK(!fractional.Admits(start + vec3(0, 0, 3.20f), 0.1f));
+  CHECK(fractional.Admits(start + 3.15f * acrossGrid, 0.1f));
+  CHECK(!fractional.Admits(start + 3.20f * acrossGrid, 0.1f));
   std::vector<vec3> path;
   std::vector<PathRide> rides;
   CHECK(!mesh.FindMovePath(start, goal, 10, &path, &rides));
   CHECK(mesh.FindMovePath(start, goal, 16.01f, &path, &rides));
   CHECK(std::abs(MovePathCost(path, rides, 4) - 16) < 0.01f);
-  CHECK(glm::distance(PathPositionAt(path, rides, 4, 2), vec3(47, -1.05f, 0)) < 0.01f);
-  const vec3 farBank(47, -1.05f, 9);
-  CHECK(mesh.ComputeReachField(start, 22).CoversPoint(farBank, 0.1f));
-  CHECK(mesh.FindMovePath(start, farBank, 22, &path, &rides));
-  CHECK(MovePathCost(path, rides, 4) <= 22);
+  CHECK(glm::distance(PathPositionAt(path, rides, 4, 2), start + 4.0f * along) < 0.01f);
+  const vec3 farBank = start + 13.0f * along;
+  CHECK(mesh.ComputeReachField(start, 23).CoversPoint(farBank, 0.1f));
+  CHECK(mesh.FindMovePath(start, farBank, 23, &path, &rides));
+  CHECK(MovePathCost(path, rides, 4) <= 23);
   CHECK(std::any_of(path.begin(), path.end(), [&](vec3 p) { return p.y >= s.ground.waterLevel; }));
   GameLogic game(s);
   game.ClickUnit(0, Team::Blue);
@@ -129,38 +195,39 @@ void Wading() {
   if (!snap.units.empty()) CHECK(snap.units[0].planRides == game.FindUnit(0)->plan.moveRides);
   Pass(game);
   game.Update(2);
-  CHECK(std::abs(game.FindUnit(0)->position.z) < 0.01f);
+  CHECK(glm::distance(game.FindUnit(0)->position, start + 4.0f * along) < 0.01f);
 }
 
 void Bridge() {
-  Scene s = GenerateMapByKind(7, "river");
-  s.units[0].position = {0, 0, 0};
-  s.units[1].position = {5, 0, 0};
+  Scene s = GenerateMapByKind(9, "urban");
+  s.units[0].position = {38, 0, 19};
+  s.units[1].position = {42, 0, 19};
   GameLogic game(s);
   std::vector<vec3> path;
   auto intact = Mesh(s);
-  CHECK(intact.FindPath({-10, 0, 0}, {10, 0, 0}, &path));
-  const vec3 edge(5, 0, 0);
+  CHECK(intact.FindPath({29, 0, 19}, {47, 0, 19}, &path));
+  for (auto p : path) CHECK(std::abs(p.y) < 1e-4f);
+  const vec3 edge(31, 0, 31);
   intact.PrepareTraversals(s.obstacles, edge, 4, 20);
   std::vector<PathRide> rides;
-  CHECK(intact.FindMovePath(edge, {5, -1.05f, 4}, 8, &path, &rides));
+  CHECK(intact.FindMovePath(edge, {34, -0.85f, 31}, 8, &path, &rides));
   CHECK(std::any_of(rides.begin(), rides.end(), [](const PathRide& r) {
     return r.traversal.link.kind == TraversalKind::Drop;
   }));
   CHECK(std::any_of(rides.begin(), rides.end(), [](const PathRide& r) { return r.Wading(); }));
   WorldChange cut;
   cut.kind = WorldChangeKind::FloorHole;
-  cut.rect = {-4, -3, 6, 3};
+  cut.rect = {34, 8, 43, 29};
   for (size_t i = 0; i < s.walkSurfaces.size(); ++i) {
     const auto& w = s.walkSurfaces[i];
-    if (w.overpass && SurfaceContainsXZ(w, 0, 0)) cut.target = static_cast<int>(i);
+    if (w.overpass && SurfaceContainsXZ(w, 38, 19)) cut.target = static_cast<int>(i);
   }
   CHECK(game.ApplyWorldChange(cut));
   CHECK(!game.FindUnit(0)->alive);
-  CHECK(game.FindUnit(1)->alive && std::abs(game.FindUnit(1)->position.y + 1.05f) < 0.01f);
+  CHECK(game.FindUnit(1)->alive && std::abs(game.FindUnit(1)->position.y + 0.85f) < 0.01f);
   auto mesh = Mesh(game.GetScene());
-  CHECK(!mesh.IsWalkable(0, 0));
-  CHECK(!mesh.FindMovePath({-9, 0, 0}, {9, 0, 0}, 20, &path, &rides));
+  CHECK(!mesh.IsWalkable(38, 19));
+  CHECK(!mesh.FindMovePath({29, 0, 19}, {47, 0, 19}, 20, &path, &rides));
   CHECK(game.GetScene().ground.heights == s.ground.heights);
   CHECK(game.GetScene().ground.waterLevel == s.ground.waterLevel);
   gfx::SetRagdollGround(game.GetScene().walkSurfaces, s.ground);
@@ -180,12 +247,12 @@ void Bridge() {
 }
 
 void Sinking() {
-  Scene s = GenerateMapByKind(7, "river");
+  Scene s = GenerateMapByKind(9, "urban");
   DebrisWorldDesc world;
   world.ground = &s.ground;
   DebrisBodyDesc body;
   body.shape.outline = {{-0.2f, -0.2f}, {0.2f, -0.2f}, {0.2f, 0.2f}, {-0.2f, 0.2f}};
-  body.shape.pose = glm::translate(glm::mat4(1), vec3(0, 1, 8));
+  body.shape.pose = glm::translate(glm::mat4(1), vec3(38, 1, 31));
   body.velocity.y = -2;
   body.light = true;
   auto track = SimulateDebris(world, {body}).front();
@@ -201,9 +268,9 @@ void Sinking() {
 
   // Exercise actual blast tracks and their landing stamps across a
   // planning pause, snapshot restore and second execution.
-  s.obstacles.push_back(Obstacle{AABB{{-8.52f, 0, 4.8f}, {-8.08f, 4.5f, 11.2f}}});
+  s.obstacles.push_back(Obstacle{AABB{{31.08f, 0, 27.8f}, {31.52f, 4.5f, 34.2f}}});
   GameLogic game(s);
-  game.DebugPlaceBomb({-9.6f, 1.7f, 8}, 5);
+  game.DebugPlaceBomb({30, 1.7f, 31}, 5);
   CHECK(game.DebugArmBomb(3.5f));
   Pass(game);
   game.Update(3.5f);
@@ -237,15 +304,15 @@ void Sinking() {
 }
 
 void Weapons() {
-  Scene s = GenerateMapByKind(7, "river");
-  CHECK(LineOfSightClear({0, 1, 8}, {0, -2, 8}, s.ground));
-  CHECK(!LineOfSightClear({0, 1, 8}, {0, -4, 8}, s.ground));
-  s.units[0].position = {-12, 0, 8};
-  s.units[3].position = {-7.5f, 0, 8.5f};
+  Scene s = GenerateMapByKind(9, "urban");
+  CHECK(LineOfSightClear({38, 1, 31}, {38, -2, 31}, s.ground));
+  CHECK(!LineOfSightClear({38, 1, 31}, {38, -4, 31}, s.ground));
+  s.units[0].position = {26, 0, 6};
+  s.units[3].position = {31, 0, 6.5f};
   GameLogic game(s);
   game.ClickUnit(0, Team::Blue);
   game.ChooseThrow();
-  const vec3 aim(-5.5f, -0.4f, 8);
+  const vec3 aim(33, -0.4f, 6);
   auto preview = game.PreviewThrow(aim);
   CHECK(preview && preview->landing.y < s.ground.waterLevel && preview->blastRadius == 0);
   if (preview) CHECK(glm::distance(s.units[3].position, preview->landing) < constants::kGrenadeBlastRadius);
@@ -261,8 +328,9 @@ void Weapons() {
 
 int main() {
   Basin();
-  Layout("river", true);
-  Layout("shore", false);
+  Layout(9, true);
+  Layout(49, false);
+  RiverFollowsLevel();
   Wading();
   Bridge();
   Sinking();

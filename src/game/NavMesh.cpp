@@ -627,7 +627,11 @@ void NavMesh::BuildGroundMesh(const std::vector<Obstacle>& obstacles, const NavR
           if ((a.x < x) != (b.x < x)) take(a.y + (b.y - a.y) * (x - a.x) / (b.x - a.x));
         }
       }
-      if (hi > lo) blocked.push_back({std::max(lo, region.zMin), std::min(hi, region.zMax)});
+      // Clip before testing the interval. A long oblique wall can cross
+      // this strip beyond the window, even when its bounds overlap it.
+      lo = std::max(lo, region.zMin);
+      hi = std::min(hi, region.zMax);
+      if (hi > lo) blocked.push_back({lo, hi});
     }
     // The debug cells and rectangular mesh omit the deep channel too.
     // Polygon routing checks exact depth at each step independently.

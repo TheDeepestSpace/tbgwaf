@@ -32,6 +32,10 @@ constexpr float kOverlapStep = 1.0f / 40.0f;
 // two-agent-radii threshold, absorbing the field's coarser space-time
 // sampling so a route the field accepts also passes the 1/40 s sweep.
 constexpr float kDodgeMargin = 0.1f;
+// How much closer than the planning sweep's threshold two figures may pass
+// during execution before one is stopped: the sim ticks between the sweep's
+// samples, so a plan it accepted can graze the threshold by a hair.
+constexpr float kContactSlack = 0.05f;
 bool FiguresClose(const glm::vec3& a, const glm::vec3& b) {
   return glm::length(glm::vec2(a.x - b.x, a.z - b.z)) < 2.0f * constants::kAgentRadius &&
          std::abs(a.y - b.y) < constants::kUnitHeight;
@@ -1790,21 +1794,36 @@ std::vector<glm::vec3> GameLogic::UnitTrajectory(const Unit& unit,
   return out;
 }
 
-bool GameLogic::IgnoredByOverlap(const Unit& mover, const Unit& other) const {
+bool GameLogic::IgnoredByOverlap(const Unit& mover, const Unit& other,
+                                 const TeamVisibility& seen) const {
   if (other.id == mover.id || !other.alive) return true;
+  // An enemy out of view must not influence planning at all: a refused or
+  // bent path would give its position away.
+  if (other.team != mover.team) return !seen.UnitVisible(other.id);
   // A teammate with no plan yet is expected to move off; it is checked
   // when it is planned (and again by CanCommitRound).
-  return other.team == mover.team && other.plan.type == PlannedActionType::None &&
-         other.planPrefix.empty() && other.carry.empty();
+  return other.plan.type == PlannedActionType::None && other.planPrefix.empty() &&
+         other.carry.empty();
+}
+
+std::vector<glm::vec3> GameLogic::OverlapTrajectory(const Unit& mover, const Unit& other) const {
+  // An enemy's plan is secret even while the figure itself is in view.
+  if (other.team != mover.team) return std::vector<glm::vec3>(OverlapSamples(), other.position);
+  return UnitTrajectory(other, nullptr);
 }
 
 const std::vector<glm::vec3>* GameLogic::OtherLegAt(const Unit& mover, const Unit& other,
                                                     size_t roundsAhead,
+                                                    const TeamVisibility& seen,
                                                     std::vector<glm::vec3>* standing,
                                                     const std::vector<PathRide>** rides) const {
   static const std::vector<PathRide> kNoRides;
   *rides = &kNoRides;
-  if (IgnoredByOverlap(mover, other)) return nullptr;
+  if (IgnoredByOverlap(mover, other, seen)) return nullptr;
+  if (other.team != mover.team) {
+    standing->assign(1, other.position);
+    return standing;
+  }
   const PlannedAction& plan = other.plan;
   // A figure whose chain ends in a move walks its queued legs in the
   // following rounds; anything else stands where its chain leaves it.
@@ -1829,6 +1848,7 @@ const std::vector<glm::vec3>* GameLogic::OtherLegAt(const Unit& mover, const Uni
 bool GameLogic::LegOverlapsFigure(const Unit& mover, const std::vector<glm::vec3>& path,
                                   const std::vector<PathRide>& rides, size_t roundsAhead) const {
   if (!overlapCheckEnabled_) return false;
+  const TeamVisibility seen = ComputeVisibility(mover.team);
   if (roundsAhead == 0) {
     // Issue #399: the candidate walks in the slot being planned, i.e. after
     // the figure's carried-over and earlier chained actions, and everyone
@@ -1839,8 +1859,8 @@ bool GameLogic::LegOverlapsFigure(const Unit& mover, const std::vector<glm::vec3
     candidate.moveRides = rides;
     const std::vector<glm::vec3> mine = UnitTrajectory(mover, &candidate);
     for (const Unit& other : scene_.units) {
-      if (IgnoredByOverlap(mover, other)) continue;
-      if (TrajectoriesOverlap(mine, UnitTrajectory(other, nullptr))) return true;
+      if (IgnoredByOverlap(mover, other, seen)) continue;
+      if (TrajectoriesOverlap(mine, OverlapTrajectory(mover, other))) return true;
     }
     return false;
   }
@@ -1848,7 +1868,7 @@ bool GameLogic::LegOverlapsFigure(const Unit& mover, const std::vector<glm::vec3
   for (const Unit& other : scene_.units) {
     const std::vector<PathRide>* legRides = nullptr;
     const std::vector<glm::vec3>* leg =
-        OtherLegAt(mover, other, roundsAhead, &standing, &legRides);
+        OtherLegAt(mover, other, roundsAhead, seen, &standing, &legRides);
     if (!leg) continue;
     if (PathsOverlap(path, rides, mover.runSpeed, *leg, *legRides, other.runSpeed)) return true;
   }
@@ -1879,16 +1899,17 @@ MovingBlockers GameLogic::BuildMovingBlockers(const Unit& mover, const glm::vec3
   blockers.radius = 2.0f * constants::kAgentRadius + kDodgeMargin;
   blockers.height = constants::kUnitHeight;
   if (!overlapCheckEnabled_) return blockers;
+  const TeamVisibility seen = ComputeVisibility(mover.team);
   for (const Unit& other : scene_.units) {
     std::vector<glm::vec3> trajectory;
     if (roundsAhead == 0) {
-      if (IgnoredByOverlap(mover, other)) continue;
-      trajectory = UnitTrajectory(other, nullptr);
+      if (IgnoredByOverlap(mover, other, seen)) continue;
+      trajectory = OverlapTrajectory(mover, other);
     } else {
       std::vector<glm::vec3> standing;
       const std::vector<PathRide>* rides = nullptr;
       const std::vector<glm::vec3>* leg =
-          OtherLegAt(mover, other, roundsAhead, &standing, &rides);
+          OtherLegAt(mover, other, roundsAhead, seen, &standing, &rides);
       if (!leg) continue;
       trajectory.resize(OverlapSamples());
       for (size_t i = 0; i < trajectory.size(); ++i) {
@@ -1956,13 +1977,10 @@ bool GameLogic::HasPlanOverlap() const {
     }
     if (!walks) continue;
     const std::vector<glm::vec3> mine = UnitTrajectory(unit, nullptr);
+    const TeamVisibility seen = ComputeVisibility(unit.team);
     for (const Unit& other : scene_.units) {
-      if (other.id == unit.id || !other.alive) continue;
-      if (other.team == unit.team && other.plan.type == PlannedActionType::None &&
-          other.planPrefix.empty() && other.carry.empty()) {
-        continue;
-      }
-      if (TrajectoriesOverlap(mine, UnitTrajectory(other, nullptr))) return true;
+      if (IgnoredByOverlap(unit, other, seen)) continue;
+      if (TrajectoriesOverlap(mine, OverlapTrajectory(unit, other))) return true;
     }
   }
   return false;
@@ -2392,6 +2410,7 @@ void GameLogic::AdvanceExecutingTick(float dtSeconds) {
     worldChangedThisTick_ = false;
     RecheckActiveMoves();
   }
+  StopBlockedMovers(tickStart);
   std::vector<FlagTouch> flagTouches;
   CollectStationaryFlagTouches(tickStart, &flagTouches);
   const bool flagLoose = flag_.enabled && flag_.carrierId < 0;
@@ -2925,6 +2944,131 @@ bool GameLogic::StopForVisibleDebris(ActiveMove& move, Unit& mover) {
     }
   }
   return false;
+}
+
+void GameLogic::StopBlockedMovers(float tickStart) {
+  if (!overlapCheckEnabled_) return;
+  struct Walker {
+    ActiveMove* move;
+    Unit* unit;
+    float from;                   // Execution-clock time the move stands at.
+    std::vector<glm::vec3> rest;  // The path ahead, from where it stands.
+    std::vector<PathRide> rides;
+    size_t segment = 0;  // Segment of `rest` holding `at`.
+    glm::vec3 at;
+    glm::vec3 next;
+    bool stopped = false;
+  };
+  std::vector<Walker> walkers;
+  float start = executionElapsed_;
+  for (ActiveMove& move : activeMoves_) {
+    Unit* unit = FindUnit(move.unitId);
+    if (!unit || !unit->alive || move.segment + 1 >= move.path.size()) continue;
+    Walker w{&move, unit,
+             move.clock >= 0.0f ? std::min(move.clock, executionElapsed_) : tickStart};
+    w.rest.assign(1, unit->position);
+    w.rest.insert(w.rest.end(), move.path.begin() + move.segment + 1, move.path.end());
+    for (PathRide ride : move.rides) {
+      ride.segment -= static_cast<int>(move.segment);
+      if (ride.segment >= 0) w.rides.push_back(ride);
+    }
+    w.at = w.next = unit->position;
+    start = std::min(start, w.from);
+    walkers.push_back(std::move(w));
+  }
+  if (walkers.empty()) return;
+
+  const float contact = 2.0f * constants::kAgentRadius - kContactSlack;
+  const auto inContact = [contact](const glm::vec3& a, const glm::vec3& b) {
+    return glm::length(glm::vec2(a.x - b.x, a.z - b.z)) < contact &&
+           std::abs(a.y - b.y) < constants::kUnitHeight;
+  };
+  const auto onSegment = [](const glm::vec3& p, const glm::vec3& a, const glm::vec3& b) {
+    const glm::vec3 ab = b - a;
+    const float len2 = glm::dot(ab, ab);
+    const float t = len2 > 0.0f ? std::clamp(glm::dot(p - a, ab) / len2, 0.0f, 1.0f) : 0.0f;
+    return glm::distance(p, a + ab * t) < 1e-3f;
+  };
+
+  // Sample the tick finely, everyone at the same instant, so figures walking
+  // in file never block each other and a long tick cannot skip past anyone.
+  for (float t = start; t < executionElapsed_;) {
+    t = std::min(t + kOverlapStep, executionElapsed_);
+    for (Walker& w : walkers) {
+      // A climb or jump under way is not re-timed by PathPositionAt.
+      if (w.stopped || w.unit->traversal.Active() || t <= w.from) continue;
+      w.next = PathPositionAt(w.rest, w.rides, w.unit->runSpeed, t - w.from);
+    }
+    // A stop can leave the stopped figure in someone else's way: repeat.
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (Walker& w : walkers) {
+        if (w.stopped || w.next == w.at) continue;
+        size_t seg = w.segment;
+        while (seg + 2 < w.rest.size() && !onSegment(w.next, w.rest[seg], w.rest[seg + 1])) ++seg;
+        // A rider or jumper is committed once under way; before it sets off
+        // its landing must be free.
+        const PathRide* ride = RideAtSegment(w.rides, seg);
+        if (ride && glm::distance(w.at, w.rest[seg]) > 1e-3f) continue;
+        bool blocked = false;
+        for (const Unit& other : scene_.units) {
+          if (other.id == w.unit->id || !other.alive) continue;
+          glm::vec3 was = other.position, now = other.position;
+          for (const Walker& o : walkers) {
+            if (o.unit->id != other.id) continue;
+            was = o.at;
+            now = o.stopped ? o.at : o.next;
+          }
+          // In the way: ahead of the walker and getting closer.
+          const glm::vec3 step = w.next - w.at, toOther = was - w.at;
+          if (glm::dot(glm::vec2(step.x, step.z), glm::vec2(toOther.x, toOther.z)) <= 0.0f) continue;
+          if ((inContact(w.next, now) && glm::distance(w.next, now) < glm::distance(w.at, was)) ||
+              (ride && inContact(w.rest[seg + 1], now))) {
+            blocked = true;
+            break;
+          }
+        }
+        if (blocked) w.stopped = changed = true;
+      }
+    }
+    for (Walker& w : walkers) {
+      if (w.stopped || w.next == w.at) continue;
+      while (w.segment + 2 < w.rest.size() &&
+             !onSegment(w.next, w.rest[w.segment], w.rest[w.segment + 1])) {
+        ++w.segment;
+      }
+      w.at = w.next;
+    }
+  }
+
+  for (const Walker& w : walkers) {
+    if (!w.stopped) continue;
+    ActiveMove& move = *w.move;
+    glm::vec3 heading = w.rest[w.segment + 1] - w.rest[w.segment];
+    // The path ends where the figure got to; the walk below takes it there.
+    move.path.resize(move.segment + w.segment + 1);
+    move.path.push_back(w.at);
+    move.rides.erase(std::remove_if(move.rides.begin(), move.rides.end(),
+                                    [&](const PathRide& ride) {
+                                      return ride.segment + 1 >=
+                                             static_cast<int>(move.path.size()) - 1;
+                                    }),
+                     move.rides.end());
+    if (glm::length(glm::vec2(heading.x, heading.z)) > 1e-4f) {
+      move.endFacingYaw = std::atan2(heading.z, heading.x);
+      move.endFacingPitch = 0.0f;
+    }
+    // The rest of the plan is dropped, as for a debris stop.
+    w.unit->plan.queuedLegs.clear();
+    w.unit->plan.queuedLegRides.clear();
+    TruncateChainAfterCurrent(move.unitId);
+    if (recorder_.ptr) {
+      char buf[96];
+      std::snprintf(buf, sizeof buf, "figure stop unit=%d exec=%.4f round=%d", move.unitId,
+                    executionElapsed_, roundNumber_);
+      LogSim(buf);
+    }
+  }
 }
 
 bool GameLogic::DivertToNearestCover(Unit& unit, float budget) {

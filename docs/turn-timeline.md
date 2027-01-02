@@ -99,8 +99,10 @@ replays draw the same pose. Scenario: `turn_animation_angles`.
 
 `GameLogic::PathOverlapsFigure` sweeps the round timeline in fixed 1/40 s
 steps: the mover follows its candidate path from t = 0 (zipline rides priced
-like the move budget), every other living figure follows its own planned move
-or stands still, and any time two figures come within 2 × `kAgentRadius`
+like the move budget), teammates follow their own planned move or stand still, an
+enemy the team can see stands where it is (its plan is secret), an enemy out
+of view is ignored (issue #553: a refused or bent path would give it away),
+and any time two figures come within 2 × `kAgentRadius`
 (and overlap vertically) the path overlaps. Pairs already overlapping at
 t = 0 are ignored.
 
@@ -129,8 +131,12 @@ figures' already-prepared movements in space **and time**:
   destination carve-out but not grid re-routing. `CanCommitRound` stays
   false while any planned move overlaps (`HasPlanOverlap`), e.g. plans
   imported from the other side; importing plans refreshes an open frontier.
-- Unplanned *teammates* are ignored when planning (they will move); unplanned
-  enemies count as standing.
+- Unplanned *teammates* are ignored when planning (they will move).
+- **Execution stops blocked walkers** (`StopBlockedMovers`, issue #553).
+  Enemy paths may overlap, so a walk that would run into a living figure ahead
+  ends there, dropping the rest of its plan, like a debris stop (#527). A
+  zipline ride or jump already under way is not interrupted. Scenarios:
+  `figure_stop_head_on`, `figure_stop_hidden_enemy`.
 - **Jev**: `ApplyJevChoice` plans non-movers first, then each mover; a
   rejected move falls back to stopping 1-4 units short, the actor's other
   offered moves, then waiting (Jev plans with the frontier disabled for

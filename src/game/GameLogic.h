@@ -1232,14 +1232,18 @@ class GameLogic {
   // figures at that round's planned leg, as FutureLegOverlapsFigure does).
   MovingBlockers BuildMovingBlockers(const Unit& mover, const glm::vec3& origin,
                                      float distanceOffset, size_t roundsAhead = 0) const;
-  // True when the overlap rule skips `other`: the mover itself, dead, or a
-  // teammate with nothing planned or carried over.
-  bool IgnoredByOverlap(const Unit& mover, const Unit& other) const;
+  // True when the overlap rule skips `other`: the mover itself, dead, an
+  // enemy the mover's team does not see (`seen`), or a teammate with
+  // nothing planned or carried over.
+  bool IgnoredByOverlap(const Unit& mover, const Unit& other, const TeamVisibility& seen) const;
+  // Where `other` is over this round as far as `mover`'s team knows: a
+  // teammate follows its plan, an enemy stands where it is seen.
+  std::vector<glm::vec3> OverlapTrajectory(const Unit& mover, const Unit& other) const;
   // The movement `other` makes `roundsAhead` (>= 1) rounds from now: its
   // queued leg for that round, or `*standing` set to the one spot it stands
   // on. Null when `other` is ignored by the overlap rule.
   const std::vector<glm::vec3>* OtherLegAt(const Unit& mover, const Unit& other,
-                                           size_t roundsAhead,
+                                           size_t roundsAhead, const TeamVisibility& seen,
                                            std::vector<glm::vec3>* standing,
                                            const std::vector<PathRide>** rides) const;
   // Fallback for a walk whose straight path (`plainLeg`, PlanLeg's result)
@@ -1356,6 +1360,10 @@ class GameLogic {
   // a take-cover hold. Chunks it cannot see (behind it, occluded) and
   // cosmetic litter never stop it. True when `move` was stopped.
   bool StopForVisibleDebris(ActiveMove& move, Unit& mover);
+  // Cuts short, ahead of this tick's walking, every move that would run into
+  // another living figure (planning cannot see hidden enemies or enemy
+  // plans). Off with the overlap check.
+  void StopBlockedMovers(float tickStart);
   size_t rubbleAtRestCount_ = 0;  // Count RebuildSightObstacles() last saw.
   unsigned long long sightRevision_ = 0;
   // Bumped by every RebuildSightObstacles(), i.e. whenever the geometry a

@@ -1,0 +1,43 @@
+name: figure_stop_head_on
+tags: [movement, figure-overlap]
+description: >
+  Issue #553: an enemy's plan is secret, so planning lets two enemies walk the same lane head-on.
+  In the round they walk until they block each other, then both stop where they are instead of
+  passing through. Playbooks hold fire so the stop is what ends the walk. A round later blue0
+  walks off again.
+
+camera:
+  target: [0, 0]
+  zoom: 14
+
+map:
+  obstacles: []
+
+playbook:
+  blue: {stationary_seen: do_nothing, moving_seen: continue, moving_unseen: continue}
+  red: {stationary_seen: do_nothing, moving_seen: continue, moving_unseen: continue}
+
+units:
+  - {id: 0, team: blue, position: [-4, 0, 0], facing_degrees: 0}
+  - {id: 1, team: red, position: [4, 0, 0], facing_degrees: 180}
+
+script:
+  - action: move
+    actor: 0
+    destination: [3, 0, 0]
+    comment: Accepted although it crosses red1's lane
+  - action: move
+    actor: 1
+    destination: [-3, 0, 0]
+    comment: Accepted although it crosses blue0's plan
+  - action: commit
+  - assert: {unit: 0, position: [-0.45, 0, 0], tolerance: 0.15}
+  - assert: {unit: 1, position: [0.45, 0, 0], tolerance: 0.15}
+  - assert: {round: 2}
+  - action: move
+    actor: 0
+    destination: [-3, 0, 2]
+  - action: pass
+    actor: 1
+  - action: commit
+  - assert: {unit: 0, position: [-3, 0, 2], tolerance: 0.1}

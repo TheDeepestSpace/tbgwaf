@@ -4,8 +4,6 @@
 export const MAPS = Object.freeze([
   Object.freeze({ id: "urban", label: "Urban" }),
   Object.freeze({ id: "urban-x4", label: "Urban x4" }),
-  Object.freeze({ id: "river", label: "Urban River" }),
-  Object.freeze({ id: "shore", label: "Urban Shore" }),
   Object.freeze({ id: "hills", label: "Hills" }),
   Object.freeze({ id: "oil-rig", label: "Oil Rig" }),
 ]);

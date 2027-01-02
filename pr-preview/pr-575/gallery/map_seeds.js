@@ -128,7 +128,7 @@ window.MAP_SEED_GOLDENS = [
   "street_fixture_suv_thermal.png",
   "street_fixture_trash_bin.png",
   "street_fixture_trash_bin_thermal.png",
-  "water_depth_seed_7.png",
-  "water_river_seed_7.png",
-  "water_shore_seed_7.png",
+  "water_depth_seed_9.png",
+  "water_river_seed_9.png",
+  "water_shore_seed_49.png",
 ];

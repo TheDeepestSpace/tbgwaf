@@ -824,6 +824,66 @@ void TestQueuedLegIntoFigureIsDroppedNotStalled() {
   CHECK(game.FindUnit(0)->plan.type == PlannedActionType::None);
 }
 
+const tactics::ai::JevCandidate* ArtifactOption(const tactics::ai::JevRequest& request, int actorId) {
+  for (const auto& candidate : request.candidates) {
+    if (candidate.actorId == actorId &&
+        candidate.id == "f" + std::to_string(actorId) + "_artifact") {
+      return &candidate;
+    }
+  }
+  return nullptr;
+}
+
+// Each figure goes for its own artifact, even one only a step away, and the
+// fallback takes that option.
+void TestJevSplitsArtifactsAcrossSquad() {
+  Scene scene = TwoUnitScene(40.0f, false);
+  Unit mate = scene.units[0];
+  mate.id = 2;
+  mate.position.z = 3.0f;
+  scene.units.push_back(mate);
+  scene.artifacts.count = 0;
+  // Behind blue (which faces -X): figure 0 sees both; one is a step away.
+  scene.artifacts.positions = {{-21.0f, 0.0f, 0.0f}, {-28.0f, 0.0f, 3.0f}};
+  GameLogic game(scene);
+  const auto request = BuildJevRequest(game, Team::Blue, 1);
+  CHECK(request.has_value());
+  if (!request) return;
+  const auto* first = ArtifactOption(*request, 0);
+  const auto* second = ArtifactOption(*request, 2);
+  CHECK(first && second);
+  if (!first || !second) return;
+  CHECK(std::fabs(first->destination.x + 21.0f) < 0.2f);
+  CHECK(second->destination.x < -24.0f);
+  const auto choices = DeterministicFallbackChoice(*request);
+  CHECK(choices == std::vector<std::string>({"f0_artifact", "f2_artifact"}));
+  CHECK(request->json.find("your score is the artifacts") != std::string::npos);
+}
+
+// An artifact seen earlier and now out of view has no marker, but is still
+// offered at the remembered spot.
+void TestJevReturnsForRememberedArtifact() {
+  Scene scene = TwoUnitScene(40.0f, false);
+  scene.artifacts.count = 0;
+  scene.artifacts.positions = {{-25.0f, 0.0f, 0.0f}};
+  GameLogic game(scene);
+  game.UpdateSightingMemory(0.0f);  // Records what is in view.
+  CHECK(game.ArtifactGhost(Team::Blue, 0, nullptr));
+  game.ClickUnit(0, Team::Blue);
+  game.ChooseMove();
+  game.ClickGround({-17.0f, 0.0f, 0.0f}, Team::Blue);  // Walks off, facing away.
+  game.FinishMovePlan();
+  PassTeam(&game, Team::Red);
+  game.CommitRound();
+  game.Update(20.0f);
+  CHECK(!game.ArtifactVisibleTo(Team::Blue, 0));
+  const auto request = BuildJevRequest(game, Team::Blue, 2);
+  CHECK(request.has_value());
+  if (!request) return;
+  CHECK(ArtifactOption(*request, 0) != nullptr);
+  CHECK(request->json.find("\"source\":\"remembered\"") != std::string::npos);
+}
+
 int main(int argc, char** argv) {
   const std::vector<TestCase> cases = {
       TBG_TEST(TestIncrementalBuilderMatchesBlockingBuild),
@@ -850,6 +910,8 @@ int main(int argc, char** argv) {
       TBG_TEST(TestJevSquadPlanNeverOverlaps),
       TBG_TEST(TestJevVsJevRoundsNeverStallOnOverlap),
       TBG_TEST(TestQueuedLegIntoFigureIsDroppedNotStalled),
+      TBG_TEST(TestJevSplitsArtifactsAcrossSquad),
+      TBG_TEST(TestJevReturnsForRememberedArtifact),
   };
   if (!RunSelectedTests(argc, argv, cases)) return 2;
   if (failures == 0) {

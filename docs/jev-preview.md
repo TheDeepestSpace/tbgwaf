@@ -41,6 +41,12 @@ win condition (first figure to touch the flag wins when `winOnGrab`), `state.fla
 gives position/status/carrier, the grid marks it `F`, and each figure gets an `f<id>_flag`
 move option toward it (`state.flag` is `null` otherwise).
 
+Artifacts (regular mode): Jev is told they are its score (counted on living
+carriers when the match ends). `state.artifacts.known` lists every loose ball the
+team can see, remembers, or has a position marker for. The squad's figures are
+each assigned a different one (closest pair first) as their `artifact` option,
+and the deterministic fallback takes it when no shot or flag objective applies.
+
 Environment Jev is told: an ASCII top-down map (`state.map.grid`, 0.75-unit cells,
 up to 96x96, sampled at cell centres against the exact obstacle footprints; `#`
 obstacle, own figures, visible enemies and ghosts marked, with

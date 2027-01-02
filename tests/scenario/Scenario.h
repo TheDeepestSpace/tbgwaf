@@ -205,6 +205,30 @@ struct ScenarioAssertion {
   std::optional<bool> remembered;
   std::optional<float> ghostAlpha;
 
+  // Opponent warning triangle (issue #491), paired with `unit`: `warning_for`
+  // team's HUD does (warning=true) / does not (false) mark that figure's
+  // last-seen spot (GameLogic::OpponentWarnings). The visual runner also
+  // checks that every such marker is actually drawn at its projected spot.
+  std::optional<Team> warningForTeam;
+  std::optional<bool> warning;
+
+  // Dead-figure mark (GameLogic::DeadMarks), paired with `unit`:
+  // `dead_mark_for` team's HUD does (dead_mark=true) / does not (false) show
+  // the X'd box for that figure; `dead_mark_at` pins where (within
+  // `tolerance`; implies dead_mark=true).
+  std::optional<Team> deadMarkForTeam;
+  std::optional<bool> deadMark;
+  std::optional<glm::vec3> deadMarkAt;
+
+  // In-flight grenade marker (GameLogic::GrenadeMarkers), paired with `unit`
+  // (the thrower): `grenade_marker_for` team's HUD does (grenade_marker=true)
+  // / does not (false) bracket that figure's grenade; `grenade_warning` is
+  // whether it also carries the warning triangle. The visual runner checks
+  // that both are actually drawn.
+  std::optional<Team> grenadeMarkerForTeam;
+  std::optional<bool> grenadeMarker;
+  std::optional<bool> grenadeWarning;
+
   std::optional<int> round;
 
   // Number of ticks on the match's turn timeline (game start + one per
@@ -329,8 +353,8 @@ struct Scenario {
   //   squad_panel_collapsed: false (default) | true -- pin the panel
   //     collapsed (the mobile space-saver state).
   //   squad_hover_unit: <id> -- pin that own-team figure's card hovered, so
-  //     goldens show the tracker box around the figure (the headless
-  //     runner has no real mouse).
+  //     goldens show the brightened card frame (the headless runner has no
+  //     real mouse).
   enum class FovOverlay { Cpu, ShadowMap };
   FovOverlay fovOverlay = FovOverlay::Cpu;
   float fovProbeHeight = 0.0f;

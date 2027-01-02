@@ -22,6 +22,10 @@
 namespace tactics::scenario {
 namespace {
 
+// Dead-figure marks (GameLogic::DeadMarks) track the ragdoll body, as in the
+// app: every runner linking the scenario library gets the same locator.
+[[maybe_unused]] const bool kRagdollBodyLocator = (gfx::InstallRagdollBodyLocator(), true);
+
 constexpr float kPi = 3.14159265358979323846f;
 
 std::string ToString(const glm::vec3& v) {
@@ -334,6 +338,25 @@ ScenarioAssertion ParseAssertion(const YAML::Node& node) {
     assertion.rememberedByTeam = ParseTeam(node["remembered_by"].as<std::string>(), "assert.remembered_by");
   }
   if (node["remembered"]) assertion.remembered = node["remembered"].as<bool>();
+  if (node["warning_for"]) {
+    assertion.warningForTeam = ParseTeam(node["warning_for"].as<std::string>(), "assert.warning_for");
+  }
+  if (node["warning"]) assertion.warning = node["warning"].as<bool>();
+  if (node["dead_mark_for"]) {
+    assertion.deadMarkForTeam =
+        ParseTeam(node["dead_mark_for"].as<std::string>(), "assert.dead_mark_for");
+  }
+  if (node["dead_mark"]) assertion.deadMark = node["dead_mark"].as<bool>();
+  if (node["dead_mark_at"]) {
+    assertion.deadMarkAt = ParseVec3(node["dead_mark_at"], "assert.dead_mark_at");
+    if (!assertion.deadMark) assertion.deadMark = true;
+  }
+  if (node["grenade_marker_for"]) {
+    assertion.grenadeMarkerForTeam =
+        ParseTeam(node["grenade_marker_for"].as<std::string>(), "assert.grenade_marker_for");
+  }
+  if (node["grenade_marker"]) assertion.grenadeMarker = node["grenade_marker"].as<bool>();
+  if (node["grenade_warning"]) assertion.grenadeWarning = node["grenade_warning"].as<bool>();
   if (node["ghost_alpha"]) assertion.ghostAlpha = node["ghost_alpha"].as<float>();
   if (node["round"]) assertion.round = node["round"].as<int>();
   if (node["timeline_ticks"]) assertion.timelineTicks = node["timeline_ticks"].as<int>();
@@ -406,7 +429,8 @@ ScenarioAssertion ParseAssertion(const YAML::Node& node) {
   if ((assertion.alive || assertion.grenades || assertion.position || assertion.facingDegrees ||
        assertion.coverPose || assertion.planned || assertion.planLegs || assertion.planThroughGap ||
        assertion.visible ||
-       assertion.remembered || assertion.ghostAlpha || assertion.chainActions ||
+       assertion.remembered || assertion.ghostAlpha || assertion.warning ||
+       assertion.deadMark || assertion.grenadeMarker || assertion.chainActions ||
        assertion.carrySeconds || assertion.budgetUsed || assertion.moveRange ||
        assertion.carryType || assertion.peeking || assertion.needsPlan) &&
       !assertion.unit) {
@@ -415,6 +439,21 @@ ScenarioAssertion ParseAssertion(const YAML::Node& node) {
   }
   if ((assertion.remembered || assertion.ghostAlpha) && !assertion.rememberedByTeam) {
     throw std::runtime_error("assert 'remembered'/'ghost_alpha' require 'remembered_by'");
+  }
+  if (assertion.warning.has_value() != assertion.warningForTeam.has_value()) {
+    throw std::runtime_error("assert 'warning' and 'warning_for' must be set together");
+  }
+  if (assertion.deadMark.has_value() != assertion.deadMarkForTeam.has_value()) {
+    throw std::runtime_error("assert 'dead_mark'/'dead_mark_at' and 'dead_mark_for' must be set together");
+  }
+  if (assertion.deadMarkAt && !*assertion.deadMark) {
+    throw std::runtime_error("assert 'dead_mark_at' contradicts 'dead_mark: false'");
+  }
+  if (assertion.grenadeMarker.has_value() != assertion.grenadeMarkerForTeam.has_value()) {
+    throw std::runtime_error("assert 'grenade_marker' and 'grenade_marker_for' must be set together");
+  }
+  if (assertion.grenadeWarning && !assertion.grenadeMarker) {
+    throw std::runtime_error("assert 'grenade_warning' requires 'grenade_marker'");
   }
   if (assertion.visible.has_value() != assertion.visibleToTeam.has_value()) {
     throw std::runtime_error("assert 'visible' and 'visible_to' must be set together");
@@ -1081,6 +1120,50 @@ void CheckAssertionImpl(const GameLogic& game, const ScenarioAssertion& a, int s
           Fail("unit " + std::to_string(*a.unit) + " expected visible_to " +
                ToString(a.visibleToTeam) + "=" + (*a.visible ? "true" : "false") + " but was " +
                (actual ? "true" : "false"));
+        }
+      }
+      if (a.warning) {
+        bool shown = false;
+        for (const auto& w : game.OpponentWarnings(*a.warningForTeam)) {
+          if (w.unitId == *a.unit) shown = true;
+        }
+        if (shown != *a.warning) {
+          Fail("unit " + std::to_string(*a.unit) + " expected warning_for " +
+               ToString(a.warningForTeam) + "=" + (*a.warning ? "true" : "false") + " but was " +
+               (shown ? "true" : "false"));
+        }
+      }
+      if (a.grenadeMarker) {
+        bool shown = false, warned = false;
+        for (const auto& g : game.GrenadeMarkers(*a.grenadeMarkerForTeam)) {
+          if (g.thrower != *a.unit) continue;
+          shown = true;
+          warned = warned || g.warning;
+        }
+        const std::string who = "unit " + std::to_string(*a.unit) + " grenade, for " +
+                                ToString(a.grenadeMarkerForTeam) + ": ";
+        if (shown != *a.grenadeMarker) {
+          Fail(who + "expected " + (*a.grenadeMarker ? "a marker" : "no marker"));
+        }
+        if (a.grenadeWarning && warned != *a.grenadeWarning) {
+          Fail(who + "expected " + (*a.grenadeWarning ? "a warning" : "no warning"));
+        }
+      }
+      if (a.deadMark) {
+        // The HUD's fog-of-war view (marks only for bodies the team saw).
+        const TeamVisibility fog = game.ComputeVisibility(*a.deadMarkForTeam);
+        std::optional<glm::vec3> at;
+        for (const auto& m : game.DeadMarks(*a.deadMarkForTeam, &fog)) {
+          if (m.unitId == *a.unit) at = m.position;
+        }
+        const std::string who = "unit " + std::to_string(*a.unit) + " dead_mark_for " +
+                                ToString(a.deadMarkForTeam);
+        if (at.has_value() != *a.deadMark) {
+          Fail(who + " expected " + (*a.deadMark ? "a mark" : "no mark") + " but " +
+               (at ? "it is at " + ToString(*at) : std::string("there is none")));
+        } else if (at && a.deadMarkAt && glm::distance(*at, *a.deadMarkAt) > a.tolerance) {
+          Fail(who + " expected the mark near " + ToString(*a.deadMarkAt) + " but it is at " +
+               ToString(*at));
         }
       }
       if (a.rememberedByTeam) {

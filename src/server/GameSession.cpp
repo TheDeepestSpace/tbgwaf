@@ -73,6 +73,12 @@ GameSession::Result GameSession::Apply(Team team, const net::Action& action, uin
         return {false, "every living figure needs a plan before committing"};
       }
     }
+    // Issue #556: GameLogic::CommitRound would silently not run a round
+    // whose planned moves overlap. An overlap among the team's own figures is
+    // the team's to fix, so say so instead of acking a commit that stalls.
+    if (game_.TeamPlanOverlap(team)) {
+      return {false, "planned moves overlap: a figure walks into a teammate; re-plan before committing"};
+    }
     ready_[static_cast<int>(team)] = true;
     return result;
   }
@@ -170,6 +176,10 @@ std::array<Json, 3> GameSession::RunRound() {
   std::array<Json, 3> tracers{empty, empty, empty};
   std::array<Json, 3> explosions{empty, empty, empty};
   ready_ = {false, false};
+  // Issue #556: a cross-team overlap (fixable by neither side, which cannot
+  // see the other's plans) would make CommitRound a silent no-op and stall
+  // the match; the walkers involved hold position instead.
+  game_.DropOverlappingPlans();
   game_.CommitRound();
 
   const auto& units = game_.GetScene().units;

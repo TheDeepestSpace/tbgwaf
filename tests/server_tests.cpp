@@ -183,6 +183,62 @@ void TestSessionSpawnsAtOppositeCorners() {
   }
 }
 
+// Issue #556: a commit whose round CommitRound would refuse (planned moves
+// overlap) must not be acked and then silently never run.
+void TestOverlappingPlansDoNotStallRound() {
+  const auto makeScene = [] {
+    Scene scene;
+    scene.mapHalfExtent = 20.0f;
+    const auto add = [&](int id, Team team, glm::vec3 p) {
+      Unit u;
+      u.id = id;
+      u.team = team;
+      u.position = p;
+      scene.units.push_back(u);
+    };
+    add(0, Team::Blue, {-12.0f, 0.0f, -6.0f});
+    add(1, Team::Blue, {-12.0f, 0.0f, 0.0f});
+    add(2, Team::Red, {-4.0f, 0.0f, -6.0f});
+    return scene;
+  };
+  Action commit;
+  commit.kind = ActionKind::Commit;
+
+  {
+    // Same team: blue0 walks onto unplanned blue1's spot, then blue1 stays.
+    server::GameSession s(makeScene());
+    Action mv = Plan(ActionKind::Move, 0);
+    mv.waypoints = {glm::vec3(-12.0f, 0.0f, 0.0f)};
+    CHECK(s.Apply(Team::Blue, mv).ok);
+    CHECK(s.Apply(Team::Blue, Plan(ActionKind::Pass, 1)).ok);
+    const auto refused = s.Apply(Team::Blue, commit);
+    CHECK(!refused.ok && refused.error.find("overlap") != std::string::npos);
+    CHECK(!s.Ready(Team::Blue));
+  }
+  {
+    // Across teams: red routes through blue0's start while blue0 is leaving,
+    // then blue0 re-plans to stay. Neither side can fix what it can't see,
+    // so the round runs with red2 holding position.
+    server::GameSession s(makeScene());
+    Action leave = Plan(ActionKind::Move, 0);
+    leave.waypoints = {glm::vec3(-12.0f, 0.0f, -12.0f)};
+    CHECK(s.Apply(Team::Blue, leave).ok);
+    CHECK(s.Apply(Team::Blue, Plan(ActionKind::Pass, 1)).ok);
+    Action cross = Plan(ActionKind::Move, 2);
+    cross.waypoints = {glm::vec3(-15.0f, 0.0f, -6.0f)};
+    CHECK(s.Apply(Team::Red, cross).ok);
+    CHECK(s.Apply(Team::Blue, Plan(ActionKind::Pass, 0)).ok);
+    CHECK(s.game().HasPlanOverlap());
+    CHECK(s.Apply(Team::Blue, commit).ok);
+    CHECK(s.Apply(Team::Red, commit).ok && s.BothReady());
+    const glm::vec3 redStart = s.game().FindUnit(2)->position;
+    const auto round = s.RunRound();
+    CHECK(s.game().RoundNumber() == 2);
+    CHECK(round[0]["state"]["round"].AsNumber() == 2);
+    CHECK(glm::length(s.game().FindUnit(2)->position - redStart) < 1e-3f);
+  }
+}
+
 void TestSessionReadyAndRound() {
   server::GameSession s(1);
   Action commit;
@@ -2624,6 +2680,7 @@ int main(int argc, char** argv) {
       TBG_TEST(TestFrameParser),
       TBG_TEST(TestSessionSpawnsAtOppositeCorners),
       TBG_TEST(TestSessionReadyAndRound),
+      TBG_TEST(TestOverlappingPlansDoNotStallRound),
       TBG_TEST(TestSessionFogHidesEnemyPlansAndUnits),
       TBG_TEST(TestRoundCarriesGrenadesAndExplosions),
       TBG_TEST(TestSceneStore),

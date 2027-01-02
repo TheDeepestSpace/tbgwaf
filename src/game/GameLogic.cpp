@@ -1837,10 +1837,12 @@ void GameLogic::DropRubbleBlockedPlans() {
   }
 }
 
-bool GameLogic::HasPlanOverlap() const {
-  if (!overlapCheckEnabled_) return false;
+std::vector<int> GameLogic::OverlappingWalkers(std::optional<Team> team) const {
+  std::vector<int> out;
+  if (!overlapCheckEnabled_) return out;
   for (const Unit& unit : scene_.units) {
     if (!unit.alive) continue;
+    if (team && unit.team != *team) continue;
     // Only plannable moves can be fixed by re-planning: a carried-over
     // remainder that crosses someone is the other figure's problem.
     bool walks = unit.plan.type == PlannedActionType::Move && unit.plan.movePath.size() >= 2;
@@ -1851,14 +1853,40 @@ bool GameLogic::HasPlanOverlap() const {
     const std::vector<glm::vec3> mine = UnitTrajectory(unit, nullptr);
     for (const Unit& other : scene_.units) {
       if (other.id == unit.id || !other.alive) continue;
+      if (team && other.team != *team) continue;
       if (other.team == unit.team && other.plan.type == PlannedActionType::None &&
           other.planPrefix.empty() && other.carry.empty()) {
         continue;
       }
-      if (TrajectoriesOverlap(mine, UnitTrajectory(other, nullptr))) return true;
+      if (TrajectoriesOverlap(mine, UnitTrajectory(other, nullptr))) {
+        out.push_back(unit.id);
+        break;
+      }
     }
   }
-  return false;
+  return out;
+}
+
+bool GameLogic::HasPlanOverlap() const { return !OverlappingWalkers(std::nullopt).empty(); }
+
+bool GameLogic::TeamPlanOverlap(Team team) const { return !OverlappingWalkers(team).empty(); }
+
+std::vector<int> GameLogic::DropOverlappingPlans() {
+  std::vector<int> dropped;
+  // Each pass turns every overlapping walker into a standing figure; that
+  // can only add standing obstacles for the remaining walkers, so repeat
+  // until none is left (at most one pass per walker).
+  for (std::vector<int> ids = OverlappingWalkers(std::nullopt); !ids.empty();
+       ids = OverlappingWalkers(std::nullopt)) {
+    for (const int id : ids) {
+      Unit* unit = FindUnit(id);
+      unit->plan = PlannedAction{};
+      unit->plan.type = PlannedActionType::Pass;
+      unit->planPrefix.clear();
+      dropped.push_back(id);
+    }
+  }
+  return dropped;
 }
 
 bool GameLogic::CanCommitRound() const {

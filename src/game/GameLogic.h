@@ -372,6 +372,16 @@ class GameLogic {
   bool PathOverlapsFigure(const Unit& mover, const std::vector<glm::vec3>& path,
                           const std::vector<PathRide>& rides) const;
   bool HasPlanOverlap() const;
+  // HasPlanOverlap restricted to `team`'s own figures (issue #556): the
+  // server refuses that team's commit, since only it can fix the overlap and
+  // checking it leaks nothing about the other side.
+  bool TeamPlanOverlap(Team team) const;
+  // Issue #556: an overlap across teams (one side re-planned after the other
+  // routed around it; neither can see the other's plans) must not stall the
+  // round. Every figure whose planned walk still overlaps another figure
+  // holds position instead (its chain, queued legs included, becomes a
+  // pass), repeated until no overlap is left. Returns the dropped figures.
+  std::vector<int> DropOverlappingPlans();
   // Same no-overlap rule for a chained leg that runs `roundsAhead` (>= 1)
   // rounds from now: every other figure is taken at that round's planned leg,
   // or standing at the end of its chain once the chain has run out.
@@ -1171,6 +1181,9 @@ class GameLogic {
   // True when the overlap rule skips `other`: the mover itself, dead, or a
   // teammate with nothing planned or carried over.
   bool IgnoredByOverlap(const Unit& mover, const Unit& other) const;
+  // Living figures whose planned walk overlaps another figure (HasPlanOverlap's
+  // rule); with `team`, only pairs within that team are considered.
+  std::vector<int> OverlappingWalkers(std::optional<Team> team) const;
   // The movement `other` makes `roundsAhead` (>= 1) rounds from now: its
   // queued leg for that round, or `*standing` set to the one spot it stands
   // on. Null when `other` is ignored by the overlap rule.

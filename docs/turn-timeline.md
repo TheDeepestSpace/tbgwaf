@@ -129,6 +129,13 @@ figures' already-prepared movements in space **and time**:
   destination carve-out but not grid re-routing. `CanCommitRound` stays
   false while any planned move overlaps (`HasPlanOverlap`), e.g. plans
   imported from the other side; importing plans refreshes an open frontier.
+- **Server commit with overlapping plans (issue #556).** The server refuses a
+  team's commit while its own planned moves overlap each other
+  (`TeamPlanOverlap`, with a reason). An overlap across teams (one side
+  re-planned after the other routed around it) can't be fixed by either
+  side under fog, so `GameSession::RunRound` calls `DropOverlappingPlans`:
+  every walker still overlapping a figure holds position (its chain becomes a
+  pass) and the round runs instead of silently stalling.
 - Unplanned *teammates* are ignored when planning (they will move); unplanned
   enemies count as standing.
 - **Jev**: `ApplyJevChoice` plans non-movers first, then each mover; a

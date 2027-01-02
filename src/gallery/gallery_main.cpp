@@ -5,7 +5,8 @@
 // controls, and labels live in the host page (web/gallery.html), which
 // drives this module through the small exported C API below; a native build
 // (tactics_gallery_app) offers the same via keyboard for local poking:
-// left/right switch item, space toggles playback.
+// left/right switch item, up/down switch a building's seed variant, space
+// toggles playback.
 //
 // All actual content (catalog, framing, posing, rendering) comes from
 // gallery::* in src/gallery/GalleryScene.*.
@@ -30,6 +31,8 @@
 
 namespace {
 
+constexpr int kStillWidth = 640;
+constexpr int kStillHeight = 360;
 constexpr int kInitialWindowWidth = 960;
 constexpr int kInitialWindowHeight = 720;
 
@@ -50,6 +53,7 @@ EM_JS(double, gallery_canvas_css_height, (), {
 // Viewer state, shared with the exported C API the host page calls.
 struct ViewerState {
   int item = 0;
+  int variant = 0;  // Building items: index into BuildingVariantSeeds.
   bool playing = true;
   double time = 0.0;
   gallery::ViewState view;
@@ -60,10 +64,26 @@ gallery::MapView g_mapView;
 void SelectItem(int index) {
   const int count = static_cast<int>(gallery::Catalog().size());
   g_state.item = ((index % count) + count) % count;
+  g_state.variant = 0;
   g_state.time = 0.0;
   g_state.view = gallery::DefaultView(g_state.item);
   const gallery::GalleryItem& item = gallery::Catalog()[g_state.item];
   if (item.kind == gallery::ItemKind::Building) g_mapView.ShowBuilding(item.building);
+}
+
+// Building items only; the first call per kind runs the variant scan.
+int VariantCount(int index) {
+  const gallery::GalleryItem& item = gallery::Catalog()[index];
+  if (item.kind != gallery::ItemKind::Building) return 0;
+  return static_cast<int>(gallery::BuildingVariantSeeds(item.building).size());
+}
+
+void SelectVariant(int variant) {
+  const int count = VariantCount(g_state.item);
+  if (count == 0) return;
+  g_state.variant = ((variant % count) + count) % count;
+  g_state.time = 0.0;
+  g_mapView.ShowBuilding(gallery::Catalog()[g_state.item].building, g_state.variant);
 }
 
 bool BuildingSelected() {
@@ -112,6 +132,30 @@ GALLERY_EXPORT double gallery_item_duration(int index) {
   return gallery::Catalog()[index].duration;
 }
 GALLERY_EXPORT void gallery_select(int index) { SelectItem(index); }
+// Building seed variants (issue #560): 0 for other items. Variant 0 is the
+// item's default building; the count may fall short of
+// gallery_building_variant_min() for a rare kind.
+GALLERY_EXPORT int gallery_building_variant_count(int index) { return VariantCount(index); }
+GALLERY_EXPORT unsigned gallery_building_variant_seed(int index, int variant) {
+  const int count = VariantCount(index);
+  if (variant < 0 || variant >= count) return 0;
+  return gallery::BuildingVariantSeeds(gallery::Catalog()[index].building)[variant];
+}
+GALLERY_EXPORT int gallery_building_variant_min() { return gallery::kMinBuildingVariants; }
+GALLERY_EXPORT void gallery_select_variant(int variant) { SelectVariant(variant); }
+GALLERY_EXPORT int gallery_selected_variant() { return g_state.variant; }
+// Draws one 16:9 still of the selected building in the Light (`light` != 0) or
+// Dark visual preset into the canvas. The host page must read the canvas back
+// in the same task; the next frame restores its size and draws over it.
+GALLERY_EXPORT void gallery_render_building_still(int light) {
+  if (!BuildingSelected()) return;
+  SDL_Window* window = SDL_GL_GetCurrentWindow();
+  SDL_SetWindowSize(window, kStillWidth, kStillHeight);
+  int width = 0, height = 0;
+  SDL_GL_GetDrawableSize(window, &width, &height);
+  g_mapView.RenderBuildingStill(
+      light != 0 ? gfx::VisualPreset::Light : gfx::VisualPreset::Dark, width, height);
+}
 GALLERY_EXPORT int gallery_selected() { return g_state.item; }
 GALLERY_EXPORT void gallery_set_playing(int playing) { g_state.playing = playing != 0; }
 GALLERY_EXPORT int gallery_playing() { return g_state.playing ? 1 : 0; }
@@ -226,6 +270,8 @@ int main() {
         case SDL_KEYDOWN:
           if (event.key.keysym.sym == SDLK_RIGHT) SelectItem(g_state.item + 1);
           if (event.key.keysym.sym == SDLK_LEFT) SelectItem(g_state.item - 1);
+          if (event.key.keysym.sym == SDLK_DOWN) SelectVariant(g_state.variant + 1);
+          if (event.key.keysym.sym == SDLK_UP) SelectVariant(g_state.variant - 1);
           if (event.key.keysym.sym == SDLK_SPACE) g_state.playing = !g_state.playing;
 #ifndef __EMSCRIPTEN__
           if (event.key.keysym.sym == SDLK_ESCAPE) quit = true;

@@ -229,6 +229,7 @@ if(EMSCRIPTEN)
     src/gfx/Camera.cpp
     src/gfx/AmbientOcclusion.cpp
     src/gfx/VoxelAo.cpp
+    src/gfx/VisualPreset.cpp
     src/gfx/SceneRenderer.cpp
     src/gfx/BuildingExterior.cpp
     src/gfx/StreetFixtureMesh.cpp
@@ -563,6 +564,13 @@ else()
       src/gallery/BuildingShowcase.cpp)
     target_include_directories(tactics_gallery PUBLIC src)
     target_link_libraries(tactics_gallery PUBLIC tactics_gfx tactics_logic glm::glm)
+
+    # Building seed variants (issue #560): counts, distinct seeds, default
+    # first, deterministic. GL-free (only the city generator runs).
+    add_executable(tactics_building_showcase_tests tests/building_showcase_tests.cpp)
+    target_include_directories(tactics_building_showcase_tests PRIVATE tests)
+    target_link_libraries(tactics_building_showcase_tests PRIVATE tactics_gallery)
+    add_test(NAME building_showcase_tests COMMAND tactics_building_showcase_tests)
 
     add_executable(tactics_gallery_app src/gallery/gallery_main.cpp)
     target_include_directories(tactics_gallery_app PRIVATE src)

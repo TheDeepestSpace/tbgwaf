@@ -138,6 +138,7 @@ int main(int argc, char** argv) {
     bool whiteHot = false;
     bool npr = false;
     bool showTrees = false;  // Include the park and tree layer.
+    bool showDepth = false;
   };
   std::vector<MapCase> cases;
   // Whole-city overviews (issue #398 and on): the playable circle inside its
@@ -279,6 +280,7 @@ int main(int argc, char** argv) {
   // cross. Framed low at the entrance portal, looking along the road.
   {
     tactics::MapGeneratorConfig tunnelConfig = terrainConfig;
+    tunnelConfig.features.water.mode = tactics::FeatureMode::Off;  // Keep the raised band.
     tunnelConfig.maxZiplinesPerBlock = 0;
     const std::pair<const char*, uint32_t> kTunnels[] = {
         {"city_terrain_tunnel_artery_seed_72", 72},
@@ -565,6 +567,14 @@ int main(int argc, char** argv) {
                      kHillyCameraZoom, /*showNavMesh=*/true});
   }
 
+  // Urban water is a seeded level variation. Frame the full circle and
+  // the continuation of the banks through the surrounding haze.
+  city("water_river_seed_9", 9, terrainAutoConfig, 215.0f, 0.24f, 0.65f);
+  city("water_shore_seed_49", 49, terrainAutoConfig, 215.0f, 0.24f, 0.4f);
+  cases.push_back({"water_depth_seed_9", tactics::GenerateMapByKind(9, "urban"),
+                   16, false, 0.2f, 0.6f, {38, 0, 27}});
+  cases.back().showDepth = true;
+
   const auto rig = [&](const char* view, float zoom, float pitch, float yaw, glm::vec3 target,
                        bool outlines = false) {
     MapCase c{std::string("oil_rig_") + view + "_seed_7", tactics::GenerateOilRigMap(7),
@@ -623,6 +633,7 @@ int main(int argc, char** argv) {
       tactics::FillLevelEdgeDistances(game.GetScene(), &reach);
       overlays.moveFrontier = &reach;
     }
+    overlays.waterDepthDebug = mapCase.showDepth;
     if (mapCase.showNavMesh) {
       navMesh.Build(game.GetScene().obstacles, game.GetScene().mapHalfExtent,
                     tactics::constants::kAgentRadius, &game.GetScene().ground,

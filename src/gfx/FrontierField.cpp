@@ -834,8 +834,10 @@ std::vector<FrontierOutline> TraceFrontierOutline(const tactics::ReachField& fie
         if (!field.Reached(jx, jz)) continue;
         const int j = jz * nx + jx;
         if (!sameLayer(j, v.out) && !sameLayer(j, v.in)) continue;
-        outDist = std::min(outDist, field.dist[j] + step * std::hypot(static_cast<float>(m[0]),
-                                                                    static_cast<float>(m[1])));
+        const float run = step * std::hypot(static_cast<float>(m[0]), static_cast<float>(m[1]));
+        const float factor = haveY ? tactics::WalkFactor(field.waterLevel, field.surfaceY[j],
+                                                         field.surfaceY[v.out]) : 1.0f;
+        outDist = std::min(outDist, field.dist[j] + run * factor);
       }
       const int outX = v.out % nx, outZ = v.out / nx;
       if (field.Reached(outX, outZ)) {
@@ -843,7 +845,9 @@ std::vector<FrontierOutline> TraceFrontierOutline(const tactics::ReachField& fie
         // beyond it.
         outDist = std::max(field.dist[v.out], field.dist[v.in]);
         crossing = 1.0f;
-      } else if (outDist > field.budget && outDist - field.dist[v.in] <= 1.5f * step) {
+      } else if (outDist > field.budget &&
+                 outDist - field.dist[v.in] <= 1.5f * step *
+                     tactics::WalkFactor(field.waterLevel, v.y, haveY ? field.surfaceY[v.out] : 0.0f)) {
         crossing = std::clamp((field.budget - field.dist[v.in]) /
                                   std::max(outDist - field.dist[v.in], 1e-4f),
                               0.0f, 1.0f);

@@ -586,7 +586,7 @@ bool ApplyDebris(Scene* scene, const WorldChange& c) {
     // Litter carries the same landing stamp: it never blocks anything, but a
     // later blast or collapse must know whether the chunk has landed yet
     // before it picks it up from where it "lies" (DebrisRestDelay).
-    if (c.at > 0.0f) {
+    if (c.at > 0.0f || scene->ground.HasWater()) {
       const float spill = c.flights[i].Duration() - (constants::kRoundDuration - c.at);
       if (spill <= 0.0f) {
         p.rubble.landRound = c.round;

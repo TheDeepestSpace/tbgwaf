@@ -37,10 +37,11 @@ Run the game with `./build/tactics_app`. `ctest` also runs a headless
 smoke test under `xvfb-run` if available.
 
 Environment knobs: `TBGWAF_MAP_SEED=<n>` reseeds the procedural map.
-The default map (also what the web build serves) is `urban-elevated`; the plain urban map lays an oblique boundary-to-boundary artery with
-angled avenues/cross streets and polygon blocks whose buildings follow
-their frontage; `TBGWAF_MAP=urban-merge` adds a wide branching avenue that
-merges into the artery, `TBGWAF_MAP=urban-elevated` (default) turns the artery into a
+The urban generator lays an oblique artery with angled avenues, cross
+streets and polygon blocks whose buildings follow their frontage.
+The seed chooses the highway layout by default. `TBGWAF_MAP=urban-merge`
+adds a wide branching avenue that merges into the artery.
+`TBGWAF_MAP=urban-elevated` turns the artery into a
 true overpass (ramps up, crosses on pier bents with usable ground beneath,
 ramps back down; the branch becomes an on-ramp merging mid-deck), and
 `TBGWAF_MAP=hilly` selects rolling hills. Every elevated span carries
@@ -52,9 +53,27 @@ by a crossbeam cap; shafts stand on stepped footings and are real obstacles
 tune artery count/width, local-street width/skew and elevation through
 `MapGeneratorConfig` / `map.generate`. Some seeds (`extraArteries`, 0–2 drawn
 per seed) widen one or two avenues into extra arteries beside the main one,
-two or three in all; they run parallel to it, so they never cross its deck,
-and each always ramps through the levels it meets. Press **N** in-game to toggle a debug
-overlay of the navmesh's walkable-cell boundaries.
+two or three in all. They run parallel to it and ramp through raised levels.
+Press **N** in-game to show the navmesh's walkable-cell boundaries.
+
+**Urban** seed **9** has a river and seed **49** has a shore. Try
+`?map=urban&seed=9` or `?map=urban&seed=49` on the web. For the same
+native maps set `TBGWAF_MAP=urban-auto-x1` and `TBGWAF_MAP_SEED=9` or `49`.
+Scenarios use `generate: {type: urban, seed: 9}`. On cities with terrain
+and a single unbranched, at-grade highway, the seed can turn one level into
+an 11 m wide channel or a straight quay. The highway crosses the channel
+on a flat, destructible bridge or ends at the quay. Other streets stop
+short of the banks. The water and banks continue into the haze beyond the
+playable circle for rendering only. Set `features: {water: off}` in a
+scenario to keep all terrain steps dry.
+
+On these maps **N** cycles through 0.5 m depth bands, the navmesh and
+the normal view. Cyan marks the 0.55 m deep shelf and red marks the
+2.8 m deep bed. Figures wade at half speed in up to
+1 m of water. Deeper water is lethal and excluded from routes. A final
+step off the shelf or a bridge collapse can still drop a figure in.
+Waves and sinking debris advance during execution and pause between turns.
+The settled level stays fixed when a bridge or wall collapses.
 
 Choose **Oil Rig** in Map Select, use `?map=oil-rig&seed=7` on the web,
 or set `TBGWAF_MAP=oil-rig` for native play. Scenarios use
@@ -65,10 +84,11 @@ machinery, windows and cabin layouts. Deck edges stop movement and the
 sea is impassable. Losing the floor under a figure is fatal, even when
 another deck breaks the fall.
 
-Every arterial city has **terrain levels** (issue #155): 1–3 map-spanning
-raised levels, drawn per seed. Each level is a straight step across the whole
-map, roughly across the artery: everything on one side rises 1–5 figure
-heights behind a sheer concrete cliff. The levels are drawn like the
+Arterial cities draw 1–3 map-spanning **terrain levels** (issue #155).
+The edges bend through the blocks and run straight where they cross the
+artery. A raised level lifts one side by 1–5 figure heights behind a sheer
+concrete cliff. Rivers follow those same edges with vertical steps down
+to a wading shelf and a flat bed, then back up the far bank. The levels are drawn like the
 buildings: each tier is an extruded polygon (flat top, vertical sides), a
 ramp through a level is a rectangular cutout exactly the width of its
 pavement, and a stair is one extruded trapezoid (a straight flight and a flat

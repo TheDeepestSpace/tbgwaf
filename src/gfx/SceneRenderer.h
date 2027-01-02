@@ -183,6 +183,7 @@ struct PaneOverlays {
   // BuildPaneOverlays; the app's debug toggle / the map golden harness
   // supply a mesh built over the whole scene.
   const tactics::NavMesh* navMeshDebug = nullptr;
+  bool waterDepthDebug = false;
   // Jev-vs-Jev spectator view: draw both teams' FOV cones (each team's
   // overlap flattened separately, so Blue/Red overlap still reads). Callers
   // also pass fogActive=false so every figure is drawn.
@@ -269,6 +270,7 @@ class SceneRenderer {
  private:
   Shader unlitShader_;
   Shader litShader_;
+  Shader waterShader_;
   Shader figureLitShader_;
   Shader colorShader_;
   Shader coneSurfaceShader_;
@@ -417,6 +419,7 @@ class SceneRenderer {
   // reuse the same storage address (e.g. stack-allocated GameLogic
   // instances), which an address key would mistake for "unchanged".
   LitTriangleMesh terrainMesh_;
+  LitTriangleMesh waterMesh_;
   LitTriangleMesh terrainRaisedMesh_;  // Concrete level tops and cliff faces of a city.
   // Slabs restoring the level over each tunnel bore (issue #156), grouped
   // by roof walk-surface index so the camera see-through pass can skip a

@@ -79,6 +79,7 @@ set(GAME_LOGIC_SOURCES
   src/game/Collapse.cpp
   src/game/Geometry.cpp
   src/game/MapGenerator.cpp
+  src/game/Water.cpp
   src/game/OilRig.cpp
   src/game/NavMesh.cpp
   src/game/Traversal.cpp
@@ -310,6 +311,10 @@ else()
   add_executable(tactics_oil_rig_tests tests/oil_rig_tests.cpp)
   target_link_libraries(tactics_oil_rig_tests PRIVATE tactics_logic)
   add_test(NAME oil_rig_tests COMMAND tactics_oil_rig_tests)
+
+  add_executable(tactics_water_tests tests/water_tests.cpp)
+  target_link_libraries(tactics_water_tests PRIVATE tactics_figure)
+  add_test(NAME water_tests COMMAND tactics_water_tests)
 
   add_executable(tactics_urban_terrain_tests tests/urban_terrain_tests.cpp)
   target_link_libraries(tactics_urban_terrain_tests PRIVATE tactics_logic)

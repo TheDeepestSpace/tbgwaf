@@ -445,7 +445,7 @@ void RemoteClient::ApplyState(const Json& state, bool roundEnded) {
     } else if (u.alive) {
       // First seen already down (it fell while hidden): render it settled on
       // the ground, not mid-fall.
-      u.knockdownElapsed = constants::kKnockdownMaxSeconds;
+      u.knockdownElapsed = constants::FallWindow(game_->GetScene().ground);
       u.knockdownDrop = std::max(
           0.0f, u.position.y - (u.traversal.Active()
                                     ? tactics::SupportBelow(game_->GetScene(), u.position)
@@ -682,7 +682,7 @@ void RemoteClient::PosePlayback(GameSnapshot* snapOut, const Playback& pb, float
       // Died while out of our view and only now re-entered it: nobody saw the
       // fall, so show the settled pose instead of replaying the ragdoll.
       u.alive = false;
-      u.knockdownElapsed = constants::kKnockdownMaxSeconds;
+      u.knockdownElapsed = constants::FallWindow(game_->GetScene().ground);
       u.knockdownAxis = glm::length(sa->knockdownAxis) > 1e-3f
                             ? sa->knockdownAxis
                             : glm::vec3(std::sin(yaw), 0.0f, -std::cos(yaw));
@@ -727,7 +727,7 @@ void RemoteClient::PosePlayback(GameSnapshot* snapOut, const Playback& pb, float
       // the figure was hit in, so mutating them re-seeds its trajectory.
       if (u.knockdownElapsed >= 0.0f) {
         u.knockdownElapsed =
-            std::min(u.knockdownElapsed + dt, constants::kKnockdownMaxSeconds);
+            std::min(u.knockdownElapsed + dt, constants::FallWindow(game_->GetScene().ground));
       }
       continue;
     }

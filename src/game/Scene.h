@@ -32,7 +32,7 @@ struct TerrainWall {
   glm::vec2 origin{0.0f}, dir{1.0f, 0.0f};
   glm::vec2 raisedNormal{0.0f, 1.0f};
   glm::vec2 lineOrigin{0.0f};  // A point on the edge (== origin).
-  float rise = 0.0f;
+  float rise = 0.0f;  // Signed step along raisedNormal. Negative steps descend into water.
   std::vector<glm::vec2> points;
   std::vector<TerrainAccess> accesses;
 };

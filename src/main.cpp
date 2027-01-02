@@ -1195,7 +1195,8 @@ int main() {
   // Navmesh boundary debug overlay ('N' toggles it): a full-map navmesh
   // built on first use (GameLogic's own is windowed per move, so the debug
   // view meshes the whole scene itself).
-  bool showNavMeshDebug = false;
+  enum class TerrainDebug { Off, Depth, NavMesh };
+  TerrainDebug terrainDebug = TerrainDebug::Off;
   bool navMeshDebugBuilt = false;
   tactics::NavMesh navMeshDebug;
 
@@ -1568,7 +1569,7 @@ int main() {
     timeline.Reset(game);
     for (auto& playback : timelinePlayback) playback.Reset();
     navMeshDebugBuilt = false;
-    showNavMeshDebug = false;
+    terrainDebug = TerrainDebug::Off;
     for (auto& camera : cameras) FitCameraToBuilderScene(&camera, bs);
     builderStatus.clear();
     // Builder play is local to this instance: no peer sync to wait for.
@@ -1590,7 +1591,7 @@ int main() {
     timeline.Reset(game);
     for (auto& playback : timelinePlayback) playback.Reset();
     navMeshDebugBuilt = false;
-    showNavMeshDebug = false;
+    terrainDebug = TerrainDebug::Off;
     lastSentState.clear();
     forceBroadcast = isSimulator;
 #ifdef __EMSCRIPTEN__
@@ -1812,7 +1813,7 @@ int main() {
       forceBroadcast = isSimulator;
       awaitingPeerSync = false;
       navMeshDebugBuilt = false;
-      showNavMeshDebug = false;
+      terrainDebug = TerrainDebug::Off;
     }
     // Track our own canvas element's CSS size (half the page per canvas).
     if (networked) {
@@ -2026,7 +2027,7 @@ int main() {
             timeline.Reset(game);
             for (auto& playback : timelinePlayback) playback.Reset();
             navMeshDebugBuilt = false;
-            showNavMeshDebug = false;
+            terrainDebug = TerrainDebug::Off;
           }
         } else if (msg.size() > 2 && (msg[0] == 'S' || msg[0] == 'P') && msg[1] == ' ') {
           GameSnapshot snap;
@@ -2297,9 +2298,16 @@ int main() {
                  !event.key.repeat && !ImGui::GetIO().WantCaptureKeyboard) {
         halfSpeedToggleRequested = true;  // Replay half-speed shortcut.
       } else if (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_n &&
-                 !ImGui::GetIO().WantCaptureKeyboard) {
-        showNavMeshDebug = !showNavMeshDebug;
-        if (showNavMeshDebug && !navMeshDebugBuilt) {
+                 !event.key.repeat && !ImGui::GetIO().WantCaptureKeyboard) {
+        // Dense urban nav cells obscure the shallow shelf. Show depth
+        // separately, without building a whole-city mesh for that view.
+        if (terrainDebug == TerrainDebug::Off && game.GetScene().ground.HasWater()) {
+          terrainDebug = TerrainDebug::Depth;
+        } else {
+          terrainDebug = terrainDebug == TerrainDebug::NavMesh ? TerrainDebug::Off
+                                                               : TerrainDebug::NavMesh;
+        }
+        if (terrainDebug == TerrainDebug::NavMesh && !navMeshDebugBuilt) {
           navMeshDebug.Build(game.GetScene().obstacles, game.GetScene().mapHalfExtent,
                              tactics::constants::kAgentRadius, &game.GetScene().ground,
                              &game.GetScene().walkSurfaces, &game.GetScene().terrainTunnels);
@@ -3037,7 +3045,7 @@ int main() {
             timeline.Reset(game);
             for (auto& playback : timelinePlayback) playback.Reset();
             navMeshDebugBuilt = false;
-            showNavMeshDebug = false;
+            terrainDebug = TerrainDebug::Off;
           } else {
 #ifdef __EMSCRIPTEN__
             tbgwaf_channel_post("N");
@@ -3754,7 +3762,8 @@ int main() {
       // No hover marker over a replay: it belongs to live move planning.
       if (hasHoveredGroundPoint && !replayActive[pane]) hover = hoveredGroundPoint;
       gfx::PaneOverlays overlays = gfx::BuildPaneOverlays(*paneGame[pane], paneTeam(pane), hover);
-      if (showNavMeshDebug) overlays.navMeshDebug = &navMeshDebug;
+      overlays.waterDepthDebug = terrainDebug == TerrainDebug::Depth;
+      if (terrainDebug == TerrainDebug::NavMesh) overlays.navMeshDebug = &navMeshDebug;
       overlays.spectatorFov = spectator || builderHotseat || matchOver;
       renderer.RenderPane(*paneGame[pane], paneTeam(pane), fogActive, paneVisibility[pane],
                           cameras[pane], rect.x, 0, rect.width, windowHeight, overlays, 0,

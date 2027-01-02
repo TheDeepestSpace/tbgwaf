@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <vector>
 
@@ -190,6 +191,8 @@ struct ReachField {
   // Exact point prices the grid cannot hold: crossing landings within the
   // budget, (x, y, z) and cost in w. Admits takes a short hop from them.
   std::vector<glm::vec4> seeds;
+  // The contour and the click test also price fractional steps between nodes.
+  float waterLevel = -std::numeric_limits<float>::infinity();
   // True when the move boundary drawn from this field contains `p`, i.e. a
   // click there is a destination the planner must accept. Unlike
   // CoversPoint (nearest node), this prices the point itself: the bilinear
@@ -310,7 +313,7 @@ class NavMesh {
   const std::vector<TraversalSpan>& TraversalSpans() const { return spans_; }
 
   // World-space Y of the ground at (x, z): the terrain height (0 when flat).
-  float SurfaceY(const NavCell&, float x, float z) const { return ground_.HeightAt(x, z); }
+  float SurfaceY(const NavCell&, float x, float z) const { return WalkHeight(x, z); }
 
   // Highest/nearest explicit surface at XZ for a supplied elevation hint;
   // returns terrain height when no walk-surface is selected.
@@ -443,6 +446,11 @@ class NavMesh {
   std::vector<std::vector<int>> neighbors_;      // neighbors_[cellIndex] = adjacent cell indices.
   std::vector<AABB> paddedFootprints_;           // Agent-radius-inflated obstacle footprints.
   NavRegion region_;
+  // Bank-height bridges share the walking layer with the road. There is
+  // no second walkable layer under them. Keep exact live footprints here
+  // so a fracture removes footing without ever raising the riverbed.
+  float WalkHeight(float x, float z) const;
+  std::vector<int> bridges_;
   HeightField ground_;                            // Empty = flat ground at y 0.
   std::vector<WalkSurface> walkSurfaces_;
   struct SurfaceBlocker {
@@ -454,6 +462,10 @@ class NavMesh {
   };
   std::vector<std::vector<SurfaceBlocker>> surfaceBlockers_;
   std::vector<std::vector<glm::vec2>> paddedPolygons_;
+  // Lazily filled corner-to-corner visibility for FindPolygonGroundPath,
+  // cleared by Build. Meshes with more corners (16 MB of cache) go uncached.
+  static constexpr size_t kMaxCachedSightCorners = 4096;
+  mutable std::vector<std::vector<uint8_t>> sightCache_;
   // Per padded polygon: how far inside the outline the visible face sits
   // (the pad it was expanded by; 0 for low-deck headroom blockers).
   std::vector<float> paddedPolygonPad_;

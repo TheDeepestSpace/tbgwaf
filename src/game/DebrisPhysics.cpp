@@ -100,6 +100,7 @@ struct Body {
   bool isDynamic = false;
   bool light = false;         // Litter: moves nothing heavier than itself.
   bool asleep = false;
+  float immersed = 0.0f;      // Time in the water, on the fixed simulation clock.
   float quiet = 0.0f;         // Seconds below the sleep thresholds.
   float still = 0.0f;         // Seconds within a hair of refX / refQ (jitter is not motion).
   glm::vec3 refX{0.0f};
@@ -738,9 +739,24 @@ std::vector<DebrisTrack> SimulateDebris(const DebrisWorldDesc& world,
       if (vn < -kRestitutionSpeed) c.targetV = std::max(c.targetV, -kRestitution * vn);
     }
 
-    // Gravity.
+    // Drag converges to a bounded terminal velocity before the normal
+    // contact solve. A damped heave and roll die away after entry, so
+    // settled chunks sleep on the bed just as they do on dry ground.
     for (int i = 1; i <= dynamicCount; ++i) {
-      if (live(bodies[i])) bodies[i].v.y -= kGravity * kDt;
+      Body& b = bodies[i];
+      if (!live(b)) continue;
+      if (!world.ground || b.x.y >= world.ground->waterLevel) {
+        b.v.y -= kGravity * kDt;
+        b.immersed = 0.0f;
+        continue;
+      }
+      b.immersed += kDt;
+      const float fade = std::max(0.0f, 1.0f - b.immersed / 2.5f);
+      const float heave = fade * std::sin(6.0f * b.immersed);
+      const float sink = b.light ? 0.23f : 0.32f;
+      const glm::vec3 drift(0, 0.55f * heave - sink, 0.08f * fade);
+      b.v = glm::mix(b.v, drift, 16.0f * kDt);
+      b.w = glm::mix(b.w, glm::vec3(0.45f * heave, 0, 0.12f * fade), 5.0f * kDt);
     }
 
     // --- Solve.

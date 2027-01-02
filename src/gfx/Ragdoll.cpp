@@ -671,7 +671,10 @@ Trajectory Simulate(const Unit& unit) {
   size_t nextImpact = 0;
   // Run until body and (dropped) gun are at rest, up to the cap: a fall from
   // an obstacle top takes a while.
-  for (int step = 0; step < kMaxSimSteps; ++step) {
+  const int maxSteps = Terrain().HasWater()
+      ? static_cast<int>(std::lround(tactics::constants::kWaterFallSeconds / kRagdollStep))
+      : kMaxSimSteps;
+  for (int step = 0; step < maxSteps; ++step) {
     while (nextImpact < impacts.size() &&
            std::lround(impacts[nextImpact].at / kRagdollStep) <= step) {
       const glm::vec3 hitDir = shotDir(impacts[nextImpact].axis);
@@ -695,7 +698,12 @@ Trajectory Simulate(const Unit& unit) {
     }
     if (still >= kSleepSteps && (!drops || gunAsleep) && nextImpact >= impacts.size()) break;
     if (drops && !gunAsleep) {
-      gunVel.y -= kGravity * kRagdollStep;
+      if (gunPos.y < Terrain().waterLevel) {
+        gunVel = glm::mix(gunVel, glm::vec3(0, -0.6f, 0), 0.24f);
+        gunSpin *= 0.93f;
+      } else {
+        gunVel.y -= kGravity * kRagdollStep;
+      }
       const float gunRefY = gunPos.y;
       gunPos += gunVel * kRagdollStep;
       {
@@ -755,9 +763,15 @@ Trajectory Simulate(const Unit& unit) {
       continue;
     }
     for (int i = 0; i < kRagJointCount; ++i) {
-      const glm::vec3 vel = (pos[i] - prev[i]) * kAirDamping;
+      const glm::vec3 delta = pos[i] - prev[i];
       prev[i] = pos[i];
-      pos[i] += vel + glm::vec3(0.0f, -kGravity, 0.0f) * (kRagdollStep * kRagdollStep);
+      if (pos[i].y < Terrain().waterLevel) {
+        // Submerged joints brake independently. Above-water limbs keep
+        // tipping the body until it is fully immersed.
+        pos[i] += glm::mix(delta, glm::vec3(0, -0.38f, 0) * kRagdollStep, 0.24f);
+      } else {
+        pos[i] += delta * kAirDamping + glm::vec3(0, -kGravity, 0) * (kRagdollStep * kRagdollStep);
+      }
     }
     for (int it = 0; it < kConstraintIterations; ++it) {
       for (const Link& l : Links()) {
@@ -919,7 +933,7 @@ void SetRagdollGround(const std::vector<tactics::WalkSurface>& surfaces,
       surfaces.size() == cur.size() && terrain.heights == Terrain().heights &&
       terrain.nx == Terrain().nx && terrain.nz == Terrain().nz &&
       terrain.minX == Terrain().minX && terrain.minZ == Terrain().minZ &&
-      terrain.step == Terrain().step &&
+      terrain.step == Terrain().step && terrain.waterLevel == Terrain().waterLevel &&
       std::equal(surfaces.begin(), surfaces.end(), cur.begin(),
                  [](const tactics::WalkSurface& a, const Walkable& b) {
                    return a.vertices == b.surface.vertices;

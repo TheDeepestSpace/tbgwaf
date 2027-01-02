@@ -189,7 +189,7 @@ bool RouteToward(const GameLogic& game, const Unit& actor, const glm::vec3& goal
       const auto* ride = RideAtSegment(rides, i);
       const float length = SegmentCost(glm::length(segment), ride, actor.runSpeed);
       if (walked + length >= along) {
-        if (ride) return path[i + (walked + length <= budget ? 1 : 0)];
+        if (ride && !ride->Wading()) return path[i + (walked + length <= budget ? 1 : 0)];
         return path[i] + segment * ((along - walked) / std::max(length, 1e-4f));
       }
       walked += length;

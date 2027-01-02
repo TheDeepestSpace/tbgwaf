@@ -1,0 +1,18 @@
+name: water_shore
+tags: [water, movement]
+description: Drop from the quay and wade parallel to the shoreline.
+map:
+  generate: {type: urban, seed: 49}
+camera: {target: [54, -14], zoom: -147}
+units:
+  - {id: 0, team: blue, position: [50, 0, -18], facing_degrees: 0}
+  - {id: 1, team: red, position: [51, 0, -8], facing_degrees: -90}
+script:
+  - {action: move, actor: 0, destination: [53.8, -0.85, -18]}
+  - {action: pass, actor: 1}
+  - {action: commit}
+  - assert: {unit: 0, position: [53.8, -0.85, -18]}
+  - {action: move, actor: 0, destination: [56, -0.85, -9.5]}
+  - {action: pass, actor: 1}
+  - {action: commit}
+  - assert: {unit: 0, position: [56, -0.85, -9.5], alive: true}

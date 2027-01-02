@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <vector>
 
 #include <glm/glm.hpp>
@@ -444,6 +445,14 @@ struct HeightField {
   int nx = 0, nz = 0;  // Samples (grid vertices) per axis.
   std::vector<float> heights;  // nz rows of nx samples.
 
+  // One connected urban basin, settled once at generation. The oil rig's
+  // open sea has no bed and keeps its separate deck-only movement rules.
+  float waterLevel = -std::numeric_limits<float>::infinity();
+  bool HasWater() const { return std::isfinite(waterLevel); }
+  static constexpr float kWadeDepth = 1.0f;
+  bool TooDeep(float feetY) const { return feetY < waterLevel - kWadeDepth; }
+  float Depth(float x, float z) const { return std::max(0.0f, waterLevel - HeightAt(x, z)); }
+
   bool Empty() const { return heights.empty(); }
 
   float At(int ix, int iz) const {
@@ -571,6 +580,10 @@ constexpr float kKnockdownDuration = 0.4f;  // Seconds for the rigid (non-ragdol
 // the match is over), so a fall cut short by the end of a round freezes and
 // resumes with the next one.
 constexpr float kKnockdownMaxSeconds = 5.0f;
+constexpr float kWaterFallSeconds = 12.0f;
+inline float FallWindow(const HeightField& ground) {
+  return ground.HasWater() ? kWaterFallSeconds : kKnockdownMaxSeconds;
+}
 // Visual-only figure animation (procedural humanoid, see gfx/SceneRenderer):
 // the walk cycle is driven by distance travelled -- one full stride cycle
 // (both legs) per kWalkStrideLength world units, so limbs stay in step with

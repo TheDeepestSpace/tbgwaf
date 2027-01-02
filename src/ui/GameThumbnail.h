@@ -106,7 +106,7 @@ inline void RenderGameThumbnail(gfx::SceneRenderer& renderer, const tactics::net
     u.walkBlend = 0.0f;
     u.shootElapsed = -1.0f;
     if (!u.alive) {
-      u.knockdownElapsed = tactics::constants::kKnockdownMaxSeconds;
+      u.knockdownElapsed = tactics::constants::FallWindow(preview.GetScene().ground);
       u.knockdownDrop = std::max(
           0.0f, u.position.y - preview.GetScene().ground.HeightAt(u.position.x, u.position.z));
     }

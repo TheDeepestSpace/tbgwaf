@@ -25,6 +25,7 @@ uint32_t currentSeed = 0;
 MapGeneratorConfig TerrainConfig() {
   MapGeneratorConfig c = OldSizeConfig();
   c.features.terrain.mode = FeatureMode::On;
+  c.features.water.mode = FeatureMode::Off;  // These sweeps exercise raised steps and stairs.
   c.elevatedHighway = OverpassMode::Off;
   c.maxZiplinesPerBlock = 0;
   return c;
@@ -820,6 +821,7 @@ void TestTerrainTunnels() {
   // stand on the roof, not on the road in the tunnel below.
   MapGeneratorConfig city;
   city.features.terrain.mode = FeatureMode::On;
+  city.features.water.mode = FeatureMode::Off;  // Keep the tunnel under the test block.
   currentSeed = 4;
   const Scene s = GenerateUrbanMap(4, city);
   int overBore = 0;
@@ -915,11 +917,12 @@ void TestNoWalkableCliffLinksSeeds(uint32_t lo, uint32_t hi) {
     for (float x = -lim; x < lim; x += 0.5f) {
       for (float z = -lim; z < lim; z += 0.5f) {
         if (!nav.IsWalkable(x, z)) continue;
-        const float y = s.ground.HeightAt(x, z);
+        // A bridge is walkable at deck height above a stepped bed.
+        const float y = nav.SurfaceY({}, x, z);
         for (const glm::vec2 d : {glm::vec2(0.5f, 0.0f), glm::vec2(0.0f, 0.5f)}) {
           if (!nav.IsWalkable(x + d.x, z + d.y)) continue;
           ++checked;
-          CHECK(std::fabs(y - s.ground.HeightAt(x + d.x, z + d.y)) < 1.2f);
+          CHECK(std::fabs(y - nav.SurfaceY({}, x + d.x, z + d.y)) < 1.2f);
         }
       }
     }

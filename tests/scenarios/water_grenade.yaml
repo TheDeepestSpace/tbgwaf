@@ -1,0 +1,15 @@
+name: water_grenade
+tags: [water, grenade, combat]
+description: A submerged grenade detonates beside Red without harming the bank or the defender.
+map:
+  generate: {type: urban, seed: 9}
+camera: {target: [32, 6], zoom: -156}
+units:
+  - {id: 0, team: blue, position: [26, 0, 6], facing_degrees: 0}
+  - {id: 1, team: red, position: [31, 0, 6.5], facing_degrees: 180}
+script:
+  - {action: throw, actor: 0, at: [33, -0.4, 6]}
+  - {action: pass, actor: 1}
+  - {action: commit}
+  - assert: {unit: 1, alive: true}
+  - assert: {round: 2}

@@ -1,0 +1,18 @@
+name: water_river
+tags: [water, movement]
+description: Walk along the west bank, then cross the intact flat bridge.
+map:
+  generate: {type: urban, seed: 9}
+camera: {target: [37, 21], zoom: -135}
+units:
+  - {id: 0, team: blue, position: [31, 0, 29], facing_degrees: -90}
+  - {id: 1, team: red, position: [46, 0, 26], facing_degrees: 180}
+script:
+  - {action: move, actor: 0, destination: [30, 0, 18]}
+  - {action: pass, actor: 1}
+  - {action: commit}
+  - assert: {unit: 0, position: [30, 0, 18]}
+  - {action: move, actor: 0, destination: [46, 0, 18]}
+  - {action: pass, actor: 1}
+  - {action: commit}
+  - assert: {unit: 0, position: [46, 0, 18], alive: true}

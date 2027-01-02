@@ -56,6 +56,8 @@ struct UrbanFeatures {
   FeatureToggle curbs;
   FeatureToggle furniture;
   FeatureToggle terrain{FeatureMode::On, 0.5f};
+  // At-grade, unbranched arteries can cross a sunken level or end at a quay.
+  FeatureToggle water;
   FeatureToggle interiors;
   FeatureToggle rail;
   // Facade openings (issue #152): windows/doors as decals, entrance stoops
@@ -67,7 +69,7 @@ struct UrbanFeatures {
 };
 
 // Name lookups for scenario YAML / env plumbing. UrbanFeatureByName takes
-// lanes/curbs/furniture/terrain/interiors/rail/facades/trees; both return
+// lanes/curbs/furniture/terrain/water/interiors/rail/facades/trees; both return
 // null/false for an unknown name. ParseFeatureMode takes auto/off/on.
 FeatureToggle* UrbanFeatureByName(UrbanFeatures* features, const std::string& name);
 bool ParseFeatureMode(const std::string& text, FeatureMode* mode);

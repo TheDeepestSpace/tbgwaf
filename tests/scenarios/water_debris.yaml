@@ -1,0 +1,21 @@
+name: water_debris
+tags: [water, bomb, destruction, physics]
+description: The quay wall breaks toward the channel late in the round. Fragments hang in the water through planning and keep sinking next turn.
+map:
+  generate: {type: urban, seed: 9}
+  obstacles:
+    - {center: [31.3, 31], half_extent: [0.22, 3.2], height: 4.5}
+camera: {target: [34, 31], zoom: -153}
+units:
+  - {id: 0, team: blue, position: [30, 0, 22], facing_degrees: 45}
+  - {id: 1, team: red, position: [45, 0, 31], facing_degrees: 180}
+script:
+  - {action: bomb, position: [30, 1.7, 31], radius: 5, at: 3.5}
+  - {action: pass, actor: 0}
+  - {action: pass, actor: 1}
+  - {action: commit}
+  - assert: {round: 2}
+  - {action: pass, actor: 0}
+  - {action: pass, actor: 1}
+  - {action: commit}
+  - assert: {round: 3}

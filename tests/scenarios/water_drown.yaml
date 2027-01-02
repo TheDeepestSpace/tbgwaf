@@ -1,0 +1,18 @@
+name: water_drown
+tags: [water, movement, physics]
+description: A final step off the shallow shelf drowns a figure. The channel has no walking route.
+map:
+  generate: {type: urban, seed: 9}
+camera: {target: [35, 31], zoom: -156}
+units:
+  - {id: 0, team: blue, position: [31, 0, 31], facing_degrees: 0}
+  - {id: 1, team: red, position: [45, 0, 31], facing_degrees: 180}
+  - {id: 2, team: blue, position: [30, 0, 24], facing_degrees: 0}
+script:
+  - {action: move, actor: 0, destination: [38, -3.1, 31], expect_unreachable: true}
+  - {action: move, actor: 0, destination: [35.55, -3.1, 31]}
+  - {action: pass, actor: 1}
+  - {action: pass, actor: 2}
+  - {action: commit}
+  - assert: {unit: 0, alive: false}
+  - assert: {round: 2}

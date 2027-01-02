@@ -333,6 +333,7 @@ class GameLogic {
   // Seconds into the executing round (also valid during replay playback);
   // the renderer replays debris flights against it.
   float ExecutionElapsed() const { return executionElapsed_; }
+  double ExecutionClock() const;  // Cumulative resolution seconds, frozen while planning.
 
   // --- Neutral flag objective (CTF part 1). A living figure whose move
   // passes through the flag's spot (anywhere along its path, not just where
@@ -1167,7 +1168,7 @@ class GameLogic {
   float RayReach(const glm::vec3& muzzle, const glm::vec3& ray) const;
   // Shoot beat start/re-trigger; `sinceShot` is how long ago the bullet left.
   static void PlayShootBeat(Unit& shooter, float aimYaw, float sinceShot = 0.0f);
-  static bool IsFalling(const Unit& unit);  // Downed and still mid-fall.
+  bool IsFalling(const Unit& unit) const;  // Downed and still mid-fall.
   void KnockDown(Unit& target, const glm::vec3& dir, bool blast = false, float push = 1.0f);
 
   float RollShot();
@@ -1311,9 +1312,6 @@ class GameLogic {
     double due = 0.0;
   };
   std::vector<PendingWorldChange> pendingWorld_;
-  // Seconds of round execution since the match began: whole rounds played
-  // plus the running round's clock. Stands still between rounds.
-  double ExecutionClock() const;
   // Stamps and applies `change` now (the body of ApplyWorldChange).
   bool ApplyWorldChangeNow(WorldChange change);
   // Applies the pending changes whose moment the clock has reached.

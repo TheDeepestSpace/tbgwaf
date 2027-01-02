@@ -50,6 +50,10 @@ enum Bone {
 };
 using BoneMatrices = std::array<glm::mat4, BoneCount>;
 
+// The shapes BuildFigure draws, for screen-space framing (HUD tracker
+// rectangles). A weapon dropped by a downed figure is left out.
+std::vector<tactics::BodyShape> FigureShapes(const tactics::Unit& unit);
+
 struct FigurePose {
   BoneMatrices local;  // Relative to the parent, pelvis in world space.
   BoneMatrices World() const;

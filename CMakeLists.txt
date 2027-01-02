@@ -142,6 +142,7 @@ add_library(tactics_figure STATIC
   src/gfx/FigureRig.cpp
   src/gfx/FigureSkin.cpp
   src/gfx/Ragdoll.cpp
+  src/gfx/RagdollBodyLocator.cpp
 )
 target_link_libraries(tactics_figure PUBLIC tactics_logic glm::glm)
 
@@ -361,7 +362,8 @@ else()
 
   add_library(tactics_scenario STATIC tests/scenario/Scenario.cpp)
   target_include_directories(tactics_scenario PUBLIC src tests)
-  target_link_libraries(tactics_scenario PUBLIC tactics_logic tactics_net tactics_figure yaml-cpp::yaml-cpp)
+  target_link_libraries(tactics_scenario PUBLIC tactics_logic tactics_net tactics_figure
+                        yaml-cpp::yaml-cpp)
 
   add_executable(tactics_scenario_tests tests/scenario_tests.cpp)
   target_include_directories(tactics_scenario_tests PRIVATE src tests)

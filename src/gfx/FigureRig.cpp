@@ -672,7 +672,14 @@ FigurePose Animate(const Unit& unit, bool unarmed) {
   float bob = glm::mix(kIdleBobHeight * SampleLoop(kIdleBob, idlePhase),
                        kWalkBobHeight * SampleLoop(kWalkBob, unit.walkPhase), walk);
 
-  const RidePose ride = SampleRidePose(unit);
+  RidePose ride = SampleRidePose(unit);
+  // Wall ladder (issue #559): 0..1 how firmly the figure is on the rungs
+  // (mount at the foot, over the lip at the top); the weapon is slung as
+  // for a zipline ride while both hands climb.
+  const bool ladder =
+      unit.traversal.Active() && unit.traversal.link.kind == tactics::TraversalKind::Ladder;
+  const float grip = ladder ? unit.traversal.link.LadderGrip(unit.traversal.phase) : 0.0f;
+  ride.armsUp = std::max(ride.armsUp, grip);
   float leftHip = leftHipWalk, rightHip = rightHipWalk;
   float leftKnee = leftKneeWalk, rightKnee = rightKneeWalk;
   // Stair climb (issue #160): unit.climbBlend eases in while the figure
@@ -994,6 +1001,31 @@ FigurePose Animate(const Unit& unit, bool unarmed) {
     legYaw = 0.0f;
     if (unit.HandsOnLedge()) shot = {};
   }
+  // Ladder climb (issue #559): hand over hand, the opposite foot with each
+  // hand. Every limb holds its rung while the body rises past it, then
+  // reaches on to the next (a beat per two rungs), driven by height so
+  // climbing down plays the same cycle in reverse. Blends in and out with
+  // the grip (mount / swinging over the lip).
+  float ladderHandL = 0.0f, ladderHandR = 0.0f;
+  if (ladder) {
+    const float cycle = 2.0f * tactics::constants::kLadderRungSpacing;
+    const auto low = [&](float offset) {
+      const float u = glm::fract(unit.position.y / cycle + offset);
+      return u < 0.75f ? u / 0.75f : 1.0f - (u - 0.75f) / 0.25f;  // 0 = just reached up.
+    };
+    ladderHandL = low(0.0f);
+    ladderHandR = low(0.5f);
+    const float footL = ladderHandR, footR = ladderHandL;
+    leftHip = glm::mix(leftHip, glm::radians(glm::mix(78.0f, 12.0f, footL)), grip);
+    rightHip = glm::mix(rightHip, glm::radians(glm::mix(78.0f, 12.0f, footR)), grip);
+    leftKnee = glm::mix(leftKnee, glm::radians(glm::mix(-112.0f, -18.0f, footL)), grip);
+    rightKnee = glm::mix(rightKnee, glm::radians(glm::mix(-112.0f, -18.0f, footR)), grip);
+    coverPitch = glm::mix(coverPitch, glm::radians(8.0f), grip);
+    coverDrop *= 1.0f - grip;
+    bodyYaw = unit.facingYaw;
+    legYaw = 0.0f;
+    shot = {};
+  }
 
   const glm::mat4 hipFrame =
       YawFrame(unit.position + peekStep + glm::vec3(0.0f, bob + ride.lift - coverDrop, 0.0f),
@@ -1048,8 +1080,14 @@ FigurePose Animate(const Unit& unit, bool unarmed) {
 
   // The trolley's handle hangs as far down its strap as the arms can reach.
   const float handleY = ride.HandleY();
-  const glm::vec3 handleRight(0.04f, handleY, 0.14f);
-  const glm::vec3 handleLeft(0.04f, handleY, -0.14f);
+  glm::vec3 handleRight(0.04f, handleY, 0.14f);
+  glm::vec3 handleLeft(0.04f, handleY, -0.14f);
+  if (ladder) {
+    // Hands on the rails' rungs in front of the chest, at their cycle height.
+    constexpr float kTop = kShoulderHeight + 0.32f, kSpan = 0.42f;
+    handleLeft = glm::vec3(0.33f, kTop - kSpan * ladderHandL, -0.17f);
+    handleRight = glm::vec3(0.33f, kTop - kSpan * ladderHandR, 0.17f);
+  }
   Arm left, right;
   glm::mat4 gripFrame(1.0f);
   if (unarmed) {

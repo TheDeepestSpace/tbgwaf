@@ -1,0 +1,50 @@
+name: ladder_section_falls_with_figure
+tags: [physics, destruction, ladder, bomb]
+description: >
+  Issue #559: a figure parked on a ladder section rides it down when the wall behind it goes.
+  Blue0 stops on the rungs at 3.9 m (the second storey's section); next turn a bomb takes that
+  storey's wall, the section falls whole and Blue0 comes down with it. The ladder is no longer
+  a way up.
+
+map:
+  half_extent: 16
+  obstacles:
+    - {center: [0, 3], half_extent: [3, 3], height: 3}
+    - {center: [0, 3], half_extent: [3, 3], height: 6, base: 3}
+    - {center: [0, 3], half_extent: [3, 3], height: 9, base: 6}
+    - {center: [0, 3], half_extent: [3, 3], height: 12, base: 9}
+    - {center: [0, 3], half_extent: [3, 3], height: 15, base: 12}
+    - {center: [0, 3], half_extent: [3, 3], height: 18, base: 15, roof_slab: true}
+  ladders:
+    - {base: [0, 0], normal: [0, -1], roof: 18.05, storey: 3, caged: true}
+
+camera:
+  target: [0, -1]
+  zoom: 10
+  pitch_degrees: -32
+
+units:
+  - {id: 0, team: blue, position: [0, 0, -3], facing_degrees: 90}
+  - {id: 1, team: blue, position: [-13, 0, -13], facing_degrees: 0}
+  - {id: 2, team: red, position: [12, 0, 13], facing_degrees: 180}
+
+script:
+  - action: move
+    actor: 0
+    destination: [0, 18.05, 0.55]
+  - action: pass
+    actor: 1
+  - action: pass
+    actor: 2
+  - action: commit
+  - assert: {unit: 0, alive: true, position: [0, 3.89, -0.55], tolerance: 0.1}
+  - action: pass
+    actor: 1
+  - action: pass
+    actor: 2
+  - action: bomb
+    position: [0, 4.5, 0.4]
+    radius: 1.8
+    at: 1.0
+  - action: commit
+  - assert: {unit: 0, alive: false, comment: Came down with the section}

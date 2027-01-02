@@ -1,0 +1,39 @@
+name: ladder_section_falls
+tags: [physics, destruction, ladder, bomb]
+description: >
+  Issue #559: ladder sections are rigid metal, bolted to their own storey of wall. A bomb
+  takes out the wall behind the second storey: that section lets go and falls whole (it never
+  crumbles), tumbling down as one piece, while the sections on the intact wall stay put.
+
+map:
+  half_extent: 16
+  obstacles:
+    - {center: [0, 3], half_extent: [3, 3], height: 3}
+    - {center: [0, 3], half_extent: [3, 3], height: 6, base: 3}
+    - {center: [0, 3], half_extent: [3, 3], height: 9, base: 6}
+    - {center: [0, 3], half_extent: [3, 3], height: 12, base: 9}
+    - {center: [0, 3], half_extent: [3, 3], height: 15, base: 12}
+    - {center: [0, 3], half_extent: [3, 3], height: 18, base: 15, roof_slab: true}
+  ladders:
+    - {base: [0, 0], normal: [0, -1], roof: 18.05, storey: 3, caged: true}
+
+camera:
+  target: [0, -1]
+  zoom: 10
+  pitch_degrees: -32
+
+units:
+  - {id: 0, team: blue, position: [-12, 0, -12], facing_degrees: 0}
+  - {id: 1, team: red, position: [12, 0, 13], facing_degrees: 180}
+
+script:
+  - action: pass
+    actor: 0
+  - action: pass
+    actor: 1
+  - action: bomb
+    position: [0, 4.5, 0.4]
+    radius: 1.8
+    at: 1.0
+    comment: Goes off 1 s into the round against the second storey.
+  - action: commit

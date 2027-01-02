@@ -1,0 +1,27 @@
+name: ladder_caged_vs_open
+tags: [movement, visual, ladder]
+description: >
+  Issue #559: the two ladder styles side by side, close up -- caged (safety hoops and bars from
+  above head height) on the left block, open (rails and rungs only) on the right.
+
+map:
+  half_extent: 12
+  obstacles:
+    - {center: [-3.5, 3], half_extent: [2.5, 3], height: 9, roof_slab: true}
+    - {center: [3.5, 3], half_extent: [2.5, 3], height: 9, roof_slab: true}
+  ladders:
+    - {base: [-3.5, 0], normal: [0, -1], roof: 9.05, storey: 3, caged: true}
+    - {base: [3.5, 0], normal: [0, -1], roof: 9.05, storey: 3, caged: false}
+
+camera:
+  target: [0, -0.5]
+  zoom: -9
+  pitch_degrees: -25
+  yaw_degrees: -12
+
+units:
+  - {id: 0, team: blue, position: [0, 0, -4], facing_degrees: 90}
+  - {id: 1, team: red, position: [-10, 0, 10], facing_degrees: 0}
+
+script:
+  - assert: {unit: 0, position: [0, 0, -4], tolerance: 0.05}

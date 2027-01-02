@@ -303,8 +303,25 @@ class NavMesh {
   // re-prepares at the leg's own start (EnsureNavMeshFor(MoveChainEnd()))
   // before the frontier, the planner or the server's re-check use the mesh.
   bool TraversalsFrom(glm::vec3 start) const { return start == routeOrigin_; }
+  // With `ladderOverrun` (issue #559), a goal out of reach this turn but
+  // beyond a wall ladder the figure can mount within `budget` gets the leg up
+  // (or down) that ladder, ending at its far end: the climb carries over into
+  // the next turns. Its cost then exceeds `budget`, all of the excess on the
+  // final ladder crossing.
   bool FindMovePath(glm::vec3 start, glm::vec3 goal, float budget,
-                    std::vector<glm::vec3>* path, std::vector<PathRide>* rides) const;
+                    std::vector<glm::vec3>* path, std::vector<PathRide>* rides,
+                    bool ladderOverrun = false) const;
+  // Ladder climbs (issue #559) mounted within `budget` but not finished in
+  // it: the crossing and how far along it (0..1) the budget runs out -- the
+  // move boundary's mark across the ladder.
+  struct LadderReach {
+    TraversalLink link;
+    float phase = 0.0f;
+  };
+  std::vector<LadderReach> LadderReaches(float budget) const;
+  // Wall ladders (issue #559) the next PrepareTraversals links, as their up
+  // crossings (foot -> roof landing); see IntactLadderLinks (game/Ladder.h).
+  void SetLadderLinks(std::vector<TraversalLink> links) { ladderLinks_ = std::move(links); }
   // One representative crossing (mid-span) per entry of TraversalSpans().
   const std::vector<TraversalLink>& TraversalLinks() const { return links_; }
   const std::vector<TraversalSpan>& TraversalSpans() const { return spans_; }
@@ -432,6 +449,9 @@ class NavMesh {
     float bound = 0.0f;
   };
   SlidRoute Slide(const LinkRoute& route, glm::vec3 goal) const;
+  bool LadderOverrun(glm::vec3 goal, float budget, float walkAll, std::vector<glm::vec3>* path,
+                     std::vector<PathRide>* rides) const;
+  std::vector<TraversalLink> ladderLinks_;
   bool WalkSlid(const SlidRoute& slid, glm::vec3 goal, float* cost,
                 std::vector<glm::vec3>* path, std::vector<PathRide>* rides) const;
   glm::vec3 routeOrigin_{0.0f};

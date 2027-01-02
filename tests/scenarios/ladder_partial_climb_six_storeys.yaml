@@ -1,0 +1,54 @@
+name: ladder_partial_climb_six_storeys
+tags: [movement, ladder, multi-turn]
+description: >
+  Issue #559: a six-storey caged ladder takes several turns. The budget runs out part-way up
+  (3.9 m after the walk and mount); the figure stays on the rungs through planning -- it has
+  nothing to plan while its climb still fills the turn -- and climbs on 5 m a turn, reaching the
+  roof in the fifth.
+
+map:
+  half_extent: 16
+  obstacles:
+    - {center: [0, 3], half_extent: [3, 3], height: 3}
+    - {center: [0, 3], half_extent: [3, 3], height: 6, base: 3}
+    - {center: [0, 3], half_extent: [3, 3], height: 9, base: 6}
+    - {center: [0, 3], half_extent: [3, 3], height: 12, base: 9}
+    - {center: [0, 3], half_extent: [3, 3], height: 15, base: 12}
+    - {center: [0, 3], half_extent: [3, 3], height: 18, base: 15, roof_slab: true}
+  ladders:
+    - {base: [0, 0], normal: [0, -1], roof: 18.05, storey: 3, caged: true}
+
+camera:
+  target: [0, -1]
+  zoom: 10
+  pitch_degrees: -32
+
+units:
+  - {id: 0, team: blue, position: [0, 0, -3], facing_degrees: 90}
+  - {id: 1, team: red, position: [-13, 0, 13], facing_degrees: 0}
+
+script:
+  - action: move
+    actor: 0
+    destination: [0, 18.05, 0.55]
+  - action: pass
+    actor: 1
+  - action: commit
+  - assert: {unit: 0, position: [0, 3.89, -0.55], tolerance: 0.1, comment: Out of budget mid-ladder}
+  - action: pass
+    actor: 1
+  - action: commit
+  - assert: {unit: 0, position: [0, 8.89, -0.55], tolerance: 0.1, comment: Climbed on next turn}
+  - action: pass
+    actor: 1
+  - action: commit
+  - assert: {unit: 0, position: [0, 13.89, -0.55], tolerance: 0.1}
+  - action: pass
+    actor: 1
+  - action: commit
+  - action: pass
+    actor: 0
+  - action: pass
+    actor: 1
+  - action: commit
+  - assert: {unit: 0, position: [0, 18.05, 0.55], tolerance: 0.05, comment: Over the top onto the roof}

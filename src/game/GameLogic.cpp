@@ -10,6 +10,7 @@
 #include "game/ActionChain.h"
 #include "game/Collapse.h"
 #include "game/Geometry.h"
+#include "game/Ladder.h"
 #include "game/Raycast.h"
 
 namespace tactics {
@@ -674,6 +675,7 @@ void GameLogic::EnsureNavMeshFor(const Unit& mover, const glm::vec3& origin) {
     navMesh_.Build(scene_.obstacles, region, constants::kAgentRadius, &scene_.ground,
                    &scene_.walkSurfaces, &scene_.terrainTunnels);
   }
+  navMesh_.SetLadderLinks(IntactLadderLinks(scene_));
   navMesh_.PrepareTraversals(scene_.obstacles, origin, mover.runSpeed,
                              mover.runSpeed * constants::kRoundDuration);
   navMeshUnitId_ = mover.id;
@@ -741,6 +743,14 @@ GameSnapshot GameLogic::ExportState() const {
 Scene GameLogic::BaseScene() const { return pristine_ ? *pristine_ : scene_; }
 
 void GameLogic::OnWorldChanged() {
+  // Ladder sections whose wall went let go and fall whole (issue #559),
+  // from the moment of the change that took the wall. A figure on one is
+  // knocked off below: its climb is no longer among the links.
+  if (!scene_.ladders.empty()) {
+    const int round = worldLog_.empty() ? roundNumber_ : worldLog_.back().round;
+    const float at = worldLog_.empty() ? 0.0f : worldLog_.back().at;
+    DetachLadderSections(&scene_, round, at);
+  }
   obstacleBounds_ = ObstacleBounds(scene_.obstacles);
   RebuildSightObstacles();
   navMesh_ = NavMesh();
@@ -1152,6 +1162,7 @@ bool GameLogic::SyncWorld(const std::vector<WorldChange>& log) {
       scene_.walkSurfaces = pristine_->walkSurfaces;
       scene_.ground = pristine_->ground;
       scene_.ziplines = pristine_->ziplines;
+      scene_.ladders = pristine_->ladders;
       scene_.litter = pristine_->litter;
     }
     worldLog_.clear();
@@ -2435,7 +2446,8 @@ void GameLogic::AdvanceExecutingTick(float dtSeconds) {
         auto& beat = mover->traversal;
         if (!beat.Active()) {
           beat = ride->traversal;
-          const glm::vec3 dir = link.to - link.from;
+          // A ladder is climbed facing the wall, down as well as up.
+          const glm::vec3 dir = link.Descending() ? link.from - link.to : link.to - link.from;
           mover->SetFacingYaw(std::atan2(dir.z, dir.x));
           mover->turnLag = mover->walkBlend = mover->coverBlend = 0.0f;
           if (mover->HandsOnLedge()) mover->shootElapsed = -1.0f;
@@ -3147,6 +3159,7 @@ void GameLogic::ClearQueuedLegs(std::optional<int> unitId) {
 // later rounds, see the others at that round's planned legs, issue #431).
 void GameLogic::RefreshMoveFrontier() {
   moveFrontier_ = ReachField();
+  ladderMarks_.clear();
   frontierUnitId_ = -1;
   moveCover_ = CoverMap();
   ziplineFrontiers_.clear();
@@ -3170,6 +3183,19 @@ void GameLogic::RefreshMoveFrontier() {
     moveFrontier_.revision = ++frontierRevision_;
     moveCover_ = ComputeCoverMap(sightObstacles_, moveFrontier_);
     BuildZiplineFrontiers(*mover, origin, budget);
+    // Where the budget runs out part-way up (or down) a ladder (issue #559).
+    ladderMarks_.clear();
+    if (roundsAhead == 0) {
+      for (const NavMesh::LadderReach& reach : navMesh_.LadderReaches(budget)) {
+        glm::vec3 out = reach.link.Descending() ? reach.link.to - reach.link.from
+                                                : reach.link.from - reach.link.to;
+        out.y = 0.0f;
+        const glm::vec2 n = glm::length(out) > 1e-4f ? glm::normalize(glm::vec2(out.x, out.z))
+                                                    : glm::vec2(1.0f, 0.0f);
+        ladderMarks_.push_back(
+            {reach.link.Position(reach.phase), n, LadderOfLink(scene_, reach.link)});
+      }
+    }
   }
 }
 
@@ -3187,6 +3213,7 @@ bool GameLogic::IsUnitRiding(int unitId) const {
 
 void GameLogic::ClearMoveOverlays() {
   moveFrontier_ = ReachField();
+  ladderMarks_.clear();
   ziplineFrontiers_.clear();
   ziplineMeshes_.clear();
   ziplineUnitId_ = -1;
@@ -3291,7 +3318,8 @@ void GameLogic::BuildZiplineFrontiers(const Unit& mover, const glm::vec3& origin
 }
 
 bool GameLogic::PlanLeg(const Unit& mover, const glm::vec3& from, const glm::vec3& goal,
-                        std::vector<glm::vec3>* path, std::vector<PathRide>* rides, float budget) {
+                        std::vector<glm::vec3>* path, std::vector<PathRide>* rides, float budget,
+                        bool ladderOverrun) {
   path->clear();
   rides->clear();
   if (budget <= 0.0f) return false;
@@ -3299,6 +3327,7 @@ bool GameLogic::PlanLeg(const Unit& mover, const glm::vec3& from, const glm::vec
   // Walking wins whenever it fits the budget; ziplines only extend reach.
   if (navMesh_.FindMovePath(from, goal, budget, path, rides)) return true;
   path->clear();
+  rides->clear();
 
   if (ziplineUnitId_ != mover.id || ziplineOrigin_ != from || ziplineBudget_ != budget) {
     BuildZiplineFrontiers(mover, from, budget);
@@ -3318,7 +3347,33 @@ bool GameLogic::PlanLeg(const Unit& mover, const glm::vec3& from, const glm::vec
     *path = std::move(walkIn);
     path->insert(path->end(), walkOut.begin(), walkOut.end());
   }
-  return std::isfinite(bestCost);
+  if (std::isfinite(bestCost)) return true;
+  // Past a wall ladder (issue #559): the climb, finishing in later turns.
+  if (ladderOverrun && navMesh_.FindMovePath(from, goal, budget, path, rides, true)) return true;
+  path->clear();
+  rides->clear();
+  return false;
+}
+
+std::vector<GameLogic::LadderMark> GameLogic::LadderMarks() const {
+  std::vector<LadderMark> marks;
+  if (mode_ == InputMode::AwaitingMoveDestination) marks = ladderMarks_;
+  const Unit* unit = FindUnit(selectedUnitId_.value_or(-1));
+  if (unit && OnLadder(*unit) && unit->traversal.link.from != unit->traversal.link.to &&
+      (mode_ == InputMode::ActionMenu || mode_ == InputMode::AwaitingMoveDestination ||
+       mode_ == InputMode::AwaitingSelection)) {
+    const TraversalLink& link = unit->traversal.link;
+    const float phase =
+        unit->traversal.phase + constants::kRoundDuration / std::max(link.Seconds(), 1e-3f);
+    if (phase < 1.0f) {
+      glm::vec3 out = link.Descending() ? link.to - link.from : link.from - link.to;
+      out.y = 0.0f;
+      const glm::vec2 n = glm::length(out) > 1e-4f ? glm::normalize(glm::vec2(out.x, out.z))
+                                                  : glm::vec2(1.0f, 0.0f);
+      marks.push_back({link.Position(phase), n, LadderOfLink(scene_, link)});
+    }
+  }
+  return marks;
 }
 
 bool GameLogic::InsideMoveFrontier(const Unit& mover, const glm::vec3& origin,
@@ -3356,9 +3411,24 @@ GameLogic::LegFit GameLogic::FitLegAroundFigures(const Unit& mover, const glm::v
   // On Blocked `path` keeps the plain leg when one exists (callers tell
   // "blocked by a figure" from "unreachable" by it).
   const glm::vec3 origin = MoveChainEnd();
-  if (!PlanLeg(mover, origin, goal, path, rides, LegBudget(mover, roundsAhead))) {
+  // A leg that ends climbing a ladder past the turn (issue #559) ends the
+  // route: the figure is still on the rungs when the next leg would start.
+  if (roundsAhead > 0 && mover.plan.type == PlannedActionType::Move &&
+      MovePathCost(mover.plan.movePath, mover.plan.moveRides, mover.runSpeed) >
+          SlotMoveBudget(mover) + 1e-3f) {
+    path->clear();
+    rides->clear();
     return LegFit::Blocked;
   }
+  const float budget = LegBudget(mover, roundsAhead);
+  if (!PlanLeg(mover, origin, goal, path, rides, budget, roundsAhead == 0)) {
+    return LegFit::Blocked;
+  }
+  // The ladder climb outlasting the turn is drawn as the mark across the
+  // ladder, not the frontier: its far end is never inside the boundary.
+  const bool overrun = MovePathCost(*path, *rides, mover.runSpeed) > budget + 1e-3f;
+  if (overrun) return LegOverlapsFigure(mover, *path, *rides, roundsAhead) ? LegFit::Blocked
+                                                                           : LegFit::Clear;
   // The boundary the player sees is the move range: a spot just past it
   // that the exact route would still squeeze into the budget is refused as
   // well (unreachable, not blocked by a figure). Judged where the leg
@@ -3610,6 +3680,8 @@ void GameLogic::ChooseMove() {
 void GameLogic::ChooseShoot() {
   RecordScope record(this, InputEvent{InputEvent::Op::ChooseShoot});
   if (mode_ != InputMode::ActionMenu) return;
+  // Both hands on the rungs (issue #559): no shooting from a ladder.
+  if (const Unit* unit = FindUnit(selectedUnitId_.value_or(-1)); unit && OnLadder(*unit)) return;
   // An armed append keeps the current plan's route until the shot is
   // recorded (BeginSlotWrite then drops its later-round legs).
   if (const Unit* unit = FindUnit(selectedUnitId_.value_or(-1)); unit && !AppendArmedFor(*unit)) {
@@ -3666,6 +3738,7 @@ void GameLogic::ChooseThrow() {
   if (mode_ != InputMode::ActionMenu) return;
   const Unit* unit = FindUnit(selectedUnitId_.value_or(-1));
   if (!unit || unit->grenades <= 0) return;  // No supply: nothing to plan.
+  if (OnLadder(*unit)) return;  // Hands on the rungs (issue #559).
   // Judged where a "then..." throw would start (issue #399).
   if (AppendArmedFor(*unit)) {
     int spent = 0;
@@ -3933,7 +4006,7 @@ void GameLogic::ChoosePeek(int side) {
   RecordScope record(this, std::move(e));
   if (mode_ != InputMode::ActionMenu) return;
   Unit* unit = FindUnit(selectedUnitId_.value_or(-1));
-  if (!unit || !unit->alive) return;
+  if (!unit || !unit->alive || OnLadder(*unit)) return;  // No peeking off a ladder (issue #559).
   bool available = false;
   // Judged where the peek would start: after the chain so far (issue #399).
   for (const PeekOption& option : PeekOptions(sightObstacles_, SlotStartPosition(*unit))) {
@@ -4214,6 +4287,12 @@ void GameLogic::KnockDown(Unit& target, const glm::vec3& dir, bool blast, float 
     const float a = std::max(0.0f, phase - kDt), b = std::min(1.0f, phase + kDt);
     glm::vec3 v = (link.Position(b) - link.Position(a)) / ((b - a) * link.Seconds());
     if (glm::length(v) > kMaxMomentum) v = glm::normalize(v) * kMaxMomentum;
+    if (link.kind == TraversalKind::Ladder) {
+      // Off the rungs: the body tips away from the wall as it lets go.
+      glm::vec3 out = link.Descending() ? link.to - link.from : link.from - link.to;
+      out.y = 0.0f;
+      if (glm::length(out) > 1e-4f) v += glm::normalize(out) * 1.2f;
+    }
     target.knockdownVelocity = v;
     target.knockdownDrop = std::max(0.0f, target.position.y - SupportBelow(scene_, target.position));
     target.plan = PlannedAction{};

@@ -455,6 +455,24 @@ class GameLogic {
   // True while `unitId` is mid-ride on a zipline in the executing round.
   bool IsUnitRiding(int unitId) const;
 
+  // Wall ladders (issue #559): true while `unit` is on the rungs (climbing,
+  // or parked mid-ladder between turns). Both hands are on the ladder: it
+  // cannot shoot, throw or peek until it is off.
+  static bool OnLadder(const Unit& unit) {
+    return unit.alive && unit.traversal.link.kind == TraversalKind::Ladder;
+  }
+  // The move boundary's marks across ladders (issue #559): where on each
+  // ladder climb the selected figure's budget for the leg being planned runs
+  // out (`point`, the figure's feet there; `normal` points out of the wall),
+  // while planning a move; and, for a selected figure parked on a ladder,
+  // where this coming turn gets it to.
+  struct LadderMark {
+    glm::vec3 point{0.0f};
+    glm::vec2 normal{1.0f, 0.0f};
+    int ladder = -1;
+  };
+  std::vector<LadderMark> LadderMarks() const;
+
   Unit* FindUnit(int id);
   const Unit* FindUnit(int id) const;
 
@@ -1220,8 +1238,11 @@ class GameLogic {
   // the mover's budget, otherwise walk -> ride -> walk over the cheapest
   // zipline. False if neither fits. Fills `rides` (empty for a walk).
   // `budget` (move-cost units) is how far this leg may reach.
+  // `ladderOverrun`: a goal past a wall ladder may get the (over-budget)
+  // climb towards it instead (NavMesh::FindMovePath, issue #559).
   bool PlanLeg(const Unit& mover, const glm::vec3& from, const glm::vec3& goal,
-               std::vector<glm::vec3>* path, std::vector<PathRide>* rides, float budget);
+               std::vector<glm::vec3>* path, std::vector<PathRide>* rides, float budget,
+               bool ladderOverrun = false);
   // The other figures' planned movements as moving blockers for the
   // time-aware reach field (issue #267): same inclusion rules as
   // PathOverlapsFigure, sampled every kOverlapStep over the round. Empty
@@ -1421,6 +1442,7 @@ class GameLogic {
   bool overlapCheckEnabled_ = true;
   int frontierRevision_ = 0;  // Stamped into recomputed fields (ReachField::revision).
   std::vector<ZiplineFrontier> ziplineFrontiers_;
+  std::vector<LadderMark> ladderMarks_;
   std::vector<NavMesh> ziplineMeshes_;  // Parallel to ziplineFrontiers_: mesh around each exit.
   int ziplineUnitId_ = -1;
   glm::vec3 ziplineOrigin_{0.0f};

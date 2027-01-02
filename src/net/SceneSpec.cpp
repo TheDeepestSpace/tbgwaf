@@ -1,5 +1,7 @@
 #include "net/SceneSpec.h"
 
+#include "game/Ladder.h"
+
 #include <cmath>
 #include <string>
 
@@ -194,6 +196,29 @@ bool SceneFromSpec(const Json& spec, tactics::Scene* out, std::string* error) {
                        {b.max.x, y, b.min.z}};
       scene.walkSurfaces.push_back(std::move(slab));
     }
+  }
+
+  // `ladders: [{base: [x, z], normal: [nx, nz], roof: y, storey: 3,
+  // parapet: 0, caged: false}, ...]` (issue #559): a wall ladder on the wall
+  // face at `base` (outward `normal`) from the ground to the roof walk at
+  // `roof`, one rigid section per `storey`, over a `parapet` that high
+  // above the roof (0: none).
+  for (const Json& l : map["ladders"].AsArray()) {
+    glm::vec2 base, normal;
+    if (!DecodeVec2(l["base"], &base) || !DecodeVec2(l["normal"], &normal) ||
+        glm::length(normal) < 1e-4f || !l["roof"].IsNumber()) {
+      return Fail(error, "map.ladders[] requires 'base' and 'normal' [x, z] lists and 'roof'");
+    }
+    const float roof = static_cast<float>(l["roof"].AsNumber());
+    const float storey = l["storey"].IsNumber() ? static_cast<float>(l["storey"].AsNumber()) : 3.0f;
+    const float parapet = l["parapet"].IsNumber() ? static_cast<float>(l["parapet"].AsNumber()) : 0.0f;
+    const glm::vec2 foot = base + glm::normalize(normal) * 0.5f;
+    const float ground = scene.ground.HeightAt(foot.x, foot.y);
+    std::vector<float> breaks;
+    for (float y = ground + storey; storey > 0.5f && y < roof - 0.5f; y += storey) breaks.push_back(y);
+    scene.ladders.push_back(MakeWallLadder(base, normal, ground, roof, roof + parapet,
+                                           parapet > 0.0f ? 0.25f : 0.0f, breaks,
+                                           l["caged"].AsBool(), -1));
   }
 
   const Json& flag = spec["flag"];

@@ -82,6 +82,7 @@ set(GAME_LOGIC_SOURCES
   src/game/OilRig.cpp
   src/game/NavMesh.cpp
   src/game/Traversal.cpp
+  src/game/Ladder.cpp
   src/game/Cover.cpp
   src/game/Raycast.cpp
   src/game/Visibility.cpp
@@ -163,6 +164,7 @@ set(APP_GFX_SOURCES
   src/gfx/SceneRenderer.cpp
   src/gfx/BuildingExterior.cpp
   src/gfx/StreetFixtureMesh.cpp
+  src/gfx/LadderMesh.cpp
   src/gfx/Trees.cpp
 )
 
@@ -232,6 +234,7 @@ if(EMSCRIPTEN)
     src/gfx/SceneRenderer.cpp
     src/gfx/BuildingExterior.cpp
     src/gfx/StreetFixtureMesh.cpp
+    src/gfx/LadderMesh.cpp
     src/gfx/Trees.cpp
     src/gfx/FrontierField.cpp
     src/gfx/FigureMesh.cpp
@@ -446,6 +449,9 @@ else()
     add_executable(tactics_traversal_tests tests/traversal_tests.cpp)
     target_link_libraries(tactics_traversal_tests PRIVATE tactics_server_lib)
     add_test(NAME traversal_tests COMMAND tactics_traversal_tests)
+    add_executable(tactics_ladder_tests tests/ladder_tests.cpp)
+    target_link_libraries(tactics_ladder_tests PRIVATE tactics_server_lib)
+    add_test(NAME ladder_tests COMMAND tactics_ladder_tests)
 
     add_executable(tactics_move_boundary_tests tests/move_boundary_tests.cpp)
     target_link_libraries(tactics_move_boundary_tests PRIVATE tactics_server_lib)
@@ -533,6 +539,7 @@ else()
       src/gfx/SceneRenderer.cpp
       src/gfx/BuildingExterior.cpp
       src/gfx/StreetFixtureMesh.cpp
+      src/gfx/LadderMesh.cpp
       src/gfx/Trees.cpp
       src/gfx/FrontierField.cpp
     )

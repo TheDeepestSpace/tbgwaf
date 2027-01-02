@@ -6,6 +6,7 @@
 #include <vector>
 
 #include <glm/glm.hpp>
+#include <glm/gtc/quaternion.hpp>
 
 namespace tactics {
 
@@ -400,6 +401,50 @@ struct Zipline {
   float Length() const { return glm::distance(a, b); }
 };
 
+// Fixed exterior roof-access ladder (issue #559) on a windowless stretch of a
+// low building's wall: two rails with rungs, caged (safety hoops) or open,
+// from the ground to over the roof edge. It is built from rigid metal
+// `sections`, one per storey, each bolted to the stretch of wall behind it.
+// Climbing it is a TraversalKind::Ladder crossing between `foot` (the ground
+// spot the climb starts from, facing the wall) and `landing` (the roof spot
+// past the parapet), over `sill` (the highest lip on the way: the parapet top,
+// or the roof itself). The ladder is a climb path only while every section
+// is still attached: when the wall behind one is destroyed, that section
+// detaches and falls whole (a rigid body: it never crumbles), breaking the
+// climb.
+struct LadderSection {
+  float y0 = 0.0f, y1 = 0.0f;  // World heights of the rails this section carries.
+  // Fell off its wall: round and seconds into that round's execution it let
+  // go (the world change that took its wall), and its rigid-body flight from
+  // there (kDebrisKeyDt apart; the last key is its rest pose). Derived on
+  // every peer from the world log, never serialized.
+  bool detached = false;
+  int fallRound = 0;
+  float fallAt = 0.0f;
+  std::vector<glm::vec3> fallPosition;  // Centre of the section's body.
+  std::vector<glm::quat> fallRotation;  // Relative to its pose on the wall.
+};
+
+struct WallLadder {
+  glm::vec2 base{0.0f};          // XZ of the centreline on the wall's outer face.
+  glm::vec2 normal{1.0f, 0.0f};  // Outward wall normal (unit, XZ).
+  float groundY = 0.0f;          // Ground at the foot.
+  float roofY = 0.0f;            // Roof walk surface.
+  float sill = 0.0f;             // Crossing height at the top (parapet top or roofY).
+  float railTop = 0.0f;          // Top of the rails (a grab height above `sill`).
+  glm::vec3 foot{0.0f}, landing{0.0f};
+  bool caged = false;
+  int building = -1;
+  std::vector<LadderSection> sections;  // Bottom-up.
+
+  bool Intact() const {
+    for (const LadderSection& s : sections) {
+      if (s.detached) return false;
+    }
+    return !sections.empty();
+  }
+};
+
 // Move-budget cost of riding `zipline` end to end: proportional to its
 // length (constants::kZiplineCostFactor), in the same units as walking.
 inline float ZiplineRideCost(const Zipline& zipline);
@@ -659,6 +704,18 @@ constexpr float kZiplinePostHeight = 1.7f;  // Short anchor post: cable-end heig
 // out over the last (dismount) kZiplineMountDistance of the cable.
 constexpr float kZiplineHangLift = 0.2f;
 constexpr float kZiplineMountDistance = 1.4f;
+// Wall ladders (issue #559): climbing is slow -- a metre of rise takes
+// kLadderSecondsPerMetre (4 m of run at kMoveSpeed), plus a mount beat at the
+// foot and a swing over the roof edge at the top. A six-storey ladder takes
+// several turns; the figure stays on it between them.
+constexpr float kLadderSecondsPerMetre = 1.0f;
+constexpr float kLadderMountSeconds = 0.5f;
+constexpr float kLadderOverSeconds = 1.0f;
+constexpr float kLadderHalfWidth = 0.24f;    // Rail centre to ladder centreline.
+constexpr float kLadderStandOff = 0.2f;      // Wall face to the rail centres.
+constexpr float kLadderRungSpacing = 0.3f;
+constexpr float kLadderCageRadius = 0.36f;   // Safety hoops, about the rung line.
+constexpr float kLadderGrabHeight = 1.0f;    // Rails past the top lip, to hold onto.
 // Free-aim shooting (issue #129). Friendly fire is on by default; the single
 // flag below (mirrored per GameLogic instance, settable from scenarios) is
 // the one switch that disables it, making friendlies transparent to the

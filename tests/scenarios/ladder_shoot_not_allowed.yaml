@@ -1,0 +1,41 @@
+name: ladder_shoot_not_allowed
+tags: [combat, ladder]
+description: >
+  Issue #559: both hands are on the rungs, so a figure on a ladder cannot shoot. Blue0 parks
+  mid-ladder with Red0 in plain view below; ordering a shot is refused (no plan is made).
+
+map:
+  half_extent: 16
+  obstacles:
+    - {center: [0, 3], half_extent: [3, 3], height: 3}
+    - {center: [0, 3], half_extent: [3, 3], height: 6, base: 3}
+    - {center: [0, 3], half_extent: [3, 3], height: 9, base: 6}
+    - {center: [0, 3], half_extent: [3, 3], height: 12, base: 9}
+    - {center: [0, 3], half_extent: [3, 3], height: 15, base: 12}
+    - {center: [0, 3], half_extent: [3, 3], height: 18, base: 15, roof_slab: true}
+  ladders:
+    - {base: [0, 0], normal: [0, -1], roof: 18.05, storey: 3, caged: true}
+
+camera:
+  target: [0, -1]
+  zoom: 10
+  pitch_degrees: -32
+
+units:
+  - {id: 0, team: blue, position: [0, 0, -3], facing_degrees: 90}
+  - {id: 1, team: red, position: [6, 0, -9], facing_degrees: 125}
+
+script:
+  - action: move
+    actor: 0
+    destination: [0, 18.05, 0.55]
+  - action: pass
+    actor: 1
+  - action: commit
+  - action: shoot
+    actor: 0
+    at: [6, 1, -9]
+    expect_noop: true
+    comment: Refused -- hands on the ladder.
+  - assert: {unit: 0, planned: false}
+  - assert: {unit: 1, alive: true}

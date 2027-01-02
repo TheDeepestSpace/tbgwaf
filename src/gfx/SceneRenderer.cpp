@@ -1,6 +1,7 @@
 #include "gfx/SceneRenderer.h"
 #include "gfx/BuildingExterior.h"
 #include "gfx/StreetFixtureMesh.h"
+#include "gfx/LadderMesh.h"
 
 #include "gfx/FrontierField.h"
 #include "gfx/Ragdoll.h"
@@ -48,6 +49,7 @@ PaneOverlays BuildPaneOverlays(const tactics::GameLogic& game, tactics::Team pan
   const tactics::Unit* selected = game.FindUnit(*selectedId);
   if (!selected || selected->team != paneTeam) return overlays;
   overlays.selectionHighlight = selected->position;
+  overlays.ladderMarks = game.LadderMarks();
   if (game.Mode() == tactics::InputMode::AwaitingMoveDestination) {
     overlays.moveFrontier = game.MoveFrontier();
     overlays.moveCover = game.MoveCover();
@@ -4688,6 +4690,7 @@ bool SceneRenderer::Init() {
   deckMesh_.Init();
   deckCasterMesh_.Init();
   for (auto& mesh : beamMeshes_) mesh.Init();
+  ladderMesh_.Init();
   obstacleMesh_.Init();
   obstacleCasterMesh_.Init();
   highlightRing_.Init();
@@ -4800,6 +4803,8 @@ void SceneRenderer::Destroy() {
   deckCasterMesh_.Destroy();
   for (auto& mesh : beamMeshes_) mesh.Destroy();
   beamKey_.clear();
+  ladderMesh_.Destroy();
+  ladderKey_ = 0;
   obstacleMesh_.Destroy();
   obstacleCasterMesh_.Destroy();
   obstacleKey_ = 0;
@@ -5482,6 +5487,33 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     beamKey_ = beams;
     beamOwnersKey_ = deckKey_ ^ obstacleKey_;
   }
+  {
+    // Wall ladders (issue #559): a section that came off its wall moves
+    // along its fall until it lands, so the key follows each one's clock.
+    const tactics::Scene& scene = game.GetScene();
+    const bool executing = game.Mode() == tactics::InputMode::Executing;
+    unsigned long long key = 1469598103934665603ull ^ (scene.ladders.size() + 1);
+    for (const tactics::WallLadder& ladder : scene.ladders) {
+      for (const tactics::LadderSection& section : ladder.sections) {
+        long long frame = -1;
+        if (section.detached && !section.fallPosition.empty()) {
+          const long long last = static_cast<long long>(section.fallPosition.size()) * 3;
+          frame = last;
+          if (game.RoundNumber() < section.fallRound) {
+            frame = -1;
+          } else if (game.RoundNumber() == section.fallRound && executing) {
+            const float t = std::max(0.0f, game.ExecutionElapsed() - section.fallAt);
+            frame = std::min(last, static_cast<long long>(t * 60.0f));
+          }
+        }
+        key = (key ^ static_cast<unsigned long long>(frame + 2)) * 1099511628211ull;
+      }
+    }
+    if (key != ladderKey_) {
+      BuildLadderMesh(scene, game.RoundNumber(), executing, game.ExecutionElapsed(), &ladderMesh_);
+      ladderKey_ = key;
+    }
+  }
   // The building whose roof each walk surface is (-1: none), for fading a
   // building as a whole; it depends on both the surfaces and the obstacles.
   if (surfaceBuildingKey_ != (deckKey_ ^ obstacleKey_)) {
@@ -5510,6 +5542,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       include(*mesh);
     }
     for (const auto& mesh : beamMeshes_) include(mesh);
+    include(ladderMesh_);
     // Figures and planted flags stand on that geometry; ragdolls and
     // thrown figures can briefly rise above it.
     constexpr float kFigureHeadroom = 4.0f;
@@ -5582,6 +5615,10 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       if (!mesh.HasGeometry()) continue;
       depthShader_.SetMat4("uLightMVP", lightSpaceMatrix_);
       mesh.DrawVisible(inShadowMap);
+    }
+    if (ladderMesh_.HasGeometry()) {
+      depthShader_.SetMat4("uLightMVP", lightSpaceMatrix_);
+      ladderMesh_.Draw();
     }
     glDisable(GL_POLYGON_OFFSET_FILL);
     figureDepthShader_.Use();
@@ -6426,6 +6463,13 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   if (massingMesh_.HasGeometry()) {
     DrawLitVisible(litShader_, massingMesh_, viewProj, lightSpaceMatrix_,
                    glm::vec4(kObstacleColor, 1.0f), onScreen, unlessFaded(skipFadedMassing));
+  }
+
+  // Wall ladders (issue #559): painted steel, like the structural trim.
+  if (ladderMesh_.HasGeometry()) {
+    thermalMaterial(ThermalMaterial::PaintedMetal);
+    DrawLitModel(litShader_, ladderMesh_, viewProj, lightSpaceMatrix_, glm::mat4(1.0f),
+                 glm::vec4(0.36f, 0.39f, 0.40f, 1.0f));
   }
 
   // Zipline anchor posts (the cable itself is drawn with the line overlays).
@@ -8315,6 +8359,41 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       pathLine_.SetPoints(cablePoints(game.GetScene().ziplines[fr.zipline]));
       pathLine_.Draw();
       DrawHighlightOnSurface(fr.entry, glm::vec4(regionColor, legAlpha));
+    }
+  }
+  // Ladder climbs the budget does not finish (issue #559): the boundary,
+  // in its own colour, as a bar across the ladder at the last rung reached
+  // this turn, with short ticks down the rails (below it is in reach).
+  if (!overlays.ladderMarks.empty()) {
+    namespace k = tactics::constants;
+    const glm::vec3 boundary = debug.thermal ? thermalGreen : kSetupColor;
+    unlitShader_.Use();
+    unlitShader_.SetVec4("uColor", glm::vec4(boundary, 1.0f));
+    for (const tactics::GameLogic::LadderMark& mark : overlays.ladderMarks) {
+      const glm::vec3 n(mark.normal.x, 0.0f, mark.normal.y);
+      const glm::vec3 along(-n.z, 0.0f, n.x);
+      // The figure climbs kAgentRadius + 0.15 out from the wall; the rungs
+      // are kLadderStandOff out. The mark spans the rails at hand height.
+      const float out = k::kAgentRadius + 0.15f - k::kLadderStandOff;
+      const float y = mark.point.y + 0.03f;
+      const glm::vec3 centre = glm::vec3(mark.point.x, y, mark.point.z) - n * out;
+      const auto bar = [&](glm::vec3 a, glm::vec3 b, float w) {
+        const glm::vec3 x = b - a;
+        const glm::vec3 up = std::abs(glm::normalize(x).y) < 0.99f ? glm::vec3(0, 1, 0)
+                                                                    : glm::vec3(1, 0, 0);
+        const glm::vec3 z = glm::normalize(glm::cross(x, up)) * w;
+        const glm::vec3 yv = glm::normalize(glm::cross(z, x)) * w;
+        const glm::mat4 model(glm::vec4(x, 0), glm::vec4(yv, 0), glm::vec4(z, 0),
+                              glm::vec4(a - 0.5f * (yv + z), 1));
+        unlitShader_.SetMat4("uMVP", viewProj * model);
+        cubeMesh_.Draw();
+      };
+      const float half = k::kLadderCageRadius + 0.2f;
+      bar(centre - along * half, centre + along * half, 0.12f);
+      for (float side : {-1.0f, 1.0f}) {
+        const glm::vec3 rail = centre + along * (side * half);
+        bar(rail, rail - glm::vec3(0.0f, 0.5f, 0.0f), 0.08f);
+      }
     }
   }
   glDepthMask(GL_TRUE);

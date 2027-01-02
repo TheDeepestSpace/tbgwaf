@@ -1,0 +1,45 @@
+name: ladder_generated_map
+tags: [movement, ladder, urban]
+description: >
+  Issue #559: generated city (seed 7). Only low buildings (at most six storeys) get wall
+  ladders, at random, on stretches of wall without windows or doors. Blue0 starts at the foot
+  of a caged ladder on a four-storey block and climbs it: the 12 m climb takes about three
+  turns, the figure parking on the rungs at each turn boundary, and ends on the roof.
+
+map:
+  generate: {seed: 7}
+
+camera:
+  target: [-45.5, 40]
+  zoom: -132
+  pitch_degrees: -30
+
+units:
+  - {id: 0, team: blue, position: [-45.0, 7.06, 29.83], facing_degrees: 250}
+  - {id: 1, team: red, position: [69.6, 0.0, -24.8], facing_degrees: 180}
+
+script:
+  - action: move
+    actor: 0
+    destination: [-45.762, 19.208, 27.091]
+    comment: The roof past the ladder; the leg ends at its landing, the climb carrying over.
+  - action: pass
+    actor: 1
+  - action: commit
+  - assert: {unit: 0, alive: true}
+  - action: pass
+    actor: 0
+  - action: pass
+    actor: 1
+  - action: commit
+  - action: pass
+    actor: 0
+  - action: pass
+    actor: 1
+  - action: commit
+  - action: pass
+    actor: 0
+  - action: pass
+    actor: 1
+  - action: commit
+  - assert: {unit: 0, position: [-45.762, 19.208, 27.091], tolerance: 0.15, comment: On the roof}

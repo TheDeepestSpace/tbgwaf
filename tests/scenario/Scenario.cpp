@@ -758,6 +758,12 @@ bool ExecuteActionImpl(GameLogic& game, const Scene& scene, const ScenarioAction
       if (!continuingAim) {
         NotifyMenuClick(actorTeam, "Shoot");
         game.ChooseShoot();
+        // Gated at the menu itself (hands on a ladder, issue #559): the
+        // shoot mode never opens.
+        if (game.Mode() != InputMode::AwaitingShootTarget) {
+          if (action.expectNoop) return true;
+          return Fail("could not open shot planning (shooter's hands busy?)");
+        }
       }
       // Burst size (issue #138): the step's `shots` is the level the player
       // dragged the shot bar to before picking the target; the same clamped

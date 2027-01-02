@@ -1,0 +1,33 @@
+name: ladder_move_boundary_up
+tags: [movement, ladder, frontier]
+description: >
+  Issue #559: planning a move at the foot of a six-storey ladder. The climb is out of this
+  turn's reach, so the boundary shows where the budget runs out on the ladder: a bar across the
+  rails, in the boundary's colour, at the rung the figure gets to (3.9 m up).
+
+map:
+  half_extent: 16
+  obstacles:
+    - {center: [0, 3], half_extent: [3, 3], height: 3}
+    - {center: [0, 3], half_extent: [3, 3], height: 6, base: 3}
+    - {center: [0, 3], half_extent: [3, 3], height: 9, base: 6}
+    - {center: [0, 3], half_extent: [3, 3], height: 12, base: 9}
+    - {center: [0, 3], half_extent: [3, 3], height: 15, base: 12}
+    - {center: [0, 3], half_extent: [3, 3], height: 18, base: 15, roof_slab: true}
+  ladders:
+    - {base: [0, 0], normal: [0, -1], roof: 18.05, storey: 3, caged: true}
+
+camera:
+  target: [0, -1]
+  zoom: 3
+  pitch_degrees: -32
+
+units:
+  - {id: 0, team: blue, position: [0, 0, -3], facing_degrees: 90}
+  - {id: 1, team: red, position: [-13, 0, 13], facing_degrees: 0}
+
+script:
+  - action: begin_move
+    actor: 0
+    comment: Boundary mark across the ladder, 3.9 m up.
+  - assert: {unit: 0, position: [0, 0, -3], tolerance: 0.05}

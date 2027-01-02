@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "game/Geometry.h"
+#include "game/Ladder.h"
 #include "game/NavMesh.h"
 
 namespace tactics {
@@ -50,6 +51,7 @@ namespace {
 //   0x732fc581u   exterior         facade and rooftop decoration
 //   0x74ee270bu   trees            placement, variant, scale, yaw, tint
 //   0x5a74db31u   parks            path orientation, width and plaza size
+//   0x1add3e59u   wall ladders     per-building pick, style, wall/station order (PlaceWallLadders)
 constexpr uint32_t kStreetStream = 0xb10c5eedu;
 constexpr uint32_t kPierFormStream = 0x7d3a94c5u;
 constexpr uint32_t kRampChannelStream = 0x6a09e667u;
@@ -9058,6 +9060,7 @@ Scene GenerateArterialUrbanMap(uint32_t seed, const MapGeneratorConfig& c) {
   EmitRoofSlabs(&scene);
   EmitMassing(&scene, parcels, seed);
   EmitTrees(&scene, city.blocks, seed, c);
+  if (c.features.ladders.mode != FeatureMode::Off) PlaceWallLadders(&scene, seed, c.wallLadderChance);
   return scene;
 }
 
@@ -9113,6 +9116,7 @@ FeatureToggle* UrbanFeatureByName(UrbanFeatures* f, const std::string& name) {
   if (name == "interiors") return &f->interiors;
   if (name == "rail") return &f->rail;
   if (name == "facades") return &f->facades;
+  if (name == "ladders") return &f->ladders;
   return nullptr;
 }
 

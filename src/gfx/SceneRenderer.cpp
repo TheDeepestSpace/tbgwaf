@@ -6845,69 +6845,114 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
         // skip occupancy hits inside that box (the cutaway shows the shell
         // as gone, so its shading must read that way too; the screen-space
         // term already does, the opaque pass skipping faded geometry --
-        // PR #448 review). One box per faded building (the union of its
-        // standing parts) and one per free-standing faded obstacle: the
-        // volumes whose inside the cutaway can show. Thin faded slabs and
-        // massing details (overpass decks, rails, piers) hold no visible
-        // receivers and need no box.
+        // PR #448 review). Every faded piece must lie in a box: what the
+        // cutaway reveals beneath it (the street under a ghost overpass
+        // deck, the top floor left by a roofline cut) is otherwise shaded by
+        // the still-baked piece overhead and slams to the occlusion cap,
+        // with a hard edge at the piece's footprint (the rectangles reported
+        // on this PR). Building-owned pieces share their building's box even
+        // when the building as a whole is not faded (roofline cuts); free
+        // pieces (overpass decks, piers, rails, street props) cluster into
+        // boxes by overlap.
         struct FadedVolume {
           glm::vec3 lo, hi;
           bool steady;  // Fade level 1: absent from the crossfade G-buffer too.
         };
         std::vector<FadedVolume> volumes;
+        std::vector<FadedVolume> freeVolumes;
         std::vector<int> buildingVolume(fadeBuilding.size(), -1);
         const auto levelOf = [](const std::vector<float>& levels, size_t i) {
           return i < levels.size() ? levels[i] : 1.0f;
         };
-        const auto extend = [&](int b, const glm::vec3& lo, const glm::vec3& hi) {
+        const auto extend = [&](int b, const glm::vec3& lo, const glm::vec3& hi, float level) {
           int& slot = buildingVolume[b];
           if (slot < 0) {
             slot = static_cast<int>(volumes.size());
-            volumes.push_back({lo, hi, levelOf(fadeLevels.building, b) >= 1.0f});
+            volumes.push_back({lo, hi, level >= 1.0f});
           } else {
             volumes[slot].lo = glm::min(volumes[slot].lo, lo);
             volumes[slot].hi = glm::max(volumes[slot].hi, hi);
+            volumes[slot].steady &= level >= 1.0f;
           }
+        };
+        // Free pieces merge into a cluster their padded box overlaps. The
+        // area guard stops a chain of deck segments along a diagonal artery
+        // from unioning into one map-sized box whose interior is mostly
+        // empty (its skips would reach streets far from any ghost).
+        const auto addFree = [&](const glm::vec3& lo, const glm::vec3& hi, float level) {
+          constexpr float kPad = 2.0f;
+          const auto areaXZ = [](const glm::vec3& l, const glm::vec3& h) {
+            return std::max(h.x - l.x, 0.0f) * std::max(h.z - l.z, 0.0f);
+          };
+          for (FadedVolume& v : freeVolumes) {
+            if (glm::all(glm::lessThanEqual(lo - glm::vec3(kPad), v.hi)) &&
+                glm::all(glm::lessThanEqual(v.lo, hi + glm::vec3(kPad)))) {
+              const glm::vec3 unionLo = glm::min(v.lo, lo), unionHi = glm::max(v.hi, hi);
+              if (areaXZ(unionLo, unionHi) <=
+                  3.0f * (areaXZ(v.lo, v.hi) + areaXZ(lo, hi))) {
+                v.lo = unionLo;
+                v.hi = unionHi;
+                v.steady &= level >= 1.0f;
+                return;
+              }
+            }
+          }
+          freeVolumes.push_back({lo, hi, level >= 1.0f});
         };
         for (size_t i = 0; i < obstacles.size(); ++i) {
           if (!fadeObstacle[i] || obstacles[i].dead) continue;
           const int b = obstacles[i].building;
-          if (b >= 0 && b < static_cast<int>(buildingVolume.size()) && fadeBuilding[b]) {
-            extend(b, obstacles[i].bounds.min, obstacles[i].bounds.max);
-          } else if (b < 0 && obstacles[i].kind != tactics::ObstacleKind::Pier) {
-            volumes.push_back({obstacles[i].bounds.min, obstacles[i].bounds.max,
-                               levelOf(fadeLevels.obstacle, i) >= 1.0f});
+          const float level = levelOf(fadeLevels.obstacle, i);
+          if (b >= 0 && b < static_cast<int>(buildingVolume.size())) {
+            extend(b, obstacles[i].bounds.min, obstacles[i].bounds.max, level);
+          } else {
+            addFree(obstacles[i].bounds.min, obstacles[i].bounds.max, level);
           }
         }
         for (size_t i = 0; i < walkSurfaces.size(); ++i) {
+          if (!fadeSurface[i] || walkSurfaces[i].dead) continue;
           const int b = i < surfaceBuilding_.size() ? surfaceBuilding_[i] : -1;
-          if (!fadeSurface[i] || walkSurfaces[i].dead || b < 0 ||
-              b >= static_cast<int>(buildingVolume.size()) || !fadeBuilding[b]) {
-            continue;
-          }
           glm::vec3 lo(std::numeric_limits<float>::max());
           glm::vec3 hi(-std::numeric_limits<float>::max());
           for (const glm::vec3& v : walkSurfaces[i].vertices) {
             lo = glm::min(lo, v);
             hi = glm::max(hi, v);
           }
+          if (lo.x > hi.x) continue;
           lo.y -= kDeckThickness;
-          extend(b, lo, hi);
+          const float level = levelOf(fadeLevels.surface, i);
+          if (b >= 0 && b < static_cast<int>(buildingVolume.size())) {
+            extend(b, lo, hi, level);
+          } else {
+            addFree(lo, hi, level);
+          }
         }
         for (size_t i = 0; i < massing.size(); ++i) {
+          if (!fadeMassing[i] || massing[i].dead || massing[i].footprint.empty()) continue;
           const int b = massing[i].building;
-          if (!fadeMassing[i] || massing[i].dead || massing[i].footprint.empty() || b < 0 ||
-              b >= static_cast<int>(buildingVolume.size()) || !fadeBuilding[b]) {
-            continue;
-          }
           glm::vec2 lo(std::numeric_limits<float>::max());
           glm::vec2 hi(-std::numeric_limits<float>::max());
           for (const glm::vec2& v : massing[i].footprint) {
             lo = glm::min(lo, v);
             hi = glm::max(hi, v);
           }
-          extend(b, glm::vec3(lo.x, massing[i].y0, lo.y), glm::vec3(hi.x, massing[i].y1, hi.y));
+          const glm::vec3 boxLo(lo.x, massing[i].y0, lo.y);
+          const glm::vec3 boxHi(hi.x, massing[i].y1, hi.y);
+          const float level = levelOf(fadeLevels.massing, i);
+          if (b >= 0 && b < static_cast<int>(buildingVolume.size())) {
+            extend(b, boxLo, boxHi, level);
+          } else {
+            addFree(boxLo, boxHi, level);
+          }
         }
+        volumes.insert(volumes.end(), freeVolumes.begin(), freeVolumes.end());
+        // A box reaches down to the bake's floor: the receivers a cutaway
+        // reveals sit *under* the faded piece (the street below a ghost
+        // deck, the floor a roofline cut exposes), outside a box fit to the
+        // piece alone. The shader's covered-march keeps the skip from
+        // touching anything that is not actually under in-box occupancy, so
+        // ground beside the piece keeps the ghost's shade as before.
+        for (FadedVolume& v : volumes) v.lo.y = std::min(v.lo.y, grid.Origin().y);
         // The shader holds kMaxFadedVolumes; keep the volumes nearest the
         // camera, the ones whose inside the pane can actually show.
         if (volumes.size() > static_cast<size_t>(VoxelAoBinding::kMaxFadedVolumes)) {

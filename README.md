@@ -441,6 +441,16 @@ visibility, round number, winner). They run as the
 `scenario_tests` ctest target; see `tests/scenario/Scenario.h` for the full
 field reference and `tests/scenarios/*.yaml` for examples.
 
+Each scenario also gets a *Script* breakdown pane on the review page (see
+below). CI's `scenario-breakdowns` job fails the PR if any scenario's
+breakdown can't be built (invalid YAML, or a flow-mapping value with an
+unquoted `, ` such as `{comment: a, b}`, which YAML reads as an extra `b` key);
+run the same check locally before pushing:
+
+```sh
+python3 scripts/generate_scenario_review_page.py --check-breakdowns
+```
+
 ### Visual regression tests
 
 The same scenarios also run in an expensive *visual* mode (the
@@ -550,8 +560,10 @@ over the test-control server with the tools `new_game`, `get_state`,
 `list_candidates`, `act`, `commit_turn` and `get_events`. The scheduled
 `beta-tester-l1` job uses it to let an LLM agent play both teams and probe
 exploits. Desyncs against an in-process oracle, crashes and hangs are
-detected and filed automatically. Gameplay findings go to the beta page for
-triage. See [docs/beta-tester.md](docs/beta-tester.md).
+detected automatically. Every distinct finding, including gameplay, rule and
+exploit judgement calls, is filed as a `beta-tester-l1` issue (`needs-triage`
+for judgement calls) assigned to the owner and linked from the beta page.
+See [docs/beta-tester.md](docs/beta-tester.md).
 
 ### Weapons & the asset/animation gallery
 

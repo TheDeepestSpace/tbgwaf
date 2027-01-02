@@ -78,6 +78,14 @@ class RemoteClient {
   void RequestCommit();
   void RequestNewMatch();
 
+  // While a facing/gizmo drag is rewriting `unitId`'s plan every frame, hold
+  // that unit out of the per-frame plan sync: the single-threaded server
+  // replays the whole move per re-send, so a drag used to queue dozens of
+  // expensive re-applies (PR #394 preview hang). -1 clears the hold; the
+  // final plan syncs on the first Update() after release. RequestCommit()
+  // still flushes a held unit, so commits never lock in a stale plan.
+  void SetPlanSyncHold(int unitId) { planSyncHold_ = unitId; }
+
   Status status() const { return status_; }
   bool spectating() const { return spectate_; }
   std::optional<tactics::Team> team() const { return team_; }
@@ -236,7 +244,9 @@ class RemoteClient {
   void NoteWorldRejected(int id, const std::string& reason);
   void ApplyWorldUpTo(Playback* pb, float clock);
   void AdvancePlayback(float dt);
-  void SyncPlans();
+  // Queues one action per own unit whose plan differs from the server's.
+  // A unit held by SetPlanSyncHold() is skipped unless `flushHeld`.
+  void SyncPlans(bool flushHeld = false);
   void NormalizeEnemyPlans();
 
   tactics::GameLogic* game_;
@@ -257,6 +267,7 @@ class RemoteClient {
   bool ctf_ = false;
   bool spectate_ = false;
   Status status_ = Status::Connecting;
+  int planSyncHold_ = -1;  // See SetPlanSyncHold().
   std::optional<tactics::Team> team_;
   std::vector<std::string> outgoing_;
   std::optional<Playback> playback_;

@@ -278,6 +278,14 @@ else()
   target_link_libraries(tactics_logic_tests PRIVATE tactics_logic)
   add_test(NAME logic_tests COMMAND tactics_logic_tests)
 
+  # Server-side move-apply profiler (PR #394 preview hang). Manual-run only,
+  # like the render profilers, but headless: it times ApplyPlanAction (the
+  # server's full click-flow replay of a relayed move) and facing-only
+  # re-sends of the same move, in lazy (server) or eager frontier mode.
+  add_executable(tactics_move_apply_profile tests/performance/move_apply_profile_main.cpp)
+  target_include_directories(tactics_move_apply_profile PRIVATE src)
+  target_link_libraries(tactics_move_apply_profile PRIVATE tactics_logic tactics_net)
+
   # Voxel-AO occupancy bake (issue #447): CPU-side, no GL.
   add_executable(tactics_voxel_occupancy_tests tests/voxel_occupancy_tests.cpp)
   target_include_directories(tactics_voxel_occupancy_tests PRIVATE src)

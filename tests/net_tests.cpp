@@ -289,6 +289,78 @@ void TestPlansEchoKeepsActionMenuOpen() {
   }
 }
 
+// PR #394 (preview hang): a facing drag rewrites the plan every frame, and
+// each synced frame became a full move re-apply on the single-threaded
+// server. Two guards coalesce the stream: a dragged unit is held out of the
+// per-frame sync until release, and no new action is queued while one is
+// still unacked (one action per server round trip). A commit still flushes a
+// held unit, so it never locks in a stale plan.
+void TestFacingDragCoalescesPlanSync() {
+  GameLogic game(BuildDefaultScene());
+  net::RemoteClient client(&game, "");
+  Json start;
+  start.Set("t", "start").Set("team", "blue").Set("seed", 1);
+  client.OnMessage(start.Dump());
+  CHECK(client.status() == net::RemoteClient::Status::Playing);
+
+  int a = -1;
+  for (const Unit& u : game.GetScene().units) {
+    if (u.team == Team::Blue) { a = u.id; break; }
+  }
+  CHECK(a >= 0);
+  const glm::vec3 p = game.FindUnit(a)->position;
+  game.ClickUnit(a, Team::Blue);
+  game.ChooseMove();
+  for (int i = 0; i < 8 && game.FindUnit(a)->plan.type != PlannedActionType::Move; ++i) {
+    const float ang = static_cast<float>(i) * 0.785398f;
+    game.ClickGround(p + glm::vec3(std::cos(ang) * 3.0f, 0.0f, std::sin(ang) * 3.0f), Team::Blue);
+  }
+  game.FinishMovePlan();
+  CHECK(game.FindUnit(a)->plan.type == PlannedActionType::Move);
+  client.Update(0.016f);
+  CHECK(client.TakeOutgoing().size() == 1);  // The move syncs once (seq 1).
+
+  // In flight (no ack yet): facing edits queue nothing, however many frames.
+  for (int f = 0; f < 5; ++f) {
+    game.SetPlannedMoveFacing(a, 0.1f * static_cast<float>(f + 1), Team::Blue);
+    client.Update(0.016f);
+  }
+  CHECK(client.TakeOutgoing().empty());
+  // The ack opens the window: the next frame sends one catch-up re-send.
+  client.OnMessage(R"({"t":"ack","seq":1,"ok":true})");
+  client.Update(0.016f);
+  CHECK(client.TakeOutgoing().size() == 1);  // seq 2.
+  client.OnMessage(R"({"t":"ack","seq":2,"ok":true})");
+
+  // A held unit (mid facing drag) does not sync at all, acked or not...
+  client.SetPlanSyncHold(a);
+  for (int f = 0; f < 5; ++f) {
+    game.SetPlannedMoveFacing(a, 1.0f + 0.1f * static_cast<float>(f + 1), Team::Blue);
+    client.Update(0.016f);
+  }
+  CHECK(client.TakeOutgoing().empty());
+  // ...until the drag releases: the final facing syncs exactly once.
+  client.SetPlanSyncHold(-1);
+  client.Update(0.016f);
+  CHECK(client.TakeOutgoing().size() == 1);  // seq 3.
+  client.OnMessage(R"({"t":"ack","seq":3,"ok":true})");
+  client.Update(0.016f);
+  CHECK(client.TakeOutgoing().empty());  // Nothing left to say.
+
+  // A commit mid-drag still flushes the held unit's latest plan first.
+  client.SetPlanSyncHold(a);
+  game.SetPlannedMoveFacing(a, 3.0f, Team::Blue);
+  client.Update(0.016f);
+  CHECK(client.TakeOutgoing().empty());
+  client.RequestCommit();
+  const std::vector<std::string> out = client.TakeOutgoing();
+  CHECK(out.size() == 2);  // The held unit's re-send, then the commit.
+  if (out.size() == 2) {
+    CHECK(out[0].find("\"facing\"") != std::string::npos);
+    CHECK(out[1].find("commit") != std::string::npos);
+  }
+}
+
 // Confirm delete takes the card at once; the server's answers settle it, and a
 // refused or unanswered delete puts it back. Unchanged cards are not redrawn.
 void TestGamesDeleteIsOptimisticAndKeepsThumbnails() {
@@ -560,6 +632,7 @@ int main() {
   TestApplyPlanActionRules();
   TestThrowAction();
   TestPlansEchoKeepsActionMenuOpen();
+  TestFacingDragCoalescesPlanSync();
   TestGamesDeleteIsOptimisticAndKeepsThumbnails();
   TestDebugBundleRoundTrip();
   TestDebugBundleRequestOutcomes();

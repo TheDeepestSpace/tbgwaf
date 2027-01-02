@@ -323,6 +323,14 @@ class GameLogic {
   // under-prices a spot, so everything a client could pick inside it passes,
   // and Jev's orders (planned without a frontier) are not held to it.
   void SetMoveRangeGate(bool enabled) { moveRangeGate_ = enabled; }
+  // Lazy mode (the headless server): plan-flow steps only mark the frontier
+  // stale instead of recomputing it, and EnsureMoveFrontier() builds it on
+  // demand where validation really needs the field (the range gate, dodge
+  // routing). A relayed action replays the whole click flow, so the eager
+  // rebuild cost every action hundreds of milliseconds (PR #394 preview
+  // hang). Off by default: an interactive client draws the frontier every
+  // frame and wants it fresh the moment planning state changes.
+  void SetMoveFrontierLazy(bool lazy) { moveFrontierLazy_ = lazy; }
   // Figure-overlap rejection (issue #267) is on by default; tests that
   // deliberately walk figures through each other (playbook / zipline-queue
   // scenarios) turn it off.
@@ -1160,6 +1168,9 @@ class GameLogic {
   // the cached one already covers this figure at this origin.
   void EnsureNavMeshFor(const Unit& mover, const glm::vec3& origin);
   void RefreshMoveFrontier();
+  // Rebuilds the frontier now if a lazy-mode refresh deferred it (see
+  // SetMoveFrontierLazy); a no-op in eager mode or when it is current.
+  void EnsureMoveFrontier();
   void UpdateCoverPoses(float dtSeconds);
   // True when a living enemy `unit` can see could still land a shot on the
   // chest `unit` would hold in cover pose `poseKind` (1 stand, 2 crouch):
@@ -1375,6 +1386,10 @@ class GameLogic {
   size_t frontierRoundsAhead_ = 0;
   CoverMap moveCover_;  // Cover per moveFrontier_ node (issue #290); UI reads only.
   bool moveFrontierEnabled_ = true;
+  bool moveFrontierLazy_ = false;
+  // Lazy mode only: the frontier no longer matches the planning state and
+  // EnsureMoveFrontier() must rebuild it before the next dependent read.
+  bool moveFrontierDirty_ = false;
   bool moveRangeGate_ = true;
   bool overlapCheckEnabled_ = true;
   int frontierRevision_ = 0;  // Stamped into recomputed fields (ReachField::revision).

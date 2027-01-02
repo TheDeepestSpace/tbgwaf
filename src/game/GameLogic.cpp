@@ -3128,6 +3128,16 @@ void GameLogic::RefreshMoveFrontier() {
   ziplineMeshes_.clear();
   ziplineUnitId_ = -1;
   if (!moveFrontierEnabled_) return;
+  if (moveFrontierLazy_) {
+    // Headless (server) mode: nobody draws the frontier, and recomputing it on
+    // every plan-flow step made each relayed action cost hundreds of
+    // milliseconds (PR #394: facing drags re-sending a move hung the match).
+    // EnsureMoveFrontier() builds it on demand, only where move validation
+    // really needs the field (the range gate, dodge routing).
+    moveFrontierDirty_ = true;
+    return;
+  }
+  moveFrontierDirty_ = false;
   if (const Unit* mover = FindUnit(selectedUnitId_.value_or(-1))) {
     const glm::vec3 origin = MoveChainEnd();
     EnsureNavMeshFor(*mover, origin);
@@ -3148,6 +3158,16 @@ void GameLogic::RefreshMoveFrontier() {
   }
 }
 
+void GameLogic::EnsureMoveFrontier() {
+  // Eager mode refreshes in the plan flow itself; rebuilding here too would
+  // resurrect a frontier that a mid-planning teardown (ClearMoveOverlays)
+  // deliberately left empty until the next refresh.
+  if (!moveFrontierLazy_ || !moveFrontierDirty_) return;
+  moveFrontierLazy_ = false;  // Compute now, through the one shared path.
+  RefreshMoveFrontier();
+  moveFrontierLazy_ = true;
+}
+
 const std::vector<GameLogic::ZiplineFrontier>& GameLogic::ZiplineFrontiers() const {
   static const std::vector<ZiplineFrontier> kNone;
   return mode_ == InputMode::AwaitingMoveDestination ? ziplineFrontiers_ : kNone;
@@ -3161,6 +3181,7 @@ bool GameLogic::IsUnitRiding(int unitId) const {
 }
 
 void GameLogic::ClearMoveOverlays() {
+  moveFrontierDirty_ = true;  // Whatever is next read must be rebuilt.
   moveFrontier_ = ReachField();
   ziplineFrontiers_.clear();
   ziplineMeshes_.clear();
@@ -3339,6 +3360,7 @@ GameLogic::LegFit GameLogic::FitLegAroundFigures(const Unit& mover, const glm::v
   // well (unreachable, not blocked by a figure). Judged where the leg
   // really ends: the click snapped onto its surface and off any padding.
   // (Off on the server, SetMoveRangeGate.)
+  if (moveRangeGate_) EnsureMoveFrontier();  // The gate prices against the drawn boundary.
   if (!InsideMoveFrontier(mover, origin, roundsAhead, path->back())) {
     // Carved out of a frontier timed against the others' plans: still
     // "blocked by a figure" when the plain leg meets one.
@@ -3353,6 +3375,7 @@ GameLogic::LegFit GameLogic::FitLegAroundFigures(const Unit& mover, const glm::v
   if (!LegOverlapsFigure(mover, *path, *rides, roundsAhead)) return LegFit::Clear;
   // Ziplines are not re-routed (a ride can't stop or swerve half-way).
   if (!rides->empty()) return LegFit::Blocked;
+  EnsureMoveFrontier();  // The dodge routes off the frontier's parent grid.
   std::vector<glm::vec3> dodge;
   if (PlanDodgeLeg(mover, goal, *path, &dodge, roundsAhead)) {
     *path = std::move(dodge);

@@ -2648,7 +2648,16 @@ int main() {
     }
     // Sighting memory is per-page derived state: tick it unconditionally so
     // a follower (which skips Update() while Executing) still builds it.
-    if (remoteMode) remote->Update(dt);
+    if (remoteMode) {
+      // A facing/gizmo drag rewrites the plan every frame; hold that unit out
+      // of the plan sync until release, or every dragged frame becomes a move
+      // re-send the server replays in full (PR #394 preview hang).
+      const bool facingDrag = leftDragPane >= 0 && leftDragDistance >= kClickDragThresholdPx;
+      remote->SetPlanSyncHold(facingDrag && aimedUnitId >= 0   ? aimedUnitId
+                              : facingDrag && gizmoUnitId >= 0 ? gizmoUnitId
+                                                               : -1);
+      remote->Update(dt);
+    }
     pollDebugBundle();
     game.UpdateSightingMemory(dt);
     for (auto& camera : cameras) {

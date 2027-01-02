@@ -1284,11 +1284,16 @@ FigurePose BuildFigurePose(const Unit& unit) {
   return RagdollActive(unit) ? FromRagdoll(unit, pose) : pose;
 }
 
+static glm::vec4 BodyColorOf(const Unit& unit) {
+  if (unit.bodyColorOverride.a > 0.0f) return unit.bodyColorOverride;
+  return unit.team == Team::Blue ? glm::vec4(0.2f, 0.45f, 0.95f, 1.0f)
+                                 : glm::vec4(0.9f, 0.25f, 0.22f, 1.0f);
+}
+
 Figure BuildFigure(const Unit& unit) {
   Figure result;
   result.world = BuildFigurePose(unit).World();
-  result.color = unit.team == Team::Blue ? glm::vec4(0.2f, 0.45f, 0.95f, 1.0f)
-                                         : glm::vec4(0.9f, 0.25f, 0.22f, 1.0f);
+  result.color = BodyColorOf(unit);
   auto& parts = result.attachments;
   parts.reserve(18);
   AppendWeapon(&parts, result.world[Weapon], unit.weapon);

@@ -127,6 +127,7 @@ add_library(tactics_net STATIC
   src/net/SceneSpec.cpp
   src/net/BuilderSceneSync.cpp
   src/net/GamesClient.cpp
+  src/net/SquadCodec.cpp
   src/net/DebugBundle.cpp
 )
 target_include_directories(tactics_net PUBLIC src)
@@ -317,7 +318,7 @@ else()
 
   add_executable(tactics_camera_tests tests/camera_tests.cpp src/gfx/Camera.cpp)
   target_include_directories(tactics_camera_tests PRIVATE src)
-  target_link_libraries(tactics_camera_tests PRIVATE glm::glm)
+  target_link_libraries(tactics_camera_tests PRIVATE tactics_logic glm::glm)
   add_test(NAME camera_tests COMMAND tactics_camera_tests)
 
   add_executable(tactics_frontier_field_tests tests/frontier_field_tests.cpp

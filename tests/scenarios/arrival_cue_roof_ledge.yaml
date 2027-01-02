@@ -2,9 +2,9 @@ name: arrival_cue_roof_ledge
 tags: [cover, arrival-cue]
 description: >
   Issue #539 arrival cue. Blue stands on a flat roof wrapped by a leanable
-  parapet (elbow height, open sky above: no window head). Blue plans a move
-  to the parapet: an attack position that is not a window, so the
-  lean-on-ledge glyph shows, not the window's shooting-position one. The
+  parapet (elbow height, open sky above). Blue plans a move
+  to the parapet: an attack position, so the shooting-position glyph shows,
+  the same as at a window. The
   tile sits up-right of the planned move marker. turn_01 is the mouse hover
   (live preview); turn_03 is the same spot tapped to place (touch flow, Done
   not pressed yet).

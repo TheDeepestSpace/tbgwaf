@@ -297,7 +297,7 @@ void TestArrivalCueMatchesArrival() {
       {"ledge",
        {ArrivalBox({0.0f, 0.0f}, {3.0f, 3.0f}, 0.0f, 3.0f),
         ArrivalBox({0.0f, 2.8f}, {3.0f, 0.2f}, 3.0f, 4.05f, true)},
-       true, glm::vec3(1.5f, 3.05f, -1.5f), glm::vec3(0.0f, 3.05f, 2.1f), ArrivalCueKind::Ledge},
+       true, glm::vec3(1.5f, 3.05f, -1.5f), glm::vec3(0.0f, 3.05f, 2.1f), ArrivalCueKind::Window},
       {"open", {tallLong}, false, east, glm::vec3(0.5f, 0.0f, 0.5f), ArrivalCueKind::None},
   };
   for (const ArrivalCueCase& c : cases) {
@@ -362,8 +362,7 @@ void TestArrivalCueMatchesArrival() {
       over |= o.side == tactics::kPeekOver;
     }
     switch (c.kind) {
-      case ArrivalCueKind::Window:
-      case ArrivalCueKind::Ledge: CHECK(arrived->coverTileKind == 3); break;
+      case ArrivalCueKind::Window: CHECK(arrived->coverTileKind == 3); break;
       case ArrivalCueKind::Peek:
       case ArrivalCueKind::Lean:
         CHECK(arrived->coverTileKind == 1 || arrived->coverTileKind == 2);

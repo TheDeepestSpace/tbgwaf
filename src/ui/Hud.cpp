@@ -201,7 +201,7 @@ enum class OrderIcon {
   Move, Shoot, Throw, Peek, PeekLeft, PeekRight, PeekOver, Pass, Done, Fire, Cancel,
   // Arrival cues (issue #539): status glyphs beside the planned move marker,
   // never buttons.
-  LeanWall, WindowShoot, LedgeLean,
+  LeanWall, WindowShoot,
 };
 
 const char* OrderIconLabel(OrderIcon icon) {
@@ -219,7 +219,6 @@ const char* OrderIconLabel(OrderIcon icon) {
     case OrderIcon::Cancel: return "Cancel";
     case OrderIcon::LeanWall: return "Lean on wall";
     case OrderIcon::WindowShoot: return "Shooting position";
-    case OrderIcon::LedgeLean: return "Lean on ledge";
   }
   return "";
 }
@@ -339,12 +338,6 @@ void DrawOrderIcon(ImDrawList* dl, OrderIcon icon, const ImVec2& mn, const ImVec
       Line(3.0f, 8.0f, 6.0f, 8.0f);
       Line(10.0f, 8.0f, 13.0f, 8.0f);
       break;
-    case OrderIcon::LedgeLean:  // Figure leaning over a low ledge, open sky above it.
-      dl->AddRectFilled(P(8.5f, 9.0f), P(15.5f, 15.5f), color);  // Ledge / parapet.
-      Dot(8.0f, 3.5f, 2.0f);                                       // Head over the edge.
-      Stroke({P(6.5f, 6.0f), P(4.0f, 10.0f), P(4.0f, 15.5f)}, t);  // Back bent forward, leg.
-      Stroke({P(6.0f, 7.0f), P(9.5f, 8.0f)}, t);                   // Forearm on the ledge.
-      break;
   }
 }
 
@@ -389,11 +382,10 @@ tactics::ArrivalCue CachedArrivalCue(const GameLogic& game, const glm::vec3& fee
 }
 
 // The icons of one arrival cue, left to right: every offered peek (Peek L,
-// over, Peek R), else the single lean / window / ledge glyph.
+// over, Peek R), else the single lean / window glyph.
 std::vector<OrderIcon> ArrivalCueIcons(const tactics::ArrivalCue& cue) {
   switch (cue.kind) {
     case tactics::ArrivalCueKind::Window: return {OrderIcon::WindowShoot};
-    case tactics::ArrivalCueKind::Ledge: return {OrderIcon::LedgeLean};
     case tactics::ArrivalCueKind::Lean: return {OrderIcon::LeanWall};
     case tactics::ArrivalCueKind::Peek: {
       std::vector<OrderIcon> icons;

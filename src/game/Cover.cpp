@@ -213,22 +213,6 @@ bool ClassifyAttackPosition(const std::vector<Obstacle>& obstacles, const glm::v
   return found;
 }
 
-bool HasWindowHead(const std::vector<Obstacle>& obstacles, size_t sill) {
-  if (sill >= obstacles.size()) return false;
-  const AABB& s = obstacles[sill].bounds;
-  constexpr float kOverlap = 0.05f;  // Footprints must really overlap, not just touch.
-  for (size_t i = 0; i < obstacles.size(); ++i) {
-    const Obstacle& ob = obstacles[i];
-    if (i == sill || ob.navOnly || ob.dead) continue;
-    const AABB& b = ob.bounds;
-    if (b.min.y < s.max.y - 0.01f || b.min.y > s.max.y + kWindowHeadReach) continue;
-    if (std::min(b.max.x, s.max.x) - std::max(b.min.x, s.min.x) < kOverlap) continue;
-    if (std::min(b.max.z, s.max.z) - std::max(b.min.z, s.min.z) < kOverlap) continue;
-    return true;
-  }
-  return false;
-}
-
 float ClampAttackFacing(float yaw, float normalYaw) {
   constexpr float kTwoPi = 2.0f * 3.14159265358979f;
   const float d = std::clamp(std::remainder(yaw - normalYaw, kTwoPi), -kAttackArc, kAttackArc);
@@ -414,9 +398,8 @@ CoverMap ComputeCoverMap(const std::vector<Obstacle>& obstacles, const ReachFiel
 
 ArrivalCue ClassifyArrivalCue(const std::vector<Obstacle>& obstacles, const glm::vec3& feet) {
   ArrivalCue cue;
-  size_t rest = 0;
-  if (ClassifyAttackPosition(obstacles, feet, nullptr, &rest)) {
-    cue.kind = HasWindowHead(obstacles, rest) ? ArrivalCueKind::Window : ArrivalCueKind::Ledge;
+  if (ClassifyAttackPosition(obstacles, feet)) {
+    cue.kind = ArrivalCueKind::Window;
     return cue;
   }
   if (ClassifyCover(obstacles, feet).kind == CoverKind::None) return cue;

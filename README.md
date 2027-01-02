@@ -395,15 +395,13 @@ position and classifiers the figure acts on when it arrives). First match
 wins:
 
 1. **Shooting position** (crosshair inside a circle): an attack position
-   (`ClassifyAttackPosition`) at a window -- the sill has a window head over
-   it (`HasWindowHead`). Wins over cover, as the arrival pose does.
-2. **Lean on ledge** (figure leaning over a low ledge, open above): an
-   attack position with no window head -- roof ledge, parapet, railing.
-3. **Peek**: cover with any peek offered. Every offered peek gets its own
+   (`ClassifyAttackPosition`) -- window sill, roof ledge, parapet, railing.
+   Wins over cover, as the arrival pose does.
+2. **Peek**: cover with any peek offered. Every offered peek gets its own
    tile, left to right: Peek L, Peek over, Peek R (the action menu's
    glyphs, `PeekOptions`). Low (crouch) cover always offers Peek over.
-4. **Lean on wall** (figure leaning on a wall bar): any other cover tile.
-5. Nothing on open ground.
+3. **Lean on wall** (figure leaning on a wall bar): any other cover tile.
+4. Nothing on open ground.
 
 Scenarios (hover and placed): `arrival_cue_peek_left`, `_peek_right`,
 `_peek_left_right`, `_peek_over`, `_peek_over_left`, `_peek_over_right`,

@@ -101,13 +101,6 @@ constexpr float kAttackLeanForward = constants::kAttackLeanReach;  // Head/muzzl
 bool ClassifyAttackPosition(const std::vector<Obstacle>& obstacles, const glm::vec3& feet,
                             float* normalYaw = nullptr, size_t* obstacleIndex = nullptr);
 
-// True when the leanable obstacle `sill` (an attack position's rest) has a
-// window head over it: another blocker over its footprint starting at or
-// above its top and within kWindowHeadReach of it -- the lintel of a window
-// opening. A railing, parapet or roof ledge has open air above instead.
-constexpr float kWindowHeadReach = 2.5f;
-bool HasWindowHead(const std::vector<Obstacle>& obstacles, size_t sill);
-
 // `yaw` limited to within kAttackArc of `normalYaw` (result in the same
 // 2*pi window around normalYaw).
 float ClampAttackFacing(float yaw, float normalYaw);
@@ -153,18 +146,17 @@ std::vector<PeekOption> PeekOptions(const std::vector<Obstacle>& obstacles,
 // pose and EndFacing, the action menu's peek buttons), at the same feet
 // position (the planned path's last point), so it never promises an action
 // that is not there. First match wins:
-//  1. Window / Ledge: ClassifyAttackPosition -- the figure leans on a
-//     leanable edge and fires over it. Window when the edge is a sill under
-//     a window head (HasWindowHead), Ledge otherwise (roof ledge, parapet,
-//     railing). It wins over cover because the sim gives the attack pose
-//     precedence on the same tile (UpdateCoverPoses, EndFacing).
+//  1. Window: ClassifyAttackPosition -- the figure leans on a leanable edge
+//     (window sill, roof ledge, parapet, railing) and fires over it. It wins
+//     over cover because the sim gives the attack pose precedence on the same
+//     tile (UpdateCoverPoses, EndFacing).
 //  2. Peek: cover (ClassifyCover != None) with any peek offered -- every
 //     PeekOptions side the action menu enables (left, right, over), all of
 //     them. Low (crouch) cover always offers over.
 //  3. Lean: any other cover tile (tall flat cover along a wall: nothing to
 //     peek around or over).
 //  4. None: open ground.
-enum class ArrivalCueKind : uint8_t { None = 0, Peek = 1, Lean = 2, Window = 3, Ledge = 4 };
+enum class ArrivalCueKind : uint8_t { None = 0, Peek = 1, Lean = 2, Window = 3 };
 struct ArrivalCue {
   ArrivalCueKind kind = ArrivalCueKind::None;
   // Peek only: the offered peeks (PeekOption::side 0, 1, kPeekOver).

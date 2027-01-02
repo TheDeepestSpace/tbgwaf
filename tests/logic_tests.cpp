@@ -761,6 +761,14 @@ void MakePassive(GameLogic& game) {
   game.SetPlaybook(Team::Red, SquadPlaybook::Passive());
 }
 
+// LegacyScene with unit 4 on Blue: planning works around teammates' plans
+// only, never an enemy's.
+Scene TeammateScene() {
+  Scene scene = LegacyScene();
+  scene.units[4].team = Team::Blue;
+  return scene;
+}
+
 // Issue #267: planned walks must not make figures overlap. Where a route
 // around the other figures' planned movements exists, planning re-routes
 // onto it; a destination with no valid route is rejected outright -- the
@@ -771,7 +779,7 @@ void TestMovePlansRejectFigureOverlap() {
   // mover routes, both would stand there once the round ends. The frontier
   // does not cover it either (endpointBlocked).
   {
-    GameLogic game(LegacyScene());
+    GameLogic game(TeammateScene());
     MakePassive(game);
     game.ClickUnit(1, Team::Blue);
     game.ChooseMove();
@@ -779,19 +787,19 @@ void TestMovePlansRejectFigureOverlap() {
     game.FinishMovePlan();
     CHECK(game.FindUnit(1)->plan.type == PlannedActionType::Move);
 
-    game.ClickUnit(4, Team::Red);
+    game.ClickUnit(4, Team::Blue);
     game.ChooseMove();
     const tactics::ReachField* frontier = game.MoveFrontier();
     CHECK(frontier && !frontier->CoversPoint(glm::vec3(0.0f), 0.5f));
-    game.HoverGround(glm::vec3(0.0f, 0.0f, 0.0f), Team::Red);
+    game.HoverGround(glm::vec3(0.0f, 0.0f, 0.0f), Team::Blue);
     CHECK(!game.MovePreviewValid());
     CHECK(game.MovePreviewBlockedByFigure());
-    game.ClickGround(glm::vec3(0.0f, 0.0f, 0.0f), Team::Red);
+    game.ClickGround(glm::vec3(0.0f, 0.0f, 0.0f), Team::Blue);
     CHECK(game.FindUnit(4)->plan.type == PlannedActionType::None);
-    game.HoverGround(glm::vec3(4.0f, 0.0f, 0.0f), Team::Red);
+    game.HoverGround(glm::vec3(4.0f, 0.0f, 0.0f), Team::Blue);
     CHECK(game.MovePreviewValid());
     CHECK(!game.MovePreviewBlockedByFigure());
-    game.ClickGround(glm::vec3(4.0f, 0.0f, 0.0f), Team::Red);
+    game.ClickGround(glm::vec3(4.0f, 0.0f, 0.0f), Team::Blue);
     CHECK(game.FindUnit(4)->plan.type == PlannedActionType::Move);
     CHECK(!game.HasPlanOverlap());
   }
@@ -842,6 +850,40 @@ void TestMovePlansRejectFigureOverlap() {
     CHECK(game.FindUnit(1)->plan.type == PlannedActionType::Move);
     CHECK(!game.HasPlanOverlap());
   }
+}
+
+// Issue #553: planning must not reveal anything the team cannot see -- not a
+// hidden enemy's position, not any enemy's plan. The overlap is settled in
+// execution, where the walk stops short.
+void TestPlanningIgnoresHiddenEnemies() {
+  Scene scene;
+  Unit blue;
+  blue.id = 0;
+  blue.team = Team::Blue;
+  blue.position = glm::vec3(-5.0f, 0.0f, 0.0f);
+  blue.facingYaw = kPi;  // Looks away from red.
+  Unit red;
+  red.id = 1;
+  red.team = Team::Red;
+  red.position = glm::vec3(0.0f);
+  scene.units = {blue, red};
+  GameLogic game(scene);
+  MakePassive(game);
+  game.ClickUnit(0, Team::Blue);
+  game.ChooseMove();
+  CHECK(!game.ComputeVisibility(Team::Blue).UnitVisible(1));
+  const tactics::ReachField* frontier = game.MoveFrontier();
+  CHECK(frontier && frontier->CoversPoint(red.position, 0.5f));
+  game.ClickGround(red.position, Team::Blue);  // Right onto the hidden figure.
+  CHECK(game.FindUnit(0)->plan.type == PlannedActionType::Move);
+  CHECK(!game.HasPlanOverlap());
+  game.FinishMovePlan();
+  game.ClickUnit(1, Team::Red);
+  game.ChoosePass();
+  game.CommitRound();
+  while (game.Mode() == InputMode::Executing) game.Update(0.05f);
+  const float gap = glm::distance(game.FindUnit(0)->position, red.position);
+  CHECK(gap > 0.7f && gap < 1.0f);
 }
 
 // Issue #267 rework: the move frontier itself accounts for the other
@@ -1122,7 +1164,7 @@ void TestClickChainsLegsAcrossRounds() {
 }
 
 void TestFutureLegOverlapRejected() {
-  GameLogic game(LegacyScene());
+  GameLogic game(TeammateScene());
   MakePassive(game);
   // Blue1 walks to P this round and then stands there for the following ones.
   const glm::vec3 P(0.0f, 0.0f, 0.0f);
@@ -1137,19 +1179,19 @@ void TestFutureLegOverlapRejected() {
   // Red4 would end on top of the standing Blue1, so that leg is rejected --
   // and the chained leg's frontier, computed against round 2's plans,
   // doesn't cover P in the first place.
-  game.ClickUnit(4, Team::Red);
+  game.ClickUnit(4, Team::Blue);
   game.ChooseMove();
   const glm::vec3 first(4.0f, 0.0f, 0.0f);
-  game.ClickGround(first, Team::Red);
+  game.ClickGround(first, Team::Blue);
   CHECK(game.FindUnit(4)->plan.type == PlannedActionType::Move);
   const tactics::ReachField* frontier = game.MoveFrontier();
   CHECK(frontier && !frontier->CoversPoint(P, 0.5f));
-  game.HoverGround(P, Team::Red);
+  game.HoverGround(P, Team::Blue);
   CHECK(!game.MovePreviewValid());
   CHECK(game.MovePreviewBlockedByFigure());
-  game.ClickGround(P, Team::Red);
+  game.ClickGround(P, Team::Blue);
   CHECK(game.FindUnit(4)->plan.queuedLegs.empty());
-  game.ClickGround(glm::vec3(4.0f, 0.0f, 3.0f), Team::Red);
+  game.ClickGround(glm::vec3(4.0f, 0.0f, 3.0f), Team::Blue);
   CHECK(game.FindUnit(4)->plan.queuedLegs.size() == 1);
   game.FinishMovePlan();
   CHECK(!game.HasPlanOverlap());
@@ -1159,7 +1201,7 @@ void TestFutureLegOverlapRejected() {
 // time is routed around it, exactly as this round's legs are, and the move
 // frontier for that leg is carved by where the others will be then.
 void TestFutureLegDodgesPlannedFigure() {
-  GameLogic game(LegacyScene());
+  GameLogic game(TeammateScene());
   MakePassive(game);
   // Blue1 (-8, 0): round 1 to (-4, 0), round 2 across the middle lane to (4, 0).
   game.ClickUnit(1, Team::Blue);
@@ -1170,17 +1212,17 @@ void TestFutureLegDodgesPlannedFigure() {
   CHECK(game.FindUnit(1)->plan.queuedLegs.size() == 1);
 
   // Red4 (8, 0): round 1 to (6, 0), round 2 head-on down the same lane.
-  game.ClickUnit(4, Team::Red);
+  game.ClickUnit(4, Team::Blue);
   game.ChooseMove();
-  game.ClickGround(glm::vec3(6.0f, 0.0f, 0.0f), Team::Red);
+  game.ClickGround(glm::vec3(6.0f, 0.0f, 0.0f), Team::Blue);
   const glm::vec3 goal(-2.0f, 0.0f, 0.0f);
   const Unit* red = game.FindUnit(4);
   std::vector<glm::vec3> straight{glm::vec3(6.0f, 0.0f, 0.0f), goal};
   CHECK(game.FutureLegOverlapsFigure(*red, straight, {}, 1));  // Head-on collision.
-  game.HoverGround(goal, Team::Red);
+  game.HoverGround(goal, Team::Blue);
   CHECK(game.MovePreviewValid());
   CHECK(!game.MovePreviewBlockedByFigure());
-  game.ClickGround(goal, Team::Red);
+  game.ClickGround(goal, Team::Blue);
   CHECK(red->plan.queuedLegs.size() == 1);
   if (red->plan.queuedLegs.size() == 1) {
     const auto& leg = red->plan.queuedLegs[0];
@@ -1205,7 +1247,7 @@ void TestDodgeRouteIsSmooth() {
     scene.units.push_back(u);
   };
   add(0, Team::Blue, glm::vec3(-5.0f, 0.0f, -0.4f));
-  add(1, Team::Red, glm::vec3(5.0f, 0.0f, 0.4f));
+  add(1, Team::Blue, glm::vec3(5.0f, 0.0f, 0.4f));
   add(2, Team::Blue, glm::vec3(-9.0f, 0.0f, 8.0f));
   add(3, Team::Red, glm::vec3(9.0f, 0.0f, 8.0f));
   int dodged = 0;
@@ -1213,9 +1255,9 @@ void TestDodgeRouteIsSmooth() {
     for (const float gx : {2.0f, 3.0f, 4.0f, 5.0f}) {
       GameLogic game(scene);
       MakePassive(game);
-      game.ClickUnit(1, Team::Red);  // Walks head-on down blue0's lane.
+      game.ClickUnit(1, Team::Blue);  // Walks head-on down blue0's lane.
       game.ChooseMove();
-      game.ClickGround(glm::vec3(-3.0f, 0.0f, 0.4f), Team::Red);
+      game.ClickGround(glm::vec3(-3.0f, 0.0f, 0.4f), Team::Blue);
       game.FinishMovePlan();
       game.ClickUnit(0, Team::Blue);
       game.ChooseMove();
@@ -1261,11 +1303,11 @@ Scene DeckScene() {
   blue.team = Team::Blue;
   blue.position = glm::vec3(-12.0f, 0.0f, -0.4f);
   scene.units.push_back(blue);
-  Unit red;
-  red.id = 1;
-  red.team = Team::Red;
-  red.position = glm::vec3(-6.8f, 0.0f, -0.4f);  // Clear of the ramp's shadow.
-  scene.units.push_back(red);
+  Unit mate;
+  mate.id = 1;
+  mate.team = Team::Blue;
+  mate.position = glm::vec3(-6.8f, 0.0f, -0.4f);  // Clear of the ramp's shadow.
+  scene.units.push_back(mate);
   return scene;
 }
 
@@ -1277,10 +1319,10 @@ Scene DeckScene() {
 void TestElevatedLegDodgesBlockedApproach() {
   GameLogic game(DeckScene());
   MakePassive(game);
-  // Red walks head-on down Blue's approach lane to the ramp.
-  game.ClickUnit(1, Team::Red);
+  // A teammate walks head-on down the approach lane to the ramp.
+  game.ClickUnit(1, Team::Blue);
   game.ChooseMove();
-  game.ClickGround(glm::vec3(-14.0f, 0.0f, -0.4f), Team::Red);
+  game.ClickGround(glm::vec3(-14.0f, 0.0f, -0.4f), Team::Blue);
   game.FinishMovePlan();
   CHECK(game.FindUnit(1)->plan.type == PlannedActionType::Move);
 
@@ -1313,6 +1355,8 @@ void TestFrontierCarvesSealedRampFoot() {
   scene.units[1].position = glm::vec3(-6.5f, 0.0f, 0.0f);  // Standing on the foot.
   GameLogic game(scene);
   MakePassive(game);
+  game.ClickUnit(1, Team::Blue);
+  game.ChoosePass();
   game.ClickUnit(0, Team::Blue);
   game.ChooseMove();
   const glm::vec3 goal(3.0f, 3.0f, 0.0f);
@@ -1359,11 +1403,11 @@ void TestFrontierOnlyOffersPlannableDestinations() {
   };
   {
     // Open ground, a head-on walker and a stander by the lane.
-    GameLogic game(LegacyScene());
+    GameLogic game(TeammateScene());
     MakePassive(game);
-    game.ClickUnit(4, Team::Red);
+    game.ClickUnit(4, Team::Blue);
     game.ChooseMove();
-    game.ClickGround(glm::vec3(-6.0f, 0.0f, 0.4f), Team::Red);
+    game.ClickGround(glm::vec3(-6.0f, 0.0f, 0.4f), Team::Blue);
     game.FinishMovePlan();
     game.ClickUnit(1, Team::Blue);
     game.ChooseMove();
@@ -1373,9 +1417,9 @@ void TestFrontierOnlyOffersPlannableDestinations() {
     // The deck scene: a walker crossing the ramp approach.
     GameLogic game(DeckScene());
     MakePassive(game);
-    game.ClickUnit(1, Team::Red);
+    game.ClickUnit(1, Team::Blue);
     game.ChooseMove();
-    game.ClickGround(glm::vec3(-14.0f, 0.0f, -0.4f), Team::Red);
+    game.ClickGround(glm::vec3(-14.0f, 0.0f, -0.4f), Team::Blue);
     game.FinishMovePlan();
     game.ClickUnit(0, Team::Blue);
     game.ChooseMove();
@@ -7688,6 +7732,7 @@ int main() {
   TestRoundPlanningTeamGating();
   TestRoundCommitRequiresBothTeamsPlanned();
   TestMovePlansRejectFigureOverlap();
+  TestPlanningIgnoresHiddenEnemies();
   TestMoveFrontierAccountsForPlannedFigures();
   TestRoundExecutesBothTeamsMovesConcurrently();
   TestShootRowsResolveSimultaneouslyAcrossTeams();

@@ -1,0 +1,44 @@
+name: figure_stop_hidden_enemy
+tags: [movement, figure-overlap, fog]
+description: >
+  Issue #553: blue0 looks away from red1, so planning must not react to it: a walk straight
+  through red1's spot is accepted (a refusal would give the position away). In the round blue0
+  stops where red1 blocks the way. Blue2 walks in file behind a teammate and is not held up.
+
+camera:
+  target: [0, 0]
+  zoom: 16
+
+map:
+  obstacles: []
+
+playbook:
+  blue: {stationary_seen: do_nothing, moving_seen: continue, moving_unseen: continue}
+  red: {stationary_seen: do_nothing, moving_seen: continue, moving_unseen: continue}
+
+units:
+  - {id: 0, team: blue, position: [-5, 0, 0], facing_degrees: 180}
+  - {id: 1, team: red, position: [0, 0, 0], facing_degrees: 0}
+  - {id: 2, team: blue, position: [-5, 0, 5], facing_degrees: 180}
+  - {id: 3, team: blue, position: [-6, 0, 5], facing_degrees: 180}
+
+script:
+  - action: move
+    actor: 0
+    destination: [2, 0, 0]
+    comment: Runs through the unseen red1
+  - action: pass
+    actor: 1
+  - action: move
+    actor: 2
+    destination: [1, 0, 5]
+  - action: move
+    actor: 3
+    destination: [0, 0, 5]
+    comment: Follows blue2 one step behind
+  - action: commit
+  - assert: {unit: 0, position: [-0.85, 0, 0], tolerance: 0.15}
+  - assert: {unit: 1, position: [0, 0, 0], tolerance: 0.05}
+  - assert: {unit: 2, position: [1, 0, 5], tolerance: 0.1}
+  - assert: {unit: 3, position: [0, 0, 5], tolerance: 0.1}
+  - assert: {round: 2}

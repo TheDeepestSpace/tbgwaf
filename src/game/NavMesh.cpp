@@ -1201,7 +1201,6 @@ ReachField NavMesh::ComputeReachField(const glm::vec3& start, float budget, floa
     // blocker-blind exact path. Returns the cost, inf when blocked, or a
     // negative sentinel for "no verdict, use the exact path".
     const auto timedGroundCost = [&](const glm::vec3& foot) -> float {
-      if (!blockers) return -1.0f;
       const int gx = static_cast<int>(std::lround((foot.x - field.minX) / step));
       const int gz = static_cast<int>(std::lround((foot.z - field.minZ) / step));
       const int r = static_cast<int>(std::ceil(kReachFootSnap / step));
@@ -1223,7 +1222,7 @@ ReachField NavMesh::ComputeReachField(const glm::vec3& start, float budget, floa
       // Routing crosses the foot point itself, so it must also be passable
       // when the mover gets there (a figure parked on it seals the entry
       // even when the ground beside stays reachable).
-      if (std::isfinite(best)) return blockedAt(foot, best) ? inf : best;
+      if (std::isfinite(best)) return blockers && blockedAt(foot, best) ? inf : best;
       return sawWalkable ? inf : -1.0f;
     };
     for (size_t entry = 0; entry < walkSurfaces_.size(); ++entry) {
@@ -1231,14 +1230,20 @@ ReachField NavMesh::ComputeReachField(const glm::vec3& start, float budget, floa
         glm::vec3 groundConnection = connection;
         groundConnection.y = ground_.HeightAt(connection.x, connection.z);
         float length = timedGroundCost(groundConnection);
-        if (std::isinf(length)) continue;  // Blocked in time; this foot is out.
-        if (length < 0.0f) {
+        if (blockers && std::isinf(length)) continue;  // Blocked in time; this foot is out.
+        // With nobody to time against, the cheaper of the grid (it knows the
+        // walk-outs past a traversal) and the exact path prices the foot.
+        if (!blockers || length < 0.0f) {
+          if (length < 0.0f) length = inf;
           std::vector<glm::vec3> path;
-          if (!FindGroundPath(start, groundConnection, &path)) continue;
-          length = 0.0f;
-          for (size_t i = 0; i + 1 < path.size(); ++i) {
-            length += glm::distance(path[i], path[i + 1]);
+          if (FindGroundPath(start, groundConnection, &path)) {
+            float exact = 0.0f;
+            for (size_t i = 0; i + 1 < path.size(); ++i) {
+              exact += glm::distance(path[i], path[i + 1]);
+            }
+            length = std::min(length, exact);
           }
+          if (std::isinf(length)) continue;
         }
         length += glm::distance(groundConnection, connection);
         if (length < entryCost[entry]) {

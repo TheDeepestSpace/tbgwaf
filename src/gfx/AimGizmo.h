@@ -52,25 +52,54 @@ inline float RayPointDistance(const glm::vec3& origin, const glm::vec3& directio
   return glm::length(p - (origin + d * glm::max(t, 0.0f)));
 }
 
-// Cursor ray -> clamped (yaw, pitch) on the gizmo sphere: the near ray-sphere
-// intersection when the ray hits, else the sphere point nearest the ray (so
-// the handle tracks the cursor past the rim instead of snapping). Both axes
-// clamp to their arcs around `normalYaw` / level, same limits the game's
-// setters enforce. False when the sphere is behind the ray.
+// Cursor ray -> clamped (yaw, pitch) on the gizmo sphere. A hitting ray
+// crosses the sphere twice, and the handle's cap around `normalYaw` faces
+// the camera from in front of the figure but is the sphere's *far* side from
+// behind it (issue #584), so the near crossing alone lands ~180 degrees off
+// and snaps to the stops. With `current` (the handle's present world (yaw,
+// pitch)) take the crossing nearest it, so the drag follows the branch under
+// the cursor from any angle -- including side-on and top-down views, where
+// the ray can cross the cap twice. Without it, take the crossing on the cap
+// (past the rim, the nearer to it; the near one on ties). A ray missing the
+// sphere maps to the sphere point nearest the ray, so the handle tracks the
+// cursor past the silhouette instead of snapping. Both axes clamp to their
+// arcs around `normalYaw` / level, same limits the game's setters enforce.
+// False when the sphere is behind the ray.
 inline bool AimGizmoDrag(const glm::vec3& origin, const glm::vec3& direction,
-                         const glm::vec3& center, float normalYaw, float* yaw, float* pitch) {
+                         const glm::vec3& center, float normalYaw, float* yaw, float* pitch,
+                         const glm::vec2* current = nullptr) {
+  using tactics::kAttackArc;
+  using tactics::constants::kAttackPitchArc;
+  constexpr float kTwoPi = 6.28318530717958647692f;
   const glm::vec3 d = glm::normalize(direction);
   const float tMid = glm::dot(center - origin, d);
   if (tMid <= 0.0f) return false;
   const glm::vec3 mid = origin + d * tMid;
   const float h2 = kAimGizmoRadius * kAimGizmoRadius - glm::dot(mid - center, mid - center);
-  const glm::vec3 p = h2 > 0.0f ? origin + d * (tMid - std::sqrt(h2)) : mid;
-  const glm::vec3 a = glm::normalize(p - center);
-  *pitch = glm::clamp(std::asin(glm::clamp(a.y, -1.0f, 1.0f)),
-                      -tactics::constants::kAttackPitchArc, tactics::constants::kAttackPitchArc);
-  constexpr float kTwoPi = 6.28318530717958647692f;
+  glm::vec3 a = glm::normalize(mid - center);
+  if (h2 > 0.0f) {
+    const float h = std::sqrt(h2);
+    const glm::vec3 nearDir = glm::normalize(origin + d * (tMid - h) - center);
+    const glm::vec3 farDir = glm::normalize(origin + d * (tMid + h) - center);
+    bool takeFar = false;
+    if (current) {
+      const glm::vec3 want = AimGizmoDirection(current->x, current->y);
+      takeFar = glm::dot(farDir, want) > glm::dot(nearDir, want);
+    } else {
+      // How far (radians, summed over both axes) a direction lies past the arcs.
+      const auto excess = [&](const glm::vec3& v) {
+        const float off = std::remainder(std::atan2(v.z, v.x) - normalYaw, kTwoPi);
+        const float p = std::asin(glm::clamp(v.y, -1.0f, 1.0f));
+        return glm::max(std::fabs(off) - kAttackArc, 0.0f) +
+               glm::max(std::fabs(p) - kAttackPitchArc, 0.0f);
+      };
+      takeFar = excess(farDir) < excess(nearDir) - 1e-4f;
+    }
+    a = takeFar ? farDir : nearDir;
+  }
+  *pitch = glm::clamp(std::asin(glm::clamp(a.y, -1.0f, 1.0f)), -kAttackPitchArc, kAttackPitchArc);
   const float offset = std::remainder(std::atan2(a.z, a.x) - normalYaw, kTwoPi);
-  *yaw = normalYaw + glm::clamp(offset, -tactics::kAttackArc, tactics::kAttackArc);
+  *yaw = normalYaw + glm::clamp(offset, -kAttackArc, kAttackArc);
   return true;
 }
 

@@ -1,0 +1,44 @@
+name: aim_gizmo_drag_from_behind_roof
+tags: [combat, roof-shooter]
+description: >
+  Issue #584, at a roof edge: Blue walks to the east parapet of
+  roof_parapet_lean_and_fall's building and leans on it, then drags the aim
+  gizmo's handle to 20 degrees right of the parapet normal and 25 degrees
+  down -- cursor rays cast from the pane camera's own eye, behind the ghost
+  on the roof, through gfx::AimGizmoDrag like main.cpp. From behind, the
+  handle sits on the aim sphere's far side; the drag used to take the near
+  crossing and snap both axes to their stops. The step fails unless the
+  handle ends where it was dragged. The turn-01 goldens show the view the
+  drag came from: the ghost at the parapet with the gizmo past it, handle
+  off both arc centres.
+
+map:
+  half_extent: 40
+  buildings:
+    - {seed: 1, center: [6, 0], half_extent: [5, 5]}
+
+units:
+  - {id: 0, team: blue, position: [8, 5.25, -1], facing_degrees: 0}
+  - {id: 1, team: red, position: [-15, 0, 15], facing_degrees: 0}
+
+# Behind the ghost over the roof, looking east past the parapet.
+# aim_gizmo_drag_from below is this camera's eye.
+camera:
+  target: [28.08, -7.34]
+  yaw_degrees: 211.6
+  pitch_degrees: -35.0
+  zoom: -68.8
+
+script:
+  - action: move
+    actor: 0
+    destination: [10.4, 5.25, -1]
+    final_facing_degrees: 20
+    final_pitch_degrees: -25
+    aim_gizmo_drag_from: [4.07, 9.3, 1.39]
+  - action: pass
+    actor: 1
+  - action: commit
+  - assert: {unit: 0, position: [10.4, 5.25, -1], tolerance: 0.1}
+  - assert: {unit: 0, facing_degrees: 20}
+  - assert: {round: 2}

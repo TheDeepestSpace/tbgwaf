@@ -1,0 +1,45 @@
+name: aim_gizmo_drag_from_behind_window
+tags: [combat, window-attack]
+description: >
+  Issue #584: dragging the attack-position aim gizmo with the camera behind
+  the figure. Blue plans a move onto the east ground-floor window's attack
+  position of a small building (turn_chain_window_aim_in_move_budget's
+  sill), then drags the gizmo's handle to 20 degrees left of the window
+  normal and 10 degrees up -- cursor rays cast from the pane camera's own
+  eye, low behind the ghost, through gfx::AimGizmoDrag like main.cpp.
+  From behind, the handle sits on the aim sphere's far side; the drag used
+  to take the near crossing and snap both axes to their stops. The step
+  fails unless the handle ends where it was dragged. The turn-01 goldens
+  show the view the drag came from: the ghost leaning on the sill with the
+  gizmo beyond it in the room, handle off both arc centres.
+
+map:
+  half_extent: 14
+  buildings:
+    - {seed: 0, center: [0, 0], half_extent: [3, 3]}
+
+units:
+  - {id: 0, team: blue, position: [6.5, 0, -1.05], facing_degrees: 180}
+  - {id: 1, team: red, position: [-12, 0, 11], facing_degrees: 180}
+
+# Low behind the ghost, looking west past it through the window.
+# aim_gizmo_drag_from below is this camera's eye.
+camera:
+  target: [-10.42, -3.96]
+  yaw_degrees: 63.6
+  pitch_degrees: -49.0
+  zoom: -13.5
+
+script:
+  - action: move
+    actor: 0
+    destination: [3.5, 0, -1.05]
+    final_facing_degrees: 160
+    final_pitch_degrees: 10
+    aim_gizmo_drag_from: [9.12, 2.1, 0.2]
+  - action: pass
+    actor: 1
+  - action: commit
+  - assert: {unit: 0, position: [3.5, 0, -1.05], tolerance: 0.1}
+  - assert: {unit: 0, facing_degrees: 160}
+  - assert: {round: 2}

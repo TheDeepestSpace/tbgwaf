@@ -3288,9 +3288,15 @@ int main() {
             const gfx::Ray gizmoRay = cameras[gizmoPane].ScreenPointToRay(
                 static_cast<float>(mouseX - paneRects[gizmoPane].x), static_cast<float>(mouseY),
                 static_cast<float>(paneRects[gizmoPane].width), static_cast<float>(windowHeight));
+            // The handle's present aim picks which of the ray's two sphere
+            // crossings to follow (issue #584: from behind the figure the
+            // handle is on the far one), keeping the drag continuous.
+            const glm::vec2 current(tactics::ClampAttackFacing(aimed->plan.endFacingYaw, normalYaw),
+                                    tactics::ClampAttackPitch(aimed->plan.endFacingPitch));
             float yaw = 0.0f, pitch = 0.0f;
             if (gfx::AimGizmoDrag(gizmoRay.origin, gizmoRay.direction,
-                                  gfx::AimGizmoCenter(dest, normalYaw), normalYaw, &yaw, &pitch)) {
+                                  gfx::AimGizmoCenter(dest, normalYaw), normalYaw, &yaw, &pitch,
+                                  &current)) {
               const Team aimTeam = builderHotseat ? aimed->team : paneTeam(gizmoPane);
               game.SetPlannedMoveFacing(gizmoUnitId, yaw, aimTeam);
               game.SetPlannedMovePitch(gizmoUnitId, pitch, aimTeam);

@@ -113,7 +113,7 @@ The answer is `{"t":"debug_bundle","req":N,"ok":true,"server":{...}}`:
 | `world`, `world_source` | The full world-change log (same encoding as the wire). It comes from the live session when resident, debug blasts included. Otherwise it comes from the stored rounds. |
 | `map_fingerprint` | The map the server generated (live only). Compare it with `client.match.map_fingerprint`. |
 | `current` | Live only: `round`, `state_checksum`, `ready` flags, `state`, `plans` (as visible). |
-| `rounds`, `rounds_source` | Per resolved round: `round`, `state_hash` (the server's unfiltered state hash), `state`, `world_changes`, `plans` (`{"blue": {"plans":[..],"playbook":[..]}, ...}`). The source is the store for stored games, else the room's history. |
+| `rounds`, `rounds_source` | Per resolved round: `round`, `state_hash` (the server's unfiltered state hash), `state`, `world_changes`, `plans` (`{"blue": {"plans":[..],"reactions":[..]}, ...}`). The source is the store for stored games, else the room's history. |
 | `pending_plans` | Stored games: the commits of the round in progress. |
 | `squads`, `squads_source` | Figures: `id`, `team`, `weapon`, `alive`, `grenades`, `pos` (live), or the last stored round's units. |
 | `log` | The server's own log lines for this game: an in-memory ring of the last 5000 lines, filtered on the game id and `room <name>:`, since the game was created. |

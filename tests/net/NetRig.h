@@ -337,8 +337,8 @@ class Rig {
   }
 
   // Ships any plan changes the client's mirror holds, then waits until the
-  // server has processed them: a no-op `reaction` (the client's own current
-  // playbook) is acked, and answered with the authoritative `plans`, strictly
+  // server has processed them: a no-op `reaction` (one own figure's current
+  // reactions) is acked, and answered with the authoritative `plans`, strictly
   // after everything sent before it on the same connection.
   bool Sync(Player& p) {
     p.client.Update(0.0f);
@@ -349,7 +349,14 @@ class Rig {
   bool Barrier(Player& p) {
     net::Action ping;
     ping.kind = net::ActionKind::Reaction;
-    ping.playbook = p.game.Playbook(p.team);
+    // Any own figure will do (a dead one is nacked, which still answers
+    // with `plans`); prefer a living one so the no-op is applied.
+    for (const tactics::Unit& u : p.game.GetScene().units) {
+      if (u.team != p.team || (ping.unit >= 0 && !u.alive)) continue;
+      ping.unit = u.id;
+      if (u.alive) break;
+    }
+    ping.reactions = p.game.ReactionsOf(ping.unit);
     ping.seq = 1000000 + (++p.barrierSeq);
     p.barrierAcked = p.barrierDone = false;
     const int64_t sentMs = NowMs();

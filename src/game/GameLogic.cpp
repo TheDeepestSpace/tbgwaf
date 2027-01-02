@@ -2,6 +2,7 @@
 #include "game/BlastModel.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -145,7 +146,7 @@ constexpr float kLegAnchorTolerance = 0.1f;
 // of it (queued legs only; the leg that just ran is gone) and the next leg
 // becomes the figure's move. Legs are planned end to end, so the next one
 // starts where the last one was meant to finish: a figure that is not
-// standing there (its walk was cut short -- a playbook stop, a lost
+// standing there (its walk was cut short -- a take-cover hold, a lost
 // zipline, a collapsed floor) cannot walk it, and the whole rest of the
 // route is dropped for re-planning rather than armed from a stale start.
 // Returns true when a leg was armed.
@@ -271,7 +272,7 @@ void GameLogic::Reset(Scene scene) {
   activeGrenades_.clear();
   grenadeViews_.clear();
   explosions_.clear();
-  underFireThisTick_.clear();
+  bulletsThisTick_.clear();
   tookCoverThisRound_.clear();
   mirroredMoving_.clear();
   aimPreview_.reset();
@@ -368,10 +369,38 @@ void GameLogic::StepReplayGhosts(float dtSeconds) {
   }
 }
 
+namespace {
+
+// Closest distance from `p` to the segment a-b.
+float PointSegmentDistance(const glm::vec3& p, const glm::vec3& a, const glm::vec3& b) {
+  const glm::vec3 ab = b - a;
+  const float len2 = glm::dot(ab, ab);
+  const float t = len2 > 1e-8f ? glm::clamp(glm::dot(p - a, ab) / len2, 0.0f, 1.0f) : 0.0f;
+  return glm::distance(p, a + ab * t);
+}
+
+}  // namespace
+
 void GameLogic::RecordTracer(const Unit& shooter, const glm::vec3& from, const glm::vec3& to,
                              float age) {
   const float at = mode_ == InputMode::Executing ? std::max(0.0f, executionElapsed_ - age) : 0.0f;
-  tracers_.push_back(Tracer{shooter.team, from, to, at, age});
+  tracers_.push_back(Tracer{shooter.team, from, to, at, age, shooter.id, {}});
+  if (mode_ == InputMode::Executing && IsUnitMoving(shooter.id) &&
+      std::find(tookCoverThisRound_.begin(), tookCoverThisRound_.end(), shooter.id) !=
+          tookCoverThisRound_.end() &&
+      !FiredWhileDivingThisRound(shooter.id)) {
+    firedWhileDivingThisRound_.push_back(shooter.id);
+  }
+  // The near-miss trigger (issue #492): every living opposing figure whose
+  // body centre this bullet's flight passed or ended within
+  // kReactionNearMissRadius of, from any distance.
+  for (const Unit& unit : scene_.units) {
+    if (!unit.alive || unit.team == shooter.team) continue;
+    const glm::vec3 body = unit.position + glm::vec3(0.0f, 0.5f * constants::kUnitHeight, 0.0f);
+    if (PointSegmentDistance(body, from, to) <= constants::kReactionNearMissRadius) {
+      tracers_.back().nearMissIds.push_back(unit.id);
+    }
+  }
 
   // A shot passing close to an opposing figure tells that team where the
   // shooter is, even if the shooter was never seen.
@@ -612,6 +641,8 @@ GameSnapshot GameLogic::ExportState() const {
     u.coverTileKind = unit.coverTileKind;
     u.coverYaw = unit.coverYaw;
     u.coverBlend = unit.coverBlend;
+    u.spookedKinds = unit.spookedKinds;
+    u.spookedAlpha = unit.spookedAlpha;
     u.planPrefix = unit.planPrefix;
     u.carry = unit.carry;
     snap.units.push_back(std::move(u));
@@ -619,8 +650,7 @@ GameSnapshot GameLogic::ExportState() const {
   snap.tracers = tracers_;
   snap.grenades = grenadeViews_;
   snap.explosions = explosions_;
-  snap.playbooks[0] = playbooks_[0];
-  snap.playbooks[1] = playbooks_[1];
+  snap.reactions = reactions_;
   snap.mode = mode_;
   snap.roundNumber = roundNumber_;
   snap.executionElapsed = executionElapsed_;
@@ -1212,6 +1242,8 @@ bool GameLogic::ImportState(const GameSnapshot& snap) {
     unit->coverTileKind = u.coverTileKind;
     unit->coverYaw = u.coverYaw;
     unit->coverBlend = u.coverBlend;
+    unit->spookedKinds = u.spookedKinds;
+    unit->spookedAlpha = u.spookedAlpha;
     unit->facingPitch = ClampAttackPitch(u.facingPitch);
     // Mark the imported pose as classified here so a planning-time
     // UpdateCoverPoses continues the blend instead of re-deriving from a
@@ -1227,8 +1259,18 @@ bool GameLogic::ImportState(const GameSnapshot& snap) {
     NormalizeChain(unit);
     if (u.moving) mirroredMoving_.push_back(u.id);
   }
-  playbooks_[0] = snap.playbooks[0];
-  playbooks_[1] = snap.playbooks[1];
+  reactions_ = snap.reactions;
+  for (int t = 0; t < 2; ++t) {
+    if (!snap.legacyTeamReactions[t]) continue;
+    for (const Unit& unit : scene_.units) {
+      if (static_cast<int>(unit.team) != t) continue;
+      if (*snap.legacyTeamReactions[t] == Reactions{}) {
+        reactions_.erase(unit.id);
+      } else {
+        reactions_[unit.id] = *snap.legacyTeamReactions[t];
+      }
+    }
+  }
   for (int deadId : newlyDeadIds) {
     const Unit* dead = FindUnit(deadId);
     const Team opponent = OpposingTeam(dead->team);
@@ -1274,7 +1316,7 @@ bool GameLogic::ImportState(const GameSnapshot& snap) {
   chains_.clear();
   DisarmAppend();
   pendingShots_.clear();
-  underFireThisTick_.clear();
+  bulletsThisTick_.clear();
   tookCoverThisRound_.clear();
   aimPreview_.reset();
   lockPreviewId_.reset();
@@ -1295,6 +1337,19 @@ bool GameLogic::ImportTeamPlans(const GameSnapshot& snap, Team team) {
   for (const auto& u : snap.units) {
     Unit* unit = FindUnit(u.id);
     if (unit->team != team) continue;
+    // The sender owns its team's figures' reactions too (a config edit
+    // outside the turn economy, synced with the plans).
+    Reactions reactions;
+    if (const auto r = snap.reactions.find(u.id); r != snap.reactions.end()) {
+      reactions = r->second;
+    } else if (snap.legacyTeamReactions[static_cast<int>(team)]) {
+      reactions = *snap.legacyTeamReactions[static_cast<int>(team)];
+    }
+    if (reactions == Reactions{}) {
+      reactions_.erase(u.id);
+    } else {
+      reactions_[u.id] = reactions;
+    }
     const PlannedAction before = unit->plan;
     const size_t prefixBefore = unit->planPrefix.size();
     ApplyPlan(u, unit);
@@ -1368,10 +1423,12 @@ std::string SerializeSnapshot(const GameSnapshot& snap) {
     out << ' ' << static_cast<int>(t.team) << ' ' << t.from.x << ' ' << t.from.y << ' ' << t.from.z
         << ' ' << t.to.x << ' ' << t.to.y << ' ' << t.to.z << ' ' << t.at << ' ' << t.age;
   }
-  for (const auto& pb : snap.playbooks) {
-    for (int m = 0; m < 2; ++m)
-      for (int s = 0; s < 2; ++s) out << ' ' << static_cast<int>(pb.table[m][s]);
-    out << ' ' << (pb.ignoreIdle ? 1 : 0) << ' ' << (pb.takeCoverOnFire ? 1 : 0);
+  // Per-figure reactions (issue #492): tagged so a pre-#492 snapshot (two
+  // squad playbooks of six ints here) still parses.
+  out << " R " << snap.reactions.size();
+  for (const auto& [id, r] : snap.reactions) {
+    out << ' ' << id << ' ' << (r.shootOnSight ? 1 : 0) << ' ' << (r.returnFire ? 1 : 0) << ' '
+        << (r.takeCover ? 1 : 0);
   }
   out << ' ' << (snap.flag.enabled ? 1 : 0) << ' ' << snap.flag.carrierId << ' '
       << snap.flag.position.x << ' ' << snap.flag.position.y << ' ' << snap.flag.position.z << ' '
@@ -1416,6 +1473,14 @@ std::string SerializeSnapshot(const GameSnapshot& snap) {
     if (v == glm::vec3(0.0f)) continue;
     out << " momentum " << u.id << ' ' << v.x << ' ' << v.y << ' ' << v.z;
   }
+  // Who fired each tracer (issue #492), in tracer order; only while any
+  // tracer has a known shooter.
+  const bool shooters = std::any_of(snap.tracers.begin(), snap.tracers.end(),
+                                    [](const Tracer& t) { return t.shooterId >= 0; });
+  if (shooters) {
+    out << " f " << snap.tracers.size();
+    for (const Tracer& t : snap.tracers) out << ' ' << t.shooterId;
+  }
   // Multi-action chains (issue #399): an optional tagged trailer, written
   // only when some figure has one, so single-action matches keep their
   // historical text (and hashes).
@@ -1436,6 +1501,30 @@ std::string SerializeSnapshot(const GameSnapshot& snap) {
     out << " fuse " << fuses;
     for (const auto& u : snap.units) {
       if (u.planThrowFuse != 0.0f) out << ' ' << u.id << ' ' << u.planThrowFuse;
+    }
+  }
+  // Near misses of each tracer (the reactions trigger; tracer index, count,
+  // ids), then spooked indicators (id, kinds, alpha): optional tagged
+  // trailers, only while any exist, so every other snapshot keeps its text.
+  size_t nearMissTracers = 0;
+  for (const Tracer& t : snap.tracers) nearMissTracers += !t.nearMissIds.empty();
+  if (nearMissTracers > 0) {
+    out << " nm " << nearMissTracers;
+    for (size_t i = 0; i < snap.tracers.size(); ++i) {
+      const Tracer& t = snap.tracers[i];
+      if (t.nearMissIds.empty()) continue;
+      out << ' ' << i << ' ' << t.nearMissIds.size();
+      for (int id : t.nearMissIds) out << ' ' << id;
+    }
+  }
+  size_t spooked = 0;
+  for (const auto& u : snap.units) spooked += u.spookedKinds != 0;
+  if (spooked > 0) {
+    out << " spooked " << spooked;
+    for (const auto& u : snap.units) {
+      if (u.spookedKinds != 0) {
+        out << ' ' << u.id << ' ' << static_cast<int>(u.spookedKinds) << ' ' << u.spookedAlpha;
+      }
     }
   }
   return out.str();
@@ -1533,19 +1622,51 @@ bool DeserializeSnapshot(const std::string& text, GameSnapshot* outSnap) {
     }
     t.team = static_cast<Team>(team);
   }
-  for (auto& pb : snap.playbooks) {
-    for (int m = 0; m < 2; ++m) {
-      for (int s = 0; s < 2; ++s) {
-        int action = 0;
-        if (!(in >> action)) return false;
-        if (action < 0 || action > static_cast<int>(ReactionAction::ShootContinue)) return false;
-        pb.table[m][s] = static_cast<ReactionAction>(action);
-      }
+  std::string reactionsTag;
+  if (!(in >> reactionsTag)) return false;
+  if (reactionsTag == "R") {
+    size_t count = 0;
+    if (!(in >> count) || count > kMaxEntries) return false;
+    for (size_t i = 0; i < count; ++i) {
+      int id = 0, sight = 0, ret = 0, cover = 0;
+      if (!(in >> id >> sight >> ret >> cover)) return false;
+      Reactions r;
+      r.shootOnSight = sight != 0;
+      r.returnFire = ret != 0;
+      r.takeCover = cover != 0;
+      if (r != Reactions{}) snap.reactions[id] = r;
     }
-    int ignoreIdle = 0, takeCover = 0;
-    if (!(in >> ignoreIdle >> takeCover)) return false;
-    pb.ignoreIdle = ignoreIdle != 0;
-    pb.takeCoverOnFire = takeCover != 0;
+  } else {
+    // Pre-#492 snapshot: two squad playbooks, each a [moving][canSeeMe]
+    // table of reaction ids (0 DoNothing, 1 Shoot, 2 Stop, 3 Continue,
+    // 4 ShootStop, 5 ShootContinue) plus ignore-idle and take-cover flags.
+    // Mapped onto every figure of the team: firing on an enemy that can't
+    // see me (stationary row) = shoot on sight, firing on one that can =
+    // return fire, take-cover-on-fire = take cover.
+    auto shoots = [](int a) { return a == 1 || a == 4 || a == 5; };
+    bool first = true;
+    for (auto& legacy : snap.legacyTeamReactions) {
+      int table[4] = {0, 0, 0, 0};
+      for (int& action : table) {
+        if (first) {
+          char* end = nullptr;
+          const long v = std::strtol(reactionsTag.c_str(), &end, 10);
+          if (end == reactionsTag.c_str() || *end != '\0') return false;
+          action = static_cast<int>(v);
+          first = false;
+        } else if (!(in >> action)) {
+          return false;
+        }
+        if (action < 0 || action > 5) return false;
+      }
+      int ignoreIdle = 0, takeCover = 0;
+      if (!(in >> ignoreIdle >> takeCover)) return false;
+      Reactions r;
+      r.shootOnSight = shoots(table[0]);  // [stationary][unseen]
+      r.returnFire = shoots(table[1]);    // [stationary][seen]
+      r.takeCover = takeCover != 0;
+      legacy = r;
+    }
   }
   int flagEnabled = 0;
   if (!(in >> flagEnabled >> snap.flag.carrierId >> snap.flag.position.x >>
@@ -1631,6 +1752,14 @@ bool DeserializeSnapshot(const std::string& text, GameSnapshot* outSnap) {
       }
       if (!(in >> tag)) tag.clear();
     }
+    if (tag == "f") {
+      size_t count = 0;
+      if (!(in >> count) || count != snap.tracers.size()) return false;
+      for (Tracer& t : snap.tracers) {
+        if (!(in >> t.shooterId)) return false;
+      }
+      if (!(in >> tag)) tag.clear();
+    }
     // Multi-action chains (issue #399), then plan fuses (issue #513).
     if (tag == "chains") {
       for (auto& u : snap.units) {
@@ -1647,6 +1776,40 @@ bool DeserializeSnapshot(const std::string& text, GameSnapshot* outSnap) {
         if (!(in >> id >> fuse) || !std::isfinite(fuse) || fuse < 0.0f) return false;
         for (auto& u : snap.units) {
           if (u.id == id) u.planThrowFuse = fuse;
+        }
+      }
+      if (!(in >> tag)) tag.clear();
+    }
+    if (tag == "nm") {
+      size_t count = 0;
+      if (!(in >> count) || count > snap.tracers.size()) return false;
+      for (size_t i = 0; i < count; ++i) {
+        size_t index = 0, ids = 0;
+        if (!(in >> index >> ids) || index >= snap.tracers.size() || ids > kMaxEntries) {
+          return false;
+        }
+        Tracer& t = snap.tracers[index];
+        t.nearMissIds.resize(ids);
+        for (int& id : t.nearMissIds) {
+          if (!(in >> id)) return false;
+        }
+      }
+      if (!(in >> tag)) tag.clear();
+    }
+    if (tag == "spooked") {
+      size_t count = 0;
+      if (!(in >> count) || count > snap.units.size()) return false;
+      for (size_t i = 0; i < count; ++i) {
+        int id = 0, kinds = 0;
+        float alpha = 0.0f;
+        if (!(in >> id >> kinds >> alpha) || kinds < 0 || kinds > 3 || !std::isfinite(alpha)) {
+          return false;
+        }
+        for (auto& u : snap.units) {
+          if (u.id == id) {
+            u.spookedKinds = static_cast<uint8_t>(kinds);
+            u.spookedAlpha = std::clamp(alpha, 0.0f, 1.0f);
+          }
         }
       }
       if (!(in >> tag)) tag.clear();
@@ -2078,7 +2241,7 @@ void GameLogic::Update(float dtSeconds) {
 // Taking the pose defers to the fight (issue #292): cover that would not
 // stop a sighted enemy's shots is useless, so while the figure sees a living
 // enemy whose line to its in-cover chest the blockers do not cross, it stays
-// standing (free to keep shooting per the playbook). The instant every such
+// standing (free to keep shooting per its reactions). The instant every such
 // enemy is dead or out of sight -- including an enemy the blockers *do*
 // protect from -- it takes the pose as normal.
 void GameLogic::UpdateCoverPoses(float dtSeconds) {
@@ -2219,7 +2382,11 @@ void GameLogic::UpdateUnrecorded(float dtSeconds) {
     explosion.age = std::min(explosion.age + dtSeconds, 60.0f);
   }
 
-  if (mode_ == InputMode::Executing) AdvanceExecutingRound(dtSeconds);
+  if (mode_ == InputMode::Executing) {
+    AdvanceExecutingRound(dtSeconds);
+  } else {
+    AdvanceSpooked(dtSeconds);  // A finished round's indicators fade out.
+  }
 
   // Walk-cycle blend, judged *after* the movement step so a move that
   // finished (or a mover that died) this very tick already starts easing
@@ -2367,7 +2534,15 @@ void GameLogic::AdvanceExecutingTick(float dtSeconds) {
       const float costScale = ride ? constants::kZiplineCostFactor : 1.0f;
 
       const glm::vec3 segDelta = segEnd - segStart;
-      if (glm::length(glm::vec2(segDelta.x, segDelta.z)) > 1e-4f) {
+      if (const Unit* target = DiveFireTarget(*mover)) {
+        // Running for cover while firing back: the figure keeps its gun
+        // (and FOV) on the shooter instead of turning along the run, so the
+        // burst lasts until LOS breaks or the magazine is spent.
+        const glm::vec3 toTarget = target->position - mover->position;
+        if (glm::length(glm::vec2(toTarget.x, toTarget.z)) > 1e-4f) {
+          mover->SetFacingYaw(std::atan2(toTarget.z, toTarget.x));
+        }
+      } else if (glm::length(glm::vec2(segDelta.x, segDelta.z)) > 1e-4f) {
         mover->SetFacingYaw(std::atan2(segDelta.z, segDelta.x));
       }
 
@@ -2454,7 +2629,7 @@ void GameLogic::AdvanceExecutingTick(float dtSeconds) {
     RecheckActiveMoves();
   }
 
-  ApplyPlaybookReactions();
+  ApplySightReactions();
 
   // Continuous shot resolution: with everyone's position advanced for this
   // tick, held shots get their per-tick FOV/LOS re-check -- this is what
@@ -2470,9 +2645,10 @@ void GameLogic::AdvanceExecutingTick(float dtSeconds) {
     DetonateGrenade(grenade);
   }
   RefreshGrenadeViews();
-  // Figures fired on this tick (and still standing) dive for cover from the
-  // next tick on, if their playbook says to.
-  ApplyTakeCoverReactions();
+  // Figures fired at this tick (and still standing) return fire and/or dive
+  // for cover from the next tick on, per their Reactions.
+  ApplyFiredAtReactions();
+  AdvanceSpooked(dtSeconds);
   SyncFlag();
 
   // Chains hand over to their next action (issue #399), judged before the
@@ -2537,54 +2713,132 @@ void GameLogic::AdvancePeeks() {
   }
 }
 
-void GameLogic::ApplyTakeCoverReactions() {
-  if (underFireThisTick_.empty()) return;
-  std::vector<int> ids = std::move(underFireThisTick_);
-  underFireThisTick_.clear();
-  std::sort(ids.begin(), ids.end());
-  ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
-  for (const int id : ids) {
-    Unit* unit = FindUnit(id);
-    if (!unit || !unit->alive) continue;
-    if (!Playbook(unit->team).takeCoverOnFire) continue;
-    if (std::find(tookCoverThisRound_.begin(), tookCoverThisRound_.end(), id) !=
-        tookCoverThisRound_.end()) {
-      continue;  // One dive per figure per round.
+void GameLogic::ApplyFiredAtReactions() {
+  std::vector<FiredBullet> bullets = std::move(bulletsThisTick_);
+  bulletsThisTick_.clear();
+  for (Unit& unit : scene_.units) {
+    if (!unit.alive || bullets.empty()) continue;
+    const Reactions& r = ReactionsOf(unit.id);
+    if (!r.returnFire && !r.takeCover) continue;
+    // A rider is committed to the cable: it neither reacts nor halts mid-air.
+    if (IsUnitRiding(unit.id)) continue;
+    // Fired at = near-missed: the bullet's flight passed or landed within
+    // kReactionNearMissRadius of this figure's body (judged when it was
+    // fired; see RecordTracer).
+    const Unit* shooter = nullptr;
+    float shooterDist = 0.0f;
+    for (const FiredBullet& bullet : bullets) {
+      if (bullet.team == unit.team) continue;
+      if (std::find(bullet.nearMissIds.begin(), bullet.nearMissIds.end(), unit.id) ==
+          bullet.nearMissIds.end()) {
+        continue;
+      }
+      const Unit* candidate = FindUnit(bullet.shooterId);
+      if (!candidate) continue;
+      const float dist = glm::distance(unit.position, candidate->position);
+      // Nearest shooter; an exact tie goes to the lower id (deterministic).
+      if (!shooter || dist < shooterDist || (dist == shooterDist && candidate->id < shooter->id)) {
+        shooter = candidate;
+        shooterDist = dist;
+      }
     }
-    // A peeking figure is already returning to cover on its own schedule; a
-    // rider is committed to the cable.
-    if (IsUnitPeeking(id) || IsUnitRiding(id) || unit->traversal.Active()) continue;
-    tookCoverThisRound_.push_back(id);
-    const CoverTile here = ClassifyCover(sightObstacles_, unit->position);
-    if (here.kind != CoverKind::None) {
-      // Already on a cover tile: stop and hold it rather than walking out.
-      for (ActiveMove& move : activeMoves_) {
-        if (move.unitId == id) move.segment = move.path.size();
-      }
-      unit->plan.queuedLegs.clear();
-      unit->plan.queuedLegRides.clear();
-      TruncateChainAfterCurrent(id);
+    if (!shooter) continue;
+    // Both reactions start on this tick: with Return fire and Take cover on
+    // and the shooter in view, the figure dives for cover and fires the
+    // return burst while it runs (the same fire-while-walking path any mover
+    // uses). The burst keeps tracking the shooter while it stays in FOV+LOS
+    // (ApplySightReactions drops it once LOS breaks); the dive goes on.
+    if (r.returnFire && shooter->alive && !unit.HandsOnLedge() &&
+        CanUnitSee(unit, *shooter, sightObstacles_, scene_.walkSurfaces, scene_.ground)) {
+      StartReactionBurst(unit, *shooter);
+      if (HasReactionBurst(unit.id)) Spook(unit, Unit::kSpookedReturnFire);
       if (recorder_.ptr) {
-        LogSim("take_cover unit=" + std::to_string(id) + " holds exec=" +
-               std::to_string(executionElapsed_));
+        LogSim("return_fire unit=" + std::to_string(unit.id) + " at=" +
+               std::to_string(shooter->id) + " exec=" + std::to_string(executionElapsed_));
       }
+    }
+    // One dive per figure per round (TakeCover refuses a second).
+    if (r.takeCover && TakeCover(unit)) Spook(unit, Unit::kSpookedTakeCover);
+  }
+}
+
+void GameLogic::Spook(Unit& unit, uint8_t kind) {
+  unit.spookedKinds |= kind;
+  unit.spookedAlpha = 1.0f;
+  unit.spookedHold = constants::kSpookedMinSeconds;
+  spookedThisRound_[unit.id] |= kind;
+}
+
+void GameLogic::AdvanceSpooked(float dtSeconds) {
+  for (Unit& unit : scene_.units) {
+    if (unit.spookedKinds == 0) continue;
+    if (!unit.alive) {
+      unit.spookedKinds = 0;
+      unit.spookedAlpha = unit.spookedHold = 0.0f;
       continue;
     }
-    const float budget =
-        (constants::kRoundDuration - executionElapsed_) * unit->runSpeed;
-    if (budget <= 0.25f) continue;
-    if (DivertToNearestCover(*unit, budget)) {
-      // The diverted route replaces whatever was left of the plan; queued
-      // legs were priced from the old endpoint and no longer apply.
-      unit->plan.queuedLegs.clear();
-      unit->plan.queuedLegRides.clear();
-      TruncateChainAfterCurrent(id);
-      if (recorder_.ptr) {
-        LogSim("take_cover unit=" + std::to_string(id) + " dives exec=" +
-               std::to_string(executionElapsed_));
-      }
+    bool reacting = false;
+    if (mode_ == InputMode::Executing) {
+      unit.spookedHold = std::max(0.0f, unit.spookedHold - dtSeconds);
+      const bool diving = std::find(tookCoverThisRound_.begin(), tookCoverThisRound_.end(),
+                                    unit.id) != tookCoverThisRound_.end() &&
+                          IsUnitMoving(unit.id);
+      reacting = unit.spookedHold > 0.0f || HasReactionBurst(unit.id) || diving;
+    } else {
+      unit.spookedHold = 0.0f;  // The round is over, and so is the reaction.
+    }
+    if (reacting) {
+      unit.spookedAlpha = 1.0f;
+      continue;
+    }
+    unit.spookedAlpha -= dtSeconds / constants::kSpookedFadeSeconds;
+    if (unit.spookedAlpha <= 0.0f) {
+      unit.spookedAlpha = 0.0f;
+      unit.spookedKinds = 0;
     }
   }
+}
+
+bool GameLogic::TakeCover(Unit& unit) {
+  const int id = unit.id;
+  if (std::find(tookCoverThisRound_.begin(), tookCoverThisRound_.end(), id) !=
+      tookCoverThisRound_.end()) {
+    return false;  // One dive per figure per round.
+  }
+  // A peeking figure is already returning to cover on its own schedule; a
+  // rider is committed to the cable, as is a figure mid-crossing.
+  if (IsUnitPeeking(id) || IsUnitRiding(id) || unit.traversal.Active()) return false;
+  tookCoverThisRound_.push_back(id);
+  const CoverTile here = ClassifyCover(sightObstacles_, unit.position);
+  if (here.kind != CoverKind::None) {
+    // Already on a cover tile: stop and hold it rather than walking out.
+    for (ActiveMove& move : activeMoves_) {
+      if (move.unitId == id) move.segment = move.path.size();
+    }
+    unit.plan.queuedLegs.clear();
+    unit.plan.queuedLegRides.clear();
+    TruncateChainAfterCurrent(id);
+    if (recorder_.ptr) {
+      LogSim("take_cover unit=" + std::to_string(id) + " holds exec=" +
+             std::to_string(executionElapsed_));
+    }
+    return true;
+  }
+  const float budget = (constants::kRoundDuration - executionElapsed_) * unit.runSpeed;
+  if (budget <= 0.25f) return false;
+  if (DivertToNearestCover(unit, budget)) {
+    // The diverted route replaces whatever was left of the plan; queued
+    // legs were priced from the old endpoint and no longer apply.
+    unit.plan.queuedLegs.clear();
+    unit.plan.queuedLegRides.clear();
+    TruncateChainAfterCurrent(id);
+    if (recorder_.ptr) {
+      LogSim("take_cover unit=" + std::to_string(id) + " dives exec=" +
+             std::to_string(executionElapsed_));
+    }
+    return true;
+  }
+  return false;
 }
 
 void GameLogic::CrushFiguresUnderDebris() {
@@ -4546,10 +4800,6 @@ void GameLogic::ResolvePendingShots() {
     // Open on the action's exact start when the very first look already
     // passes (a chained shot handed over mid-tick); otherwise now.
     shot.startTime = firstLook ? std::min(shot.earliest, executionElapsed_) : executionElapsed_;
-    // The locked target now has a burst opening fire on it: that is the
-    // "targeted / shot at" trigger for take-cover-on-return-fire (issue
-    // #291), whether or not any bullet connects.
-    if (!shot.hasAimPoint) underFireThisTick_.push_back(shot.targetId);
   }
 
   // Everything with at least one bullet due at the current execution clock.
@@ -4657,8 +4907,11 @@ void GameLogic::ResolvePendingShots() {
   // this tick it left the barrel), then each burst's shooter plays the beat
   // and its hits go down.
   for (const Bullet& bullet : bullets) {
+    const Unit& shooter = *bursts[bullet.burst].shooter;
     RecordTracer(*bursts[bullet.burst].shooter, bullet.from, bullet.to,
                  std::max(0.0f, executionElapsed_ - bullet.at));
+    bulletsThisTick_.push_back(FiredBullet{shooter.id, shooter.team, bullet.from, bullet.to,
+                                           tracers_.back().nearMissIds});
     if (recorder_.ptr) {
       char buf[224];
       std::snprintf(buf, sizeof buf,
@@ -4717,7 +4970,26 @@ bool GameLogic::IsUnitMoving(int unitId) const {
   return false;
 }
 
-void GameLogic::ApplyPlaybookReactions(bool roundStart) {
+const Unit* GameLogic::DiveFireTarget(const Unit& unit) const {
+  if (std::find(tookCoverThisRound_.begin(), tookCoverThisRound_.end(), unit.id) ==
+      tookCoverThisRound_.end()) {
+    return nullptr;
+  }
+  for (const PendingShot& shot : pendingShots_) {
+    if (!shot.reaction || shot.shooterId != unit.id) continue;
+    const Unit* target = FindUnit(shot.targetId);
+    return target && target->alive ? target : nullptr;
+  }
+  return nullptr;
+}
+
+bool GameLogic::HasReactionBurst(int unitId) const {
+  return std::any_of(pendingShots_.begin(), pendingShots_.end(), [unitId](const PendingShot& s) {
+    return s.reaction && s.shooterId == unitId;
+  });
+}
+
+void GameLogic::ApplySightReactions(bool roundStart) {
   // A reaction burst keeps firing only while its target stays in the
   // shooter's FOV+LOS; the unspent rounds stay in reactionAmmo_ for when the
   // enemy is sighted again.
@@ -4742,40 +5014,27 @@ void GameLogic::ApplyPlaybookReactions(bool roundStart) {
 
   struct Reaction {
     Unit* actor;
-    Unit* target;  // Nearest sighted enemy; only fired on when `shoot`.
-    bool shoot;
-    bool stop;
+    Unit* target;  // Nearest sighted enemy.
   };
   std::vector<Reaction> reactions;
+  auto isMidMove = [&](int id) {
+    return std::any_of(activeMoves_.begin(), activeMoves_.end(), [&](const ActiveMove& m) {
+      return m.unitId == id && m.path.size() >= 2 && m.segment + 1 < m.path.size();
+    });
+  };
   for (Unit& unit : scene_.units) {
-    if (!unit.alive) continue;
-    auto isMidMove = [&](int id) {
-      return std::any_of(activeMoves_.begin(), activeMoves_.end(), [&](const ActiveMove& m) {
-        return m.unitId == id && m.path.size() >= 2 && m.segment + 1 < m.path.size();
-      });
-    };
+    if (!unit.alive || !ReactionsOf(unit.id).shootOnSight) continue;
     // A rider is committed to the line: it neither reacts nor halts mid-air.
-    // A figure jumping or dropping fires from where it is, but cannot halt.
+    // A figure jumping or dropping fires from where it is (never with its
+    // hands on a ledge).
     if (unit.HandsOnLedge() || IsUnitRiding(unit.id)) continue;
-    const bool moving = isMidMove(unit.id);
     // Round start only seeds idle-vs-idle sightings; movement reacts per tick.
-    if (roundStart && moving) continue;
+    if (roundStart && isMidMove(unit.id)) continue;
     Unit* nearest = nullptr;
     float nearestDist = 0.0f;
-    bool canSeeMe = false;
     for (Unit& enemy : scene_.units) {
       if (!enemy.alive || enemy.team == unit.team) continue;
-      // With ignoreIdle a stationary figure reacts only to enemies *moving*
-      // into its view, not to everyone idling in its cone. A peeker leaning
-      // out of (or pulling back behind) its corner counts as movement; the
-      // held part of the peek is a stance.
-      const bool enemyLeaning =
-          enemy.peekElapsed >= 0.0f &&
-          (enemy.peekElapsed < constants::kPeekOutSeconds ||
-           enemy.peekElapsed >= constants::kPeekOutSeconds + constants::kPeekHoldSeconds);
-      const bool enemyMoving = isMidMove(enemy.id) || enemyLeaning;
-      if (roundStart && enemyMoving) continue;
-      if (!moving && Playbook(unit.team).ignoreIdle && !enemyMoving) continue;
+      if (roundStart && isMidMove(enemy.id)) continue;
       if (!CanUnitSee(unit, enemy, sightObstacles_, scene_.walkSurfaces, scene_.ground)) continue;
       const float dist = glm::distance(unit.position, enemy.position);
       // Closest first; an exact tie goes to the lower id (deterministic).
@@ -4783,23 +5042,10 @@ void GameLogic::ApplyPlaybookReactions(bool roundStart) {
         nearest = &enemy;
         nearestDist = dist;
       }
-      // Most-cautious tie-break: any sighted enemy that sees back counts.
-      canSeeMe |= CanUnitSee(enemy, unit, sightObstacles_, scene_.walkSurfaces, scene_.ground);
     }
-    if (!nearest) continue;
-    const ReactionAction action = Playbook(unit.team).At(moving, canSeeMe);
-    const bool shoot = ReactionShoots(action);
-    const bool stop = moving && !unit.traversal.Active() && ReactionStops(action);
-    if (shoot || stop) reactions.push_back(Reaction{&unit, nearest, shoot, stop});
+    if (nearest) reactions.push_back(Reaction{&unit, nearest});
   }
-  for (const Reaction& r : reactions) {
-    if (r.shoot) StartReactionBurst(*r.actor, *r.target);
-    if (r.stop) {
-      for (ActiveMove& move : activeMoves_) {
-        if (move.unitId == r.actor->id) move.segment = move.path.size();
-      }
-    }
-  }
+  for (const Reaction& r : reactions) StartReactionBurst(*r.actor, *r.target);
 }
 
 void GameLogic::StartReactionBurst(const Unit& shooter, const Unit& target) {
@@ -4815,7 +5061,6 @@ void GameLogic::StartReactionBurst(const Unit& shooter, const Unit& target) {
   shot.reaction = true;
   shot.started = true;
   shot.startTime = executionElapsed_;
-  underFireThisTick_.push_back(target.id);  // Take-cover trigger (issue #291).
   const auto next = reactionNextShotAt_.find(shooter.id);
   if (next != reactionNextShotAt_.end()) shot.startTime = std::max(shot.startTime, next->second);
   pendingShots_.push_back(shot);
@@ -4827,7 +5072,7 @@ void GameLogic::CommitRound() {
   reactionAmmo_.clear();
   reactionNextShotAt_.clear();
   activePeeks_.clear();
-  underFireThisTick_.clear();
+  bulletsThisTick_.clear();
   tookCoverThisRound_.clear();
 
   selectedUnitId_.reset();
@@ -4916,6 +5161,8 @@ void GameLogic::CommitRound() {
   executionElapsed_ = 0.0f;
   RefreshGrenadeViews();  // In-flight grenades show from the release point on.
   tracers_.clear();  // Last turn's shot lines and ghosts are gone.
+  spookedThisRound_.clear();
+  firedWhileDivingThisRound_.clear();
   FoldSightingsIntoContacts();  // ...but what they taught each team is kept.
   ClearSightings();
   // Ghosts made by this commit's tick-0 shots must survive the first sighting
@@ -4930,11 +5177,11 @@ void GameLogic::CommitRound() {
   // Tick 0: bursts whose FOV/LOS is already valid at the pre-move positions
   // open fire the instant the round starts (simultaneously,
   // snapshot-judged); blocked ones stay pending and re-check as the round's
-  // movement unfolds. Standing playbook reactions to what is already in view
+  // movement unfolds. Standing reactions to what is already in view
   // (e.g. idle enemies) start here too, so an all-pass round still reacts.
-  ApplyPlaybookReactions(/*roundStart=*/true);
+  ApplySightReactions(/*roundStart=*/true);
   ResolvePendingShots();
-  ApplyTakeCoverReactions();
+  ApplyFiredAtReactions();
   SyncFlag();
 
   // Anyone killed at tick 0 never starts walking.
@@ -5409,7 +5656,7 @@ void GameLogic::FinishRound() {
   activePeeks_.clear();
   chains_.clear();
   pendingShots_.clear();
-  underFireThisTick_.clear();
+  bulletsThisTick_.clear();
   tookCoverThisRound_.clear();
   mode_ = InputMode::AwaitingSelection;
 
@@ -5501,12 +5748,23 @@ uint64_t GameLogic::StateHash() const {
   return hash;
 }
 
-void GameLogic::SetPlaybook(Team team, const SquadPlaybook& playbook) {
-  InputEvent e{InputEvent::Op::SetPlaybook};
-  e.team = team;
-  e.playbook = playbook;
+const Reactions& GameLogic::ReactionsOf(int unitId) const {
+  static const Reactions kDefaults{};
+  const auto it = reactions_.find(unitId);
+  return it == reactions_.end() ? kDefaults : it->second;
+}
+
+void GameLogic::SetReactions(int unitId, const Reactions& reactions) {
+  InputEvent e{InputEvent::Op::SetReactions};
+  e.unit = unitId;
+  e.reactions = reactions;
+  if (const Unit* unit = FindUnit(unitId)) e.team = unit->team;
   RecordScope record(this, std::move(e));
-  playbooks_[static_cast<int>(team)] = playbook;
+  if (reactions == Reactions{}) {
+    reactions_.erase(unitId);
+  } else {
+    reactions_[unitId] = reactions;
+  }
 }
 
 void GameLogic::SetFriendlyFireEnabled(bool enabled) {

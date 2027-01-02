@@ -37,7 +37,7 @@ one, so they behave as before.
 - A carried action can't be edited or replanned. New actions go after it.
 - **Interruptions**: a figure that dies drops the rest of its chain. A
   chained move planned from a spot the figure never reached (an earlier move
-  was stopped by a playbook reaction) is skipped. A take-cover dive replaces
+  was cut short, e.g. by a world change) is skipped. A take-cover dive replaces
   the rest of the chain. A chained shot with more actions behind it gets one
   look at its target: if blocked, it is skipped. A final shot waits for its
   gates as before, and if it never opens fire it is dropped, not carried.

@@ -1,0 +1,52 @@
+name: turn_chain_interrupted_by_take_cover
+tags: [game-modes, turn-budget, reactions]
+description: >
+  A chain interrupted mid-way (issue #399). Red plans two runs back to back; the watcher
+  opens up on it a step into the first one, and its "Take cover" reaction diverts it to
+  the low barrier to its west. The dive replaces the rest of the chain: the second run is
+  dropped, Red holds in cover and nothing carries over.
+
+camera:
+  target: [8, 3]
+  zoom: 4
+
+reactions:
+  0: {shoot_on_sight: true}
+  2: {take_cover: true}
+
+# Every roll misses: the firefight only triggers the dive.
+shot_rolls: [0.999]
+
+map:
+  obstacles:
+    - {center: [5, 1], half_extent: [0.4, 3.0], height: 1.0, climbable: false}
+
+units:
+  - {id: 0, team: blue, position: [8, 0, 6], facing_degrees: -90}
+  - {id: 1, team: blue, position: [-9, 0, 9], facing_degrees: 0}
+  - {id: 2, team: red, position: [8, 0, 0], facing_degrees: 90}
+  - {id: 3, team: red, position: [9, 0, -9], facing_degrees: 0}
+
+# Squad cards on, so the goldens show each figure's turn budget bar.
+render:
+  squad_panel: true
+
+script:
+  - action: pass
+    actor: 0
+  - action: pass
+    actor: 1
+  - action: move
+    actor: 2
+    destination: [8, 0, 3]
+  - action: move
+    actor: 2
+    then: true
+    destination: [12, 0, 3]
+  - assert: {unit: 2, chain_actions: 2, budget_used: 1.75}
+  - action: pass
+    actor: 3
+  - action: commit
+  - assert: {unit: 2, position: [6, 0, 0], tolerance: 0.1, comment: Dove to the barrier}
+  - assert: {unit: 2, carry_seconds: 0.0}
+  - assert: {round: 2}

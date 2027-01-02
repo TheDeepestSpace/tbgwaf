@@ -42,7 +42,7 @@ class GameStore {
   struct Order {
     int round = 0;
     int team = 0;
-    std::string json;  // {"plans":[<action>...],"playbook":[...]}
+    std::string json;  // {"plans":[<action>...],"reactions":[<action>...]}
   };
   struct Turn {
     int round = 0;

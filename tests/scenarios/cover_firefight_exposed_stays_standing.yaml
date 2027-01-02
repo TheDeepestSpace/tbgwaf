@@ -6,14 +6,14 @@ description: >
   pinned to misses) an enemy to the south-east. The wall is on the figure's
   north side, so it would not stop that enemy's shots at all -- hugging it
   would be useless. On arrival the figure keeps standing (no cover pose) and
-  keeps reacting per the playbook for as long as the enemy stays in sight.
+  keeps firing (shoot on sight) for as long as the enemy stays in sight.
 
 map:
   obstacles:
     - {center: [0, 5], half_extent: [6.0, 0.5], height: 3.0, climbable: false}
 
-playbook:
-  blue: {moving_seen: shoot_continue, moving_unseen: shoot_continue, stationary_seen: shoot}
+reactions:
+  blue: {shoot_on_sight: true}
 
 # Every roll misses: both figures survive, so the stand-off is still live
 # when the pose is judged.

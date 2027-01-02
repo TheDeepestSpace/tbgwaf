@@ -304,8 +304,7 @@ void InitBuilderGame(GameLogic* game, const BuilderScene& bs, uint32_t seed) {
   // implies.
   game->SetInputRecorder(nullptr);
   game->SetShotRollSource({});
-  game->SetPlaybook(Team::Blue, SquadPlaybook{});
-  game->SetPlaybook(Team::Red, SquadPlaybook{});
+  game->ResetReactions();
   game->SetFriendlyFireEnabled(constants::kFriendlyFireDefault);
   game->SeedShotRng(seed);
   game->Reset(BuildScene(bs));

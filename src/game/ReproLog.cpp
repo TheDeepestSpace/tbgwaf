@@ -85,7 +85,7 @@ constexpr OpName kOpNames[] = {
     {InputEvent::Op::PlaceAimPoint, "place_aim"},
     {InputEvent::Op::ConfirmAim, "confirm_aim"},
     {InputEvent::Op::SetShotCount, "set_shots"},
-    {InputEvent::Op::SetPlaybook, "set_playbook"},
+    {InputEvent::Op::SetReactions, "set_reactions"},
     {InputEvent::Op::SetFriendlyFire, "set_friendly_fire"},
     {InputEvent::Op::CommitRound, "commit"},
     {InputEvent::Op::ClearAllPlans, "clear_plans"},
@@ -140,19 +140,15 @@ void AppendInputFields(std::string* out, const InputEvent& e) {
     case Op::ChoosePeek:
       *out += ",\"side\":" + std::to_string(e.count);
       break;
-    case Op::SetPlaybook:
+    case Op::SetReactions:
+      *out += ",\"unit\":" + std::to_string(e.unit);
       team();
-      *out += ",\"table\":[";
-      for (int m = 0; m < 2; ++m) {
-        for (int s = 0; s < 2; ++s) {
-          if (m || s) *out += ',';
-          *out += std::to_string(static_cast<int>(e.playbook.table[m][s]));
-        }
-      }
-      *out += "],\"ignore_idle\":";
-      *out += e.playbook.ignoreIdle ? "true" : "false";
+      *out += ",\"shoot_on_sight\":";
+      *out += e.reactions.shootOnSight ? "true" : "false";
+      *out += ",\"return_fire\":";
+      *out += e.reactions.returnFire ? "true" : "false";
       *out += ",\"take_cover\":";
-      *out += e.playbook.takeCoverOnFire ? "true" : "false";
+      *out += e.reactions.takeCover ? "true" : "false";
       break;
     case Op::SetFriendlyFire:
       *out += ",\"enabled\":";
@@ -223,29 +219,36 @@ bool ReadInputFields(const JsonValue& obj, InputEvent* e, std::string* error) {
              need(ParseTeamName(obj.Find("team"), &e->team), "team");
     case Op::ChoosePeek:
       return need(ReadInt(obj.Find("side"), &e->count), "side");
-    case Op::SetPlaybook: {
+    case Op::SetReactions: {
       if (!need(ParseTeamName(obj.Find("team"), &e->team), "team")) return false;
-      const JsonValue* table = obj.Find("table");
-      if (!need(table && table->type == JsonValue::Type::Array && table->array.size() == 4,
-                "table[4]")) {
-        return false;
-      }
-      for (int i = 0; i < 4; ++i) {
-        int action = 0;
-        if (!need(ReadInt(&table->array[i], &action), "table entries")) return false;
-        if (action < 0 || action > static_cast<int>(ReactionAction::ShootContinue)) {
-          *error = "set_playbook table entry out of range";
+      if (const JsonValue* table = obj.Find("table")) {
+        // Legacy "set_playbook" (pre-#492): a squad-wide [moving][canSeeMe]
+        // table, mapped onto every figure of the team (unit -1) the same
+        // way DeserializeSnapshot maps an old snapshot's playbook.
+        if (!need(table->type == JsonValue::Type::Array && table->array.size() == 4, "table[4]")) {
           return false;
         }
-        e->playbook.table[i / 2][i % 2] = static_cast<ReactionAction>(action);
+        int actions[4] = {0, 0, 0, 0};
+        for (int i = 0; i < 4; ++i) {
+          if (!need(ReadInt(&table->array[i], &actions[i]), "table entries")) return false;
+          if (actions[i] < 0 || actions[i] > 5) {
+            *error = "set_playbook table entry out of range";
+            return false;
+          }
+        }
+        auto shoots = [](int a) { return a == 1 || a == 4 || a == 5; };
+        e->unit = -1;
+        e->reactions.shootOnSight = shoots(actions[0]);
+        e->reactions.returnFire = shoots(actions[1]);
+        bool takeCover = false;
+        e->reactions.takeCover = ReadBool(obj.Find("take_cover"), &takeCover) && takeCover;
+        return true;
       }
-      bool ignoreIdle = false;
-      if (!need(ReadBool(obj.Find("ignore_idle"), &ignoreIdle), "ignore_idle")) return false;
-      e->playbook.ignoreIdle = ignoreIdle;
-      // Optional (logs predating issue #291 lack it).
-      bool takeCover = false;
-      if (ReadBool(obj.Find("take_cover"), &takeCover)) e->playbook.takeCoverOnFire = takeCover;
-      return true;
+      return need(ReadInt(obj.Find("unit"), &e->unit), "unit") &&
+             need(ReadBool(obj.Find("shoot_on_sight"), &e->reactions.shootOnSight),
+                  "shoot_on_sight") &&
+             need(ReadBool(obj.Find("return_fire"), &e->reactions.returnFire), "return_fire") &&
+             need(ReadBool(obj.Find("take_cover"), &e->reactions.takeCover), "take_cover");
     }
     case Op::SetFriendlyFire:
       return need(ReadBool(obj.Find("enabled"), &e->flag), "enabled");
@@ -281,6 +284,10 @@ const char* InputOpName(InputEvent::Op op) {
 }
 
 bool ParseInputOp(const std::string& name, InputEvent::Op* out) {
+  if (name == "set_playbook") {  // Pre-#492 logs; see ReadInputFields.
+    *out = InputEvent::Op::SetReactions;
+    return true;
+  }
   for (const OpName& entry : kOpNames) {
     if (name == entry.name) {
       *out = entry.op;
@@ -589,7 +596,15 @@ ReplayReport ReplayReproLog(const ReproLog& log, const Scene& scene, GameLogic* 
       case Op::PlaceAimPoint: game->PlaceAimPoint(e.point, e.team); break;
       case Op::ConfirmAim: game->ConfirmAim(e.team); break;
       case Op::SetShotCount: game->SetPlannedShotCount(e.count, e.team); break;
-      case Op::SetPlaybook: game->SetPlaybook(e.team, e.playbook); break;
+      case Op::SetReactions:
+        if (e.unit >= 0) {
+          game->SetReactions(e.unit, e.reactions);
+        } else {
+          for (const Unit& unit : game->GetScene().units) {
+            if (unit.team == e.team) game->SetReactions(unit.id, e.reactions);
+          }
+        }
+        break;
       case Op::SetFriendlyFire: game->SetFriendlyFireEnabled(e.flag); break;
       case Op::CommitRound: game->CommitRound(); break;
       case Op::ClearAllPlans: game->ClearAllPlans(); break;

@@ -12,8 +12,8 @@ map:
   obstacles:
     - {center: [0, 5], half_extent: [6.0, 0.4], height: 1.0, climbable: false}
 
-playbook:
-  blue: {moving_seen: shoot_continue, moving_unseen: shoot_continue, stationary_seen: shoot}
+reactions:
+  blue: {shoot_on_sight: true}
 
 # Every roll hits: the walker drops the enemy mid-walk.
 shot_rolls: [0.0]

@@ -1047,7 +1047,6 @@ void Lobby::ViewFinished(int conn, const GameStore::Game& game, Team team) {
   plans.Set("round", last["state"]["round"]);
   plans.Set("ready", Json(false));
   plans.Set("plans", Json(Json::Array{}));
-  if (last["state"].Has("playbook")) plans.Set("playbook", last["state"]["playbook"]);
   Send(conn, plans);
 
   Json world{Json::Array{}};

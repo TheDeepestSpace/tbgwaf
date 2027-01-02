@@ -1,6 +1,7 @@
 #include "net/Protocol.h"
 
 #include "game/Cover.h"
+#include "game/GameLogic.h"
 
 #include <sstream>
 
@@ -32,16 +33,6 @@ constexpr KindName kKinds[] = {
     {"commit", ActionKind::Commit},     {"new_match", ActionKind::NewMatch},
 };
 
-struct ReactionName {
-  const char* name;
-  ReactionAction action;
-};
-constexpr ReactionName kReactions[] = {
-    {"none", ReactionAction::DoNothing},   {"shoot", ReactionAction::Shoot},
-    {"stop", ReactionAction::Stop},        {"continue", ReactionAction::Continue},
-    {"shoot_stop", ReactionAction::ShootStop}, {"shoot_continue", ReactionAction::ShootContinue},
-};
-
 }  // namespace
 
 bool DecodeVec3(const Json& j, glm::vec3* out) {
@@ -61,46 +52,44 @@ Json EncodeVec3(const glm::vec3& v) {
                           Json(static_cast<double>(v.z))});
 }
 
-Json EncodePlaybook(const SquadPlaybook& playbook) {
-  Json list{Json::Array{}};
-  for (int moving = 0; moving < 2; ++moving) {
-    for (int seen = 0; seen < 2; ++seen) {
-      for (const auto& r : kReactions) {
-        if (r.action == playbook.table[moving][seen]) list.Push(Json(std::string(r.name)));
-      }
-    }
+Json EncodeReactions(const Reactions& r) {
+  return Json(Json::Array{Json(r.shootOnSight), Json(r.returnFire), Json(r.takeCover)});
+}
+
+bool DecodeReactions(const Json& j, Reactions* out) {
+  if (!j.IsArray() || j.AsArray().size() != 3) return false;
+  for (const Json& e : j.AsArray()) {
+    if (!e.IsBool()) return false;
   }
-  list.Push(Json(playbook.ignoreIdle));
-  list.Push(Json(playbook.takeCoverOnFire));
+  out->shootOnSight = j.AsArray()[0].AsBool();
+  out->returnFire = j.AsArray()[1].AsBool();
+  out->takeCover = j.AsArray()[2].AsBool();
+  return true;
+}
+
+Json EncodeTeamReactions(const GameLogic& game, Team team) {
+  Json list{Json::Array{}};
+  for (const Unit& unit : game.GetScene().units) {
+    if (unit.team != team) continue;
+    const Reactions& r = game.ReactionsOf(unit.id);
+    list.Push(Json(Json::Array{Json(unit.id), Json(r.shootOnSight), Json(r.returnFire),
+                               Json(r.takeCover)}));
+  }
   return list;
 }
 
-bool DecodePlaybook(const Json& j, SquadPlaybook* out) {
-  // Four reaction names, plus optional trailing ignore-idle and
-  // take-cover-on-fire flags (issue #291).
-  if (!j.IsArray() || j.AsArray().size() < 4 || j.AsArray().size() > 6) return false;
-  SquadPlaybook pb;
-  if (j.AsArray().size() >= 5) {
-    if (!j.AsArray()[4].IsBool()) return false;
-    pb.ignoreIdle = j.AsArray()[4].AsBool();
-  }
-  if (j.AsArray().size() >= 6) {
-    if (!j.AsArray()[5].IsBool()) return false;
-    pb.takeCoverOnFire = j.AsArray()[5].AsBool();
-  }
-  for (int i = 0; i < 4; ++i) {
-    const Json& e = j.AsArray()[i];
-    if (!e.IsString()) return false;
-    bool found = false;
-    for (const auto& r : kReactions) {
-      if (e.AsString() == r.name) {
-        pb.table[i / 2][i % 2] = r.action;
-        found = true;
-      }
+bool DecodeTeamReactions(const Json& j, std::vector<std::pair<int, Reactions>>* out) {
+  if (!j.IsArray()) return false;
+  std::vector<std::pair<int, Reactions>> entries;
+  for (const Json& e : j.AsArray()) {
+    if (!e.IsArray() || e.AsArray().size() != 4 || !e.AsArray()[0].IsNumber()) return false;
+    Reactions r;
+    if (!DecodeReactions(Json(Json::Array{e.AsArray()[1], e.AsArray()[2], e.AsArray()[3]}), &r)) {
+      return false;
     }
-    if (!found) return false;
+    entries.emplace_back(static_cast<int>(e.AsArray()[0].AsNumber()), r);
   }
-  *out = pb;
+  *out = std::move(entries);
   return true;
 }
 
@@ -123,8 +112,7 @@ bool ParseAction(const Json& m, Action* out, std::string* error) {
     if (!m["seq"].IsNumber()) return Fail("bad seq");
     a.seq = static_cast<int>(m["seq"].AsNumber());
   }
-  const bool needsUnit = a.kind != ActionKind::Commit && a.kind != ActionKind::NewMatch &&
-                         a.kind != ActionKind::Reaction;
+  const bool needsUnit = a.kind != ActionKind::Commit && a.kind != ActionKind::NewMatch;
   if (needsUnit && !ReadId(m["unit"], &a.unit)) return Fail("bad unit id");
 
   switch (a.kind) {
@@ -183,7 +171,7 @@ bool ParseAction(const Json& m, Action* out, std::string* error) {
       break;
     }
     case ActionKind::Reaction: {
-      if (!DecodePlaybook(m["table"], &a.playbook)) return Fail("bad reaction table");
+      if (!DecodeReactions(m["reactions"], &a.reactions)) return Fail("bad reactions");
       break;
     }
     default:
@@ -243,7 +231,7 @@ Json EncodeAction(const Action& a) {
     j.Set("side", a.side == kPeekOver ? "over" : a.side == 0 ? "left" : "right");
   }
   if (a.kind == ActionKind::Reaction) {
-    j.Set("table", EncodePlaybook(a.playbook));
+    j.Set("reactions", EncodeReactions(a.reactions));
   }
   if (!a.then.empty()) {
     Json steps{Json::Array{}};

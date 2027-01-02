@@ -1,6 +1,7 @@
 #pragma once
 
 #include <optional>
+#include <utility>
 #include <string>
 #include <vector>
 
@@ -10,6 +11,10 @@
 #include "game/WorldChange.h"
 #include "game/Unit.h"
 #include "net/Json.h"
+
+namespace tactics {
+class GameLogic;
+}  // namespace tactics
 
 // Wire protocol between the authoritative server and its clients (JSON text
 // frames over WebSocket). Clients send *discrete, validated actions*; the
@@ -78,11 +83,8 @@
 //                                                     on a low-cover (crouch) tile
 //   {"t":"cancel","unit":3}                           drop that unit's plan
 //   {"t":"focus","unit":3}                            validated no-op (camera is client-side)
-//   {"t":"reaction","table":[a,b,c,d]}               squad playbook, a..d = actions for
-//                                                     [stationary,unseen] [stationary,seen]
-//                                                     [moving,unseen] [moving,seen]; each one of
-//                                                     "none","shoot","stop","continue","shoot_stop","shoot_continue"
-//                                                     optional 5th element: ignore-idle bool
+//   {"t":"reaction","unit":3,"reactions":[s,r,c]}    that figure's standing reactions (issue #492):
+//                                                     shoot on sight, return fire, take cover (bools)
 //   {"t":"commit"}             this team is ready; the round runs once both are.
 //                              Commit locks the team's plans: further plan
 //                              actions (all but focus) are nacked until the round runs
@@ -106,7 +108,8 @@
 //   {"t":"start","team":"blue"|"red"|"spectator","seed":N,"protocol":2[,"scene":<spec>]}   scene only in
 //                                                  test-control rooms (net/SceneSpec.h)
 //   {"t":"ack","seq":N,"ok":true|false,"error":"..."}
-//   {"t":"plans","round":N,"ready":bool,"plans":[<action>...],"playbook":[a,b,c,d]}   own team only
+//   {"t":"plans","round":N,"ready":bool,"plans":[<action>...],"reactions":[[id,s,r,c]...]}   own team only;
+//                                                  "reactions" lists every own figure (see "reaction")
 //   {"t":"peer","ready":bool}
 //   {"t":"round","round":N,"duration":s,"frames":[...],"shots":[...],"explosions":[...],
 //    "world":[<change>...],"state":{...}}
@@ -158,7 +161,11 @@ namespace tactics::net {
 // 10: round frame rows carry the knockdown axis (x, z; length 1 + blast push) so a
 // client throws a blast victim away from the blast -- a peer on 9 would tip it along its
 // facing at bullet strength.
-constexpr int kProtocolVersion = 10;
+// 11: per-figure reactions (issue #492) replace the squad playbook: the
+// "reaction" action names a unit and carries three toggles, and "plans"
+// carries "reactions" instead of "playbook" -- a peer on 10 would nack every
+// toggle and never learn its figures' settings.
+constexpr int kProtocolVersion = 11;
 constexpr size_t kMaxMessageBytes = 16 * 1024;
 constexpr size_t kMaxWaypoints = 32;
 constexpr size_t kMaxChainActions = 8;  // Follow-ups in one "then" list (issue #399).
@@ -184,7 +191,7 @@ struct Action {
   std::optional<float> facing;
   // Move only: up/down look at an attack-position destination (issue #370).
   std::optional<float> pitch;
-  tactics::SquadPlaybook playbook;  // Reaction only.
+  tactics::Reactions reactions;  // Reaction only.
   int seq = 0;
   // Multi-action turns (issue #399), Move/Shoot/Peek/Throw: further actions
   // of the same unit's turn, played after this one in order (each a
@@ -203,8 +210,13 @@ std::optional<tactics::Team> ParseTeamName(const std::string& name);
 const char* PlanName(tactics::PlannedActionType type);
 std::optional<tactics::PlannedActionType> ParsePlanName(const std::string& name);
 
-Json EncodePlaybook(const tactics::SquadPlaybook& playbook);
-bool DecodePlaybook(const Json& j, tactics::SquadPlaybook* out);
+// [shootOnSight, returnFire, takeCover] bools.
+Json EncodeReactions(const tactics::Reactions& reactions);
+bool DecodeReactions(const Json& j, tactics::Reactions* out);
+// Every figure of `team` as [[id, s, r, c], ...] (the "plans" message), and
+// back onto `game` (entries for figures not on `team` are ignored).
+Json EncodeTeamReactions(const tactics::GameLogic& game, tactics::Team team);
+bool DecodeTeamReactions(const Json& j, std::vector<std::pair<int, tactics::Reactions>>* out);
 
 // World-change log entries (game/WorldChange.h). The payload is the exact
 // snapshot text so floats round-trip bit-for-bit (the checksum covers them).

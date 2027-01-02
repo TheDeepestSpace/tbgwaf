@@ -46,7 +46,10 @@ void PlayOddRagdollSession(GameLogic& game) {
   game.ClickUnit(1, Team::Blue);
   game.ChooseShoot();
   game.SetPlannedShotCount(5, Team::Blue);
-  game.PlaceAimPoint(glm::vec3(5.0f, 1.2f, 0.0f), Team::Blue);
+  // Aimed where red 2's walk crosses the line 2 s in: the third bullet
+  // downs it mid-walk with the pinned seed (no reaction fire needed -- red 2
+  // faces north, so blue's near misses can't set off its return fire).
+  game.PlaceAimPoint(glm::vec3(5.0f, 1.2f, 2.0f), Team::Blue);
   game.ConfirmAim(Team::Blue);
   game.ClickUnit(0, Team::Blue);
   game.ChoosePass();
@@ -162,8 +165,7 @@ void TestRecordReplayCarriedAirburst() {
   ReproRecorder recorder(&FakeNow);
   recorder.Start(game, demo->id, demo->seed, "2026-12-30T00:00:00Z");
   game.SetInputRecorder(&recorder);
-  game.SetPlaybook(Team::Blue, SquadPlaybook::Passive());
-  game.SetPlaybook(Team::Red, SquadPlaybook::Passive());
+  for (const Unit& u : game.GetScene().units) game.SetReactions(u.id, Reactions::Passive());
   game.ClickUnit(0, Team::Blue);
   game.ChooseMove();
   game.ClickGround(glm::vec3(-13.0f, 0.0f, 8.5f), Team::Blue);
@@ -341,6 +343,66 @@ void TestRecorderBatchesUpdatesAndSplitsOnModeChange() {
   CHECK(game.GetInputRecorder() == &recorder);
 }
 
+
+// Issue #492: per-figure reaction toggles are recorded inputs; a session in
+// which they fire (return fire, take cover) replays hash-identically, and a
+// pre-#492 "set_playbook" line still parses onto every figure of its team.
+void TestReactionsRecordAndReplay() {
+  const DemoScene* demo = FindDemoScene("odd-ragdoll-repro");
+  CHECK(demo != nullptr);
+  if (!demo) return;
+  GameLogic game;
+  InitDemoGame(*demo, &game);
+  ReproRecorder recorder(&FakeNow);
+  recorder.Start(game, demo->id, demo->seed, "2026-12-28T00:00:00Z");
+  game.SetInputRecorder(&recorder);
+  for (const Unit& unit : game.GetScene().units) {
+    game.SetReactions(unit.id, Reactions{true, true, true});
+  }
+  PlayOddRagdollSession(game);
+  game.SetInputRecorder(nullptr);
+  const std::string text = recorder.Text();
+  CHECK(text.find("\"op\":\"set_reactions\"") != std::string::npos);
+  CHECK(text.find("\"shoot_on_sight\":true") != std::string::npos);
+
+  GameLogic replay;
+  const ReplayReport report = ReplayDemoLog(text, &replay);
+  CHECK(report.error.empty());
+  if (!report.error.empty()) std::fprintf(stderr, "replay error: %s\n", report.error.c_str());
+  CHECK(report.ok);
+  CHECK(report.finalHash == game.StateHash());
+  for (const Unit& unit : replay.GetScene().units) {
+    CHECK(replay.ReactionsOf(unit.id) == (Reactions{true, true, true}));
+  }
+
+  // Legacy line: the old default table (stationary seen = shoot) with take
+  // cover on maps to shoot on sight off, return fire on, take cover on.
+  ReproLog legacy;
+  std::string error;
+  const std::string header = text.substr(0, text.find('\n') + 1);
+  CHECK(ParseReproLog(header +
+                          "{\"type\":\"input\",\"seq\":1,\"op\":\"set_playbook\",\"team\":\"red\","
+                          "\"table\":[0,1,3,5],\"ignore_idle\":false,\"take_cover\":true,"
+                          "\"hash\":\"0000000000000000\"}\n",
+                      &legacy, &error));
+  if (!error.empty()) std::fprintf(stderr, "parse error: %s\n", error.c_str());
+  CHECK(legacy.entries.size() == 1);
+  if (legacy.entries.size() == 1) {
+    const InputEvent& e = legacy.entries[0].input;
+    CHECK(e.op == InputEvent::Op::SetReactions);
+    CHECK(e.unit == -1);
+    CHECK(e.team == Team::Red);
+    CHECK(e.reactions == (Reactions{false, true, true}));
+  }
+  GameLogic old;
+  const ReplayReport oldReport = ReplayDemoLog(SerializeReproLog(legacy), &old);
+  CHECK(oldReport.error.empty());
+  for (const Unit& unit : old.GetScene().units) {
+    CHECK(old.ReactionsOf(unit.id) ==
+          (unit.team == Team::Red ? Reactions{false, true, true} : Reactions{}));
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -349,6 +411,7 @@ int main() {
   TestTamperedLogIsDetected();
   TestParserRejectsMalformedLogs();
   TestFloatsRoundTripExactly();
+  TestReactionsRecordAndReplay();
   TestRecorderBatchesUpdatesAndSplitsOnModeChange();
   if (g_failures == 0) {
     std::printf("All repro log tests passed.\n");

@@ -754,11 +754,10 @@ void TestRoundCommitRequiresBothTeamsPlanned() {
   CHECK(game.RoundNumber() == 2);  // One commit resolved the whole round.
 }
 
-// Neutral squad playbooks, so movement/visibility tests aren't affected by
-// the default table's shoot reactions.
+// Every figure's reactions off, so movement/visibility tests aren't
+// affected by the default return fire.
 void MakePassive(GameLogic& game) {
-  game.SetPlaybook(Team::Blue, SquadPlaybook::Passive());
-  game.SetPlaybook(Team::Red, SquadPlaybook::Passive());
+  for (const Unit& u : game.GetScene().units) game.SetReactions(u.id, Reactions::Passive());
 }
 
 // Issue #267: planned walks must not make figures overlap. Where a route
@@ -1836,323 +1835,6 @@ void StartRed4WalkThroughBlue1Lane(GameLogic& game, const glm::vec3& destination
   CHECK(game.CanCommitRound());
   game.CommitRound();
   CHECK(game.Mode() == InputMode::Executing);
-}
-
-void SetStationaryShoot(GameLogic& game, Team team) {
-  SquadPlaybook pb = game.Playbook(team);
-  pb.At(false, true) = ReactionAction::Shoot;
-  pb.At(false, false) = ReactionAction::Shoot;
-  game.SetPlaybook(team, pb);
-}
-
-// Runs the committed round to completion.
-// Red4 walks east from behind blue1 (which faces +X). Applies `redPb` to red
-// and runs the round; returns red4's final distance to the destination.
-float RunRed4Walk(const SquadPlaybook& redPb, bool* red4Alive, bool* blue1Alive,
-                  bool blueShoots) {
-  GameLogic game(LegacyScene());
-  game.SetFigureOverlapCheckEnabled(false);  // The walk deliberately passes through blue1.
-  game.SetPlaybook(Team::Red, redPb);
-  if (blueShoots) SetStationaryShoot(game, Team::Blue);
-  const glm::vec3 destination(0.0f, 0.0f, 0.0f);
-  game.FindUnit(4)->position = glm::vec3(-9.5f, 0.0f, 0.0f);
-  for (int id : {0, 1, 2}) {
-    game.ClickUnit(id, Team::Blue);
-    game.ChoosePass();
-  }
-  game.ClickUnit(3, Team::Red);
-  game.ChoosePass();
-  game.ClickUnit(4, Team::Red);
-  game.ChooseMove();
-  game.ClickGround(destination, Team::Red);
-  game.FinishMovePlan();
-  game.ClickUnit(5, Team::Red);
-  game.ChoosePass();
-  game.CommitRound();
-  RunRound(game);
-  *red4Alive = game.FindUnit(4)->alive;
-  *blue1Alive = game.FindUnit(1)->alive;
-  return glm::distance(game.FindUnit(4)->position, destination);
-}
-
-void TestGameLogicPlaybookShootsOnFovEntryAndPersistsAcrossRounds() {
-  GameLogic game(LegacyScene());
-  game.SetShotRollSource([] { return 0.0f; });  // Pin rolls to a hit.
-  // Flipping the field directly mirrors what the config popup does; it
-  // doesn't touch turn state, so blue1's plan below is still just Pass.
-  Unit* blue1 = game.FindUnit(1);
-  SetStationaryShoot(game, Team::Blue);
-
-  const glm::vec3 destination(0.0f, 0.0f, 0.0f);
-  StartRed4WalkThroughBlue1Lane(game, destination);
-
-  int steps = 0;
-  while (game.Mode() == InputMode::Executing && steps < 10000) {
-    game.Update(0.02f);
-    ++steps;
-  }
-  CHECK(steps < 10000);
-  CHECK(!game.FindUnit(4)->alive);
-  CHECK(glm::distance(game.FindUnit(4)->position, destination) > 1.0f);
-  CHECK(game.FindUnit(4)->position.x > -9.5f + 1e-3f);
-  // Standing rule: stays in force after firing.
-  CHECK(game.Playbook(Team::Blue).At(false, false) == ReactionAction::Shoot);
-  CHECK(game.Mode() == InputMode::AwaitingSelection);
-  CHECK(game.RoundNumber() == 2);
-}
-
-// Shoot-on-sight is a magazine-long burst at the normal odds, not one
-// guaranteed shot: with every roll a miss the watcher keeps firing (several
-// rolls), the walker survives and keeps walking to its destination.
-void TestGameLogicPlaybookShootOnSightFiresWholeMagAtNormalOdds() {
-  GameLogic game(LegacyScene());
-  int rolls = 0;
-  game.SetShotRollSource([&rolls] {
-    ++rolls;
-    return 0.999f;  // Always a miss.
-  });
-  SetStationaryShoot(game, Team::Blue);
-  const glm::vec3 destination(0.0f, 0.0f, 0.0f);
-  StartRed4WalkThroughBlue1Lane(game, destination);
-  RunRound(game);
-  CHECK(game.FindUnit(4)->alive);
-  CHECK(glm::distance(game.FindUnit(4)->position, destination) < 1e-3f);
-  CHECK(rolls > 1);
-}
-
-void TestGameLogicPlaybookDefaultTable() {
-  GameLogic game(LegacyScene());
-  for (Team t : {Team::Blue, Team::Red}) {
-    CHECK(game.Playbook(t).At(true, true) == ReactionAction::ShootContinue);
-    CHECK(game.Playbook(t).At(true, false) == ReactionAction::Continue);
-    CHECK(game.Playbook(t).At(false, true) == ReactionAction::Shoot);
-    CHECK(game.Playbook(t).At(false, false) == ReactionAction::DoNothing);
-  }
-  game.SetPlaybook(Team::Blue, SquadPlaybook::Passive());
-  CHECK(game.Playbook(Team::Blue).At(false, true) == ReactionAction::DoNothing);
-  game.SetPlaybook(Team::Red, SquadPlaybook::Passive());  // Idle blue1 would draw red fire.
-
-  const glm::vec3 destination(0.0f, 0.0f, 0.0f);
-  StartRed4WalkThroughBlue1Lane(game, destination);
-  game.Update(100.0f);  // Fast-forward: nothing should interrupt this move.
-  CHECK(game.Mode() == InputMode::AwaitingSelection);
-  CHECK(game.FindUnit(4)->alive);
-  CHECK(glm::distance(game.FindUnit(4)->position, destination) < 1e-3f);
-}
-
-// Regression: the Shoot rule only fires on enemies. Arms red3 (Shoot) and
-// walks red4 through its FOV; the teammate must be left alone.
-void TestGameLogicPlaybookIgnoresSameTeamMover() {
-  GameLogic game(LegacyScene());
-  SetStationaryShoot(game, Team::Red);
-
-  const glm::vec3 destination(0.0f, 0.0f, 0.0f);
-  StartRed4WalkThroughBlue1Lane(game, destination);
-  game.Update(100.0f);
-  CHECK(game.Mode() == InputMode::AwaitingSelection);
-  CHECK(game.FindUnit(4)->alive);
-  CHECK(glm::distance(game.FindUnit(4)->position, destination) < 1e-3f);
-}
-
-void TestGameLogicPlaybookMovingRows() {
-  bool red4Alive = false, blue1Alive = false;
-  SquadPlaybook pb;
-
-  // Moving + continue: finishes the walk uninterrupted.
-  float dist = RunRed4Walk(pb, &red4Alive, &blue1Alive, false);
-  CHECK(red4Alive && dist < 1e-3f);
-
-  // Moving + stop (both visibility columns): halts mid-path, alive.
-  pb.At(true, true) = ReactionAction::Stop;
-  pb.At(true, false) = ReactionAction::Stop;
-  dist = RunRed4Walk(pb, &red4Alive, &blue1Alive, false);
-  CHECK(red4Alive && dist > 1.0f);
-
-  // Moving + shoot->continue: blue1 is downed, red4 still completes its move.
-  pb.At(true, true) = ReactionAction::ShootContinue;
-  pb.At(true, false) = ReactionAction::ShootContinue;
-  dist = RunRed4Walk(pb, &red4Alive, &blue1Alive, false);
-  CHECK(!blue1Alive && red4Alive && dist < 1e-3f);
-
-  // Moving + shoot->stop: shoots and halts.
-  pb.At(true, true) = ReactionAction::ShootStop;
-  pb.At(true, false) = ReactionAction::ShootStop;
-  dist = RunRed4Walk(pb, &red4Alive, &blue1Alive, false);
-  CHECK(!blue1Alive && red4Alive && dist > 1.0f);
-}
-
-// The visibility axis selects the column: red4 walks away from blue1's gaze
-// and can't be seen by it only if blue1 faces away; here blue1 faces +X and
-// red4 starts west of it, so blue1 sees red4 only once red4 is ahead of it,
-// while red4 (moving east) sees blue1 first. Setting only one column to Stop
-// shows which column applies on each side of that crossing.
-void TestGameLogicPlaybookVisibilityColumns() {
-  bool red4Alive = false, blue1Alive = false;
-  SquadPlaybook seenOnly;
-  seenOnly.At(true, true) = ReactionAction::Stop;
-  SquadPlaybook unseenOnly;
-  unseenOnly.At(true, false) = ReactionAction::Stop;
-  const float seenDist = RunRed4Walk(seenOnly, &red4Alive, &blue1Alive, false);
-  const float unseenDist = RunRed4Walk(unseenOnly, &red4Alive, &blue1Alive, false);
-  // Exactly one of the two columns governs this walk.
-  CHECK((seenDist < 1e-3f) != (unseenDist < 1e-3f));
-}
-
-// Red4 walks +Z toward two blue figures at z=6 (clear of the scene's obstacles). `blueA` faces red4 (sees it
-// back); `blueB` faces away. With "seen" = Stop and "unseen" = Continue, the
-// walk halts only if the any-enemy-sees-back tie-break treats red4 as seen.
-float RunTieBreakWalk(bool includeSeeingEnemy) {
-  GameLogic game(LegacyScene());
-  for (Unit& u : const_cast<std::vector<Unit>&>(game.GetScene().units)) {
-    // Park everyone else far away; blue faces away so it can't see red4.
-    u.position = glm::vec3(u.team == Team::Blue ? -40.0f : 40.0f, 0.0f, 40.0f + u.id);
-    u.facingYaw = 3.14159265f;
-  }
-  const float kHalfPi = 1.57079632679f;
-  Unit* red4 = game.FindUnit(4);
-  red4->position = glm::vec3(8.0f, 0.0f, 0.0f);
-  red4->facingYaw = kHalfPi;
-  Unit* blueA = game.FindUnit(0);
-  blueA->position = glm::vec3(8.0f, 0.0f, 6.0f);
-  blueA->facingYaw = includeSeeingEnemy ? -kHalfPi : kHalfPi;
-  Unit* blueB = game.FindUnit(1);
-  blueB->position = glm::vec3(9.0f, 0.0f, 6.0f);
-  blueB->facingYaw = kHalfPi;
-
-  SquadPlaybook pb;
-  pb.At(true, true) = ReactionAction::Stop;
-  pb.At(true, false) = ReactionAction::Continue;
-  game.SetPlaybook(Team::Red, pb);
-
-  const glm::vec3 destination(8.0f, 0.0f, 3.0f);
-  for (int id : {0, 1, 2}) {
-    game.ClickUnit(id, Team::Blue);
-    game.ChoosePass();
-  }
-  game.ClickUnit(3, Team::Red);
-  game.ChoosePass();
-  game.ClickUnit(4, Team::Red);
-  game.ChooseMove();
-  game.ClickGround(destination, Team::Red);
-  game.FinishMovePlan();
-  game.ClickUnit(5, Team::Red);
-  game.ChoosePass();
-  game.CommitRound();
-  RunRound(game);
-  return glm::distance(game.FindUnit(4)->position, destination);
-}
-
-void TestGameLogicPlaybookMultiEnemyTieBreak() {
-  // Only an enemy that can't see back: "unseen" column -> continue.
-  CHECK(RunTieBreakWalk(false) < 1e-3f);
-  // One enemy sees back, the other doesn't: treated as seen -> stop.
-  CHECK(RunTieBreakWalk(true) > 0.5f);
-}
-
-// Isolated run of one playbook checkbox: red4 walks a straight lane past a
-// stationary blue0 while every other cell of both teams' tables stays
-// passive. `movingRow` picks whose table holds the cell under test -- the
-// mover's (red) for the moving rows, the watcher's (blue) for the stationary
-// rows. Geometry pins the visibility column for the whole walk: the actor
-// always has the enemy in its own FOV (a reaction needs a sighted enemy),
-// and facing/walk direction decides whether that enemy sees it back.
-struct PlaybookCellOutcome {
-  float moverDistToDest;
-  bool moverAlive;
-  bool watcherAlive;
-};
-
-PlaybookCellOutcome RunPlaybookCell(bool movingRow, bool canSeeMe, ReactionAction action) {
-  GameLogic game(LegacyScene());
-  for (Unit& u : const_cast<std::vector<Unit>&>(game.GetScene().units)) {
-    // Park everyone uninvolved far away, facing nothing.
-    u.position = glm::vec3(u.team == Team::Blue ? -40.0f : 40.0f, 0.0f, 40.0f + u.id);
-    u.facingYaw = 3.14159265f;
-  }
-  const float kHalfPi = 1.57079632679f;
-  Unit* watcher = game.FindUnit(0);  // Blue; stationary all round.
-  watcher->position = glm::vec3(8.0f, 0.0f, 6.0f);
-  Unit* mover = game.FindUnit(4);  // Red; walks the x=8 lane.
-  glm::vec3 destination;
-  SquadPlaybook pb = SquadPlaybook::Passive();
-  pb.At(movingRow, canSeeMe) = action;
-  if (movingRow) {
-    // Mover's row: it walks toward the watcher (so the enemy stays sighted);
-    // the watcher faces the lane only in the "seen" column.
-    mover->position = glm::vec3(8.0f, 0.0f, 0.0f);
-    mover->facingYaw = kHalfPi;
-    destination = glm::vec3(8.0f, 0.0f, 3.0f);
-    watcher->facingYaw = canSeeMe ? -kHalfPi : kHalfPi;
-    game.SetPlaybook(Team::Red, pb);
-    game.SetPlaybook(Team::Blue, SquadPlaybook::Passive());
-  } else {
-    // Watcher's row: it always faces the lane; the mover walks toward it
-    // (the sighted enemy sees the watcher back: "seen") or away ("unseen").
-    watcher->facingYaw = -kHalfPi;
-    mover->position = glm::vec3(8.0f, 0.0f, canSeeMe ? 0.0f : 3.0f);
-    mover->facingYaw = canSeeMe ? kHalfPi : -kHalfPi;
-    destination = glm::vec3(8.0f, 0.0f, canSeeMe ? 3.0f : 0.0f);
-    game.SetPlaybook(Team::Blue, pb);
-    game.SetPlaybook(Team::Red, SquadPlaybook::Passive());
-  }
-
-  for (int id : {0, 1, 2}) {
-    game.ClickUnit(id, Team::Blue);
-    game.ChoosePass();
-  }
-  game.ClickUnit(3, Team::Red);
-  game.ChoosePass();
-  game.ClickUnit(4, Team::Red);
-  game.ChooseMove();
-  game.ClickGround(destination, Team::Red);
-  game.FinishMovePlan();
-  game.ClickUnit(5, Team::Red);
-  game.ChoosePass();
-  CHECK(game.CanCommitRound());
-  game.CommitRound();
-  RunRound(game);
-  return PlaybookCellOutcome{glm::distance(game.FindUnit(4)->position, destination),
-                             game.FindUnit(4)->alive, game.FindUnit(0)->alive};
-}
-
-// Regression sweep over the whole playbook grid: every checkbox the HUD
-// offers (moving rows: Stop/Continue/ShootStop/ShootContinue; stationary
-// rows: DoNothing/Shoot -- mirroring the enabled columns in Hud.cpp's
-// DrawPlaybookView), each selected on its own in an otherwise passive
-// table, must produce exactly its advertised effect and nothing else.
-void TestGameLogicPlaybookEveryCheckbox() {
-  for (bool canSeeMe : {false, true}) {
-    for (ReactionAction action : {ReactionAction::Stop, ReactionAction::Continue,
-                                  ReactionAction::ShootStop, ReactionAction::ShootContinue}) {
-      const PlaybookCellOutcome out = RunPlaybookCell(true, canSeeMe, action);
-      CHECK(out.moverAlive);  // The watcher's table is passive: nobody shoots back.
-      CHECK(out.watcherAlive != ReactionShoots(action));
-      if (ReactionStops(action)) CHECK(out.moverDistToDest > 0.5f);
-      else CHECK(out.moverDistToDest < 1e-3f);
-    }
-    for (ReactionAction action : {ReactionAction::DoNothing, ReactionAction::Shoot}) {
-      const PlaybookCellOutcome out = RunPlaybookCell(false, canSeeMe, action);
-      CHECK(out.watcherAlive);  // The mover's table is passive: it never shoots.
-      CHECK(out.moverAlive != ReactionShoots(action));
-      // A downed mover drops short of its destination; otherwise it arrives.
-      if (ReactionShoots(action)) CHECK(out.moverDistToDest > 0.5f);
-      else CHECK(out.moverDistToDest < 1e-3f);
-    }
-  }
-}
-
-void TestSnapshotCarriesSquadPlaybook() {
-  GameLogic a(LegacyScene());
-  SquadPlaybook pb;
-  pb.At(true, true) = ReactionAction::ShootStop;
-  pb.At(false, false) = ReactionAction::Shoot;
-  a.SetPlaybook(Team::Red, pb);
-  GameSnapshot snap;
-  CHECK(DeserializeSnapshot(SerializeSnapshot(a.ExportState()), &snap));
-  GameLogic b(LegacyScene());
-  CHECK(b.ImportState(snap));
-  CHECK(b.Playbook(Team::Red) == pb);
-  CHECK(b.Playbook(Team::Blue) == SquadPlaybook{});
 }
 
 void TestGameLogicWinCondition() {
@@ -4343,7 +4025,7 @@ void TestBuildingsContainingPoints() {
 // Flat 80x80 field for grenade-execution tests (issue #349): a Blue thrower,
 // an exposed Red victim at the aim spot, a Red figure behind a chest-high+
 // wall beside the blast, and a Blue teammate near it (for the friendly-fire
-// flag). Everyone faces away from everyone; playbooks are set passive by the
+// flag). Everyone faces away from everyone; reactions are set passive by the
 // tests so only the grenade acts.
 tactics::Scene GrenadeScene() {
   tactics::Scene scene;
@@ -4393,8 +4075,7 @@ void RunRoundToEnd(tactics::GameLogic& game) {
 // fire is off. The snapshot carries in-flight grenades and explosions.
 void TestGrenadeBlastKillsCoverAndSupply() {
   GameLogic game(GrenadeScene());
-  game.SetPlaybook(Team::Blue, SquadPlaybook::Passive());
-  game.SetPlaybook(Team::Red, SquadPlaybook::Passive());
+  MakePassive(game);
   game.SetFriendlyFireEnabled(false);
 
   const glm::vec3 aim(18.0f, 0.0f, 0.0f);
@@ -4478,8 +4159,7 @@ void TestDebugGrenadeAimLandsOnTarget() {
 
 void TestDebugGrenadeLaunchesOnCommitAndExplodesOnContact() {
   GameLogic game(GrenadeScene());
-  game.SetPlaybook(Team::Blue, SquadPlaybook::Passive());
-  game.SetPlaybook(Team::Red, SquadPlaybook::Passive());
+  MakePassive(game);
   CHECK(!game.DebugQueueGrenade(glm::vec3(0.0f, 5.0f, 0.0f), glm::vec3(0.0f)));
   // One into the ground far beyond kThrowRange; one flat along z=1.8 into the wall face (x = 17.5).
   CHECK(game.DebugQueueGrenade(glm::vec3(-35.0f, 4.0f, -30.0f), glm::vec3(0.0f, -1.0f, 0.0f)));
@@ -4517,8 +4197,7 @@ void TestDebugGrenadeLaunchesOnCommitAndExplodesOnContact() {
 // With friendly fire on (the default), the same blast kills the teammate too.
 void TestGrenadeBlastFriendlyFire() {
   GameLogic game(GrenadeScene());
-  game.SetPlaybook(Team::Blue, SquadPlaybook::Passive());
-  game.SetPlaybook(Team::Red, SquadPlaybook::Passive());
+  MakePassive(game);
   PlanThrow(game, 0, Team::Blue, {18.0f, 0.0f, 0.0f});
   PlanPass(game, 3, Team::Blue);
   PlanPass(game, 1, Team::Red);
@@ -4573,8 +4252,7 @@ void TestGrenadeFlightBouncesOffWalls() {
 // see it), and goes off early in the next round, killing the exposed figure.
 void TestChainedThrowAfterMoveBlastsNextTurn() {
   GameLogic game(GrenadeScene());
-  game.SetPlaybook(Team::Blue, SquadPlaybook::Passive());
-  game.SetPlaybook(Team::Red, SquadPlaybook::Passive());
+  MakePassive(game);
   game.SetFriendlyFireEnabled(false);
   const glm::vec3 moveTo(0.0f, 0.0f, -14.0f);  // 14 units at run speed 4: 3.5 s.
   game.ClickUnit(0, Team::Blue);
@@ -4666,8 +4344,7 @@ void TestThrowAirburstFuse() {
   CHECK(std::fabs(NormalizeThrowFuse(1.01f) - 30.0f * constants::kSimStepSeconds) < 1e-5f);
 
   GameLogic game(GrenadeScene());
-  game.SetPlaybook(Team::Blue, SquadPlaybook::Passive());
-  game.SetPlaybook(Team::Red, SquadPlaybook::Passive());
+  MakePassive(game);
   game.SetFriendlyFireEnabled(false);
   const glm::vec3 aim(18.0f, 0.0f, 0.0f);
   game.SetThrowFuse(1.0f, Team::Blue);  // Not aiming: ignored.
@@ -5192,36 +4869,592 @@ void TestPeekOfferedRightAtTheCorner() {
   }
 }
 
-// Issue #291: whether the peek *attacks* is the squad playbook's stationary
-// row. With "shoot when seen" (the default), the peeking figure opens fire
-// on the enemy it sights around the corner.
-void TestPeekAttacksThroughPlaybook() {
-  GameLogic game(PeekCornerScene());
-  game.SetPlaybook(Team::Blue, SquadPlaybook{});  // Default: stationary+seen = shoot.
-  game.SetPlaybook(Team::Red, SquadPlaybook::Passive());
-  game.SetShotRollSource([] { return 0.0f; });  // Every taken shot lands.
-  game.ClickUnit(0, Team::Blue);
-  game.ChoosePeek(0);
+void SetTeamReactions(GameLogic& game, Team team, const Reactions& reactions) {
+  for (const Unit& u : game.GetScene().units) {
+    if (u.team == team) game.SetReactions(u.id, reactions);
+  }
+}
+
+Reactions ShootOnSightOnly() { return Reactions{true, false, false}; }
+
+bool TeamFired(const GameLogic& game, Team team) {
+  for (const Tracer& t : game.Tracers()) {
+    if (t.team == team) return true;
+  }
+  return false;
+}
+
+void TestGameLogicShootOnSightFiresOnFovEntryAndPersistsAcrossRounds() {
+  GameLogic game(LegacyScene());
+  MakePassive(game);
+  game.SetShotRollSource([] { return 0.0f; });  // Pin rolls to a hit.
+  // A toggle is a config edit: it doesn't touch turn state, so blue1's plan
+  // below is still just Pass.
+  game.SetReactions(1, ShootOnSightOnly());
+
+  const glm::vec3 destination(0.0f, 0.0f, 0.0f);
+  StartRed4WalkThroughBlue1Lane(game, destination);
+
+  int steps = 0;
+  while (game.Mode() == InputMode::Executing && steps < 10000) {
+    game.Update(0.02f);
+    ++steps;
+  }
+  CHECK(steps < 10000);
+  CHECK(!game.FindUnit(4)->alive);
+  CHECK(glm::distance(game.FindUnit(4)->position, destination) > 1.0f);
+  CHECK(game.FindUnit(4)->position.x > -9.5f + 1e-3f);
+  // Standing rule: stays in force after firing.
+  CHECK(game.ReactionsOf(1).shootOnSight);
+  CHECK(game.Mode() == InputMode::AwaitingSelection);
+  CHECK(game.RoundNumber() == 2);
+}
+
+// Shoot on sight is a magazine-long burst at the normal odds, not one
+// guaranteed shot: with every roll a miss the watcher keeps firing (several
+// rolls), the walker survives and keeps walking to its destination.
+void TestGameLogicShootOnSightFiresWholeMagAtNormalOdds() {
+  GameLogic game(LegacyScene());
+  MakePassive(game);
+  int rolls = 0;
+  game.SetShotRollSource([&rolls] {
+    ++rolls;
+    return 0.999f;  // Always a miss.
+  });
+  game.SetReactions(1, ShootOnSightOnly());
+  const glm::vec3 destination(0.0f, 0.0f, 0.0f);
+  StartRed4WalkThroughBlue1Lane(game, destination);
+  RunRound(game);
+  CHECK(game.FindUnit(4)->alive);
+  CHECK(glm::distance(game.FindUnit(4)->position, destination) < 1e-3f);
+  CHECK(rolls > 1);
+}
+
+// Defaults (issue #492): shoot on sight off, return fire on, take cover off.
+// With shoot on sight off nobody fires on an enemy merely walking into view.
+void TestReactionsDefaults() {
+  GameLogic game(LegacyScene());
+  for (const Unit& u : game.GetScene().units) {
+    const Reactions& r = game.ReactionsOf(u.id);
+    CHECK(!r.shootOnSight);
+    CHECK(r.returnFire);
+    CHECK(!r.takeCover);
+  }
+  CHECK(Reactions{} == (Reactions{false, true, false}));
+  game.SetReactions(1, Reactions::Passive());
+  CHECK(!game.ReactionsOf(1).returnFire);
+  CHECK(game.ReactionsOf(0).returnFire);  // Per figure: the teammate is untouched.
+  game.Reset(LegacyScene());
+  CHECK(!game.ReactionsOf(1).returnFire);  // Survives Reset.
+  game.ResetReactions();
+  CHECK(game.ReactionsOf(1) == Reactions{});
+
+  // Defaults everywhere: red4 walks through blue1's view; nobody fires.
+  const glm::vec3 destination(0.0f, 0.0f, 0.0f);
+  StartRed4WalkThroughBlue1Lane(game, destination);
+  game.Update(100.0f);
+  CHECK(game.Mode() == InputMode::AwaitingSelection);
+  CHECK(game.FindUnit(4)->alive);
+  CHECK(glm::distance(game.FindUnit(4)->position, destination) < 1e-3f);
+  CHECK(!TeamFired(game, Team::Blue));
+  CHECK(!TeamFired(game, Team::Red));
+}
+
+// Regression: shoot on sight only fires on enemies. Arms red3 and walks red4
+// through its FOV; the teammate must be left alone.
+void TestGameLogicShootOnSightIgnoresSameTeamMover() {
+  GameLogic game(LegacyScene());
+  MakePassive(game);
+  game.SetReactions(3, ShootOnSightOnly());
+  // Blue faces red3 too and may draw its fire; keep stray rounds from
+  // downing red4 so only the targeting rule is under test.
+  game.SetFriendlyFireEnabled(false);
+
+  const glm::vec3 destination(0.0f, 0.0f, 0.0f);
+  StartRed4WalkThroughBlue1Lane(game, destination);
+  game.Update(100.0f);
+  CHECK(game.Mode() != InputMode::Executing);
+  CHECK(game.FindUnit(4)->alive);
+  CHECK(glm::distance(game.FindUnit(4)->position, destination) < 1e-3f);
+}
+
+// Red4 walks a straight lane toward/away from a stationary blue0. Every
+// other figure is parked far away. `blueSeesLane`: blue0 faces the lane;
+// `walkToward`: red4 walks toward blue0 (it sees blue0) or away (it does not).
+struct LaneOutcome {
+  float moverDistToDest;
+  bool moverAlive;
+  bool watcherAlive;
+  bool blueFired;
+  bool redFired;
+};
+
+LaneOutcome RunLaneWalk(const Reactions& watcher, const Reactions& mover, bool blueSeesLane,
+                        bool walkToward) {
+  GameLogic game(LegacyScene());
+  MakePassive(game);
+  game.SetShotRollSource([] { return 0.0f; });
+  for (Unit& u : const_cast<std::vector<Unit>&>(game.GetScene().units)) {
+    u.position = glm::vec3(u.team == Team::Blue ? -40.0f : 40.0f, 0.0f, 40.0f + u.id);
+    u.facingYaw = 3.14159265f;
+  }
+  const float kHalfPi = 1.57079632679f;
+  Unit* blue = game.FindUnit(0);
+  blue->position = glm::vec3(8.0f, 0.0f, 6.0f);
+  blue->facingYaw = blueSeesLane ? -kHalfPi : kHalfPi;
+  Unit* red = game.FindUnit(4);
+  red->position = glm::vec3(8.0f, 0.0f, walkToward ? 0.0f : 3.0f);
+  red->facingYaw = walkToward ? kHalfPi : -kHalfPi;
+  const glm::vec3 destination(8.0f, 0.0f, walkToward ? 3.0f : 0.0f);
+  game.SetReactions(0, watcher);
+  game.SetReactions(4, mover);
+  PlanMove(game, 4, destination);
+  PassRest(game);
+  CHECK(game.CanCommitRound());
+  game.CommitRound();
+  RunRound(game);
+  return LaneOutcome{glm::distance(game.FindUnit(4)->position, destination),
+                     game.FindUnit(4)->alive, game.FindUnit(0)->alive,
+                     TeamFired(game, Team::Blue), TeamFired(game, Team::Red)};
+}
+
+// Shoot on sight fires whether or not the enemy can see me; off, nothing
+// fires (return fire alone never opens a firefight).
+void TestShootOnSightIgnoresWhetherEnemySeesMe() {
+  for (bool toward : {false, true}) {
+    LaneOutcome out = RunLaneWalk(ShootOnSightOnly(), Reactions::Passive(), true, toward);
+    CHECK(out.blueFired && !out.moverAlive && out.watcherAlive);
+    out = RunLaneWalk(Reactions{false, true, false}, Reactions{false, true, false}, true, toward);
+    CHECK(!out.blueFired && !out.redFired && out.moverAlive && out.moverDistToDest < 1e-3f);
+  }
+}
+
+// Moving figures never stop on contact: a mover with shoot on sight fires
+// while it walks and still finishes its path.
+void TestMovingFigureShootsAndKeepsWalking() {
+  const LaneOutcome out =
+      RunLaneWalk(Reactions::Passive(), ShootOnSightOnly(), /*blueSeesLane=*/false, true);
+  CHECK(out.redFired);
+  CHECK(!out.watcherAlive);
+  CHECK(out.moverAlive);
+  CHECK(out.moverDistToDest < 1e-3f);
+}
+
+// Return fire: a mover with shoot on sight opens on a watcher facing it; the
+// watcher (return fire on, shoot on sight off) answers. With return fire off
+// it never fires.
+void TestReturnFireAnswersTheShooter() {
+  // Every shot misses, so both bursts keep running and both sides live.
+  for (bool returnFire : {true, false}) {
+    // Open ground: red's missed rounds fly past blue (near misses) instead
+    // of stopping in a barrier 4 m short of it.
+    Scene scene = LowBarrierDuelScene();
+    scene.obstacles.clear();
+    GameLogic game(scene);
+    MakePassive(game);
+    game.SetShotRollSource([] { return 0.999f; });
+    game.SetReactions(0, Reactions{false, returnFire, false});
+    game.SetReactions(1, ShootOnSightOnly());
+    // Blue faces red across open ground (both see each other).
+    PassRest(game);
+    game.CommitRound();
+    RunRound(game);
+    CHECK(TeamFired(game, Team::Red));
+    CHECK(TeamFired(game, Team::Blue) == returnFire);
+  }
+}
+
+// A flat field: blue0 at the origin facing +X, red1 somewhere. Red fires a
+// single free-aim shot at `aim`; blue's reactions are `blueReactions`. Red
+// faces whichever way `redYaw` says (blue only returns fire on a red it can
+// see: blue faces +X, so red at +X is in view).
+struct FiredAtOutcome {
+  bool blueFired = false;
+  bool redAlive = true;
+  glm::vec3 blueEnd{0.0f};
+  bool blueOnCover = false;
+  bool blueNearMissed = false;  // Red's round passed within the 2 m radius.
+  int blueSpooked = 0;          // GameLogic::SpookedThisRound(blue).
+};
+
+FiredAtOutcome RunFiredAt(const glm::vec3& redPos, const glm::vec3& aim,
+                          const Reactions& blueReactions, WeaponType redWeapon,
+                          float blueYaw = 0.0f, bool coverWall = false) {
+  Scene scene;
+  scene.mapHalfExtent = 45.0f;
+  if (coverWall) {
+    // A chest-high barrier 2 m to blue's -Z side (cover band on its +Z face).
+    scene.obstacles.push_back(
+        Obstacle{AABB{glm::vec3(-3.0f, 0.0f, -2.8f), glm::vec3(3.0f, 1.2f, -2.0f)}});
+  }
+  Unit blue;
+  blue.id = 0;
+  blue.team = Team::Blue;
+  blue.position = glm::vec3(0.0f);
+  blue.facingYaw = blueYaw;
+  scene.units.push_back(blue);
+  Unit red;
+  red.id = 1;
+  red.team = Team::Red;
+  red.position = redPos;
+  red.weapon = redWeapon;
+  red.facingYaw = std::atan2(aim.z - redPos.z, aim.x - redPos.x);
+  scene.units.push_back(red);
+  GameLogic game(scene);
+  game.SetReactions(1, Reactions::Passive());
+  game.SetReactions(0, blueReactions);
+  game.SetShotRollSource([] { return 0.999f; });  // Every taken shot misses.
   game.ClickUnit(1, Team::Red);
+  game.ChooseShoot();
+  game.PlaceAimPoint(aim, Team::Red);
+  game.ConfirmAim(Team::Red);
+  CHECK(game.FindUnit(1)->plan.type == PlannedActionType::Shoot);
+  game.ClickUnit(0, Team::Blue);
   game.ChoosePass();
   game.CommitRound();
   RunRound(game);
-  CHECK(!game.FindUnit(1)->alive);
-  CHECK(game.FindUnit(0)->alive);
-  CHECK(glm::distance(game.FindUnit(0)->position, glm::vec3(-0.5f, 0.0f, 3.1f)) < 1e-3f);
+  CHECK(TeamFired(game, Team::Red));  // The trigger shot really went off.
+  FiredAtOutcome out;
+  out.blueFired = TeamFired(game, Team::Blue);
+  out.redAlive = game.FindUnit(1)->alive;
+  out.blueEnd = game.FindUnit(0)->position;
+  out.blueOnCover = ClassifyCover(game.SightObstacles(), out.blueEnd).kind != CoverKind::None;
+  for (const Tracer& t : game.Tracers()) {
+    if (t.shooterId == 1 && std::find(t.nearMissIds.begin(), t.nearMissIds.end(), 0) !=
+                                t.nearMissIds.end()) {
+      out.blueNearMissed = true;
+    }
+  }
+  out.blueSpooked = game.SpookedThisRound(0);
+  return out;
 }
 
-// Issue #291: "take cover on return fire". A figure a burst opens fire on
-// dives to the nearest reachable cover tile mid-round -- only with its
-// team's playbook flag on, and only from the tick after the triggering
-// shots (which still resolve against the tick-start snapshot).
+// The "being fired at" trigger (issue #492): a near miss -- a round passing
+// or landing within kReactionNearMissRadius of the figure, from any
+// distance -- makes the figure return fire; a shot that passes wider does
+// not, however close the shooter stands (hearing a shot is no trigger).
+void TestReturnFireTriggers() {
+  const Reactions returnOnly{false, true, false};
+  const float r = constants::kReactionNearMissRadius;
+  // A sniper (0.8 deg scatter: +-0.14 m at 10 m) 10 m east puts a round
+  // just inside / just outside the radius beside blue's chest.
+  FiredAtOutcome out = RunFiredAt(glm::vec3(10.0f, 0.0f, 0.0f),
+                                  glm::vec3(0.0f, 0.9f, r - 0.4f), returnOnly,
+                                  WeaponType::SniperRifle);
+  CHECK(out.blueNearMissed);
+  CHECK(out.blueFired);
+  CHECK(out.blueSpooked == Unit::kSpookedReturnFire);
+  out = RunFiredAt(glm::vec3(10.0f, 0.0f, 0.0f), glm::vec3(0.0f, 0.9f, r + 0.5f), returnOnly,
+                   WeaponType::SniperRifle);
+  CHECK(!out.blueNearMissed);
+  CHECK(!out.blueFired);
+  CHECK(out.blueSpooked == 0);
+  // Fired right next to blue but away from it: no longer a trigger.
+  out = RunFiredAt(glm::vec3(5.0f, 0.0f, 0.0f), glm::vec3(30.0f, 0.9f, 0.0f), returnOnly,
+                   WeaponType::AssaultRifle);
+  CHECK(!out.blueNearMissed);
+  CHECK(!out.blueFired);
+  // Near miss from long range: a sniper 40 m out puts a round 1.2 m beside
+  // blue's chest (its 0.8 deg scatter keeps it within the 2 m radius and
+  // clear of the body).
+  out = RunFiredAt(glm::vec3(40.0f, 0.0f, 0.0f), glm::vec3(0.0f, 1.2f, 1.2f), returnOnly,
+                   WeaponType::SniperRifle);
+  CHECK(out.blueNearMissed);
+  CHECK(out.blueFired);
+  // Same long-range shot, aimed well wide (10 m beside blue): nothing.
+  out = RunFiredAt(glm::vec3(40.0f, 0.0f, 0.0f), glm::vec3(0.0f, 1.2f, 10.0f), returnOnly,
+                   WeaponType::SniperRifle);
+  CHECK(!out.blueNearMissed);
+  CHECK(!out.blueFired);
+  // Return fire off: near-missed, but never fires (nor is spooked).
+  const glm::vec3 nearMiss(0.0f, 0.9f, 1.2f);
+  out = RunFiredAt(glm::vec3(10.0f, 0.0f, 0.0f), nearMiss, Reactions::Passive(),
+                   WeaponType::SniperRifle);
+  CHECK(out.blueNearMissed);
+  CHECK(!out.blueFired);
+  CHECK(out.blueSpooked == 0);
+  // Near-missed, but the shooter is behind blue (out of its FOV): no return
+  // fire, so no spooked indicator either.
+  out = RunFiredAt(glm::vec3(10.0f, 0.0f, 0.0f), nearMiss, returnOnly, WeaponType::SniperRifle,
+                   /*blueYaw=*/3.14159265f);
+  CHECK(out.blueNearMissed);
+  CHECK(!out.blueFired);
+  CHECK(out.blueSpooked == 0);
+}
+
+// Take cover alone: dives to the nearest cover without firing back. With
+// return fire too, a visible shooter is fired on while the figure runs for
+// cover; a hidden one is not fired on and the dive starts at once. Off:
+// stays put.
+void TestTakeCoverAloneAndWithReturnFire() {
+  const glm::vec3 redPos(10.0f, 0.0f, 0.0f);
+  const glm::vec3 nearMiss(0.0f, 0.9f, 1.2f);  // 1.2 m beside blue's chest.
+  auto onCover = [](const FiredAtOutcome& out) { return out.blueOnCover && out.blueEnd.z < -1.0f; };
+  // Take cover only, shooter visible: dives, doesn't fire.
+  FiredAtOutcome out = RunFiredAt(redPos, nearMiss, Reactions{false, false, true},
+                                  WeaponType::SniperRifle, 0.0f, true);
+  CHECK(!out.blueFired);
+  CHECK(onCover(out));
+  CHECK(out.blueSpooked == Unit::kSpookedTakeCover);
+  // Nothing on: stays put.
+  out = RunFiredAt(redPos, nearMiss, Reactions::Passive(), WeaponType::SniperRifle, 0.0f, true);
+  CHECK(!out.blueFired);
+  CHECK(glm::length(out.blueEnd) < 1e-3f);
+  // Both on, shooter hidden (blue faces away): no return fire, dives.
+  out = RunFiredAt(redPos, nearMiss, Reactions{false, true, true}, WeaponType::SniperRifle,
+                   3.14159265f, true);
+  CHECK(!out.blueFired);
+  CHECK(onCover(out));
+  CHECK(out.blueSpooked == Unit::kSpookedTakeCover);
+}
+
+// Both on, shooter visible: blue starts its dive at once and fires back
+// while running for cover (here downing red), facing the shooter as it runs.
+void TestReturnFireWhileTakingCover() {
+  Scene scene;
+  scene.mapHalfExtent = 45.0f;
+  scene.obstacles.push_back(
+      Obstacle{AABB{glm::vec3(-3.0f, 0.0f, -2.8f), glm::vec3(3.0f, 1.2f, -2.0f)}});
+  Unit blue;
+  blue.id = 0;
+  blue.team = Team::Blue;
+  scene.units.push_back(blue);
+  Unit red;
+  red.id = 1;
+  red.team = Team::Red;
+  red.position = glm::vec3(10.0f, 0.0f, 0.0f);
+  red.weapon = WeaponType::SniperRifle;  // Tight scatter: the miss stays a miss.
+  scene.units.push_back(red);
+  GameLogic game(scene);
+  game.SetReactions(0, Reactions{false, true, true});
+  game.SetReactions(1, Reactions::Passive());
+  // Red's near miss (1.5 m beside blue) has no figure on its line (no
+  // roll); blue's first bullet rolls a hit.
+  game.SetShotRollSource([] { return 0.0f; });
+  game.ClickUnit(1, Team::Red);
+  game.ChooseShoot();
+  game.PlaceAimPoint(glm::vec3(0.0f, 0.9f, 1.5f), Team::Red);
+  game.ConfirmAim(Team::Red);
+  game.ClickUnit(0, Team::Blue);
+  game.ChoosePass();
+  game.CommitRound();
+  float firstBlueShot = -1.0f, firstMove = -1.0f;
+  bool snapshotChecked = false;
+  for (int i = 0; game.Mode() == InputMode::Executing && i < 2000; ++i) {
+    game.Update(constants::kSimStepSeconds);
+    // Mid-reaction, the spooked indicator and the near-miss record survive
+    // the snapshot text round trip (what followers and replays draw from).
+    if (!snapshotChecked && game.FindUnit(0)->spookedKinds != 0) {
+      snapshotChecked = true;
+      const std::string text = SerializeSnapshot(game.ExportState());
+      CHECK(text.find(" nm ") != std::string::npos);
+      CHECK(text.find(" spooked ") != std::string::npos);
+      GameSnapshot snap;
+      CHECK(DeserializeSnapshot(text, &snap));
+      GameLogic follower(scene);
+      CHECK(follower.ImportState(snap));
+      CHECK(follower.FindUnit(0)->spookedKinds == game.FindUnit(0)->spookedKinds);
+      CHECK(follower.FindUnit(0)->spookedAlpha == 1.0f);
+      bool nearMissed = false;
+      for (const Tracer& t : follower.Tracers()) {
+        nearMissed |= std::find(t.nearMissIds.begin(), t.nearMissIds.end(), 0) !=
+                      t.nearMissIds.end();
+      }
+      CHECK(nearMissed);
+      CHECK(SerializeSnapshot(follower.ExportState()) == text);
+    }
+    if (firstBlueShot < 0.0f && TeamFired(game, Team::Blue)) firstBlueShot = game.ExecutionElapsed();
+    if (firstMove < 0.0f && glm::length(game.FindUnit(0)->position) > 1e-3f) {
+      firstMove = game.ExecutionElapsed();
+    }
+  }
+  CHECK(!game.FindUnit(1)->alive);
+  CHECK(firstBlueShot >= 0.0f);
+  CHECK(firstMove >= 0.0f);
+  CHECK(firstMove <= firstBlueShot);  // Already running when it fires back.
+  CHECK(game.FiredWhileDivingThisRound(0));
+  CHECK(game.FindUnit(0)->position.z < -1.0f);
+  CHECK(ClassifyCover(game.SightObstacles(), game.FindUnit(0)->position).kind != CoverKind::None);
+  CHECK(snapshotChecked);
+  CHECK(game.SpookedThisRound(0) == (Unit::kSpookedReturnFire | Unit::kSpookedTakeCover));
+  // The dive is over: the indicator has faded out by the end of planning's
+  // first second at the latest.
+  for (int i = 0; i < 60; ++i) game.Update(constants::kSimStepSeconds);
+  CHECK(game.FindUnit(0)->spookedKinds == 0);
+  CHECK(game.FindUnit(0)->spookedAlpha == 0.0f);
+}
+
+// Both on, the dive runs behind a tall wall: blue fires back while the
+// shooter is in LOS, the burst stops once the wall cuts LOS, and the dive
+// carries on to the cover tile.
+void TestReturnFireStopsWhenDiveBreaksLos() {
+  Scene scene;
+  scene.mapHalfExtent = 45.0f;
+  // Tall wall between blue's nearest cover tile and red.
+  scene.obstacles.push_back(
+      Obstacle{AABB{glm::vec3(2.0f, 0.0f, -6.0f), glm::vec3(3.0f, 3.0f, -1.5f)}});
+  Unit blue;
+  blue.id = 0;
+  blue.team = Team::Blue;
+  blue.facingYaw = std::atan2(-4.0f, 10.0f);  // Looking at red.
+  scene.units.push_back(blue);
+  Unit red;
+  red.id = 1;
+  red.team = Team::Red;
+  red.position = glm::vec3(10.0f, 0.0f, -4.0f);
+  red.weapon = WeaponType::SniperRifle;
+  scene.units.push_back(red);
+  GameLogic game(scene);
+  game.SetReactions(0, Reactions{false, true, true});
+  game.SetReactions(1, Reactions::Passive());
+  game.SetShotRollSource([] { return 0.999f; });  // Every taken shot misses.
+  CHECK(CanUnitSee(*game.FindUnit(0), *game.FindUnit(1), game.SightObstacles(),
+                   game.GetScene().walkSurfaces, game.GetScene().ground));
+  game.ClickUnit(1, Team::Red);
+  game.ChooseShoot();
+  game.PlaceAimPoint(glm::vec3(0.0f, 0.9f, 1.2f), Team::Red);
+  game.ConfirmAim(Team::Red);
+  game.ClickUnit(0, Team::Blue);
+  game.ChoosePass();
+  game.CommitRound();
+  int blueShotsWhileSeen = 0, blueShotsAfterLos = 0;
+  bool losLost = false;
+  size_t seen = 0;
+  for (int i = 0; game.Mode() == InputMode::Executing && i < 2000; ++i) {
+    game.Update(constants::kSimStepSeconds);
+    const std::vector<Tracer>& tracers = game.Tracers();
+    for (; seen < tracers.size(); ++seen) {
+      if (tracers[seen].shooterId != 0) continue;
+      (losLost ? blueShotsAfterLos : blueShotsWhileSeen) += 1;
+    }
+    if (!losLost && glm::length(game.FindUnit(0)->position) > 1e-3f &&
+        !CanUnitSee(*game.FindUnit(0), *game.FindUnit(1), game.SightObstacles(),
+                    game.GetScene().walkSurfaces, game.GetScene().ground)) {
+      losLost = true;
+    }
+  }
+  CHECK(game.FindUnit(1)->alive);
+  CHECK(blueShotsWhileSeen >= 1);
+  CHECK(game.FiredWhileDivingThisRound(0));
+  CHECK(losLost);
+  CHECK(blueShotsAfterLos == 0);
+  // The dive went on to cover behind the wall.
+  CHECK(ClassifyCover(game.SightObstacles(), game.FindUnit(0)->position).kind != CoverKind::None);
+  CHECK(!CanUnitSee(*game.FindUnit(0), *game.FindUnit(1), game.SightObstacles(),
+                    game.GetScene().walkSurfaces, game.GetScene().ground));
+  CHECK(game.SpookedThisRound(0) == (Unit::kSpookedReturnFire | Unit::kSpookedTakeCover));
+}
+
+// Toggles survive the snapshot text round trip (follower mirroring, plan
+// import); an old snapshot's squad playbook is mapped onto every figure.
+void TestSnapshotCarriesReactions() {
+  GameLogic a(LegacyScene());
+  a.SetReactions(4, Reactions{true, false, true});
+  a.SetReactions(1, Reactions{false, false, false});
+  GameSnapshot snap;
+  const std::string text = SerializeSnapshot(a.ExportState());
+  CHECK(DeserializeSnapshot(text, &snap));
+  GameLogic b(LegacyScene());
+  CHECK(b.ImportState(snap));
+  CHECK(b.ReactionsOf(4) == (Reactions{true, false, true}));
+  CHECK(b.ReactionsOf(1) == Reactions::Passive());
+  CHECK(b.ReactionsOf(0) == Reactions{});
+  CHECK(SerializeSnapshot(b.ExportState()) == text);
+
+  // Plan import carries only the sender team's toggles.
+  GameLogic c(LegacyScene());
+  c.SetReactions(0, Reactions{true, true, true});
+  CHECK(c.ImportTeamPlans(snap, Team::Red));
+  CHECK(c.ReactionsOf(4) == (Reactions{true, false, true}));
+  CHECK(c.ReactionsOf(0) == (Reactions{true, true, true}));  // Blue untouched.
+  CHECK(c.ReactionsOf(1) == Reactions{});
+
+  // Pre-#492 snapshot: " R <n> ..." was two playbooks of six ints. Blue:
+  // the old default table (stationary unseen none, seen shoot); red: shoot
+  // on both stationary columns, take cover on.
+  // Two entries (figures 1 and 4) follow the count: " R 2 1 0 0 0 4 1 0 1".
+  const std::string block = " R 2 1 0 0 0 4 1 0 1";
+  const size_t at = text.find(block);
+  CHECK(at != std::string::npos);
+  std::string legacy = text;
+  if (at != std::string::npos) legacy.replace(at, block.size(), " 0 1 3 5 0 0 1 1 5 5 0 1");
+  GameSnapshot old;
+  CHECK(DeserializeSnapshot(legacy, &old));
+  CHECK(old.reactions.empty());
+  CHECK(old.legacyTeamReactions[0] && *old.legacyTeamReactions[0] == Reactions{});
+  CHECK(old.legacyTeamReactions[1] && *old.legacyTeamReactions[1] == (Reactions{true, true, true}));
+  GameLogic d(LegacyScene());
+  CHECK(d.ImportState(old));
+  for (int id : {0, 1, 2}) CHECK(d.ReactionsOf(id) == Reactions{});
+  for (int id : {3, 4, 5}) CHECK(d.ReactionsOf(id) == (Reactions{true, true, true}));
+}
+
+// The fired-at reactions are a pure function of the simulated round: two
+// identical games stay hash-identical tick by tick, and a follower importing
+// the simulator's snapshots ends on the same state.
+void TestFiredAtReactionsDeterministic() {
+  auto play = [](GameLogic& game, std::vector<uint64_t>* hashes) {
+    // Red (stationary, shoot on sight) opens on blue walking west across
+    // its view; blue, facing away from red, can't return fire and dives.
+    game.SetReactions(0, Reactions{false, true, true});
+    game.SetReactions(1, Reactions{true, true, true});
+    game.SetShotRollSource([] { return 0.999f; });
+    PlanMove(game, 0, glm::vec3(-4.0f, 0.0f, 0.0f));
+    PassRest(game);
+    game.CommitRound();
+    for (int i = 0; game.Mode() == InputMode::Executing && i < 2000; ++i) {
+      game.Update(constants::kSimStepSeconds);
+      hashes->push_back(game.StateHash());
+    }
+  };
+  // The barrier moves to blue's far (-Z) side: cover to dive behind, not
+  // a wall stopping red's rounds short of blue (they must fly past it to
+  // be near misses).
+  Scene scene = LowBarrierDuelScene();
+  scene.obstacles = {
+      Obstacle{AABB{glm::vec3(-6.0f, 0.0f, -2.8f), glm::vec3(6.0f, 1.2f, -2.0f)}}};
+  GameLogic a(scene);
+  GameLogic b(scene);
+  std::vector<uint64_t> ha, hb;
+  play(a, &ha);
+  play(b, &hb);
+  CHECK(!ha.empty());
+  CHECK(ha == hb);
+  CHECK(TeamFired(a, Team::Red));
+  CHECK(a.FindUnit(0)->alive);
+  CHECK(ClassifyCover(a.SightObstacles(), a.FindUnit(0)->position).kind != CoverKind::None);
+}
+
+// Issue #291/#492: whether a peek *attacks* is the peeker's Reactions. With
+// shoot on sight on, the peeking figure opens fire on the enemy it sights
+// around the corner; with the defaults (return fire only) it just looks.
+void TestPeekAttacksThroughReactions() {
+  for (const bool shootOnSight : {true, false}) {
+    GameLogic game(PeekCornerScene());
+    game.SetReactions(0, Reactions{shootOnSight, true, false});
+    game.SetReactions(1, Reactions::Passive());
+    game.SetShotRollSource([] { return 0.0f; });  // Every taken shot lands.
+    game.ClickUnit(0, Team::Blue);
+    game.ChoosePeek(0);
+    game.ClickUnit(1, Team::Red);
+    game.ChoosePass();
+    game.CommitRound();
+    RunRound(game);
+    CHECK(game.FindUnit(1)->alive == !shootOnSight);
+    CHECK(game.FindUnit(0)->alive);
+    CHECK(glm::distance(game.FindUnit(0)->position, glm::vec3(-0.5f, 0.0f, 3.1f)) < 1e-3f);
+  }
+}
+
+// Issue #291/#492: take cover. A figure fired at (here: a locked shot from
+// 10 m that misses) dives to the nearest reachable cover tile mid-round --
+// only with its take-cover toggle on, and only from the tick after the
+// triggering shots (which still resolve against the tick-start snapshot).
 void TestTakeCoverOnReturnFire() {
   for (const bool flag : {true, false}) {
     GameLogic game(LowBarrierDuelScene());
-    SquadPlaybook pb = SquadPlaybook::Passive();
-    pb.takeCoverOnFire = flag;
-    game.SetPlaybook(Team::Blue, pb);
-    game.SetPlaybook(Team::Red, SquadPlaybook::Passive());
+    game.SetReactions(0, Reactions{false, false, flag});
+    game.SetReactions(1, Reactions::Passive());
     game.SetShotRollSource([] { return 0.999f; });  // Red's shot misses.
     // Red fires from the open side (south), so the barrier north of Blue
     // is the nearest cover but never blocks the triggering burst.
@@ -6340,10 +6573,8 @@ void TestMassingCutKeepsSlopedTop() {
 // remaining move is cut) instead of running out.
 void TestTakeCoverStopsMoverAlreadyOnCover() {
   GameLogic game(LowBarrierDuelScene());
-  SquadPlaybook pb = SquadPlaybook::Passive();
-  pb.takeCoverOnFire = true;
-  game.SetPlaybook(Team::Blue, pb);
-  game.SetPlaybook(Team::Red, SquadPlaybook::Passive());
+  game.SetReactions(0, Reactions{false, false, true});
+  game.SetReactions(1, Reactions::Passive());
   game.SetShotRollSource([] { return 0.999f; });
   // Blue starts on the cover band and plans to walk out along it into the
   // open (past the barrier's end). Red again fires from the open south.
@@ -6366,14 +6597,11 @@ void TestTakeCoverStopsMoverAlreadyOnCover() {
   CHECK(ClassifyCover(game.SightObstacles(), end).kind != CoverKind::None);
 }
 
-// Issue #291: the peek plan, beat state and the new playbook flag survive
+// Issue #291: the peek plan, beat state and the figure's reactions survive
 // the snapshot text round trip (follower mirroring / plan import).
-void TestPeekPlanAndPlaybookSnapshotRoundTrip() {
+void TestPeekPlanAndReactionsSnapshotRoundTrip() {
   GameLogic game(PeekCornerScene());
-  SquadPlaybook pb;
-  pb.takeCoverOnFire = true;
-  pb.ignoreIdle = true;
-  game.SetPlaybook(Team::Blue, pb);
+  game.SetReactions(0, Reactions{true, false, true});
   game.ClickUnit(0, Team::Blue);
   game.ChoosePeek(0);
   GameSnapshot snap;
@@ -6382,8 +6610,8 @@ void TestPeekPlanAndPlaybookSnapshotRoundTrip() {
   CHECK(mirror.ImportState(snap));
   CHECK(mirror.FindUnit(0)->plan.type == PlannedActionType::Peek);
   CHECK(mirror.FindUnit(0)->plan.peekSide == 0);
-  CHECK(mirror.Playbook(Team::Blue) == game.Playbook(Team::Blue));
-  CHECK(mirror.Playbook(Team::Blue).takeCoverOnFire);
+  CHECK(mirror.ReactionsOf(0) == game.ReactionsOf(0));
+  CHECK(mirror.ReactionsOf(0).takeCover);
 
   // Mid-peek, the beat state mirrors too: the follower computes the same
   // lean offsets (sim-visible exposure) and draws the same twist/lean.
@@ -7714,15 +7942,19 @@ int main() {
   TestGameLogicAttackPositionPitch();
   TestGameLogicIgnoresInputWhileExecuting();
   TestGameLogicMoveCanClimbOntoObstacle();
-  TestGameLogicPlaybookShootsOnFovEntryAndPersistsAcrossRounds();
-  TestGameLogicPlaybookShootOnSightFiresWholeMagAtNormalOdds();
-  TestGameLogicPlaybookDefaultTable();
-  TestGameLogicPlaybookIgnoresSameTeamMover();
-  TestGameLogicPlaybookMovingRows();
-  TestGameLogicPlaybookVisibilityColumns();
-  TestGameLogicPlaybookMultiEnemyTieBreak();
-  TestGameLogicPlaybookEveryCheckbox();
-  TestSnapshotCarriesSquadPlaybook();
+  TestGameLogicShootOnSightFiresOnFovEntryAndPersistsAcrossRounds();
+  TestGameLogicShootOnSightFiresWholeMagAtNormalOdds();
+  TestReactionsDefaults();
+  TestGameLogicShootOnSightIgnoresSameTeamMover();
+  TestShootOnSightIgnoresWhetherEnemySeesMe();
+  TestMovingFigureShootsAndKeepsWalking();
+  TestReturnFireAnswersTheShooter();
+  TestReturnFireTriggers();
+  TestTakeCoverAloneAndWithReturnFire();
+  TestReturnFireWhileTakingCover();
+  TestReturnFireStopsWhenDiveBreaksLos();
+  TestSnapshotCarriesReactions();
+  TestFiredAtReactionsDeterministic();
   TestGameLogicWinCondition();
   TestWalkCycleTracksInFlightMove();
   TestTurnLagEasesDrawnHeading();
@@ -7792,10 +8024,10 @@ int main() {
   TestSnapshotCarriesCoverPose();
   TestPeekLeansOutActsAndReturns();
   TestPeekOfferedRightAtTheCorner();
-  TestPeekAttacksThroughPlaybook();
+  TestPeekAttacksThroughReactions();
   TestTakeCoverOnReturnFire();
   TestTakeCoverStopsMoverAlreadyOnCover();
-  TestPeekPlanAndPlaybookSnapshotRoundTrip();
+  TestPeekPlanAndReactionsSnapshotRoundTrip();
   TestReachFieldManySurfacesPerformance();
   TestExplosionPlanDeterministicCells();
   TestBombBlowsSeeAndWalkThroughHole();

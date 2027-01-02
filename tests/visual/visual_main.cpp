@@ -21,6 +21,7 @@
 #include <GLES3/gl3.h>
 #include <glm/glm.hpp>
 #include <imgui.h>
+#include <imgui_internal.h>
 #include <backends/imgui_impl_opengl3.h>
 
 #include <unistd.h>
@@ -61,6 +62,7 @@ using tactics::TeamVisibility;
 
 using visual::CaptureFramebuffer;
 using visual::CropColumns;
+using visual::CropRows;
 using visual::DiffImages;
 using visual::DiffResult;
 using visual::Image;
@@ -75,6 +77,14 @@ constexpr int kVideoFps = 30;
 // Frames held on the initial state and after each action so video viewers
 // can actually read each turn's outcome (0.5 s at kVideoFps).
 constexpr int kHoldFrames = 15;
+// Docked HUD panels (ui::IsDockedPanelWindow: the squad / figure cards) are
+// recorded apart from the scene (PR #495 review): each pane's view is drawn
+// without them, and they get their own panels-only image -- the pane's full
+// width, the rows the panels occupy plus this margin -- over a plain
+// background matching the review page, at the same pixel scale.
+constexpr int kPanelsMargin = 6;
+constexpr float kPanelsBackground[3] = {20 / 255.0f, 22 / 255.0f, 26 / 255.0f};
+
 // Frames recorded while the camera eases over a double-clicked figure (2 s).
 constexpr int kFocusGlideFrames = 60;
 
@@ -355,6 +365,7 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
   // Ink outlines (NPR over the AO view) only where a scenario asks for them;
   // the default goldens pin the plain AO view.
   renderDebug.npr = scenario.npr;
+  renderDebug.nearMissSpheres = scenario.nearMissSpheres;
   renderDebug.nprSettings = gfx::DefaultAppNprSettings();
   // Voxel AO (issue #447): the scenario's `render:` settings, overridden by
   // the --ao-preset/--ao-mode flags. The default stays the pre-#447
@@ -391,7 +402,22 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
   // Each pane draws its own GameLogic: the same one in the in-process runner,
   // each team's own RemoteClient mirror in --server mode.
   using PaneGames = std::array<const GameLogic*, ui::kPaneCount>;
-  auto renderPanes = [&](const PaneGames& games, const ClickMarker* marker = nullptr) {
+  // A pane's docked panels, rendered alone: the pane's full-height column and
+  // the rows [top, bottom) the panels (plus kPanelsMargin) cover in it.
+  struct PanelShot {
+    Image column;
+    int top = 0;
+    int bottom = 0;
+    Image Cropped() const { return CropRows(column, top, bottom - top); }
+  };
+  // One captured frame: the whole window with both panes' scenes and HUD
+  // minus the docked panels, plus each pane's panels (if it has any).
+  struct PaneFrame {
+    Image scene;
+    std::array<std::optional<PanelShot>, ui::kPaneCount> panels;
+  };
+  auto renderPanes = [&](const PaneGames& games,
+                         const ClickMarker* marker = nullptr) -> PaneFrame {
     // Kept across the pane render loop so the HUD's figure trackers draw
     // from the same fog-of-war set the 3D pane was rendered with.
     std::array<TeamVisibility, ui::kPaneCount> paneVisibility;
@@ -513,10 +539,67 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
       }
     }
     ImGui::Render();
-    ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+    const ImDrawData& drawData = *ImGui::GetDrawData();
+    // Sort the frame's draw lists: those of docked panel windows (and their
+    // child windows), per pane, versus everything else. Each pane's panels
+    // span the union of their windows' rows.
+    std::array<std::vector<const ImDrawList*>, ui::kPaneCount> dockedLists;
+    std::array<std::optional<std::pair<float, float>>, ui::kPaneCount> dockedRows;
+    for (const ImGuiWindow* window : ImGui::GetCurrentContext()->Windows) {
+      if (!window->Active || window->Hidden || !window->RootWindow ||
+          !ui::IsDockedPanelWindow(window->RootWindow->Name)) {
+        continue;
+      }
+      const int pane = window->RootWindow->Pos.x >= static_cast<float>(paneWidth) ? 1 : 0;
+      dockedLists[pane].push_back(window->DrawList);
+      const float top = window->Pos.y, bottom = window->Pos.y + window->Size.y;
+      auto& rows = dockedRows[pane];
+      rows = rows ? std::make_pair(std::min(rows->first, top), std::max(rows->second, bottom))
+                  : std::make_pair(top, bottom);
+    }
+    auto isDocked = [&](const ImDrawList* list, int pane) {
+      const auto& lists = dockedLists[pane];
+      return std::find(lists.begin(), lists.end(), list) != lists.end();
+    };
+    auto subset = [&](auto keep) {
+      ImDrawData out = drawData;
+      out.CmdLists.clear();
+      out.CmdListsCount = out.TotalVtxCount = out.TotalIdxCount = 0;
+      for (ImDrawList* list : drawData.CmdLists) {
+        if (!keep(list)) continue;
+        out.CmdLists.push_back(list);
+        ++out.CmdListsCount;
+        out.TotalVtxCount += list->VtxBuffer.Size;
+        out.TotalIdxCount += list->IdxBuffer.Size;
+      }
+      return out;
+    };
+    ImDrawData sceneData =
+        subset([&](const ImDrawList* list) { return !isDocked(list, 0) && !isDocked(list, 1); });
+    ImGui_ImplOpenGL3_RenderDrawData(&sceneData);
+    PaneFrame frame;
+    frame.scene = CaptureFramebuffer(kWindowWidth, kWindowHeight);
+    for (int pane = 0; pane < ui::kPaneCount; ++pane) {
+      if (dockedLists[pane].empty()) continue;
+      GLfloat clear[4];
+      glGetFloatv(GL_COLOR_CLEAR_VALUE, clear);
+      glDisable(GL_SCISSOR_TEST);
+      glClearColor(kPanelsBackground[0], kPanelsBackground[1], kPanelsBackground[2], 1.0f);
+      glClear(GL_COLOR_BUFFER_BIT);
+      glClearColor(clear[0], clear[1], clear[2], clear[3]);
+      ImDrawData panelsData = subset([&](const ImDrawList* list) { return isDocked(list, pane); });
+      ImGui_ImplOpenGL3_RenderDrawData(&panelsData);
+      PanelShot shot;
+      shot.column = CaptureFramebuffer(paneWidth, kWindowHeight, pane * paneWidth);
+      shot.top = std::max(0, static_cast<int>(std::floor(dockedRows[pane]->first)) - kPanelsMargin);
+      shot.bottom = std::min(kWindowHeight,
+                             static_cast<int>(std::ceil(dockedRows[pane]->second)) + kPanelsMargin);
+      frame.panels[pane] = std::move(shot);
+    }
+    return frame;
   };
   auto renderBothPanes = [&](const GameLogic& game, const ClickMarker* marker = nullptr) {
-    renderPanes({&game, &game}, marker);
+    return renderPanes({&game, &game}, marker);
   };
 
   std::array<VideoEncoder, 2> encoders;
@@ -532,6 +615,13 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
       }
     }
   }
+
+  // Each pane's panels-only video (<team>_panels.webm), opened on the first
+  // frame once its panels' rows are known (encoder frames are fixed-size; the
+  // panels' footprint is fixed per scenario). Kept frame-for-frame in step
+  // with the pane's view video: a frame without panels encodes a blank strip.
+  std::array<VideoEncoder, 2> panelEncoders;
+  std::array<std::optional<std::pair<int, int>>, 2> panelVideoRows;  // (top, height)
 
   int imageFailures = 0;
   // Frames fed to the (per-team, frame-identical) encoders so far, and the
@@ -559,15 +649,41 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
   // Declared outside the `if`: the hooks below outlive its scope.
   auto writePaneFrames = [&](const PaneGames& games, const ClickMarker* marker) {
     const Uint64 t0 = SDL_GetPerformanceCounter();
-    renderPanes(games, marker);
-    const Image frame = CaptureFramebuffer(kWindowWidth, kWindowHeight);
+    const PaneFrame frame = renderPanes(games, marker);
     frameMs.push_back(1000.0 * static_cast<double>(SDL_GetPerformanceCounter() - t0) /
                       static_cast<double>(SDL_GetPerformanceFrequency()));
     clientMiB.push_back(RssMiB(-1));
     if (net) serverMiB.push_back(RssMiB(net->server.pid));
     for (int pane = 0; pane < 2; ++pane) {
-      if (!encoders[pane].WriteFrame(CropColumns(frame, pane * paneWidth, paneWidth))) {
+      if (!encoders[pane].WriteFrame(CropColumns(frame.scene, pane * paneWidth, paneWidth))) {
         videoOk = false;
+      }
+      const std::optional<PanelShot>& panels = frame.panels[pane];
+      std::optional<std::pair<int, int>>& rows = panelVideoRows[pane];
+      if (!rows && panels && framesWritten == 0) {
+        // yuv420p needs an even height: grow downwards, else upwards.
+        int top = panels->top, height = panels->bottom - panels->top;
+        if (height % 2 != 0) {
+          if (top + height < kWindowHeight) ++height; else --top, ++height;
+        }
+        const fs::path path =
+            options.outDir / stem / (std::string(TeamName(PaneTeam(pane))) + "_panels.webm");
+        if (!panelEncoders[pane].Open(path, paneWidth, height)) videoOk = false;
+        rows = std::make_pair(top, height);
+      }
+      if (rows) {
+        Image strip;
+        if (panels) {
+          strip = CropRows(panels->column, rows->first, rows->second);
+        } else {
+          strip.width = paneWidth;
+          strip.height = rows->second;
+          strip.rgb.resize(static_cast<size_t>(strip.width) * strip.height * 3);
+          for (size_t i = 0; i < strip.rgb.size(); ++i) {
+            strip.rgb[i] = static_cast<unsigned char>(kPanelsBackground[i % 3] * 255.0f + 0.5f);
+          }
+        }
+        if (!panelEncoders[pane].WriteFrame(strip)) videoOk = false;
       }
     }
     ++framesWritten;
@@ -639,15 +755,11 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
     // is the exclusive end of the action's video segment (turn 0 = the
     // initial-state hold).
     if (options.video && videoOk) actionFrames.emplace_back(turn, framesWritten);
-    renderBothPanes(game);
-    const Image frame = CaptureFramebuffer(kWindowWidth, kWindowHeight);
-    for (int pane = 0; pane < 2; ++pane) {
-      const Team team = PaneTeam(pane);
-      const Image paneImage = CropColumns(frame, pane * paneWidth, paneWidth);
-      char shot[64];
-      std::snprintf(shot, sizeof(shot), "turn_%02d_%s.png", turn, TeamName(team));
+    const PaneFrame frame = renderBothPanes(game);
+    // Each pane's view golden (turn_NN_<team>.png) and, when it has docked
+    // panels, their panels-only golden (turn_NN_<team>_panels.png).
+    auto checkImage = [&](const Image& paneImage, const char* shot) {
       const fs::path goldenPath = options.goldensDir / stem / shot;
-
       if (options.updateBaselines) {
         if (SavePng(goldenPath, paneImage)) {
           ++stats->updatedImages;
@@ -656,9 +768,9 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
                        goldenPath.string().c_str());
           ++imageFailures;
         }
-        continue;
+        return;
       }
-      if (options.skipGoldens) continue;
+      if (options.skipGoldens) return;
 
       ++stats->comparedImages;
       Image golden;
@@ -668,7 +780,7 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
                      "scripts/update_golden_baselines.sh to regenerate)\n",
                      stem.c_str(), shot, goldenPath.string().c_str());
         ++imageFailures;
-        continue;
+        return;
       }
       const DiffResult diff = DiffImages(golden, paneImage, options.pixelThreshold);
       if (diff.sizeMismatch || diff.Fraction() > options.maxDiffFraction) {
@@ -687,6 +799,16 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
                      stem.c_str(), shot, reason.c_str(), options.pixelThreshold,
                      options.maxDiffFraction * 100.0, (options.outDir / stem).string().c_str());
         ++imageFailures;
+      }
+    };
+    for (int pane = 0; pane < 2; ++pane) {
+      const char* team = TeamName(PaneTeam(pane));
+      char shot[64];
+      std::snprintf(shot, sizeof(shot), "turn_%02d_%s.png", turn, team);
+      checkImage(CropColumns(frame.scene, pane * paneWidth, paneWidth), shot);
+      if (frame.panels[pane]) {
+        std::snprintf(shot, sizeof(shot), "turn_%02d_%s_panels.png", turn, team);
+        checkImage(frame.panels[pane]->Cropped(), shot);
       }
     }
   };
@@ -762,7 +884,7 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
     }
     for (Team team : {Team::Blue, Team::Red}) {
       tactics::testing::Player& p = rig.For(team);
-      p.game.SetPlaybook(team, scenario.playbooks[static_cast<int>(team)]);
+      tactics::scenario::ApplyScenarioReactions(scenario, &p.game, team);
       p.game.SetFigureOverlapCheckEnabled(scenario.rejectFigureOverlap);
       if (!rig.Sync(p)) {
         done();
@@ -909,6 +1031,9 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
 
   if (options.video) {
     for (auto& encoder : encoders) {
+      if (!encoder.Close()) videoOk = false;
+    }
+    for (auto& encoder : panelEncoders) {
       if (!encoder.Close()) videoOk = false;
     }
     if (!videoOk) {

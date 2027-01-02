@@ -32,6 +32,8 @@
 
 #include <functional>
 #include <optional>
+#include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -165,6 +167,29 @@ struct ScenarioAssertion {
   std::optional<int> unit;
   std::optional<bool> alive;
   std::optional<int> grenades;  // Paired with `unit`: remaining grenade supply.
+  // Paired with `unit` (issue #492): the figure fired (true) / did not fire
+  // (false) at least one bullet in the current/last round -- any tracer it
+  // left (planned shot or reaction). Tracers clear when a round commits.
+  std::optional<bool> fired;
+  // Paired with `unit` (issue #492): the figure stands (true) / does not
+  // stand (false) on a cover tile (ClassifyCover) -- e.g. after a take-cover
+  // dive.
+  std::optional<bool> onCover;
+  // Paired with `unit`: an enemy bullet of the current/last round did (true)
+  // / did not (false) near-miss the figure -- pass or land within
+  // constants::kReactionNearMissRadius of its body (Tracer::nearMissIds),
+  // the reactions "fired at" trigger.
+  std::optional<bool> nearMissed;
+  // Paired with `unit`: the figure did (true) / did not (false) fire a
+  // bullet while running its take-cover dive this round
+  // (GameLogic::FiredWhileDivingThisRound) -- Return fire + Take cover fire
+  // back while running.
+  std::optional<bool> firedWhileDiving;
+  // Paired with `unit`: the spooked indicators the figure showed this round
+  // (GameLogic::SpookedThisRound), exactly: `spooked: [return_fire,
+  // take_cover]`, `[take_cover]`, ... `[]` = never spooked. Stored as
+  // Unit::kSpooked* bits.
+  std::optional<int> spooked;
   std::optional<glm::vec3> position;
   std::optional<std::string> coverPose;  // Paired with `unit`: none | stand (back to tall cover) | crouch.
   std::optional<float> facingDegrees;  // Paired with `unit`; degrees, atan2(dz, dx).
@@ -275,7 +300,16 @@ struct Scenario {
   std::string sourcePath;
   Scene scene;
   net::Json sceneSpec;  // Declarative form of `scene` (see net/SceneSpec.h).
-  SquadPlaybook playbooks[2] = {SquadPlaybook::Passive(), SquadPlaybook::Passive()};  // Indexed by Team; passive unless the YAML sets `playbook`.
+  // Per-figure standing reactions (issue #492). Every figure is passive
+  // (all three toggles off) unless the YAML's `reactions:` block says
+  // otherwise:
+  //   reactions:
+  //     blue: {shoot_on_sight: true}            # every blue figure
+  //     2: {return_fire: true, take_cover: true}  # figure 2 (starts from its
+  //                                              # team's entry)
+  // Unlisted toggles are off. Apply with ApplyScenarioReactions.
+  Reactions teamReactions[2] = {Reactions::Passive(), Reactions::Passive()};  // Indexed by Team.
+  std::map<int, Reactions> unitReactions;  // Figure id -> its own entry.
   // `friendly_fire: false` flips the single config flag that makes
   // same-team figures transparent to free-aim ballistic traces.
   bool friendlyFire = true;
@@ -322,12 +356,19 @@ struct Scenario {
   //   diorama: true -- add tilt-shift blur and vignette to the selected view.
   //   squad_panel: false (default) | true -- draw each pane's squad profile
   //     cards panel (issue #425). Off by default so pre-panel goldens stay
-  //     unchanged (the decorative-trees treatment).
+  //     unchanged (the decorative-trees treatment). The visual runner
+  //     records the panel apart from the scene: each pane's view golden /
+  //     video has no panel over it, and the panel gets its own panels-only
+  //     turn_NN_<team>_panels.png / <team>_panels.webm, shown under the view
+  //     on the review page.
   //   squad_panel_collapsed: false (default) | true -- pin the panel
   //     collapsed (the mobile space-saver state).
   //   squad_hover_unit: <id> -- pin that own-team figure's card hovered, so
   //     goldens show the tracker box around the figure (the headless
   //     runner has no real mouse).
+  //   near_miss_spheres: false (default) | true -- the debug near-miss
+  //     sphere (RenderDebugOptions::nearMissSpheres): flash the 2 m
+  //     reactions trigger volume around a figure a bullet passes through.
   enum class FovOverlay { Cpu, ShadowMap };
   FovOverlay fovOverlay = FovOverlay::Cpu;
   float fovProbeHeight = 0.0f;
@@ -340,10 +381,20 @@ struct Scenario {
   bool squadPanel = false;
   bool squadPanelCollapsed = false;
   std::optional<int> squadHoverUnit;
+  bool nearMissSpheres = false;
 };
 
 // Throws std::runtime_error with a descriptive message on malformed YAML.
 Scenario LoadScenarioFromFile(const std::string& path);
+
+// The scenario's reactions for figure `unitId` of `team` (see
+// Scenario::teamReactions / unitReactions).
+Reactions ScenarioReactionsFor(const Scenario& scenario, int unitId, Team team);
+// Sets every figure of `game` (or only `team`'s, when given) to its
+// scenario reactions through GameLogic::SetReactions, the recorded input a
+// player's card toggle makes.
+void ApplyScenarioReactions(const Scenario& scenario, GameLogic* game,
+                            std::optional<Team> team = std::nullopt);
 
 struct ScenarioResult {
   bool Passed() const { return failures.empty(); }

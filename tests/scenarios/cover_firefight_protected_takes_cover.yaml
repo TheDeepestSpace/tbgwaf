@@ -3,7 +3,7 @@ tags: [cover, cover]
 description: >
   Issue #292 cover vs an ongoing firefight, protected case: a figure walks
   along a low barrier to a cover tile while trading sight with an enemy on
-  the far side of that barrier, firing as it goes (playbook shoot_continue;
+  the far side of that barrier, firing as it goes (shoot on sight;
   rolls pinned to misses). The barrier *does* block the enemy's line to the
   crouched figure, so on arrival it takes cover immediately -- back to the
   barrier, crouched -- even though the enemy is alive out there.
@@ -12,8 +12,8 @@ map:
   obstacles:
     - {center: [0, 5], half_extent: [6.0, 0.4], height: 1.0, climbable: false}
 
-playbook:
-  blue: {moving_seen: shoot_continue, moving_unseen: shoot_continue, stationary_seen: shoot}
+reactions:
+  blue: {shoot_on_sight: true}
 
 # Every roll misses (hit chance never exceeds 0.95): the firefight itself is
 # not the point, the pose on arrival is.

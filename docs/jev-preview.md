@@ -45,8 +45,8 @@ Environment Jev is told: an ASCII top-down map (`state.map.grid`, 0.75-unit cell
 up to 96x96, sampled at cell centres against the exact obstacle footprints; `#`
 obstacle, own figures, visible enemies and ghosts marked, with
 `cell_size` and the coordinate mapping in the legend), the nearest 48 obstacles with
-exact footprints, FOV half-angle, shoot range, each figure's move budget, the team's
-reaction playbook, and `ghosts` (last-known enemy positions, rounds ago,
+exact footprints, FOV half-angle, shoot range, each figure's move budget and its
+Reactions toggles (`allies[].reactions`, explained by `reactions_legend`), and `ghosts` (last-known enemy positions, rounds ago,
 movement direction). Move options say whether the destination is hidden from
 or exposed to the currently visible enemies; `cover_N` moves hide behind
 obstacle N away from the nearest threat and `hunt_N` moves toward a ghost.

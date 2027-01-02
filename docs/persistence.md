@@ -18,7 +18,7 @@ clients stay in memory), or if the player sent a token in a Blue vs Jev match
 | --- | --- |
 | `games` | id, room, seed, map, ctf, `finished`, winner, next round, timestamps |
 | `players` | the two seats' tokens (`game_id`, `team`, `token`) |
-| `orders` | each team's committed plans + playbook per round (written on commit) |
+| `orders` | each team's committed plans + reactions per round (written on commit) |
 | `turns` | the three round messages (Blue, Red, unfiltered) and the state hash per resolved round (written on resolve) |
 
 Resolution is deterministic, so a game is rebuilt by re-simulating from the

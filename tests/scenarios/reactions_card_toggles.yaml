@@ -1,0 +1,49 @@
+name: reactions_card_toggles
+tags: [reactions]
+description: >
+  Issue #492: the squad panel's figure cards carry the three Reactions toggles (lit = on).
+  Blue 0 has Shoot on sight, blue 1 the live defaults (Return fire only), blue 2 all three.
+  All three see an idle red figure that never fires: only the two with Shoot on sight open
+  up on it; Return fire alone waits to be shot at, and with nobody shooting at blue, Take
+  cover never dives.
+
+reactions:
+  0: {shoot_on_sight: true}
+  1: {return_fire: true}
+  2: {shoot_on_sight: true, return_fire: true, take_cover: true}
+
+map:
+  obstacles:
+    - {center: [0, -5], half_extent: [1.2, 1.2], height: 2.0}
+
+units:
+  - {id: 0, team: blue, position: [-5, 0, 2], facing_degrees: 0}
+  - {id: 1, team: blue, position: [-5, 0, 0], facing_degrees: 0}
+  - {id: 2, team: blue, position: [-5, 0, -2], facing_degrees: 0}
+  - {id: 3, team: red, position: [6, 0, 0], facing_degrees: 180}
+  - {id: 4, team: red, position: [12, 0, 9], facing_degrees: 90}
+
+render:
+  squad_panel: true
+
+# Every roll misses, so the stand-off stays live for the cards.
+shot_rolls: [0.999]
+
+script:
+  - action: pass
+    actor: 0
+  - action: pass
+    actor: 1
+  - action: pass
+    actor: 2
+  - action: pass
+    actor: 3
+  - action: pass
+    actor: 4
+  - action: commit
+  - assert: {round: 2}
+  - assert: {unit: 0, fired: true}
+  - assert: {unit: 1, fired: false}
+  - assert: {unit: 2, fired: true}
+  - assert: {unit: 2, position: [-5, 0, -2], tolerance: 0.05}
+  - assert: {unit: 3, alive: true}

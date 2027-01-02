@@ -408,12 +408,9 @@ void RunSniperCase(float yaw, bool hasYaw) {
   bs.figures.push_back({Team::Red, WeaponType::AssaultRifle, 3.08f, -5.51f});
   GameLogic game;
   InitBuilderGame(&game, bs, 3079104832u);
-  SquadPlaybook pb;
-  pb.At(false, false) = ReactionAction::Shoot;
-  pb.At(false, true) = ReactionAction::Shoot;
-  pb.At(true, false) = ReactionAction::ShootContinue;
-  pb.At(true, true) = ReactionAction::ShootContinue;
-  game.SetPlaybook(Team::Blue, pb);
+  for (const Unit& u : game.GetScene().units) {
+    if (u.team == Team::Blue) game.SetReactions(u.id, Reactions{true, true, false});
+  }
   game.ClickUnit(0, Team::Blue);
   game.ChooseMove();
   game.ClickGround(glm::vec3(-8.65f, 0.0f, -6.48f), Team::Blue);

@@ -266,7 +266,7 @@ void RemoteClient::HandleStart(const Json& m) {
   playback_.reset();
   pendingPlans_.reset();
   syncedPlan_.clear();
-  syncedPlaybook_.reset();
+  syncedReactions_.clear();
   selfReady_ = peerReady_ = false;
   commitPending_ = false;
   lastAckedSeq_ = lastSentSeq_;  // Anything still in flight is void now.
@@ -325,10 +325,14 @@ void RemoteClient::ApplyPlans(const Json& m) {
     }
     syncedPlan_[unit->id] = wanted;
   }
-  SquadPlaybook playbook;
-  if (DecodePlaybook(m["playbook"], &playbook)) {
-    game_->SetPlaybook(*team_, playbook);
-    syncedPlaybook_ = playbook;
+  std::vector<std::pair<int, Reactions>> reactions;
+  if (DecodeTeamReactions(m["reactions"], &reactions)) {
+    for (const auto& [id, r] : reactions) {
+      const Unit* unit = game_->FindUnit(id);
+      if (!unit || unit->team != *team_) continue;
+      if (game_->ReactionsOf(id) != r) game_->SetReactions(id, r);
+      syncedReactions_[id] = r;
+    }
   }
 }
 
@@ -522,6 +526,18 @@ RemoteClient::Playback RemoteClient::ParseRound(const Json& m) const {
       if (a.size() >= 23) s.momentum = glm::vec3(a[20].AsNumber(), a[21].AsNumber(), a[22].AsNumber());
       frame.units.push_back(s);
     }
+    for (const Json& row : f["sp"].AsArray()) {
+      const auto& a = row.AsArray();
+      if (a.size() != 3) continue;
+      const int id = static_cast<int>(a[0].AsNumber(-1));
+      const int kinds = static_cast<int>(a[1].AsNumber());
+      if (kinds < 0 || kinds > 3) continue;
+      for (Sample& smp : frame.units) {
+        if (smp.id != id) continue;
+        smp.spookedKinds = static_cast<uint8_t>(kinds);
+        smp.spookedAlpha = glm::clamp(static_cast<float>(a[2].AsNumber()), 0.0f, 1.0f);
+      }
+    }
     for (const Json& row : f["g"].AsArray()) {
       const auto& a = row.AsArray();
       if (a.size() != 4) continue;
@@ -548,6 +564,7 @@ RemoteClient::Playback RemoteClient::ParseRound(const Json& m) const {
     const auto team = ParseTeamName(tj["team"].AsString());
     if (!team || !DecodeVec3(tj["from"], &ev.from) || !DecodeVec3(tj["to"], &ev.to)) continue;
     ev.team = *team;
+    for (const Json& id : tj["nm"].AsArray()) ev.nearMissIds.push_back(static_cast<int>(id.AsNumber(-1)));
     pb.tracers.push_back(ev);
   }
   for (const Json& xj : m["explosions"].AsArray()) {
@@ -676,6 +693,10 @@ void RemoteClient::PosePlayback(GameSnapshot* snapOut, const Playback& pb, float
     u.coverYaw = sa->coverYaw;
     u.coverBlend = sb ? glm::mix(sa->coverBlend, sb->coverBlend, s) : sa->coverBlend;
     u.facingPitch = sb ? glm::mix(sa->facingPitch, sb->facingPitch, s) : sa->facingPitch;
+    // Spooked indicator from the server's frames, its fade interpolated.
+    u.spookedKinds = sa->spookedKinds;
+    u.spookedAlpha = sb && sb->spookedKinds != 0 ? glm::mix(sa->spookedAlpha, sb->spookedAlpha, s)
+                                                 : sa->spookedAlpha;
     if (u.alive && !sa->alive && IsHidden(before)) {
       // Died while out of our view and only now re-entered it: nobody saw the
       // fall, so show the settled pose instead of replaying the ragdoll.
@@ -765,7 +786,7 @@ void RemoteClient::PosePlayback(GameSnapshot* snapOut, const Playback& pb, float
   snap.tracers.clear();
   for (const TracerEvent& ev : pb.tracers) {
     if (ev.t > pb.clock) continue;
-    snap.tracers.push_back(Tracer{ev.team, ev.from, ev.to, ev.t, pb.clock - ev.t});
+    snap.tracers.push_back(Tracer{ev.team, ev.from, ev.to, ev.t, pb.clock - ev.t, -1, ev.nearMissIds});
   }
   // Grenades fly along the server's fog-filtered samples (issue #349),
   // interpolated between frames when both show the same grenade.
@@ -958,13 +979,17 @@ void RemoteClient::SyncPlans() {
       syncedPlan_[u.id] = sig;
     }
   }
-  const SquadPlaybook& playbook = game_->Playbook(*team_);
-  if (playbook != syncedPlaybook_.value_or(SquadPlaybook{})) {
+  for (const Unit& unit : game_->GetScene().units) {
+    if (unit.team != *team_ || !unit.alive) continue;
+    const Reactions& r = game_->ReactionsOf(unit.id);
+    const auto known = syncedReactions_.find(unit.id);
+    if (r == (known == syncedReactions_.end() ? Reactions{} : known->second)) continue;
     Action reaction;
     reaction.kind = ActionKind::Reaction;
-    reaction.playbook = playbook;
+    reaction.unit = unit.id;
+    reaction.reactions = r;
     QueueAction(reaction);
-    syncedPlaybook_ = playbook;
+    syncedReactions_[unit.id] = r;
   }
 }
 

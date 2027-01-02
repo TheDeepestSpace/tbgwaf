@@ -3,12 +3,12 @@ tags: [combat, free-aim]
 description: >
   Issue #129 facing-after-shot feeding overwatch: round 1's free-aim shot (at an empty
   point due north) turns blue0 from south to north, which immediately changes what it can
-  see -- red1 enters the new FOV. Rounds always play out their full 5 s, so the squad
-  playbook's stationary-shoot reaction (overwatch) fires on red1 within that same round
+  see -- red1 enters the new FOV. Rounds always play out their full 5 s, so blue0's
+  shoot-on-sight reaction (overwatch) fires on red1 within that same round
   and re-aims blue0 at it.
 
-playbook:
-  blue: {stationary_seen: shoot, stationary_unseen: shoot}
+reactions:
+  blue: {shoot_on_sight: true}
 
 shot_rolls: [0.0]
 

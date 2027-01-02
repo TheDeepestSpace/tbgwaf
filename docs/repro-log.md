@@ -128,7 +128,8 @@ ended, the game ended) or after 600 frames.
 | `place_aim` | `point`, `team` | `PlaceAimPoint` |
 | `confirm_aim` | `team` | `ConfirmAim` |
 | `set_shots` | `count`, `team` | `SetPlannedShotCount` |
-| `set_playbook` | `team`, `table` (4 reaction ids, `[stationary-unseen, stationary-seen, moving-unseen, moving-seen]`), `ignore_idle`, `take_cover` (optional in old logs) | `SetPlaybook` |
+| `set_reactions` | `unit`, `team`, `shoot_on_sight`, `return_fire`, `take_cover` | `SetReactions` |
+| `set_playbook` (pre-#492 logs, read only) | `team`, `table` (4 reaction ids, `[stationary-unseen, stationary-seen, moving-unseen, moving-seen]`), `ignore_idle`, `take_cover` | `SetReactions` on every figure of `team`: shoot on sight = the stationary-unseen cell shoots, return fire = the stationary-seen cell shoots |
 | `set_friendly_fire` | `enabled` | `SetFriendlyFireEnabled` |
 | `commit` | | `CommitRound` |
 | `clear_plans` | | `ClearAllPlans` |
@@ -152,7 +153,7 @@ ignores them; they are there for the reader.
 `GameLogic::StateHash()`: FNV-1a (64-bit, hex) of `SerializeSnapshot` of
 `ExportState()`, i.e. the same text the two-canvas web build already sends
 between its instances: every figure's position, facing, alive flag, plan,
-knockdown and animation clocks, the bullet lines, playbooks, mode, round,
+knockdown and animation clocks, the bullet lines, per-figure reactions, mode, round,
 execution clock, winner and flag.
 
 ## Adding a registry scene

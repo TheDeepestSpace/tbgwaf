@@ -305,7 +305,9 @@ void ClientDebugLog::OnInput(const tactics::GameLogic& game, const tactics::Inpu
     case Op::SetMovePitch: j.Set("unit", e.unit).Set("pitch", double(e.value)); break;
     case Op::SetShotCount: j.Set("count", e.count); break;
     case Op::ChoosePeek: j.Set("side", e.count); break;
-    case Op::SetPlaybook: j.Set("team", InputTeam(e.team)).Set("table", EncodePlaybook(e.playbook)); break;
+    case Op::SetReactions:
+      j.Set("unit", e.unit).Set("team", InputTeam(e.team)).Set("reactions", EncodeReactions(e.reactions));
+      break;
     case Op::SetFriendlyFire: j.Set("enabled", Json(e.flag)); break;
     default: break;
   }

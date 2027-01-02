@@ -51,8 +51,8 @@ bool Plan(GameLogic& game, glm::vec3 dest) {
 }
 
 void Commit(GameLogic& game) {
-  game.SetPlaybook(Team::Blue, SquadPlaybook::Passive());
-  game.SetPlaybook(Team::Red, SquadPlaybook::Passive());
+  game.SetReactions(0, Reactions::Passive());
+  game.SetReactions(1, Reactions::Passive());
   game.FindUnit(1)->plan.type = PlannedActionType::Pass;
   CHECK(game.CanCommitRound());
   game.CommitRound();
@@ -487,16 +487,18 @@ void TestKilledMidCrossing() {
 // Plays one round with Blue jumping on a server and mirrors it on a client
 // tick by tick: both must show the same figure, alive or falling.
 void TestServerAgreesMidAir() {
-  SquadPlaybook overwatch = SquadPlaybook::Passive();
-  overwatch.table[0][0] = overwatch.table[0][1] = ReactionAction::Shoot;
+  Reactions overwatch = Reactions::Passive();
+  overwatch.shootOnSight = true;
   const Scene scene = AlleyAmbush();
   server::GameSession session(scene);
-  net::Action playbook;
-  playbook.kind = net::ActionKind::Reaction;
-  playbook.playbook = SquadPlaybook::Passive();
-  CHECK(session.Apply(Team::Blue, playbook).ok);
-  playbook.playbook = overwatch;
-  CHECK(session.Apply(Team::Red, playbook).ok);
+  net::Action reaction;
+  reaction.kind = net::ActionKind::Reaction;
+  reaction.unit = 0;
+  reaction.reactions = Reactions::Passive();
+  CHECK(session.Apply(Team::Blue, reaction).ok);
+  reaction.unit = 1;
+  reaction.reactions = overwatch;
+  CHECK(session.Apply(Team::Red, reaction).ok);
   net::Action move;
   move.kind = net::ActionKind::Move;
   move.unit = 0;
@@ -532,25 +534,25 @@ void TestFiresMidAir() {
   CHECK(Plan(clean, {3, 4, 0}));
   GameLogic game(scene);
   CHECK(Plan(game, {3, 4, 0}));
-  clean.SetPlaybook(Team::Blue, SquadPlaybook::Passive());
-  SquadPlaybook fire = SquadPlaybook::Passive();
-  fire.table[1][0] = fire.table[1][1] = ReactionAction::ShootStop;
+  clean.SetReactions(0, Reactions::Passive());
+  Reactions fire = Reactions::Passive();
+  fire.shootOnSight = true;
   for (GameLogic* g : {&clean, &game}) {
-    g->SetPlaybook(Team::Red, SquadPlaybook::Passive());
+    g->SetReactions(1, Reactions::Passive());
     g->FindUnit(1)->plan.type = PlannedActionType::Pass;
   }
   game.SetShotRollSource([] { return 0.999f; });
   clean.CommitRound();
-  game.SetPlaybook(Team::Blue, SquadPlaybook::Passive());
+  game.SetReactions(0, Reactions::Passive());
   game.CommitRound();
   const Unit& blue = *game.FindUnit(0);
-  // Walk up unarmed, then let the playbook loose once airborne.
+  // Walk up unarmed, then let the reaction loose once airborne.
   while (!blue.traversal.Active()) {
     clean.Update(constants::kSimStepSeconds);
     game.Update(constants::kSimStepSeconds);
   }
   CHECK(game.Tracers().empty());
-  game.SetPlaybook(Team::Blue, fire);
+  game.SetReactions(0, fire);
   clean.Update(constants::kSimStepSeconds);
   game.Update(constants::kSimStepSeconds);
   CHECK(!game.Tracers().empty());
@@ -562,7 +564,7 @@ void TestFiresMidAir() {
   aimed.facingYaw = blue.shootAimYaw;
   CHECK(glm::distance(shot.from, aimed.MuzzlePosition()) < 0.001f);
   CHECK(shot.from.y > 4.05f + constants::kMuzzleHeight);
-  // The jump itself is untouched, and "stop" waits for the ground.
+  // Firing leaves the jump itself untouched.
   while (blue.traversal.Active()) {
     CHECK(blue.position == clean.FindUnit(0)->position);
     CHECK(blue.traversal.phase == clean.FindUnit(0)->traversal.phase);

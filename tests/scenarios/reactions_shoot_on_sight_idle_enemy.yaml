@@ -1,0 +1,22 @@
+name: reactions_shoot_on_sight_idle_enemy
+tags: [reactions]
+description: >
+  Both sides have shoot on sight on and both pass in plain view, so the round opens with
+  shots fired: shoot on sight fires on idle enemies as well as movers.
+
+reactions:
+  blue: {shoot_on_sight: true}
+  red: {shoot_on_sight: true}
+
+units:
+  - {id: 0, team: blue, position: [-4, 0, 0], facing_degrees: 0}
+  - {id: 1, team: red, position: [4, 0, 0], facing_degrees: 180}
+
+script:
+  - action: pass
+    actor: 0
+  - action: pass
+    actor: 1
+  - action: commit
+  - assert: {unit: 0, alive: false}
+  - assert: {unit: 1, alive: false}

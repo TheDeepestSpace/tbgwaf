@@ -174,7 +174,7 @@ sampling in `ComputeTeamVisibility`. Pure target-LOS is a one-line setting
 if the gameplay rule changes.
 
 Gameplay enemy visibility (`ComputeTeamVisibility`, `CanUnitSee`, and so
-playbook reactions and shoot-target gating) sights a figure through either
+standing reactions and shoot-target gating) sights a figure through either
 of two probes: that same zero-height surface under its feet, or its eye. The
 feet probe keeps the overlay's promise that a figure standing on tinted
 ground is always seen; its LOS intersects the heightfield's actual

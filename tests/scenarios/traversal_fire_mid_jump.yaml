@@ -2,7 +2,7 @@ name: traversal_fire_mid_jump
 tags: [movement, combat]
 description: >
   Blue is only given a move across a roof gap. A screen wall with a slot hides
-  Red until Blue is in the air over the gap; Blue's ordinary playbook reaction
+  Red until Blue is in the air over the gap; Blue's shoot-on-sight reaction
   then fires mid-jump, from the figure's position on the arc, and the jump
   lands on time.
 camera:
@@ -16,9 +16,8 @@ map:
     - {center: [6.75, 6], half_extent: [1.25, 1.25], height: 4, roof_slab: true}
     - {center: [-3.3, 3], half_extent: [6.7, 0.02], height: 8}
     - {center: [9.05, 3], half_extent: [4.95, 0.02], height: 8}
-playbook:
-  blue: {moving_seen: shoot_continue, moving_unseen: continue}
-  red: {stationary_seen: do_nothing, stationary_unseen: do_nothing}
+reactions:
+  blue: {shoot_on_sight: true}
 units:
   - {id: 0, team: blue, position: [-4.52, 4.05, 0], facing_degrees: 0}
   - {id: 1, team: red, position: [6.75, 4.05, 6], facing_degrees: -135}

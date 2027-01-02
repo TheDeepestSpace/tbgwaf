@@ -179,6 +179,9 @@ class RemoteClient {
     float peekLean = 0.0f;
     float peekLegYaw = 0.0f;
     float peekWallYaw = 0.0f;
+    // Spooked indicator (reactions), server-derived like the cover pose.
+    uint8_t spookedKinds = 0;
+    float spookedAlpha = 0.0f;
   };
   struct Frame {
     float t = 0.0f;
@@ -196,6 +199,7 @@ class RemoteClient {
     float t = 0.0f;
     Team team = Team::Blue;
     glm::vec3 from{0.0f}, to{0.0f};
+    std::vector<int> nearMissIds;  // See Tracer::nearMissIds.
   };
   struct Playback {
     std::vector<Frame> frames;
@@ -263,7 +267,8 @@ class RemoteClient {
   std::optional<Json> reveal_;
   std::optional<Json> pendingPlans_;  // Arrived mid-playback; applied once it ends.
   std::map<int, std::string> syncedPlan_;   // Unit id -> last plan signature the server has.
-  std::optional<tactics::SquadPlaybook> syncedPlaybook_;
+  // Unit id -> reactions the server last confirmed (own figures only).
+  std::map<int, tactics::Reactions> syncedReactions_;
   bool selfReady_ = false;
   bool peerReady_ = false;
   bool matchStarted_ = false;

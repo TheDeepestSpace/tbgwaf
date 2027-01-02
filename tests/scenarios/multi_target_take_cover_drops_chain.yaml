@@ -1,0 +1,53 @@
+name: multi_target_take_cover_drops_chain
+tags: [movement, move, reactions]
+description: >
+  Issue #470 / #492: red2 chains two legs, but the watcher (shoot on sight) opens up on it a
+  step into the first one, and red2's "Take cover" reaction diverts it to the low barrier
+  to its west. The second leg was planned from the first leg's end, where red2 never
+  arrived, so it must not be armed from that stale start (the figure would cut straight
+  across to it): the rest of the route is dropped and red2 is left to re-plan from the
+  cover it dove to. Server and client agree on the empty plan.
+
+camera:
+  target: [8, 3]
+  zoom: 8
+
+reactions:
+  0: {shoot_on_sight: true}
+  2: {take_cover: true}
+
+# Every roll misses: the firefight only triggers the dive.
+shot_rolls: [0.999]
+
+map:
+  obstacles:
+    - {center: [5, 1], half_extent: [0.4, 3.0], height: 1.0, climbable: false}
+
+units:
+  # Watcher, faces the lane (-Z) so it sees red2 and opens fire.
+  - {id: 0, team: blue, position: [8, 0, 6], facing_degrees: -90}
+  - {id: 1, team: blue, position: [-9, 0, 9], facing_degrees: 0}
+  # Walks +Z toward the watcher, then would turn east.
+  - {id: 2, team: red, position: [8, 0, 0], facing_degrees: 90}
+  - {id: 3, team: red, position: [9, 0, -9], facing_degrees: 0}
+
+script:
+  - action: pass
+    actor: 0
+  - action: pass
+    actor: 1
+  - action: move
+    actor: 2
+    waypoints:
+      - [8, 0, 3]
+    destination: [14, 0, 3]
+  - action: pass
+    actor: 3
+  - assert: {unit: 2, plan_legs: [[8, 0, 3], [14, 0, 3]], tolerance: 0.1}
+  - action: commit
+  - assert: {round: 2}
+  - assert: {unit: 0, fired: true}
+  - assert: {unit: 2, alive: true}
+  - assert: {unit: 2, position: [6, 0, 0], tolerance: 0.1}
+  - assert: {unit: 2, plan_legs: []}
+  - assert: {unit: 2, planned: false}

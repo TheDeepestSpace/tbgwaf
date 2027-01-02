@@ -1,5 +1,6 @@
 #include "server/GameSession.h"
 
+#include <algorithm>
 #include <sstream>
 
 #include "game/ActionChain.h"
@@ -127,13 +128,19 @@ Json GameSession::OrdersFor(Team team) const { return OrdersOf(game_, team); }
 
 Json GameSession::OrdersOf(const GameLogic& game, Team team) {
   Json plans{Json::Array{}};
+  Json reactions{Json::Array{}};
   for (const Unit& u : game.GetScene().units) {
     if (u.team != team || !u.alive) continue;
     plans.Push(net::EncodeAction(net::PlanToAction(u)));
+    net::Action reaction;
+    reaction.kind = net::ActionKind::Reaction;
+    reaction.unit = u.id;
+    reaction.reactions = game.ReactionsOf(u.id);
+    reactions.Push(net::EncodeAction(reaction));
   }
   Json orders;
   orders.Set("plans", std::move(plans));
-  orders.Set("playbook", net::EncodePlaybook(game.Playbook(team)));
+  orders.Set("reactions", std::move(reactions));
   return orders;
 }
 
@@ -145,13 +152,12 @@ GameSession::Result GameSession::ApplyOrders(Team team, const Json& orders) {
     if (!net::ParseAction(plan, &action, &error)) return {false, "stored order: " + error};
     actions.push_back(std::move(action));
   }
-  Json reaction;
-  reaction.Set("t", "reaction");
-  reaction.Set("table", orders["playbook"]);
-  net::Action playbook;
-  std::string error;
-  if (!net::ParseAction(reaction, &playbook, &error)) return {false, "stored playbook: " + error};
-  actions.push_back(std::move(playbook));
+  for (const Json& entry : orders["reactions"].AsArray()) {
+    net::Action action;
+    std::string error;
+    if (!net::ParseAction(entry, &action, &error)) return {false, "stored reaction: " + error};
+    actions.push_back(std::move(action));
+  }
   net::Action commit;
   commit.kind = net::ActionKind::Commit;
   actions.push_back(std::move(commit));
@@ -186,6 +192,7 @@ std::array<Json, 3> GameSession::RunRound() {
       const Team viewer = spectator ? Team::Blue : static_cast<Team>(ti);
       const TeamVisibility vis = game_.ComputeVisibility(viewer);
       Json list{Json::Array{}};
+      Json spooked{Json::Array{}};
       for (const Unit& u : units) {
         if (!spectator && !Visible(game_, viewer, u, vis)) continue;
         // [id,x,y,z,yaw,alive,moving,coverKind,coverBlend,coverYaw,
@@ -223,10 +230,16 @@ std::array<Json, 3> GameSession::RunRound() {
           }
         }
         list.Push(std::move(row));
+        // Spooked indicator (reactions), [id,kinds,alpha], only while shown.
+        if (u.spookedKinds != 0) {
+          spooked.Push(Json(Json::Array{Num(u.id), Num(u.spookedKinds),
+                                        Num(std::round(u.spookedAlpha * 100.0) / 100.0)}));
+        }
       }
       Json frame;
       frame.Set("t", Num(std::round(t * 100.0) / 100.0));
       frame.Set("u", std::move(list));
+      if (!spooked.AsArray().empty()) frame.Set("sp", std::move(spooked));
       // In-flight grenades, each [thrower,x,y,z] (issue #349). Fog: an enemy
       // grenade is sent to a team only while inside that team's FOV.
       size_t grenadeCount = 0;
@@ -289,6 +302,18 @@ std::array<Json, 3> GameSession::RunRound() {
           j.Set("team", net::TeamName(tr.team));
           j.Set("from", net::EncodeVec3(tr.from));
           j.Set("to", net::EncodeVec3(tr.to));
+          // Figures it near-missed (the reactions trigger; debug sphere),
+          // minus enemies this viewer can't see.
+          Json nearMiss{Json::Array{}};
+          const TeamVisibility vis = game_.ComputeVisibility(viewer);
+          for (int id : tr.nearMissIds) {
+            const Unit* u = game_.FindUnit(id);
+            if (!u) continue;
+            if (ti == kSpectatorSlot || u->team == viewer || vis.UnitVisible(id)) {
+              nearMiss.Push(Num(id));
+            }
+          }
+          if (!nearMiss.AsArray().empty()) j.Set("nm", std::move(nearMiss));
           tracers[ti].Push(std::move(j));
         }
       }
@@ -389,7 +414,7 @@ Json GameSession::StateBody(std::optional<Team> viewer) const {
     list.Push(std::move(j));
   }
   body.Set("units", std::move(list));
-  if (viewer) body.Set("playbook", net::EncodePlaybook(game_.Playbook(team)));
+  if (viewer) body.Set("reactions", net::EncodeTeamReactions(game_, team));
   return body;
 }
 
@@ -433,6 +458,18 @@ Json GameSession::DumpState() const {
     // The plan as the clients are told it (leg ends), so a test can compare
     // a client's mirrored plan with the authoritative one (issue #470).
     j.Set("plan", net::EncodeAction(net::PlanToAction(u)));
+    // Whether it fired this (or the last) round, from its tracers -- so a
+    // test oracle can check scenario `fired` assertions (issue #492).
+    j.Set("fired", Json(std::any_of(game_.Tracers().begin(), game_.Tracers().end(),
+                                    [&](const Tracer& t) { return t.shooterId == u.id; })));
+    // Reactions trigger/indicator of this round, for `near_missed` / `spooked`.
+    j.Set("near_missed",
+          Json(std::any_of(game_.Tracers().begin(), game_.Tracers().end(), [&](const Tracer& t) {
+            return std::find(t.nearMissIds.begin(), t.nearMissIds.end(), u.id) !=
+                   t.nearMissIds.end();
+          })));
+    j.Set("spooked", Num(game_.SpookedThisRound(u.id)));
+    j.Set("fired_while_diving", Json(game_.FiredWhileDivingThisRound(u.id)));
     units.Push(std::move(j));
   }
   dump.Set("units", std::move(units));
@@ -512,7 +549,7 @@ Json GameSession::PlansMessage(Team team) const {
     list.Push(net::EncodeAction(net::PlanToAction(u)));
   }
   msg.Set("plans", std::move(list));
-  msg.Set("playbook", net::EncodePlaybook(game_.Playbook(team)));
+  msg.Set("reactions", net::EncodeTeamReactions(game_, team));
   return msg;
 }
 

@@ -28,7 +28,7 @@ using tactics::Unit;
 namespace {
 
 // Open field: Blue 0 (assault rifle) and 1 (sniper) face Red 2 (Deagle) and
-// 3 (assault rifle) across 20 units. Passive playbooks: nobody reacts.
+// 3 (assault rifle) across 20 units. Passive reactions: nobody reacts.
 tactics::Scene OpenScene() {
   tactics::Scene scene;
   scene.mapHalfExtent = 25.0f;
@@ -47,8 +47,7 @@ tactics::Scene OpenScene() {
 
 GameLogic MakeGame() {
   GameLogic game(OpenScene());
-  game.SetPlaybook(Team::Blue, tactics::SquadPlaybook::Passive());
-  game.SetPlaybook(Team::Red, tactics::SquadPlaybook::Passive());
+  for (int id = 0; id < 4; ++id) game.SetReactions(id, tactics::Reactions::Passive());
   game.SetShotRollSource([] { return 0.99f; });  // Every bullet misses.
   game.SetMoveFrontierEnabled(false);
   return game;

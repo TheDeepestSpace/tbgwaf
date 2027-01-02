@@ -152,7 +152,7 @@ Transports:
 
 #### Artifacts (`--out`, default `beta-out/`)
 - `games/g<N>/scenario.yaml`: the game as a normal scenario. It has the map
-  spec, explicit units and playbooks, the shot rolls, and every accepted step
+  spec, explicit units and per-figure reactions, the shot rolls, and every accepted step
   (rejections and raw messages appear as comments). It runs through
   `tactics_scenario_tests DIR`, `tactics_net_scenario_tests SERVER DIR` and
   `tactics_visual_tests --video FILE`.

@@ -37,16 +37,16 @@ bool ApplyPlanAction(GameLogic& game, Team team, const Action& action, std::stri
   if (game.Mode() == InputMode::Executing || game.Mode() == InputMode::GameOver) {
     return Fail("planning is closed");
   }
-  if (action.kind == ActionKind::Reaction) {
-    game.SetPlaybook(team, action.playbook);
-    return true;
-  }
   Unit* unit = game.FindUnit(action.unit);
   if (!unit) return Fail("no such unit");
   if (unit->team != team) return Fail("not your unit");
   if (!unit->alive) return Fail("unit is dead");
 
   if (action.kind == ActionKind::Focus) return true;
+  if (action.kind == ActionKind::Reaction) {
+    game.SetReactions(unit->id, action.reactions);
+    return true;
+  }
   if (action.kind == ActionKind::Cancel) {
     unit->plan = PlannedAction{};
     unit->planPrefix.clear();

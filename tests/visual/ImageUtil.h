@@ -5,6 +5,7 @@
 // implementations, so include it from exactly one TU per executable.
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -32,9 +33,11 @@ struct Image {
 // Reads the current back buffer. GL's origin is bottom-left, so rows are
 // flipped into the top-to-bottom order PNG/video expect. RGBA readback is
 // the only combination ES 3.0 guarantees; converted to RGB here.
-inline Image CaptureFramebuffer(int width, int height) {
+// `x` picks the first column read (default 0: the whole width from the left
+// edge); rows always span the full `height`.
+inline Image CaptureFramebuffer(int width, int height, int x = 0) {
   std::vector<unsigned char> rgba(static_cast<size_t>(width) * height * 4);
-  glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+  glReadPixels(x, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
 
   Image image;
   image.width = width;
@@ -62,6 +65,19 @@ inline Image CropColumns(const Image& image, int x, int width) {
                 image.rgb.data() + (static_cast<size_t>(y) * image.width + x) * 3,
                 static_cast<size_t>(width) * 3);
   }
+  return out;
+}
+
+// Rows [y, y + height) of `image`, clamped to its bounds.
+inline Image CropRows(const Image& image, int y, int height) {
+  y = std::max(0, std::min(y, image.height));
+  height = std::max(0, std::min(height, image.height - y));
+  Image out;
+  out.width = image.width;
+  out.height = height;
+  const size_t rowBytes = static_cast<size_t>(image.width) * 3;
+  out.rgb.assign(image.rgb.begin() + static_cast<std::ptrdiff_t>(y * rowBytes),
+                 image.rgb.begin() + static_cast<std::ptrdiff_t>((y + height) * rowBytes));
   return out;
 }
 

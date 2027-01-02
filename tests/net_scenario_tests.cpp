@@ -90,6 +90,14 @@ GameLogic OracleFromDump(const Scenario& scenario, const Json& dump) {
       u.coverYaw = static_cast<float>(e["cover_yaw"].AsNumber(0));
       u.coverBlend = static_cast<float>(e["cover_blend"].AsNumber(0));
       u.knockdownElapsed = u.alive ? -1.0f : constants::kKnockdownDuration;
+      // A stand-in tracer for a figure the server says fired, so `fired`
+      // assertions (issue #492) see it.
+      if (e["fired"].AsBool(false)) {
+        Tracer t;
+        t.from = t.to = u.position;
+        t.shooterId = u.id;
+        snap.tracers.push_back(t);
+      }
       // Multi-action turns (issue #399): chain, carry and the peek lean.
       std::vector<PlannedAction> chain;
       if (e["chain"].IsString()) {
@@ -173,7 +181,35 @@ void CheckNetAssertion(const Scenario& scenario, Rig& rig, const Json& dump,
   truth.ghostAlpha.reset();
   truth.planLegs.reset();  // Plans are not part of the oracle; checked below.
   truth.planThroughGap.reset();
+  truth.nearMissed.reset();  // Server-side round state; checked below.
+  truth.spooked.reset();
+  truth.firedWhileDiving.reset();
   scenario::CheckAssertion(oracle, truth, step, &result);
+
+  // 1a. Reactions trigger / spooked indicator, from the server's dump.
+  if (a.unit && (a.nearMissed || a.spooked || a.firedWhileDiving)) {
+    for (const Json& e : dump["units"].AsArray()) {
+      if (static_cast<int>(e["id"].AsNumber(-1)) != *a.unit) continue;
+      if (a.nearMissed && e["near_missed"].AsBool(false) != *a.nearMissed) {
+        result.failures.push_back("step " + std::to_string(step) + " (assert): unit " +
+                                  std::to_string(*a.unit) + " expected near_missed=" +
+                                  (*a.nearMissed ? "true" : "false") + " on the server");
+      }
+      if (a.firedWhileDiving &&
+          e["fired_while_diving"].AsBool(false) != *a.firedWhileDiving) {
+        result.failures.push_back("step " + std::to_string(step) + " (assert): unit " +
+                                  std::to_string(*a.unit) + " expected fired_while_diving=" +
+                                  (*a.firedWhileDiving ? "true" : "false") + " on the server");
+      }
+      const int spooked = static_cast<int>(e["spooked"].AsNumber(0));
+      if (a.spooked && spooked != *a.spooked) {
+        result.failures.push_back("step " + std::to_string(step) + " (assert): unit " +
+                                  std::to_string(*a.unit) + " expected spooked bits " +
+                                  std::to_string(*a.spooked) + " but the server has " +
+                                  std::to_string(spooked));
+      }
+    }
+  }
 
   // 1b. Remaining move plan (issue #470): the server's own plan, and the
   //     owning client's mirror of it (legs anchored where the figure stands).
@@ -304,11 +340,11 @@ std::vector<std::string> RunNetScenario(const Scenario& scenario, int index, Ser
     if (!testing::LoadRoom(control, scenario, room, &error)) return {error};
   }
   if (!rig.Join(scenario, room)) return rig.failures;
-  // Scenarios default to passive playbooks (the live default reacts); set
+  // Scenarios default to passive reactions (the live default returns fire); set
   // them the way a player would, through each client's own mirror.
   for (Team team : {Team::Blue, Team::Red}) {
     Player& p = rig.For(team);
-    p.game.SetPlaybook(team, scenario.playbooks[static_cast<int>(team)]);
+    scenario::ApplyScenarioReactions(scenario, &p.game, team);
     p.game.SetFigureOverlapCheckEnabled(scenario.rejectFigureOverlap);
     if (!rig.Sync(p)) return rig.failures;
   }

@@ -5,6 +5,7 @@
 #include <cfloat>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <initializer_list>
 #include <string>
 #include <vector>
@@ -41,11 +42,6 @@ glm::vec2 WorldToWindow(const glm::vec3& world, const gfx::OrbitCamera& camera,
 
 namespace {
 
-bool& PlaybookOpen(Team team) {
-  static bool open[2] = {false, false};
-  return open[team == Team::Blue ? 0 : 1];
-}
-
 // Set while the thermal HUD style is pushed, so draw-list text (the pane
 // team label) can follow the green symbology too.
 bool g_thermalHudStyle = false;
@@ -53,82 +49,6 @@ bool g_thermalHudStyle = false;
 // scene, so symbology drawn straight over the pale 3D view switches to the
 // dark overlay greens (SceneRenderer kThermalGreenDark) instead of washing out.
 bool g_thermalLightScene = false;
-
-const char* ReactionName(tactics::ReactionAction a) {
-  static const char* names[] = {"Do Nothing", "Shoot", "Stop", "Continue", "Shoot + Stop",
-                                "Shoot + Continue"};
-  return names[static_cast<int>(a)];
-}
-
-// The squad-wide reaction table as its own centered view: one row per
-// (moving|stationary) x (seen|unseen) situation, one checkbox column per
-// reaction. Clicking a box selects that reaction for the row; boxes that make
-// no sense for the row (e.g. Stop for a stationary figure) are disabled.
-void DrawPlaybookView(const GameLogic& game, Team team, const PaneRect& rect, int windowHeight,
-                      const std::string& windowId, HudActions& actions) {
-  using tactics::ReactionAction;
-  ImGui::SetNextWindowPos(ImVec2(rect.x + rect.width * 0.5f, windowHeight * 0.5f),
-                          ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-  ImGui::Begin(windowId.c_str(), nullptr,
-               ImGuiWindowFlags_NoResize | ImGuiWindowFlags_AlwaysAutoResize |
-                   ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse);
-  ImGui::Text("%s squad playbook (applies to every %s figure)", TeamName(team), TeamName(team));
-  ImGui::TextUnformatted("When a sighted enemy is in view, a figure will:");
-
-  struct Row { const char* label; bool moving; bool canSeeMe; };
-  const Row rows[] = {{"Moving, seen", true, true},
-                      {"Moving, unseen", true, false},
-                      {"Stationary, seen", false, true},
-                      {"Stationary, unseen", false, false}};
-  const ReactionAction columns[] = {ReactionAction::DoNothing,    ReactionAction::Shoot,
-                                    ReactionAction::Stop,         ReactionAction::Continue,
-                                    ReactionAction::ShootStop,    ReactionAction::ShootContinue};
-
-  tactics::SquadPlaybook edited = game.Playbook(team);
-  bool changed = false;
-  if (ImGui::BeginTable("playbook", 7, ImGuiTableFlags_Borders | ImGuiTableFlags_SizingFixedFit)) {
-    ImGui::TableSetupColumn("");
-    for (ReactionAction c : columns) ImGui::TableSetupColumn(ReactionName(c));
-    ImGui::TableHeadersRow();
-    for (const Row& row : rows) {
-      ImGui::TableNextRow();
-      ImGui::TableSetColumnIndex(0);
-      ImGui::TextUnformatted(row.label);
-      ReactionAction& slot = edited.At(row.moving, row.canSeeMe);
-      for (int i = 0; i < 6; ++i) {
-        const ReactionAction c = columns[i];
-        // Moving figures only get stop/continue variants; stationary only
-        // do-nothing / shoot.
-        const bool stationaryOnly = c == ReactionAction::DoNothing || c == ReactionAction::Shoot;
-        ImGui::TableSetColumnIndex(i + 1);
-        ImGui::PushID(&row - rows);
-        ImGui::PushID(i);
-        ImGui::BeginDisabled(stationaryOnly == row.moving);
-        bool checked = slot == c;
-        if (ImGui::Checkbox("##cell", &checked) && checked) {
-          slot = c;
-          changed = true;
-        }
-        ImGui::EndDisabled();
-        ImGui::PopID();
-        ImGui::PopID();
-      }
-    }
-    ImGui::EndTable();
-  }
-  if (ImGui::Checkbox("Ignore idle enemies (stationary figures react only to movers)",
-                      &edited.ignoreIdle)) {
-    changed = true;
-  }
-  if (ImGui::Checkbox("Take cover on return fire (dive to the nearest reachable cover when "
-                      "fired on)",
-                      &edited.takeCoverOnFire)) {
-    changed = true;
-  }
-  if (changed) actions.playbook = edited;
-  if (ImGui::Button("Close")) PlaybookOpen(team) = false;
-  ImGui::End();
-}
 
 // Shot-level bar (issue #138): a vertical segmented bar next to the aiming
 // figure while it picks its shot. Dragging (mouse or touch -- the backend
@@ -439,10 +359,6 @@ HudActions DrawHud(const GameLogic& game, Team team, bool planning, const PaneRe
     ImGui::BeginDisabled(!game.CanCommitRound() || committed);
     if (Button("Commit Round")) actions.commit = true;
     ImGui::EndDisabled();
-    // Squad-wide config, not tied to any figure: opens its own view.
-    ImGui::SameLine();
-    bool& playbookOpen = PlaybookOpen(team);
-    if (Button(playbookOpen ? "Close Playbook" : "Playbook")) playbookOpen = !playbookOpen;
     // Player-facing look (issue #515): a popup with only the Dark / Light
     // choice. Nothing covers the view until it is opened; a tap outside
     // closes it.
@@ -470,8 +386,6 @@ HudActions DrawHud(const GameLogic& game, Team team, bool planning, const PaneRe
     // Window height tracks collapse, so anything anchored below follows.
     if (roundPanelBottom) *roundPanelBottom = ImGui::GetWindowPos().y + ImGui::GetWindowHeight();
     ImGui::End();
-
-    if (playbookOpen) DrawPlaybookView(game, team, rect, windowHeight, id("Playbook"), actions);
 
     // The shared selection belongs to one team's figure; only that team's
     // pane shows its action menu.
@@ -1010,6 +924,77 @@ void DrawFigureTracker(const Unit& unit, FigureTrackerState state, bool animate,
   dl->PopClipRect();
 }
 
+namespace {
+
+// `color` with its alpha scaled by `k` (0..1).
+ImU32 ScaleAlpha(ImU32 color, float k) {
+  const int a = static_cast<int>((color >> IM_COL32_A_SHIFT) & 0xFF);
+  const int scaled = static_cast<int>(std::round(static_cast<float>(a) * std::clamp(k, 0.0f, 1.0f)));
+  return (color & ~IM_COL32_A_MASK) | (static_cast<ImU32>(scaled) << IM_COL32_A_SHIFT);
+}
+
+}  // namespace
+
+void DrawSpookedIndicator(const Unit& unit, const PaneRect& rect, int windowHeight,
+                          const gfx::OrbitCamera& camera) {
+  if (!unit.alive || unit.spookedKinds == 0 || unit.spookedAlpha <= 0.0f) return;
+  glm::vec2 boxMin, boxMax;
+  if (!FigureTrackerRect(unit, camera, rect, windowHeight, &boxMin, &boxMax)) return;
+  ImDrawList* dl = ImGui::GetBackgroundDrawList();
+  dl->PushClipRect(ImVec2(static_cast<float>(rect.x), 0.0f),
+                   ImVec2(static_cast<float>(rect.x + rect.width), static_cast<float>(windowHeight)),
+                   true);
+  const TrackerPalette pal = TrackerColors(1.0f, /*overScene=*/true);
+  const ImU32 ink = ScaleAlpha(pal.confirmed, unit.spookedAlpha);
+  const ImU32 halo = ScaleAlpha(pal.tagBg, 0.8f * unit.spookedAlpha);
+  // Comic-style shock lines: three short strokes fanning out above the
+  // head (centre one straight up, the outer two tilted away), each on a
+  // dark halo so it reads over bright ground.
+  const float cx = std::round(0.5f * (boxMin.x + boxMax.x));
+  const float base = boxMin.y - 4.0f;  // Just above the tracker box.
+  struct Stroke {
+    ImVec2 a, b;
+  };
+  const Stroke strokes[3] = {
+      {ImVec2(cx - 7.0f, base - 2.0f), ImVec2(cx - 14.0f, base - 12.0f)},
+      {ImVec2(cx, base - 4.0f), ImVec2(cx, base - 16.0f)},
+      {ImVec2(cx + 7.0f, base - 2.0f), ImVec2(cx + 14.0f, base - 12.0f)},
+  };
+  for (const Stroke& st : strokes) dl->AddLine(st.a, st.b, halo, 4.5f);
+  for (const Stroke& st : strokes) dl->AddLine(st.a, st.b, ink, 2.5f);
+  // What the figure is doing about it, beside the strokes: a crosshair for
+  // Return fire, a down arrow for Take cover (both when both).
+  float gx = cx + 25.0f;
+  const float gy = base - 9.0f;
+  constexpr float kR = 5.0f;
+  auto glyph = [&](auto&& draw) {
+    draw(halo, 4.0f);
+    draw(ink, 1.8f);
+    gx += 2.0f * kR + 7.0f;
+  };
+  if (unit.spookedKinds & Unit::kSpookedReturnFire) {
+    glyph([&](ImU32 col, float w) {
+      dl->AddCircle(ImVec2(gx, gy), kR, col, 16, w);
+      dl->AddLine(ImVec2(gx - kR - 3.0f, gy), ImVec2(gx - 2.0f, gy), col, w);
+      dl->AddLine(ImVec2(gx + 2.0f, gy), ImVec2(gx + kR + 3.0f, gy), col, w);
+      dl->AddLine(ImVec2(gx, gy - kR - 3.0f), ImVec2(gx, gy - 2.0f), col, w);
+      dl->AddLine(ImVec2(gx, gy + 2.0f), ImVec2(gx, gy + kR + 3.0f), col, w);
+    });
+  }
+  if (unit.spookedKinds & Unit::kSpookedTakeCover) {
+    glyph([&](ImU32 col, float w) {
+      const ImVec2 l(gx - 4.5f, gy + 0.5f), r(gx + 4.5f, gy + 0.5f), tip(gx, gy + kR + 2.0f);
+      dl->AddLine(ImVec2(gx, gy - kR - 2.0f), ImVec2(gx, gy + 1.0f), col, w);
+      if (col == halo) {
+        dl->AddTriangle(l, r, tip, col, w);
+      } else {
+        dl->AddTriangleFilled(l, r, tip, col);
+      }
+    });
+  }
+  dl->PopClipRect();
+}
+
 void DrawFigureTrackers(const GameLogic& game, Team team, bool planning, const PaneRect& rect,
                         int windowHeight, const gfx::OrbitCamera& camera, double time,
                         const tactics::TeamVisibility* visibility) {
@@ -1024,11 +1009,18 @@ void DrawFigureTrackers(const GameLogic& game, Team team, bool planning, const P
       if (visibility && !visibility->UnitVisible(unit.id)) continue;
       DrawFigureTracker(unit, FigureTrackerState::Pending, planning, time, rect, windowHeight,
                         camera);
+      DrawSpookedIndicator(unit, rect, windowHeight, camera);
       continue;
     }
     DrawFigureTracker(unit, TrackerStateFor(game, unit, planning), planning, time, rect,
                       windowHeight, camera);
+    DrawSpookedIndicator(unit, rect, windowHeight, camera);
   }
+}
+
+bool IsDockedPanelWindow(const char* windowName) {
+  // DrawSquadPanel's window id is "###Squad<team>" (the visible title varies).
+  return windowName && std::strstr(windowName, "###Squad") != nullptr;
 }
 
 SquadPanelActions DrawSquadPanel(const GameLogic& game, Team team, bool planning,
@@ -1100,7 +1092,12 @@ SquadPanelActions DrawSquadPanel(const GameLogic& game, Team team, bool planning
   const float kBudgetBarTop = kBudgetTextTop + ImGui::GetTextLineHeight() + 1.0f;
   constexpr float kBudgetBarHeight = 7.0f;
   constexpr float kBudgetRowPitch = kBudgetBarHeight + 3.0f;
-  const float kCardHeight = kBudgetBarTop + kBudgetRowPitch + kBudgetBarHeight + kPad + 2.0f;
+  // Reactions toggles (issue #492) under the budget bar: three full-width
+  // rows, tall enough to tap.
+  constexpr float kToggleHeight = 22.0f;
+  constexpr float kToggleGap = 3.0f;
+  const float kTogglesTop = kBudgetBarTop + kBudgetRowPitch + kBudgetBarHeight + 6.0f;
+  const float kCardHeight = kTogglesTop + 3.0f * kToggleHeight + 2.0f * kToggleGap + kPad;
 
   const ImU32 cardBg = thermal ? IM_COL32(8, 42, 16, 200) : IM_COL32(35, 35, 45, 200);
   const ImU32 photoBg = thermal ? IM_COL32(4, 24, 10, 255) : IM_COL32(20, 20, 28, 255);
@@ -1288,6 +1285,71 @@ SquadPanelActions DrawSquadPanel(const GameLogic& game, Team team, bool planning
         std::snprintf(text, sizeof(text), "%.1f / 5 s", total);
       }
       dl->AddText(ImVec2(top.x + kPad, top.y + kBudgetTextTop), textColor, text);
+    }
+    // Reactions toggles: the figure's standing behaviour while a round
+    // executes. Editable for a living figure whenever planning is open (a
+    // config edit, not an order -- it never needs a re-commit), greyed
+    // otherwise. A lit toggle is on.
+    {
+      const tactics::Reactions current = game.ReactionsOf(unit.id);
+      const bool editable = planning && unit.alive;
+      struct ToggleDef {
+        const char* label;
+        const char* tip;
+        bool tactics::Reactions::*field;
+      };
+      const ToggleDef toggles[] = {
+          {"Shoot on sight", "Fire at any enemy in view, whether or not it can see this figure.",
+           &tactics::Reactions::shootOnSight},
+          {"Return fire", "When shot at (a round passing within 2 m, from any distance), fire "
+                          "back at the shooter if it is in view.",
+           &tactics::Reactions::returnFire},
+          {"Take cover", "When shot at (a round passing within 2 m), dive to the nearest reachable "
+                         "cover (or hold it). With "
+                         "Return fire on and the shooter in view, fire back while running.",
+           &tactics::Reactions::takeCover},
+      };
+      const float toggleWidth = kCardWidth - 2.0f * kPad;
+      const ImU32 onFill = thermal ? IM_COL32(30, 120, 50, 255) : IM_COL32(50, 120, 70, 255);
+      const ImU32 offFill = thermal ? IM_COL32(6, 30, 12, 255) : IM_COL32(25, 25, 33, 255);
+      for (int t = 0; t < 3; ++t) {
+        const ImVec2 at(top.x + kPad, top.y + kTogglesTop + t * (kToggleHeight + kToggleGap));
+        const ImVec2 end(at.x + toggleWidth, at.y + kToggleHeight);
+        const bool on = current.*(toggles[t].field);
+        ImGui::SetCursorScreenPos(at);
+        ImGui::PushID(t);
+        ImGui::BeginDisabled(!editable);
+        const bool pressed = ImGui::InvisibleButton("reaction", ImVec2(toggleWidth, kToggleHeight));
+        const bool toggleHovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
+        ImGui::EndDisabled();
+        ImGui::PopID();
+        if (toggleHovered) ImGui::SetTooltip("%s", toggles[t].tip);
+        if (pressed && editable) {
+          tactics::Reactions edited = current;
+          edited.*(toggles[t].field) = !on;
+          actions.reactions = SquadReactionsEdit{unit.id, edited};
+        }
+        if (layoutCard && editable) {
+          layoutCard->reactions.push_back({glm::vec2(at.x, at.y), glm::vec2(end.x, end.y)});
+        }
+        const ImU32 textInk = editable ? (on ? bright : ink) : faint;
+        dl->AddRectFilled(at, end, on ? onFill : offFill);
+        dl->AddRect(at, end, on && editable ? bright : faint);
+        // On: lit fill and a solid stripe down the left edge; off: dark
+        // with a hollow stripe. (A check box would not leave room for the
+        // label at the default font.)
+        const ImVec2 stripeMin(at.x + 2.0f, at.y + 3.0f);
+        const ImVec2 stripeMax(at.x + 5.0f, end.y - 3.0f);
+        if (on) {
+          dl->AddRectFilled(stripeMin, stripeMax, textInk);
+        } else {
+          dl->AddRect(stripeMin, stripeMax, textInk);
+        }
+        dl->PushClipRect(at, end, true);
+        dl->AddText(ImVec2(at.x + 8.0f, at.y + (kToggleHeight - ImGui::GetTextLineHeight()) * 0.5f),
+                    textInk, toggles[t].label);
+        dl->PopClipRect();
+      }
     }
     // Reserve the whole card, whatever the row drew.
     ImGui::SetCursorScreenPos(ImVec2(top.x, top.y + kRowTop));
@@ -1495,6 +1557,9 @@ void DrawDebugPanel(gfx::RenderDebugOptions& debug, int& aoQualityPreset, bool& 
   ImGui::Checkbox("Disable FOV cones", &disableFov);
   ImGui::Checkbox("Cover view", &coverView);
   ImGui::Checkbox("Disable occlusion fade", &disableOcclusionFade);
+  // Reactions trigger volume (debug only): flash a sphere of the 2 m
+  // near-miss radius around a figure an enemy bullet passes through it.
+  ImGui::Checkbox("Near-miss spheres", &debug.nearMissSpheres);
   // Debug bomb (issue #350): a movable explosive for exercising the
   // destructible world. Its position is typed / dragged as world coordinates
   // (a marker in the 3D view shows where that is once placed); Detonate

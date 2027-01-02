@@ -105,7 +105,7 @@ class Lobby {
       int round = 0;
       std::string stateHash;
       net::Json states[3];  // Blue's / Red's fogged state, the unfiltered one.
-      net::Json orders[2];  // Each team's committed plans + playbook.
+      net::Json orders[2];  // Each team's committed plans + reactions.
     };
     std::vector<RoundRecord> history;
     int64_t startedMs = 0;

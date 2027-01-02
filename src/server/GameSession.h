@@ -56,7 +56,7 @@ class GameSession {
   Result ApplyBotPlan(Team team, const ai::JevRequest* request,
                       const std::vector<std::string>& choices);
 
-  // The team's plans and playbook as stored when it commits (persistence), and
+  // The team's plans and reactions as stored when it commits (persistence), and
   // the inverse: replays such orders through Apply() and commits the team.
   net::Json OrdersFor(Team team) const;
   Result ApplyOrders(Team team, const net::Json& orders);

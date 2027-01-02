@@ -183,7 +183,13 @@ void Runner::Disconnect(App& a) {
 bool Runner::Barrier(App& a) {
   net::Action ping;
   ping.kind = net::ActionKind::Reaction;
-  ping.playbook = a.game.Playbook(*a.remote->team());
+  // Re-sends a figure's current toggles: changes nothing.
+  for (const Unit& unit : a.game.GetScene().units) {
+    if (unit.team != *a.remote->team()) continue;
+    ping.unit = unit.id;
+    ping.reactions = a.game.ReactionsOf(unit.id);
+    if (unit.alive) break;
+  }
   ping.seq = 1000000 + (++a.barrierSeq);
   a.barrierAcked = a.barrierDone = false;
   Send(a, net::EncodeAction(ping).Dump());

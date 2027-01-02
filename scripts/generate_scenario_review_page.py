@@ -10,6 +10,11 @@ the videos, grouped by classification. Deleted scenarios have nothing to
 render and are listed by name only. The page is deployed into the existing
 per-PR gh-pages preview by .github/workflows/pr-preview.yml.
 
+Docked HUD panels (the squad / figure cards) never cover the scene: the
+runner records them as a separate per-team panels-only video
+(<team>_panels.webm), shown directly under that team's view and played from
+the same transport.
+
 Each scenario additionally gets a third column: a human-readable breakdown
 of its YAML (camera, script; the scenario `description` goes under its name), grouped into rounds (the steps between `action: commit`
 boundaries). The runner's --video mode emits a timing.json sidecar mapping
@@ -68,6 +73,7 @@ CATEGORIES = [
     ("combat", "Combat"),
     ("movement", "Movement"),
     ("cover", "Cover"),
+    ("reactions", "Reactions"),
     ("visibility", "Visibility"),
     ("game-modes", "Game modes"),
     ("physics", "Physics & destruction"),
@@ -123,6 +129,7 @@ PAGE_TEMPLATE = """<!DOCTYPE html>
                    background: #1a1d22; }}
   .baseline-note {{ margin: 0.3rem 0 0; font-size: 0.85rem; }}
   video {{ width: 100%; background: #000; border: 1px solid #3a3f47; }}
+  video.panels {{ display: block; margin-top: 0.3rem; background: #14161a; }}
   .note {{ color: #d0a24a; }}
   .pills {{ display: flex; gap: 0.4rem; flex-wrap: wrap; align-items: flex-start;
            margin: 0.4rem 0; }}
@@ -665,6 +672,10 @@ def _assert_text(check: dict, units: dict) -> str:
             parts.append(f"{subject} is {'alive' if check.pop('alive') else 'down'}")
         if "grenades" in check:
             parts.append(f"{subject} has {_fmt_value(check.pop('grenades'))} grenade(s) left")
+        if "fired" in check:
+            parts.append(f"{subject} {'fired' if check.pop('fired') else 'did not fire'}")
+        if "on_cover" in check:
+            parts.append(f"{subject} is {'on' if check.pop('on_cover') else 'not on'} a cover tile")
         if "position" in check:
             parts.append(f"{subject} is at {_fmt_point(check.pop('position'))}")
         if "cover_pose" in check:
@@ -699,7 +710,7 @@ def _note(text: str) -> str:
 
 def _setup_html(doc: dict) -> list[str]:
     """Non-interactive prose for the setup the board itself doesn't make
-    obvious (camera, squad playbooks). Units and obstacles are deliberately omitted: they are visible in
+    obvious (camera, figure reactions). Units and obstacles are deliberately omitted: they are visible in
     the video."""
     out: list[str] = []
     camera = doc.get("camera")
@@ -709,14 +720,15 @@ def _setup_html(doc: dict) -> list[str]:
         if "zoom" in camera:
             text += f", zoom {_fmt_value(camera['zoom'])}"
         out.append(f'<div class="detail">{text}{_fmt_extras(camera, {"target", "zoom"})}</div>')
-    playbook = doc.get("playbook")
-    if isinstance(playbook, dict):
-        for team, rules in playbook.items():
-            if not isinstance(rules, dict):
+    reactions = doc.get("reactions")
+    if isinstance(reactions, dict):
+        for who, toggles in reactions.items():
+            if not isinstance(toggles, dict):
                 continue
-            slots = ", ".join(f"{html.escape(str(slot).replace('_', ' '))}: {_fmt_value(action)}"
-                              for slot, action in rules.items())
-            out.append(f'<div class="detail">Playbook ({html.escape(str(team))}): '
+            label = f"figure {who}" if isinstance(who, int) or str(who).isdigit() else str(who)
+            slots = ", ".join(f"{html.escape(str(k).replace('_', ' '))}: {_fmt_value(v)}"
+                              for k, v in toggles.items())
+            out.append(f'<div class="detail">Reactions ({html.escape(label)}): '
                        f'{slots}</div>')
     return out
 
@@ -1043,7 +1055,8 @@ def audit_reused_scenarios(paths: list[str], reuse: dict, runner: Path, repo_roo
                             "detail": "audit re-recording failed: " + info["detail"][:500]}
             continue
         problems = []
-        for team in ("blue", "red"):
+        videos = ["blue", "red"] + [f"{team}_panels" for team in info.get("panels", ())]
+        for team in videos:
             fresh = audit_dir / stem / f"{team}.webm"
             master = audit_dir / stem / f"{team}.master.webm"
             url = f"{reuse['media_url']}/{stem}/{team}.webm"
@@ -1091,6 +1104,7 @@ def record_videos(paths: list[str], runner: Path, repo_root: Path, media_dir: Pa
             src = Path(tmp) / stem
             have_video = False
             posters: list[str] = []
+            panels: list[str] = []
             if src.is_dir():
                 dest = media_dir / stem
                 dest.mkdir(parents=True, exist_ok=True)
@@ -1101,11 +1115,19 @@ def record_videos(paths: list[str], runner: Path, repo_root: Path, media_dir: Pa
                         if extract_poster(video, dest / f"{team}.jpg"):
                             posters.append(team)
                         have_video = True
+                    # Docked panels recorded apart from the view (only for
+                    # scenarios that show them, e.g. `render: {squad_panel: true}`).
+                    panel_video = src / f"{team}_panels.webm"
+                    if video.is_file() and panel_video.is_file():
+                        shutil.copy2(panel_video, dest / f"{team}_panels.webm")
+                        if extract_poster(panel_video, dest / f"{team}_panels.jpg"):
+                            posters.append(f"{team}_panels")
+                        panels.append(team)
                 timing = src / "timing.json"
                 if have_video and timing.is_file():
                     shutil.copy2(timing, dest / "timing.json")
             results[path] = {"stem": stem, "ok": ok, "have_video": have_video,
-                             "posters": posters, "detail": detail}
+                             "posters": posters, "panels": panels, "detail": detail}
             status = "ok" if ok else "FAILED"
             print(f"[scenario-review] {path}: {status}", file=sys.stderr)
             if detail:
@@ -1137,12 +1159,14 @@ def write_reuse_manifest(out: Path, head: str, repo_root: Path, results: dict) -
     which videos exist and what they can be compared against (issue #474)."""
     commit = subprocess.run(["git", "rev-parse", head], cwd=repo_root,
                             capture_output=True, text=True, check=True).stdout.strip()
-    manifest = {
-        "commit": commit,
-        "scenarios": {path: {"stem": info["stem"], "ok": info["ok"],
-                             "have_video": info["have_video"]}
-                      for path, info in sorted(results.items())},
-    }
+    scenarios = {}
+    for path, info in sorted(results.items()):
+        entry = {"stem": info["stem"], "ok": info["ok"], "have_video": info["have_video"]}
+        # Teams with a separate docked-panels video (<team>_panels.webm).
+        if info.get("panels"):
+            entry["panels"] = list(info["panels"])
+        scenarios[path] = entry
+    manifest = {"commit": commit, "scenarios": scenarios}
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
 
 
@@ -1295,13 +1319,20 @@ def scenario_entry(path: str, info: dict | None,
     if info["have_video"] or breakdown:
         lines.append('<div class="panes">')
         if info["have_video"]:
+            def poster(name: str) -> str:
+                return (f' poster="media/{stem}/{name}.jpg"'
+                        if name in info.get("posters", ()) else "")
+            src = html.escape(media, quote=True)
             for team in ("blue", "red"):
-                poster = (f' poster="media/{stem}/{team}.jpg"'
-                          if team in info.get("posters", ()) else "")
+                # The team's docked panels (squad / figure cards), recorded
+                # apart from the view so they never cover it, sit right under it.
+                panels = (f'<video class="panels" muted playsinline preload="metadata"'
+                          f'{poster(team + "_panels")} src="{src}/{team}_panels.webm"></video>'
+                          if team in info.get("panels", ()) else "")
                 lines.append(
                     f'<figure class="pane {team}"><figcaption>{team.capitalize()} view'
-                    f'</figcaption><video muted playsinline preload="metadata"{poster} '
-                    f'src="{html.escape(media, quote=True)}/{team}.webm"></video></figure>')
+                    f'</figcaption><video muted playsinline preload="metadata"{poster(team)} '
+                    f'src="{src}/{team}.webm"></video>{panels}</figure>')
         if breakdown:
             lines.append('<figure class="pane breakdown"><figcaption>Script'
                          f'</figcaption>{breakdown}</figure>')
@@ -1571,8 +1602,13 @@ def main() -> int:
                 print(f"[scenario-review] reuse disabled (not on the safe list, "
                       f"or no usable baseline): {shown}", file=sys.stderr)
             if reused:
+                entries = manifest.get("scenarios") or {}
                 reuse_meta = {"commit": manifest["commit"],
-                              "media_url": args.reuse_url.rstrip("/") + "/media"}
+                              "media_url": args.reuse_url.rstrip("/") + "/media",
+                              # Which reused scenarios master recorded panel videos for.
+                              "panels": {p: (entries.get(p) or {}).get("panels", [])
+                                         for p in reused
+                                         if (entries.get(p) or {}).get("panels")}}
                 print(f"[scenario-review] reusing {len(reused)} unchanged scenario "
                       f"video(s) from master @ {manifest['commit'][:10]} "
                       f"(auditing {len(audit)})", file=sys.stderr)
@@ -1616,7 +1652,8 @@ def main() -> int:
         # Reused scenarios were not recorded: the page embeds master's videos.
         for p in reused:
             results[p] = {"stem": sanitized_stem(p), "ok": True, "have_video": True,
-                          "detail": "", "reused": True}
+                          "detail": "", "reused": True,
+                          "panels": ((reuse_meta or {}).get("panels") or {}).get(p, [])}
     elif args.shard:
         index, count = args.shard
         if plan_doc:

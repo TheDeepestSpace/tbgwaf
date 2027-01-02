@@ -115,6 +115,7 @@ jobs:
           python3 -B tests/scripts/test_gh_pages_lock.py
           python3 -B tests/scripts/test_gh_pages_publisher.py
           python3 -B tests/scripts/test_master_shards.py
+          python3 -B tests/scripts/test_gen_reaction_scenarios.py
           python3 -B tests/scripts/test_integration_gate.py
           python3 scripts/check_gh_pages_lock.py
 

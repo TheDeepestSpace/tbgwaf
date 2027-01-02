@@ -78,9 +78,6 @@ struct HudActions {
   // Airburst (issue #513): set when the blast slider beside an aimed throw
   // moved this frame (fuse seconds); route to GameLogic::SetThrowFuse.
   std::optional<float> throwFuse;
-  // Set when the pane's Playbook view edited its team's squad-wide reaction
-  // table; a config edit, not a turn action.
-  std::optional<tactics::SquadPlaybook> playbook;
   // Visual preset picked in the Round panel's Visual popup (issue #515):
   // false = Dark, true = Light. Set only on the frame the choice changes.
   std::optional<bool> lightPreset;
@@ -165,12 +162,21 @@ bool FigureTrackerRect(const tactics::Unit& unit, const gfx::OrbitCamera& camera
 int PickFigureByTracker(const std::vector<tactics::Unit>& units, const gfx::OrbitCamera& camera,
                         const PaneRect& rect, int windowHeight, glm::vec2 point);
 
+// Spooked indicator (issue #492 follow-up) over a figure reacting to being
+// fired at (Unit::spookedKinds, faded by Unit::spookedAlpha): comic-style
+// shock lines -- three short strokes fanning out above its tracker box -- in
+// the tracker green, plus a small crosshair beside them while it returns
+// fire and/or a down arrow while it takes cover.
+void DrawSpookedIndicator(const tactics::Unit& unit, const PaneRect& rect, int windowHeight,
+                          const gfx::OrbitCamera& camera);
+
 // Trackers for `team`'s living figures in its own pane, plus a Pending box
 // over every seen living enemy figure (`visibility` is the pane team's
 // fog-of-war set; null means fog is off and every enemy is seen). The
 // Selected/Confirmed symbology only shows while `planning`; otherwise
 // (round executing / replay showing) every box -- own and enemy -- is the
-// static Pending style.
+// static Pending style. Each drawn figure also gets its spooked indicator
+// (DrawSpookedIndicator) while it has one.
 void DrawFigureTrackers(const tactics::GameLogic& game, tactics::Team team, bool planning,
                         const PaneRect& rect, int windowHeight, const gfx::OrbitCamera& camera,
                         double time, const tactics::TeamVisibility* visibility = nullptr);
@@ -189,8 +195,17 @@ struct SquadCardAction {
   int peekSide = 0;  // Peek only: 0 left / 1 right / kPeekOver.
 };
 
+// A figure card's Reactions toggle was flipped (issue #492): the figure's
+// new toggles. A config edit outside the turn economy; route to
+// GameLogic::SetReactions.
+struct SquadReactionsEdit {
+  int unitId = -1;
+  tactics::Reactions reactions;
+};
+
 struct SquadPanelActions {
   std::optional<SquadCardAction> card;
+  std::optional<SquadReactionsEdit> reactions;
 };
 
 // Where the squad panel actually drew this frame, in window pixels, for
@@ -206,6 +221,12 @@ struct SquadPanelLayout {
     int unitId = -1;
     glm::vec2 min{0.0f}, max{0.0f};  // Card body (tap-to-focus area).
     std::vector<OrderButton> orders;  // Empty while the row is greyed out.
+    // Reactions toggles (shoot on sight, return fire, take cover), in that
+    // order; empty while they are greyed out.
+    struct Toggle {
+      glm::vec2 min{0.0f}, max{0.0f};
+    };
+    std::vector<Toggle> reactions;
   };
   std::vector<Card> cards;
   bool collapsed = false;
@@ -242,6 +263,13 @@ SquadPanelActions DrawSquadPanel(const tactics::GameLogic& game, tactics::Team t
                                  std::optional<bool> forceCollapsed = std::nullopt,
                                  std::optional<int> forceHoverUnit = std::nullopt,
                                  double time = 0.0, SquadPanelLayout* layout = nullptr);
+
+// True for the ImGui window name of a docked HUD panel: the squad / figure
+// cards panel today. The headless scenario recorder lifts these windows off
+// each pane's scene and renders them as a separate panels-only image under
+// that pane's view, so they never cover the figures in goldens or review
+// videos. A new docked panel opts in by matching here.
+bool IsDockedPanelWindow(const char* windowName);
 
 // Button presses on the turn-timeline strip (issue #143); like HudActions,
 // reported back for the caller to apply to its TimelinePlayback.

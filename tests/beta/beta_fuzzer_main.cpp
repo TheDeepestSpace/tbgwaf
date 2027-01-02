@@ -196,12 +196,12 @@ CaseSpec MakeCase(uint64_t seed) {
   if (I(0, 3) == 0) y << "friendly_fire: false\n";
   if (I(0, 5) == 0) y << "figure_overlap: false\n";
   if (I(0, 3) == 0) {
-    static const char* kReactions[] = {"do_nothing", "shoot", "stop", "continue", "shoot_stop",
-                                       "shoot_continue"};
-    y << "playbook:\n";
+    // Random per-team Reactions toggles (issue #492).
+    auto Bool = [&] { return I(0, 1) ? "true" : "false"; };
+    y << "reactions:\n";
     for (const char* team : {"blue", "red"}) {
-      y << "  " << team << ": {stationary_seen: " << kReactions[I(0, 5)]
-        << ", moving_seen: " << kReactions[I(0, 5)] << "}\n";
+      y << "  " << team << ": {shoot_on_sight: " << Bool() << ", return_fire: " << Bool()
+        << ", take_cover: " << Bool() << "}\n";
     }
   }
   spec.header = y.str();
@@ -466,8 +466,7 @@ bool InjectionFires(const GameLogic& game, const ScenarioAction& a, const std::s
 }
 
 void SetUpGame(GameLogic& game, const Scenario& s) {
-  game.SetPlaybook(Team::Blue, s.playbooks[0]);
-  game.SetPlaybook(Team::Red, s.playbooks[1]);
+  scenario::ApplyScenarioReactions(s, &game);
   game.SetFriendlyFireEnabled(s.friendlyFire);
   game.SetFigureOverlapCheckEnabled(s.rejectFigureOverlap);
 }
@@ -721,7 +720,7 @@ std::optional<Failure> RunNet(const ChildJob& job) {
     } else {
       for (Team team : {Team::Blue, Team::Red}) {
         testing::Player& p = rig.For(team);
-        p.game.SetPlaybook(team, s.playbooks[static_cast<int>(team)]);
+        scenario::ApplyScenarioReactions(s, &p.game, team);
         p.game.SetFigureOverlapCheckEnabled(s.rejectFigureOverlap);
         rig.Sync(p);
       }

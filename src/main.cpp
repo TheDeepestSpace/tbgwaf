@@ -2903,7 +2903,6 @@ int main() {
           if (hud.throwGrenade) game.ChooseThrow();
           if (hud.peek) game.ChoosePeek(*hud.peek);
           if (hud.cancel) game.CancelAction();
-          if (hud.playbook) game.SetPlaybook(paneTeam(pane), *hud.playbook);
           if (hud.done) game.FinishMovePlan();
           if (hud.fire) {
             if (game.Mode() == InputMode::AwaitingThrowTarget) {
@@ -2927,6 +2926,11 @@ int main() {
             *paneGame[pane], paneTeam(pane), hudHumanPlanning && !replayActive[pane],
             paneRects[pane], windowHeight, cameras[pane], std::nullopt, std::nullopt,
             ImGui::GetTime(), pane == 0 ? &squadPanelLayout : nullptr);
+        // A card's Reactions toggle: a config edit on the live game (the
+        // panel only enables it while this pane is planning, not replaying).
+        if (squadUi.reactions && hudHumanPlanning && !replayActive[pane]) {
+          game.SetReactions(squadUi.reactions->unitId, squadUi.reactions->reactions);
+        }
         if (squadUi.card) {
           const ui::SquadCardAction& card = *squadUi.card;
           using CardKind = ui::SquadCardAction::Kind;

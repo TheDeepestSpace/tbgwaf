@@ -165,6 +165,30 @@ class PageTests(unittest.TestCase):
         self.assertIn('src="media/alpha/blue.webm"', entry)
         self.assertNotIn("data-media", entry)
 
+    def test_panels_video_sits_under_each_view(self):
+        # Docked panels get their own video directly under the team's view, in
+        # the same figure: still Blue | Red | Script, no extra column.
+        info = {"stem": "alpha", "ok": True, "have_video": True, "detail": "",
+                "panels": ["blue", "red"], "posters": ["blue_panels"]}
+        breakdown = ("", '<div class="rounds"></div>')
+        entry = page.scenario_entry("tests/scenarios/alpha.yaml", info, breakdown, ["combat"])
+        order = [entry.index(f'src="media/alpha/{v}.webm"')
+                 for v in ("blue", "blue_panels", "red", "red_panels")]
+        self.assertEqual(order, sorted(order))
+        self.assertEqual(entry.count("<figure"), 3)
+        blue = entry[entry.index('<figure class="pane blue"'):]
+        blue = blue[:blue.index("</figure>")]
+        self.assertIn('<video class="panels"', blue)
+        self.assertIn('poster="media/alpha/blue_panels.jpg"', blue)
+        self.assertIn('src="media/alpha/blue_panels.webm"', blue)
+        self.assertLess(entry.index("pane blue"), entry.index("pane red"))
+        self.assertLess(entry.index("pane red"), entry.index("pane breakdown"))
+
+    def test_no_panels_video_unless_recorded(self):
+        info = {"stem": "alpha", "ok": True, "have_video": True, "detail": ""}
+        entry = page.scenario_entry("tests/scenarios/alpha.yaml", info, None, ["combat"])
+        self.assertNotIn("_panels", entry)
+
     def test_js_prefers_data_media_and_skips_self_overlay(self):
         self.assertIn('sc.dataset.media || "media/" + sc.dataset.stem', page.PAGE_JS)
         self.assertIn("baseDir && !sc.dataset.media", page.PAGE_JS)
@@ -284,7 +308,40 @@ class EndToEndTests(unittest.TestCase):
             self.assertEqual(len(summary["audit_failures"]), 1)
 
 
+class RecordPanelsTests(unittest.TestCase):
+    def test_panels_videos_copied_and_reported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            runner = tmp / "runner.sh"
+            # Fake runner: blue and red views, panels for blue only.
+            runner.write_text(
+                "#!/usr/bin/env bash\nset -eu\nout=\"\"\n"
+                "while [ $# -gt 0 ]; do case \"$1\" in --out-dir) out=\"$2\"; shift 2;; "
+                "*) shift;; esac; done\nmkdir -p \"$out/alpha\"\n"
+                "touch \"$out/alpha/blue.webm\" \"$out/alpha/red.webm\" "
+                "\"$out/alpha/blue_panels.webm\"\n")
+            runner.chmod(0o755)
+            media = tmp / "media"
+            results = page.record_videos(["tests/scenarios/alpha.yaml"], runner, tmp, media)
+            info = results["tests/scenarios/alpha.yaml"]
+            self.assertTrue(info["have_video"])
+            self.assertEqual(info["panels"], ["blue"])
+            self.assertTrue((media / "alpha" / "blue_panels.webm").is_file())
+            self.assertFalse((media / "alpha" / "red_panels.webm").exists())
+
+
 class ManifestTests(unittest.TestCase):
+    def test_master_manifest_records_panels(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            results = {"tests/scenarios/a.yaml":
+                       {"stem": "a", "ok": True, "have_video": True, "detail": "",
+                        "panels": ["blue", "red"]}}
+            page.write_reuse_manifest(out, "HEAD", ROOT, results)
+            manifest = json.loads((out / "manifest.json").read_text())
+            self.assertEqual(manifest["scenarios"]["tests/scenarios/a.yaml"]["panels"],
+                             ["blue", "red"])
+
     def test_master_manifest_shape(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)

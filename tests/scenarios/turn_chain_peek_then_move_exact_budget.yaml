@@ -6,9 +6,9 @@ description: >
   remaining 2.0 s allow. The chain fills the budget exactly: nothing more can be chained
   ("Then..." is refused), nothing overruns, and nothing carries over.
 
-playbook:
-  blue: {stationary_seen: do_nothing, stationary_unseen: do_nothing}
-  red: {stationary_seen: do_nothing, stationary_unseen: do_nothing}
+reactions:
+  blue: {}
+  red: {}
 
 map:
   obstacles:

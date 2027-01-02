@@ -15,9 +15,8 @@ map:
     - {center: [4, 0], half_extent: [2.5, 1.5], height: 4, roof_slab: true}
     - {center: [-4.8, 2], half_extent: [5.25, 0.02], height: 8}
     - {center: [6.3, 2], half_extent: [5.25, 0.02], height: 8}
-playbook:
-  blue: {moving_seen: continue, moving_unseen: continue}
-  red: {stationary_seen: shoot, stationary_unseen: shoot}
+reactions:
+  red: {shoot_on_sight: true}
 units:
   - {id: 0, team: blue, position: [-4.52, 4.05, 0], facing_degrees: 0}
   - {id: 1, team: red, position: [0.75, 0, 4], facing_degrees: -90}

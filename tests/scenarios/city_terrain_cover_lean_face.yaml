@@ -1,0 +1,41 @@
+# Terrain level faces are cover walls (issue #561). Blue 0 stands at the foot
+# of a 4.7-high level face and leans on it (standing wall cover, back to the
+# face). Red 1 on the level above, a step back from the brink, fires at
+# whatever it sees (every roll hits): the face hides Blue 0 from it, while
+# Blue 2 out in the open below is seen over the brink and shot.
+name: city_terrain_cover_lean_face
+tags: [cover, city-terrain]
+render: {fov_overlay: shadow_map}  # The CPU overlay assumes flat ground.
+map:
+  generate:
+    type: urban
+    seed: 7
+    elevated: false
+    features: {terrain: on}
+    terrain_levels: -1
+    extra_arteries: 0
+playbook:
+  blue: {stationary_seen: do_nothing, stationary_unseen: do_nothing}
+  red: {stationary_seen: shoot}
+shot_rolls: [0.0]
+units:
+  - {id: 0, team: blue, position: [-48, 2.378, -41.6], facing_degrees: 0}
+  - {id: 1, team: red, position: [-48, 7.058, -39.5], facing_degrees: 270}
+  - {id: 2, team: blue, position: [-48, 2.378, -50], facing_degrees: 90}
+camera:
+  target: [-48, -43]
+  zoom: -160
+script:
+  - assert: {unit: 0, visible_to: red, visible: false, comment: The face hides it from the level above}
+  - assert: {unit: 2, visible_to: red, visible: true, comment: "Out in the open below, seen over the brink"}
+  - action: pass
+    actor: 0
+  - action: pass
+    actor: 2
+  - action: pass
+    actor: 1
+  - action: commit
+  - assert: {unit: 0, alive: true, comment: Cover applies}
+  - assert: {unit: 0, remembered_by: red, remembered: false}
+  - assert: {unit: 0, cover_pose: stand}
+  - assert: {unit: 2, alive: false, comment: Shot in the open}

@@ -1,0 +1,41 @@
+# Peeking around a level corner beside a road ramp (issue #561). Blue 0 is
+# tucked against the 4.7-high level face right where a street ramp cuts
+# through it; Red 1 stands on the ramp, hidden behind the ramp's side face.
+# Blue spends its action on a peek to its right: it leans out past the
+# corner over the ramp mouth, both sides sight each other (nobody fires),
+# and it pulls back into cover.
+name: city_terrain_cover_peek_ramp
+tags: [cover, city-terrain]
+render: {fov_overlay: shadow_map}  # The CPU overlay assumes flat ground.
+map:
+  generate:
+    type: urban
+    seed: 7
+    elevated: false
+    features: {terrain: on}
+    terrain_levels: -1
+    extra_arteries: 0
+playbook:
+  blue: {stationary_seen: do_nothing, stationary_unseen: do_nothing}
+  red: {stationary_seen: do_nothing, stationary_unseen: do_nothing}
+units:
+  - {id: 0, team: blue, position: [-55.02, 2.378, -42.01], facing_degrees: 275}
+  - {id: 1, team: red, position: [-58.8, 3.506, -38.0], facing_degrees: -47}
+camera:
+  target: [-56.5, -40.5]
+  zoom: -160
+script:
+  - assert: {unit: 1, visible_to: blue, visible: false, comment: The ramp's side face hides Red}
+  - assert: {unit: 0, visible_to: red, visible: false}
+  - action: peek
+    description: Blue peeks around the level corner, out over the ramp mouth.
+    actor: 0
+    side: right
+  - action: pass
+    actor: 1
+  - action: commit
+  - assert: {unit: 0, position: [-55.02, 2.378, -42.01], tolerance: 0.05, comment: Never left its tile}
+  - assert: {unit: 1, remembered_by: blue, remembered: true, comment: The recon paid out}
+  - assert: {unit: 0, remembered_by: red, remembered: true, comment: Exposed like at a building corner}
+  - assert: {unit: 0, cover_pose: stand}
+  - assert: {round: 2}

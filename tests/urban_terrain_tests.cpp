@@ -6,6 +6,7 @@
 #include <limits>
 #include <vector>
 
+#include "game/Cover.h"
 #include "game/GameLogic.h"
 #include "test_shard.h"
 #include "game/Geometry.h"
@@ -453,6 +454,166 @@ void TestWallCoverAndCollision() {
     }
   }
   CHECK(checked >= 8);
+}
+
+// Level faces are cover walls (issue #561): at the foot of a clean cliff a
+// figure leans on it (tall flat cover), on the brink above it gets nothing,
+// and beside a ramp cut or a stair's landing end the face turns a corner
+// the figure can peek around.
+// Tunnel mouths: the face ends at each portal, so a figure at its foot just
+// beside the mouth peeks around the corner into the bore. The bore's side
+// walls stop at the portal; running on past it they stood out of the face
+// as an unseen fin that refused the peek.
+void TestTunnelMouthPeek() {
+  int corners = 0;
+  for (const uint32_t seed : {70u, 72u}) {
+    currentSeed = seed;
+    const Scene s = GenerateUrbanMap(seed, TerrainConfig());
+    NavMesh nav;
+    nav.Build(s.obstacles, s.mapHalfExtent, constants::kAgentRadius, &s.ground, &s.walkSurfaces,
+              &s.terrainTunnels);
+    for (const TerrainTunnel& tunnel : s.terrainTunnels) {
+      const glm::vec2 dir = glm::normalize(glm::vec2(tunnel.exit.x - tunnel.entrance.x,
+                                                     tunnel.exit.z - tunnel.entrance.z));
+      // Each portal's two bore corners lie on the face; `out` leaves the bore.
+      const struct { glm::vec2 a, b, out; } portals[2] = {
+          {tunnel.bore[0], tunnel.bore[3], -dir}, {tunnel.bore[1], tunnel.bore[2], dir}};
+      for (const auto& portal : portals) {
+        for (const bool first : {true, false}) {
+          const glm::vec2 corner = first ? portal.a : portal.b;
+          const glm::vec2 away = glm::normalize(corner - (first ? portal.b : portal.a));
+          glm::vec2 front(-away.y, away.x);  // Off the face, in front of the mouth.
+          if (glm::dot(front, portal.out) < 0.0f) front = -front;
+          const glm::vec2 p = corner + away * 0.4f + front * 0.4f;
+          if (!InsidePlayableArea(s, p.x, p.y, 3.0f) || !nav.IsWalkable(p.x, p.y)) continue;
+          const glm::vec3 feet(p.x, s.ground.HeightAt(p.x, p.y), p.y);
+          CHECK(ClassifyCover(s.obstacles, feet).kind == CoverKind::Tactical);
+          bool peek = false;
+          for (const PeekOption& o : PeekOptions(s.obstacles, feet)) {
+            if (o.side == kPeekOver) continue;
+            peek |= glm::dot(glm::vec2(std::cos(o.stepYaw), std::sin(o.stepYaw)), -away) > 0.5f;
+          }
+          CHECK(peek);
+          ++corners;
+        }
+      }
+    }
+  }
+  CHECK(corners >= 8);
+}
+
+void TestLevelFacesAreCover() {
+  currentSeed = 7;
+  const Scene s = GenerateUrbanMap(7, TerrainConfig());
+  NavMesh nav;
+  nav.Build(s.obstacles, s.mapHalfExtent, constants::kAgentRadius, &s.ground, &s.walkSurfaces);
+  // Only the cliff's own walls: a building or street item by the brink
+  // would add cover of its own and hide what the face gives.
+  std::vector<Obstacle> cliffWalls;
+  for (const Obstacle& o : s.obstacles) {
+    if (o.kind == ObstacleKind::TerrainCliff) {
+      CHECK(o.navOnly);  // Still unseen: cover classification only.
+      cliffWalls.push_back(o);
+    }
+  }
+  CHECK(!cliffWalls.empty());
+  const auto feetAt = [&](glm::vec2 p) { return glm::vec3(p.x, s.ground.HeightAt(p.x, p.y), p.y); };
+  const auto hasSidePeek = [](const std::vector<PeekOption>& options, glm::vec2 toward) {
+    for (const PeekOption& o : options) {
+      if (o.side == kPeekOver) continue;
+      if (glm::dot(glm::vec2(std::cos(o.stepYaw), std::sin(o.stepYaw)), toward) > 0.9f) return true;
+    }
+    return false;
+  };
+
+  int faces = 0;
+  for (const TerrainWall& wall : s.terrainWalls) {
+    for (const EdgeSample& sample : EdgeSamples(wall, 4.0f, s.mapHalfExtent - 10.0f, 4.0f)) {
+      const glm::vec2 box = sample.p, n = sample.n;
+      if (!InsidePlayableArea(s, box.x, box.y, 3.0f)) continue;
+      if (nav.IsWalkable(box.x, box.y)) continue;  // A gap: no face here.
+      const glm::vec2 before = box - sample.dir * 1.5f, after = box + sample.dir * 1.5f;
+      if (nav.IsWalkable(before.x, before.y) || nav.IsWalkable(after.x, after.y)) continue;
+      // A clean full step (same probes as TestWallCoverAndCollision).
+      const glm::vec2 low2 = box - n * 1.2f, high2 = box + n * 1.2f;
+      const float lowY = s.ground.HeightAt(low2.x, low2.y);
+      const float highY = s.ground.HeightAt(high2.x, high2.y);
+      if (highY - lowY < wall.rise * 0.9f) continue;
+      bool clean = true;
+      for (float k = 0.6f; k <= 1.2f; k += 0.2f) {
+        const glm::vec2 lo = box - n * k, hi = box + n * k;
+        clean &= std::fabs(s.ground.HeightAt(lo.x, lo.y) - lowY) < 0.3f &&
+                 std::fabs(s.ground.HeightAt(hi.x, hi.y) - highY) < 0.3f;
+      }
+      if (!clean) continue;
+      const glm::vec3 foot(box.x - n.x * 0.6f, lowY, box.y - n.y * 0.6f);
+      if (!nav.IsWalkable(foot.x, foot.z)) continue;
+      float yaw = 0.0f;
+      const CoverTile lean = ClassifyCover(cliffWalls, foot, &yaw);
+      CHECK(lean.kind == CoverKind::Flat);
+      CHECK(!lean.crouch);  // Every level rises well above standing height.
+      CHECK(glm::dot(glm::vec2(std::cos(yaw), std::sin(yaw)), n) > 0.9f);  // Back to the face.
+      // In the full scene too (the generator's own obstacle list).
+      CHECK(ClassifyCover(s.obstacles, foot).kind != CoverKind::None);
+      // The brink above: no wall behind the figure, nothing to peek around.
+      const glm::vec3 brink(box.x + n.x * 0.6f, highY, box.y + n.y * 0.6f);
+      CHECK(ClassifyCover(cliffWalls, brink).kind == CoverKind::None);
+      CHECK(PeekOptions(cliffWalls, brink).empty());
+      ++faces;
+    }
+  }
+  CHECK(faces >= 8);
+
+  // Ramp cuts: the face ends where a ramp climbs through the level; at its
+  // foot beside the ramp mouth a figure peeks around onto the ramp.
+  int ramps = 0;
+  for (const std::vector<glm::vec2>& zone : s.terrainCutouts) {
+    if (zone.size() != 4) continue;
+    for (const TerrainWall& wall : s.terrainWalls) {
+      // A ramp zone's first edge lies on the level edge.
+      if (std::fabs(TerrainWallOffset(wall, zone[0])) > 0.05f ||
+          std::fabs(TerrainWallOffset(wall, zone[1])) > 0.05f) {
+        continue;
+      }
+      const glm::vec2 across = glm::normalize(zone[1] - zone[0]);
+      const struct { glm::vec2 corner, away; } ends[2] = {{zone[0], -across}, {zone[1], across}};
+      for (const auto& end : ends) {
+        // The low side, off the edge line.
+        glm::vec2 low(-end.away.y, end.away.x);
+        if (TerrainWallOffset(wall, end.corner + low) > 0.0f) low = -low;
+        const glm::vec2 p = end.corner + end.away * 0.5f + low * 0.55f;
+        if (!InsidePlayableArea(s, p.x, p.y, 3.0f) || !nav.IsWalkable(p.x, p.y)) continue;
+        const glm::vec3 feet = feetAt(p);
+        // Only where the face really stands tall beside the mouth.
+        const glm::vec2 top = end.corner + end.away * 1.2f - low * 1.2f;
+        if (s.ground.HeightAt(top.x, top.y) - feet.y < kCoverStandHeight) continue;
+        CHECK(ClassifyCover(cliffWalls, feet).kind == CoverKind::Tactical);
+        CHECK(hasSidePeek(PeekOptions(cliffWalls, feet), -end.away));
+        CHECK(hasSidePeek(PeekOptions(s.obstacles, feet), -end.away));
+        ++ramps;
+      }
+    }
+  }
+  CHECK(ramps >= 2);
+
+  // Stairs: the landing's far end is a face standing out of the cliff; just
+  // past it a figure peeks around the stair's outer corner.
+  int stairs = 0;
+  for (const TerrainStair& stair : s.terrainStairs) {
+    const glm::vec2 inner(stair.landing[3].x, stair.landing[3].z);
+    const glm::vec2 outer(stair.landing[2].x, stair.landing[2].z);
+    const glm::vec2 head(stair.landing[1].x, stair.landing[1].z);
+    const glm::vec2 past = glm::normalize(outer - head);      // Beyond the landing end.
+    const glm::vec2 outward = glm::normalize(outer - inner);  // Off the cliff.
+    const glm::vec2 p = outer + past * 0.55f - outward * 0.5f;
+    if (!InsidePlayableArea(s, p.x, p.y, 3.0f) || !nav.IsWalkable(p.x, p.y)) continue;
+    const glm::vec3 feet = feetAt(p);
+    if (stair.landing[2].y - feet.y < kCoverStandHeight) continue;
+    CHECK(ClassifyCover(cliffWalls, feet).kind == CoverKind::Tactical);
+    CHECK(hasSidePeek(PeekOptions(cliffWalls, feet), outward));
+    ++stairs;
+  }
+  CHECK(stairs >= 2);
 }
 
 void TestHighwayTerrainInterplay() {
@@ -1226,6 +1387,8 @@ int main(int argc, char** argv) {
       TBG_TEST(TestReachability_2024),
       TBG_TEST(TestReachability_16),
       TBG_TEST(TestWallCoverAndCollision),
+      TBG_TEST(TestLevelFacesAreCover),
+      TBG_TEST(TestTunnelMouthPeek),
       TBG_TEST(TestHighwayTerrainInterplay),
       TBG_TEST(TestHighwayProfilesOverLevels),
       TBG_TEST(TestStreetsKeepClearOfLevels),

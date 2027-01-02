@@ -55,8 +55,9 @@ everything.
 
 ## Who publishes how
 
-Through requests (debounced): `pr-preview.yml` (`preview`,
-`publish_scenarios`, `publish_performance`, `publish_hud`), `pages.yml`
+Through requests (debounced): `ci.yml` (`preview`,
+`publish_scenarios`, `publish_integration`, `publish_performance`,
+`publish_hud`), `pages.yml`
 (master WASM site, channel `pages-root`), `scenarios-master.yml` (channel
 `scenarios-master`).
 

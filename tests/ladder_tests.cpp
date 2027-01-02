@@ -351,7 +351,7 @@ void TestGeneratorPlacement() {
     const Scene scene = GenerateUrbanMap(seed);
     int eligible = 0;
     for (const Building& b : scene.buildings) {
-      eligible += !b.simplified && b.floorCount <= kMaxLadderFloors && b.upperObstacle < 0;
+      eligible += !b.simplified && b.floorCount <= kMaxLadderFloors;
     }
     CHECK(static_cast<int>(scene.ladders.size()) < std::max(1, eligible));
     for (const WallLadder& ladder : scene.ladders) {

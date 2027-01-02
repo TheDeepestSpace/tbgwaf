@@ -247,7 +247,7 @@ void PlaceWallLadders(Scene* scene, uint32_t seed, float chance) {
     const float start = draws.Unit01();
     const Building& b = scene->buildings[bi];
     if (pick >= chance || b.simplified || b.dead || b.floorCount < 1 ||
-        b.floorCount > kMaxLadderFloors || b.upperObstacle >= 0 || b.footprint.size() < 3 ||
+        b.floorCount > kMaxLadderFloors || b.footprint.size() < 3 ||
         b.obstacle < 0 || b.obstacle >= static_cast<int>(scene->obstacles.size())) {
       continue;
     }

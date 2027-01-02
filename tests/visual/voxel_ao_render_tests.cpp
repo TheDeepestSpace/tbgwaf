@@ -278,6 +278,305 @@ void CheckRenderer() {
   glDeleteTextures(1, &color);
   glDeleteFramebuffers(1, &fbo);
 }
+
+// PR #407 review: the see-through mechanic must not change the voxel AO of
+// the surrounding world -- a ghost building is still standing and keeps
+// shading its neighbours; only what the cutaway reveals (receivers inside
+// the faded volume) reads the shell as gone. A block between the camera and
+// a blue figure fades; pixels on a separate wall across the street (clear of
+// the ghost on screen) must not change at all.
+void CheckFadedVolumes() {
+  constexpr int width = 320, height = 192;
+  GLuint fbo = 0, color = 0, depth = 0;
+  glGenFramebuffers(1, &fbo);
+  glGenTextures(1, &color);
+  glBindTexture(GL_TEXTURE_2D, color);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+  glGenRenderbuffers(1, &depth);
+  glBindRenderbuffer(GL_RENDERBUFFER, depth);
+  glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, width, height);
+  glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, color, 0);
+  glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, depth);
+  Require(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE,
+          "Offscreen framebuffer incomplete");
+
+  tactics::Scene scene;
+  scene.mapHalfExtent = 12.0f;
+  const auto slab = [](glm::vec3 lo, glm::vec3 hi) {
+    tactics::Obstacle o;
+    o.bounds = {lo, hi};
+    o.footprint = {{lo.x, lo.z}, {hi.x, lo.z}, {hi.x, hi.z}, {lo.x, hi.z}};
+    return o;
+  };
+  // The default orbit camera sits toward +x/-z; this block straddles its
+  // sightline to a figure at the origin, so it fades. The wall sits to the
+  // camera's screen-right, across the street, within the voxel term's reach
+  // of the block.
+  scene.obstacles.push_back(slab({1.0f, 0.0f, -5.0f}, {4.0f, 8.0f, -1.0f}));
+  scene.obstacles.push_back(slab({-8.0f, 0.0f, -7.0f}, {-5.0f, 8.0f, -3.0f}));
+  tactics::Unit probe;
+  probe.id = 3;
+  probe.team = tactics::Team::Blue;
+  probe.position = glm::vec3(0.0f, 0.0f, 0.0f);
+  scene.units.push_back(probe);
+  tactics::GameLogic game(scene);
+  gfx::OrbitCamera camera;
+  camera.FitToExtent(scene.mapHalfExtent);
+  gfx::SceneRenderer renderer;
+  Require(renderer.Init(), "Renderer initialization failed");
+
+  gfx::RenderDebugOptions options;
+  options.disableFov = true;
+  options.thermal = true;
+  gfx::ApplyAoQualityPreset(gfx::AoQualityPreset::Desktop, &options.voxelAo);
+  options.voxelAo.bounce = false;
+  // A short screen-space radius keeps the SSAO term's samples around the
+  // ghost's silhouette well clear of the compared wall region.
+  options.thermalAo.radius = 2.0f;
+  auto render = [&]() {
+    renderer.RenderPane(game, tactics::Team::Blue, false, {}, camera, 0, 0, width, height, {},
+                        fbo, options);
+    return Capture(0, 0, width, height);
+  };
+
+  options.disableOcclusionFade = true;
+  const auto solid = render();
+  Dump("faded_volume_solid", solid, width, height);
+  options.disableOcclusionFade = false;
+  const auto faded = render();
+  Dump("faded_volume_faded", faded, width, height);
+  Require(faded != solid, "The block between camera and figure did not fade");
+  Require(render() == faded, "Faded render is not deterministic");
+
+  // The right 30% of the pane (the wall and the street around it, clear of
+  // the ghost): fading the block must leave it bit-identical.
+  const auto rightRegion = [&](const std::vector<unsigned char>& px) {
+    std::vector<unsigned char> out;
+    for (int row = 0; row < height; ++row) {
+      const int first = width * 7 / 10;
+      out.insert(out.end(), px.begin() + (row * width + first) * 4,
+                 px.begin() + (row + 1) * width * 4);
+    }
+    return out;
+  };
+  Require(rightRegion(faded) == rightRegion(solid),
+          "Fading a block changed the shading of the world beside it");
+
+  renderer.Destroy();
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  glDeleteRenderbuffers(1, &depth);
+  glDeleteTextures(1, &color);
+  glDeleteFramebuffers(1, &fbo);
+}
+
+// PR #407 follow-up: a faded building's occlusion volume is the union of its
+// parts, so a multi-part building's box can cover open street (the reported
+// artifact: flat bright rectangles on the ground around ghosts, with a hard
+// edge at the box boundary). Only receivers the ghost covers -- under its
+// roof or slabs -- read the shell as gone; open ground inside the box keeps
+// the ghost's shade. Two towers of one building flank a street gap; the
+// nearer tower straddles the camera's sightline to a figure, so the whole
+// building fades and its union box spans the gap, which must stay
+// bit-identical.
+void CheckFadedVolumeStreet() {
+  constexpr int width = 320, height = 192;
+  GLuint fbo = 0, color = 0, depth = 0;
+  glGenFramebuffers(1, &fbo);
+  glGenTextures(1, &color);
+  glBindTexture(GL_TEXTURE_2D, color);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+  glGenRenderbuffers(1, &depth);
+  glBindRenderbuffer(GL_RENDERBUFFER, depth);
+  glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, width, height);
+  glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, color, 0);
+  glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, depth);
+  Require(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE,
+          "Offscreen framebuffer incomplete");
+
+  tactics::Scene scene;
+  scene.mapHalfExtent = 12.0f;
+  const auto slab = [](glm::vec3 lo, glm::vec3 hi) {
+    tactics::Obstacle o;
+    o.bounds = {lo, hi};
+    o.footprint = {{lo.x, lo.z}, {hi.x, lo.z}, {hi.x, hi.z}, {lo.x, hi.z}};
+    o.building = 0;
+    return o;
+  };
+  scene.obstacles.push_back(slab({0.0f, 0.0f, -5.0f}, {3.0f, 8.0f, -1.0f}));
+  scene.obstacles.push_back(slab({9.0f, 0.0f, -5.0f}, {12.0f, 8.0f, -1.0f}));
+  scene.buildings.emplace_back();
+  tactics::Unit probe;
+  probe.id = 3;
+  probe.team = tactics::Team::Blue;
+  probe.position = glm::vec3(0.0f, 0.0f, 0.0f);
+  scene.units.push_back(probe);
+  tactics::GameLogic game(scene);
+  gfx::OrbitCamera camera;
+  camera.FitToExtent(scene.mapHalfExtent);
+  gfx::SceneRenderer renderer;
+  Require(renderer.Init(), "Renderer initialization failed");
+
+  gfx::RenderDebugOptions options;
+  options.disableFov = true;
+  options.thermal = true;
+  gfx::ApplyAoQualityPreset(gfx::AoQualityPreset::Desktop, &options.voxelAo);
+  options.voxelAo.bounce = false;
+  // A short screen-space radius keeps the SSAO term's samples in the middle
+  // of the gap clear of the towers' silhouettes.
+  options.thermalAo.radius = 2.0f;
+  auto render = [&]() {
+    renderer.RenderPane(game, tactics::Team::Blue, false, {}, camera, 0, 0, width, height, {},
+                        fbo, options);
+    return Capture(0, 0, width, height);
+  };
+
+  options.disableOcclusionFade = true;
+  const auto solid = render();
+  Dump("faded_street_solid", solid, width, height);
+  options.disableOcclusionFade = false;
+  const auto faded = render();
+  Dump("faded_street_faded", faded, width, height);
+  Require(faded != solid, "The tower between camera and figure did not fade");
+
+  // The street gap between the towers, inside the building's union box but
+  // under open sky: fading must leave it bit-identical. The window sits in
+  // the middle of the gap, clear of both ghost silhouettes and of the SSAO
+  // fringe around them (radius 2.0 above).
+  const auto gapRegion = [&](const std::vector<unsigned char>& px) {
+    std::vector<unsigned char> out;
+    for (int row = 46; row < 66; ++row) {
+      out.insert(out.end(), px.begin() + (row * width + 115) * 4,
+                 px.begin() + (row * width + 135) * 4);
+    }
+    return out;
+  };
+  Require(gapRegion(faded) == gapRegion(solid),
+          "Fading a two-tower building changed the open street between the towers");
+
+  renderer.Destroy();
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  glDeleteRenderbuffers(1, &depth);
+  glDeleteTextures(1, &color);
+  glDeleteFramebuffers(1, &fbo);
+}
+
+// PR #407 follow-up: free-standing faded pieces (an overpass deck, its
+// piers) got no occlusion volume at all, so the street a ghost deck reveals
+// kept the still-baked deck's occupancy overhead and slammed to the
+// occlusion cap -- a dark rectangle the size of the deck's footprint on the
+// road below (the rectangles reported on the pages deployment). A faded
+// elevated slab over the road: the road beneath it must read exactly as a
+// scene without the slab, while the road beside it keeps the ghost's shade.
+void CheckFadedDeckStreet() {
+  constexpr int width = 320, height = 192;
+  GLuint fbo = 0, color = 0, depth = 0;
+  glGenFramebuffers(1, &fbo);
+  glGenTextures(1, &color);
+  glBindTexture(GL_TEXTURE_2D, color);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+  glGenRenderbuffers(1, &depth);
+  glBindRenderbuffer(GL_RENDERBUFFER, depth);
+  glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, width, height);
+  glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, color, 0);
+  glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, depth);
+  Require(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE,
+          "Offscreen framebuffer incomplete");
+
+  const auto buildScene = [](bool withDeck) {
+    tactics::Scene scene;
+    scene.mapHalfExtent = 12.0f;
+    // A tall block clear of the sightline pins the bake's bounds, so both
+    // scenes share one grid and the comparison below can be bit-exact.
+    tactics::Obstacle anchor;
+    anchor.bounds = {{-11.0f, 0.0f, -11.0f}, {-9.0f, 8.0f, -9.0f}};
+    anchor.footprint = {{-11.0f, -11.0f}, {-9.0f, -11.0f}, {-9.0f, -9.0f}, {-11.0f, -9.0f}};
+    scene.obstacles.push_back(anchor);
+    if (withDeck) {
+      // An elevated slab straddling the default camera's (+x/-z) sightline
+      // to the figure at the origin, floating like an overpass deck: a walk
+      // surface with no building, so it fades as a free piece.
+      tactics::WalkSurface deck;
+      deck.vertices = {{1.0f, 7.5f, -7.0f},
+                       {1.0f, 7.5f, 1.0f},
+                       {8.0f, 7.5f, 1.0f},
+                       {8.0f, 7.5f, -7.0f}};
+      deck.overpass = true;
+      scene.walkSurfaces.push_back(deck);
+    }
+    tactics::Unit probe;
+    probe.id = 3;
+    probe.team = tactics::Team::Blue;
+    probe.position = glm::vec3(0.0f, 0.0f, 0.0f);
+    scene.units.push_back(probe);
+    return scene;
+  };
+
+  gfx::SceneRenderer renderer;
+  Require(renderer.Init(), "Renderer initialization failed");
+  gfx::RenderDebugOptions options;
+  options.disableFov = true;
+  options.thermal = true;
+  gfx::ApplyAoQualityPreset(gfx::AoQualityPreset::Desktop, &options.voxelAo);
+  options.voxelAo.bounce = false;
+  // A short screen-space radius keeps the SSAO term's street samples clear
+  // of the deck's silhouette.
+  options.thermalAo.radius = 2.0f;
+  gfx::OrbitCamera camera;
+  camera.FitToExtent(12.0f);
+
+  const auto render = [&](tactics::GameLogic& game) {
+    renderer.RenderPane(game, tactics::Team::Blue, false, {}, camera, 0, 0, width, height, {},
+                        fbo, options);
+    return Capture(0, 0, width, height);
+  };
+  tactics::GameLogic withDeck(buildScene(true));
+  tactics::GameLogic noDeck(buildScene(false));
+
+  options.disableOcclusionFade = true;
+  const auto solid = render(withDeck);
+  Dump("faded_deck_solid", solid, width, height);
+  options.disableOcclusionFade = false;
+  const auto faded = render(withDeck);
+  Dump("faded_deck_faded", faded, width, height);
+  options.disableOcclusionFade = true;
+  const auto bare = render(noDeck);
+  Dump("faded_deck_bare", bare, width, height);
+  Require(faded != solid, "The deck between camera and figure did not fade");
+
+  const auto region = [&](const std::vector<unsigned char>& px, int row0, int row1, int col0,
+                          int col1) {
+    std::vector<unsigned char> out;
+    for (int row = row0; row < row1; ++row) {
+      out.insert(out.end(), px.begin() + (row * width + col0) * 4,
+                 px.begin() + (row * width + col1) * 4);
+    }
+    return out;
+  };
+  // The road under the deck, visible below the ghost's silhouette: it must
+  // read exactly as if the deck were not there. On the previous code it
+  // kept the baked deck's occupancy overhead and went flat-dark.
+  Require(region(faded, 34, 44, 150, 159) == region(bare, 34, 44, 150, 159),
+          "The road under a faded deck still carries the ghost deck's occlusion");
+  // The road beside the deck's footprint keeps the ghost's shade: fading
+  // must not lift the deck's occlusion off its surroundings.
+  Require(region(faded, 26, 44, 190, 240) == region(solid, 26, 44, 190, 240),
+          "Fading a deck changed the street beside its footprint");
+
+  renderer.Destroy();
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  glDeleteRenderbuffers(1, &depth);
+  glDeleteTextures(1, &color);
+  glDeleteFramebuffers(1, &fbo);
+}
 }  // namespace
 
 int main() {
@@ -298,8 +597,11 @@ int main() {
   int result = 0;
   try {
     CheckRenderer();
+    CheckFadedVolumes();
+    CheckFadedVolumeStreet();
+    CheckFadedDeckStreet();
     std::puts(
-        "PASS voxel AO renderer: hybrid combine, voxel-only, bounce tint, half-res, re-bake, soft lighting");
+        "PASS voxel AO renderer: hybrid combine, voxel-only, bounce tint, half-res, re-bake, soft lighting, faded volumes, faded street, faded deck");
   } catch (const std::exception& e) {
     std::fprintf(stderr, "FAIL voxel AO renderer: %s\n", e.what());
     result = 1;

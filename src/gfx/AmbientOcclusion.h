@@ -15,6 +15,20 @@ struct VoxelAoBinding {
   glm::vec3 origin{0.0f};
   glm::vec3 invExtent{0.0f};  // 1 / (dims * voxelSize).
   float voxelSize = 1.0f;     // Effective world units per voxel.
+  // Camera-faded (see-through) volumes (PR #407 review). The bake keeps
+  // faded geometry, so a ghost building shades its surroundings exactly like
+  // the standing building it still is; only a receiver inside one of these
+  // boxes skips occupancy hits inside that box, so the cutaway it reveals
+  // (interior floors, the ground under the ghost) reads as if the shell were
+  // gone -- the screen-space term already sees the world that way because
+  // the opaque pass skips faded geometry. Boxes past kMaxFadedVolumes are
+  // ignored by the occlusion pass.
+  static constexpr int kMaxFadedVolumes = 16;
+  struct FadedVolume {
+    glm::vec3 min{0.0f};
+    glm::vec3 max{0.0f};
+  };
+  std::vector<FadedVolume> fadedVolumes;
 };
 
 // Debug-panel tunables for the thermal contact shading (PR #178 review asked
@@ -183,6 +197,12 @@ class AmbientOcclusion {
   // just those pixels onto `target`, scaled by `opacity` or
   // `interiorOpacity` per tag.
   void BeginFaded();
+  // Issue #405 see-through crossfade: SaveScene() copies the G-buffer
+  // aside and rebinds it for more opaque geometry (depth kept), so a second
+  // Composite() can show the scene with blocks mid-transition still opaque;
+  // RestoreScene() puts the saved G-buffer back for the passes that follow.
+  void SaveScene();
+  void RestoreScene();
   // Round maps (issue #398): contact shading and outlines fade out with the
   // lit pass's haze past the playable circle (radius 0 = none).
   void SetHaze(float radius, float depth) { haze_ = glm::vec2(radius, depth); }
@@ -214,6 +234,8 @@ class AmbientOcclusion {
   bool useShaded_ = false;
   const Capture& DioramaSource() const { return useShaded_ ? shaded_ : scene_; }
   GLuint occlusionFbo_ = 0, occlusion_ = 0, vao_ = 0;
+  GLuint backupFbo_ = 0, backupColor_ = 0, backupNormal_ = 0, backupDepth_ = 0;
+  int backupWidth_ = 0, backupHeight_ = 0;
   glm::vec2 haze_{0.0f};
   glm::vec2 occlusionUvScale_{0.0f};
   int width_ = 0, height_ = 0;                    // Current pane.

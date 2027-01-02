@@ -1,0 +1,50 @@
+name: occlusion_fade_building_windows_ease
+tags: [visibility, occlusion-fade]
+description: >
+  Issue #405 / PR #407: the see-through ease on a real building -- a
+  generated five-storey block with window openings, floors behind them and
+  facade relief -- rather than a plain box. Turn 0 looks at Blue's figure
+  from the open side, so the building behind it stays solid. The camera
+  then orbits round (turn 1) until the building sits between the camera and
+  the figure: the solid facade (window cuts, the floors seen through them,
+  its contact shading) cross-fades into the plain translucent prism instead
+  of popping or dithering, and the wait (turn 2) holds the view so the end
+  of the ease is visible. Orbiting back (turn 3) clears the line to the
+  figure and the building eases back to solid, with the wait (turn 4)
+  showing the end of that ease. With render.animate_occlusion_fade the
+  --video recording advances the fade one frame at a time, as in the live
+  app. Goldens are still taken with the fade settled, so they show only the
+  start and end states.
+
+map:
+  half_extent: 22
+  buildings:
+    # Tall (5-storey, 13.5 m) generated residential block, seed 2, 10 x 10 m.
+    - {seed: 2, center: [0, 0], half_extent: [5, 5]}
+
+render: {animate_occlusion_fade: true}
+
+units:
+  - {id: 0, team: blue, position: [-2, 0, 7.5], facing_degrees: 0}
+  - {id: 1, team: red, position: [17, 0, -17], facing_degrees: 180}
+
+camera:
+  target: [0, 3]
+  zoom: -6
+  yaw_degrees: 180
+
+script:
+  - action: camera
+    yaw_degrees: 0
+    comment: Orbit until the building blocks the view of Blue's figure; it eases to see-through.
+  - action: wait
+    seconds: 0.6
+    comment: Hold the view so the ease to see-through finishes on screen.
+  - action: camera
+    yaw_degrees: 180
+    comment: Orbit back to the open side; the building eases back to solid.
+  - action: wait
+    seconds: 0.6
+    comment: Hold the view so the ease back to solid finishes on screen.
+  - assert: {unit: 0, position: [-2, 0, 7.5], tolerance: 0.05}
+  - assert: {round: 1}

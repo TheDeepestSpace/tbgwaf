@@ -335,6 +335,9 @@ struct Scenario {
   //   npr: false (default) | true -- screen-space ink outlines on top of the
   //     AO view (RenderDebugOptions::npr), including the see-through pass's
   //     outlines of faded buildings and their window edges.
+  //   animate_occlusion_fade: false (default) | true -- issue #405: in
+  //     --video recordings only, see-through blocks ease in/out over fixed
+  //     video-frame steps as in the live app. Goldens still snap.
   //   ao_preset: "off" | "mobile" | "desktop" | "ultra" -- voxel AO quality
   //     preset (issue #447; gfx::ApplyAoQualityPreset), which also applies
   //     that tier's soft-lighting look (PR #448 follow-up;
@@ -358,6 +361,7 @@ struct Scenario {
   bool thermal = true;
   bool thermalBlackHot = true;
   bool npr = false;
+  bool animateOcclusionFade = false;
   bool diorama = false;
   std::string aoPreset;
   std::string aoMode;

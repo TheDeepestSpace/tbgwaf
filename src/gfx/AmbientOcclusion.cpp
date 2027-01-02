@@ -46,6 +46,27 @@ uniform float uVoxelSizeWorld;  // World units per voxel.
 uniform int uVoxelRays;
 uniform float uVoxelMaxDistance;
 uniform float uVoxelStrength;
+// Camera-faded (see-through) volumes (PR #407 review): the bake keeps faded
+// geometry so the ghost still shades its surroundings, and only a receiver
+// inside one of these boxes ignores occupancy inside that same box -- the
+// cutaway it is part of shows the shell as gone, so its shading must too.
+uniform int uFadedCount;
+uniform vec3 uFadedMin[16];
+uniform vec3 uFadedMax[16];
+
+// Whether `q` lies in a faded volume the receiver also lies in (`mask`),
+// padded by `pad` world units: the rasterisation is conservative and the
+// occupancy texture trilinear, so a shell's voxels read solid up to about a
+// voxel outside the shell's true bounds.
+bool InFadedVolume(int mask, vec3 q, float pad) {
+  for (int b = 0; b < uFadedCount; ++b) {
+    if ((mask & (1 << b)) != 0 && all(greaterThanEqual(q, uFadedMin[b] - vec3(pad))) &&
+        all(lessThanEqual(q, uFadedMax[b] + vec3(pad)))) {
+      return true;
+    }
+  }
+  return false;
+}
 // Reduced-resolution pass only (uAoSnap != 0): world units of one AO
 // fragment in full-res pane pixels. A half-res fragment's interpolated vUV
 // lands exactly on a full-res texel boundary, where NEAREST depth/normal
@@ -113,8 +134,39 @@ void main() {
     vec3 tangent = normalize(abs(normal.y) < 0.9 ? cross(vec3(0.0, 1.0, 0.0), normal)
                                                  : cross(vec3(1.0, 0.0, 0.0), normal));
     vec3 bitangent = cross(normal, tangent);
+    // Faded volumes this receiver sits in (a small pad catches the ground
+    // plane and wall faces lying exactly on a volume's boundary).
+    int fadedMask = 0;
+    float receiverPad = uVoxelSizeWorld * 0.25;
+    for (int b = 0; b < uFadedCount; ++b) {
+      if (all(greaterThanEqual(p, uFadedMin[b] - vec3(receiverPad))) &&
+          all(lessThanEqual(p, uFadedMax[b] + vec3(receiverPad)))) {
+        fadedMask |= 1 << b;
+      }
+    }
     // Start clear of the receiver's own surface voxel.
     vec3 start = p + normal * (uVoxelSizeWorld * 0.75);
+    // Box membership alone is too coarse a stand-in for "revealed by the
+    // cutaway": a building's volume is the union of its parts, so for an
+    // L-shaped block it covers open street, and every receiver in it went
+    // flat-bright with a hard edge at the box boundary (the rectangular
+    // haloes reported on PR #407). Only a receiver the ghost actually
+    // covers -- solid occupancy overhead inside the box: interior floors
+    // and ceilings, the ground under the shell -- is shown by the cutaway
+    // as if the shell were gone; open ground inside the box keeps the
+    // ghost's shade like the rest of the street.
+    if (fadedMask != 0) {
+      bool covered = false;
+      vec3 q = start;
+      for (int s = 0; s < 32 && !covered; ++s) {
+        q.y += uVoxelSizeWorld;
+        if (!InFadedVolume(fadedMask, q, uVoxelSizeWorld)) break;
+        vec3 uvw = (q - uVoxelOrigin) * uVoxelInvExtent;
+        if (any(lessThan(uvw, vec3(0.0))) || any(greaterThan(uvw, vec3(1.0)))) break;
+        covered = texture(uVoxels, uvw).r > 0.55;
+      }
+      if (!covered) fadedMask = 0;
+    }
     float stepLength = uVoxelSizeWorld * 0.75;
     float sum = 0.0;
     for (int i = 0; i < uVoxelRays; ++i) {
@@ -129,6 +181,7 @@ void main() {
         // Outside the grid there is nothing left to hit.
         if (any(lessThan(uvw, vec3(0.0))) || any(greaterThan(uvw, vec3(1.0)))) break;
         if (texture(uVoxels, uvw).r > 0.55) {
+          if (fadedMask != 0 && InFadedVolume(fadedMask, q, uVoxelSizeWorld)) continue;
           float f = d / uVoxelMaxDistance;
           sum += 1.0 - f * f;
           break;
@@ -644,6 +697,16 @@ bool SetVoxelUniforms(const Shader& shader, const VoxelAoSettings* voxel,
   shader.SetFloat("uVoxelSizeWorld", std::max(grid->voxelSize, 0.01f));
   shader.SetFloat("uVoxelMaxDistance", std::max(voxel->maxDistance, grid->voxelSize));
   shader.SetFloat("uVoxelStrength", std::max(voxel->strength, 0.0f));
+  const int fadedCount = std::min(static_cast<int>(grid->fadedVolumes.size()),
+                                  VoxelAoBinding::kMaxFadedVolumes);
+  shader.SetInt("uFadedCount", fadedCount);
+  for (int i = 0; i < fadedCount; ++i) {
+    char name[20];
+    std::snprintf(name, sizeof(name), "uFadedMin[%d]", i);
+    shader.SetVec3(name, grid->fadedVolumes[i].min);
+    std::snprintf(name, sizeof(name), "uFadedMax[%d]", i);
+    shader.SetVec3(name, grid->fadedVolumes[i].max);
+  }
   return true;
 }
 
@@ -776,6 +839,11 @@ void AmbientOcclusion::Destroy() {
   reduced_ = blur_ = reducedFbo_ = blurFbo_ = 0;
   if (vao_) glDeleteVertexArrays(1, &vao_);
   occlusion_ = occlusionFbo_ = vao_ = 0;
+  const GLuint backups[] = {backupColor_, backupNormal_, backupDepth_};
+  glDeleteTextures(3, backups);
+  if (backupFbo_) glDeleteFramebuffers(1, &backupFbo_);
+  backupFbo_ = backupColor_ = backupNormal_ = backupDepth_ = 0;
+  backupWidth_ = backupHeight_ = 0;
   width_ = height_ = allocatedWidth_ = allocatedHeight_ = 0;
 }
 
@@ -1022,6 +1090,67 @@ void AmbientOcclusion::CompositeNpr(GLuint target, int x, int y, const glm::mat4
   glBindVertexArray(0);
   glDepthFunc(GL_LESS);
   for (int unit = 3; unit >= 0; --unit) BindTexture(0, unit);
+}
+
+namespace {
+// Copies the color attachments 0 and 1 and depth/stencil of `from` into the
+// same attachments of `to` (identical formats), over a width x height corner.
+void CopyGBuffer(GLuint from, GLuint to, int width, int height) {
+  glDisable(GL_SCISSOR_TEST);
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, from);
+  glBindFramebuffer(GL_DRAW_FRAMEBUFFER, to);
+  for (int i = 0; i < 2; ++i) {
+    const GLenum attachment = GL_COLOR_ATTACHMENT0 + i;
+    const GLenum drawBuffers[] = {i == 0 ? attachment : GL_NONE, i == 1 ? attachment : GL_NONE};
+    glReadBuffer(attachment);
+    glDrawBuffers(2, drawBuffers);
+    glBlitFramebuffer(0, 0, width, height, 0, 0, width, height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+  }
+  glBlitFramebuffer(0, 0, width, height, 0, 0, width, height,
+                    GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT, GL_NEAREST);
+  const GLenum both[] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
+  glDrawBuffers(2, both);
+  glReadBuffer(GL_COLOR_ATTACHMENT0);
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, from);
+  glDrawBuffers(2, both);
+  glReadBuffer(GL_COLOR_ATTACHMENT0);
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  glEnable(GL_SCISSOR_TEST);
+}
+}  // namespace
+
+void AmbientOcclusion::SaveScene() {
+  if (!scene_.fbo) return;
+  if (backupWidth_ != allocatedWidth_ || backupHeight_ != allocatedHeight_) {
+    if (!backupFbo_) glGenFramebuffers(1, &backupFbo_);
+    glActiveTexture(GL_TEXTURE0);
+    Allocate(backupColor_, GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, allocatedWidth_, allocatedHeight_);
+    Allocate(backupNormal_, GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, allocatedWidth_,
+             allocatedHeight_);
+    Allocate(backupDepth_, GL_DEPTH24_STENCIL8, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8,
+             allocatedWidth_, allocatedHeight_);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glBindFramebuffer(GL_FRAMEBUFFER, backupFbo_);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, backupColor_, 0);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, backupNormal_, 0);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D,
+                           backupDepth_, 0);
+    backupWidth_ = allocatedWidth_;
+    backupHeight_ = allocatedHeight_;
+  }
+  CopyGBuffer(scene_.fbo, backupFbo_, width_, height_);
+  glBindFramebuffer(GL_FRAMEBUFFER, scene_.fbo);
+  glViewport(0, 0, width_, height_);
+  glScissor(0, 0, width_, height_);
+  glDisable(GL_BLEND);
+  glEnable(GL_DEPTH_TEST);
+  glDepthMask(GL_TRUE);
+  glDepthFunc(GL_LESS);
+}
+
+void AmbientOcclusion::RestoreScene() {
+  if (!scene_.fbo || !backupFbo_) return;
+  CopyGBuffer(backupFbo_, scene_.fbo, width_, height_);
 }
 
 void AmbientOcclusion::CompositeDiorama(GLuint target, int x, int y, const glm::mat4& projection,

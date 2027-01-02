@@ -59,11 +59,8 @@ bool ParseAoQualityPreset(const char* name, AoQualityPreset* out);
 class VoxelAoGrid {
  public:
   // CPU bake/refresh + GPU upload of whatever changed. Requires a current GL
-  // context. Returns true when the texture is ready to sample. `fade`
-  // excludes this pane's camera-faded (see-through) primitives from the
-  // bake; see VoxelOccupancy::FadeMask.
-  bool Update(const tactics::Scene& scene, unsigned long long revision, float voxelSize,
-              const tactics::VoxelOccupancy::FadeMask* fade = nullptr);
+  // context. Returns true when the texture is ready to sample.
+  bool Update(const tactics::Scene& scene, unsigned long long revision, float voxelSize);
   void Destroy();
 
   bool Ready() const { return texture_ != 0 && grid_.Baked(); }

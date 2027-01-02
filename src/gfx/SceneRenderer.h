@@ -6,6 +6,7 @@
 #include <functional>
 #include <optional>
 #include <unordered_map>
+#include <chrono>
 #include <vector>
 
 #include <GLES3/gl3.h>
@@ -102,6 +103,14 @@ struct RenderDebugOptions {
   // Issue #136: skip the camera-occlusion see-through pass (occluding
   // blocks/decks are then always drawn fully opaque).
   bool disableOcclusionFade = false;
+  // Issue #405: ease see-through blocks in/out over wall-clock time. Off by
+  // default (snap to target) so renders and goldens stay deterministic; the
+  // interactive app turns it on.
+  bool animateOcclusionFade = false;
+  // With animateOcclusionFade: when > 0, each rendered pane frame advances
+  // the fade by this many seconds instead of the wall-clock delta, so a
+  // recorded video (fixed frame rate) shows the ease deterministically.
+  float occlusionFadeFixedStepSeconds = 0.0f;
   // Drop all surface colour (lit geometry is drawn in greyscale); used by
   // the gallery's map-seed viewer.
   bool monochrome = false;
@@ -286,6 +295,9 @@ class SceneRenderer {
   int thermalSceneWidth_ = 0;
   int thermalSceneHeight_ = 0;
   void ApplyThermalSensor(int x, int y, int width, int height);
+  // Issue #405: points the overlay shaders' CrossfadeWeight at the pane's
+  // crossfade target (pane origin x, y), or switches it off.
+  void SetCrossfadeOverlay(bool active, int x, int y);
   CubeMesh cubeMesh_;
   SphereMesh sphereMesh_;
   FigureMesh figureMesh_;
@@ -360,6 +372,16 @@ class SceneRenderer {
     bool anyFaded = false;
   };
   FadeCache fadeCache_[2];
+  // Eased see-through transition (0 = opaque, 1 = fully faded) per occluder,
+  // one slot per pane team. The cached fade flags above are the *targets*;
+  // these levels chase them over kFadeSeconds so a block eases in and out
+  // instead of popping. A block is drawn translucent while its level > 0.
+  struct FadeLevels {
+    bool valid = false;
+    std::chrono::steady_clock::time_point last;
+    std::vector<float> obstacle, surface, massing, building, chunk;
+  };
+  FadeLevels fadeLevels_[2];
   std::vector<char> plainBuilding_[2];  // Last pass's plain-shell buildings, per pane.
   // The see-through pass's translucent geometry (issue #400): every faded
   // wall piece, slab and massing detail merged into one mesh, drawn as a few
@@ -453,6 +475,15 @@ class SceneRenderer {
   tactics::HeightField terrainKey_;
   GLuint shadowFbo_ = 0;
   GLuint shadowDepthTex_ = 0;
+  // Issue #405: scratch target of the see-through crossfade, sized to the
+  // pane: the nearest transitioning surface's depth and (alpha) eased level.
+  GLuint crossfadeFbo_ = 0;
+  GLuint crossfadeDepthTex_ = 0;
+  GLuint crossfadeFadeTex_ = 0;
+  // AO view: the pane composited with the transitioning blocks opaque.
+  GLuint crossfadeColorFbo_ = 0, crossfadeColorTex_ = 0, crossfadeVao_ = 0;
+  int crossfadeColorWidth_ = 0, crossfadeColorHeight_ = 0;
+  int crossfadeWidth_ = 0, crossfadeHeight_ = 0;
   glm::vec3 lightDir_{0.0f, -1.0f, 0.0f};
   glm::mat4 lightSpaceMatrix_{1.0f};
   float shadowDepthRange_ = 1.0f;
@@ -466,6 +497,7 @@ class SceneRenderer {
   FovOverlayMode fovOverlayMode_ = FovOverlayMode::CpuAnalytic;
   float fovProbeHeight_ = 0.0f;
   Shader fovMaskShader_;
+  Shader crossfadeHaloShader_;
   LitTriangleMesh fovSceneMesh_;
   // Pavement (sidewalk slabs/patches, roads) receives the tint but does not
   // cast into the depth maps: gameplay LOS ignores it, and a 0.12 curb as a

@@ -1414,6 +1414,7 @@ int main() {
   // Local-only debug panel state (defaults: FOV and shadows on, FPS shown).
   bool showRotationDome = true;  // Debug-panel flag (issue #298); on by default.
   gfx::RenderDebugOptions debugOptions;
+  debugOptions.animateOcclusionFade = true;
   debugOptions.diorama = true;  // PR #485: tilt-shift + vignette on by default.
   debugOptions.distantCity = true;  // Issue #397: skyline beyond the playable map.
   // Visual preset (issue #515): the player's Dark / Light choice from the

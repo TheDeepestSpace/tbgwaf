@@ -357,6 +357,12 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
   // the default goldens pin the plain AO view.
   renderDebug.npr = scenario.npr;
   renderDebug.nprSettings = gfx::DefaultAppNprSettings();
+  // Issue #405: opt-in see-through easing, advanced one video frame per
+  // render so the recording shows it; goldens keep snapping to the target.
+  if (options.video && scenario.animateOcclusionFade) {
+    renderDebug.animateOcclusionFade = true;
+    renderDebug.occlusionFadeFixedStepSeconds = 1.0f / kVideoFps;
+  }
   // Voxel AO (issue #447): the scenario's `render:` settings, overridden by
   // the --ao-preset/--ao-mode flags. The default stays the pre-#447
   // SSAO-only look every existing golden pins.

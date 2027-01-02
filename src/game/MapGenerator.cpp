@@ -5,11 +5,13 @@
 #include <cmath>
 #include <functional>
 #include <limits>
-#include <random>
+#include <optional>
 #include <unordered_map>
 #include <vector>
 
 #include "game/Geometry.h"
+#include "game/House.h"
+#include "game/MapRng.h"
 #include "game/NavMesh.h"
 
 namespace tactics {
@@ -47,6 +49,7 @@ namespace {
 //   0x3a27e41bu   extra arteries  how many avenues are widened into arteries, and which
 //   0x4c4f4e47u   long blocks      apartment row vs. street-divided block subdivisions
 //   0x7d3a94c5u   pier form        T-bent vs twin-column bent draw (ResolvePierForm)
+//   0x292cf357u   houses           plot, plan, roof and garden per parcel
 //   0x732fc581u   exterior         facade and rooftop decoration
 //   0x74ee270bu   trees            placement, variant, scale, yaw, tint
 //   0x5a74db31u   parks            path orientation, width and plaza size
@@ -69,20 +72,7 @@ constexpr float kSidewalkHeight = 0.12f;  // Curb: purely visual, well under a s
 // Sampling at emission keeps buildings, pavement and spawns on the field.
 using GroundY = std::function<float(float, float)>;
 
-// std::mt19937 output is fully specified by the standard, but the
-// <random> distributions are not, so draw values by hand to keep a seed's
-// output identical across standard libraries.
-class Rng {
- public:
-  explicit Rng(uint32_t seed) : engine_(seed) {}
-  int Int(int lo, int hi) { return lo + static_cast<int>(engine_() % static_cast<uint32_t>(hi - lo + 1)); }
-  float Unit01() { return static_cast<float>(engine_() >> 8) / 16777216.0f; }
-  float Float(float lo, float hi) { return lo + (hi - lo) * Unit01(); }
-  bool Chance(float p) { return Unit01() < p; }
-
- private:
-  std::mt19937 engine_;
-};
+using Rng = MapRng;
 
 void AddBuilding(Scene* scene, float x0, float z0, float x1, float z1, float height,
                  const GroundY& groundY) {
@@ -3171,6 +3161,7 @@ struct Parcel {
   float depth = 0.0f;
   bool corner = false;
   int block = -1;
+  BlockCharacter character = BlockCharacter::Auto;
   bool forceResidential = false;  // Detached slabs in a long apartment-row block.
   // Per-parcel draw from the layout rng (the same stream position the old
   // per-building height jitter used, so layouts never shift): picks the
@@ -3893,6 +3884,7 @@ void DrawFloors(Building* b, const MapGeneratorConfig& c, Rng* rng) {
   // stack closer to the ground. WindowSpecFor's sills centre each kind's
   // panes within these heights; keep them in sync.
   switch (b->kind) {
+    case BuildingKind::House:
     case BuildingKind::Residential:
       b->groundFloorHeight = b->floorHeight = 2.7f;
       b->floorCount = rng->Int(2, 3);
@@ -3946,7 +3938,7 @@ struct SkylineField {
 
 // Kind, floors, facade variant per parcel, then the landmark
 // towers (Civic, from the layout rng exactly where the old tower pick drew).
-std::vector<Building> PlanBuildings(const std::vector<Parcel>& parcels,
+std::vector<Building> PlanBuildings(std::vector<Parcel>& parcels,
                                     const std::vector<float>& characterRolls, uint32_t seed,
                                     const MapGeneratorConfig& c, Rng* layoutRng) {
   Rng rng(seed ^ kArchetypeStream);
@@ -3970,13 +3962,12 @@ std::vector<Building> PlanBuildings(const std::vector<Parcel>& parcels,
   std::vector<Building> buildings;
   buildings.reserve(parcels.size());
   for (size_t i = 0; i < parcels.size(); ++i) {
-    const Parcel& parcel = parcels[i];
-    const BlockCharacter character =
-        DrawCharacter(characterRolls[parcel.block], highwayFrontage[parcel.block], c);
+    Parcel& parcel = parcels[i];
+    parcel.character = DrawCharacter(characterRolls[parcel.block], highwayFrontage[parcel.block], c);
     Building b;
     b.kind = parcel.forceResidential
                  ? BuildingKind::Residential
-                 : DrawKind(parcel.kindRoll, parcel.street, character);
+                 : DrawKind(parcel.kindRoll, parcel.street, parcel.character);
     b.parcel = static_cast<int>(i);
     b.block = parcel.block;
     DrawFloors(&b, c, &rng);
@@ -3989,8 +3980,7 @@ std::vector<Building> PlanBuildings(const std::vector<Parcel>& parcels,
       // block's buildings share a height band and neighbours stay close.
       const glm::vec2 center = blockCenter[parcel.block];
       float v = skyline.At(center) + (characterRolls[parcel.block] - 0.5f) * 0.16f;
-      const BlockCharacter character =
-          DrawCharacter(characterRolls[parcel.block], highwayFrontage[parcel.block], c);
+      const BlockCharacter character = parcel.character;
       if (character == BlockCharacter::Downtown) v += 0.2f;
       if (character == BlockCharacter::Industrial) v -= 0.2f;
       v = std::clamp(v, 0.0f, 1.0f);
@@ -4276,7 +4266,8 @@ void PlaceZiplines(Scene* scene, const std::vector<UrbanBlock>& blocks, uint32_t
       // all stay line-free.
       const int building = scene->obstacles[i].building;
       const bool covered = building >= 0 && (!scene->buildings[building].roofSurfaces.empty() ||
-                                             scene->buildings[building].simplified);
+                                             scene->buildings[building].simplified ||
+                                             scene->buildings[building].kind == BuildingKind::House);
       if (!covered && scene->obstacles[i].bounds.max.y >= kMinRoofHeight &&
           PointInConvexPolygon(centre, poly)) {
         roofs.push_back(i);
@@ -5647,6 +5638,7 @@ struct DoorSpec {
 };
 DoorSpec DoorSpecFor(BuildingKind kind) {
   switch (kind) {
+    case BuildingKind::House: return {1.3f, 2.15f, 0.0f, 0.0f};
     case BuildingKind::Residential: return {1.2f, 2.2f, 0.55f, 0.60f};
     case BuildingKind::MixedUse: return {1.6f, 2.6f, 0.10f, 0.70f};
     case BuildingKind::Office: return {1.8f, 2.6f, 0.35f, 0.40f};
@@ -5906,14 +5898,16 @@ std::vector<std::vector<glm::vec2>> CornerFills(const std::vector<glm::vec2>& fp
 // footprint is not usable, or no wall is long enough for the stair.
 bool EmitHollowBuilding(Scene* scene, const Parcel& parcel, const std::vector<Parcel>& parcels,
                         float height, int index, const GroundY& groundY, bool halfClosed,
-                        bool rearOpen, const RoofAccessDraw& roofDraw, Building* b) {
+                        bool rearOpen, const RoofAccessDraw& roofDraw, Building* b,
+                        const HousePlan* house = nullptr) {
   constexpr float kRoofThickness = 0.3f;
   constexpr float kCeilingThickness = 0.5f;  // Slab under an upper floor (the walk surface's 0.45 sits inside it).
   constexpr float kCeilingGap = 0.01f;       // Ceiling top just under the walkable floor: no coplanar faces.
-  constexpr float kFloorInset = 0.25f;       // Walkable floor edge back from the wall's inner face.
+  // Furnished floors route around live walls with full body clearance.
+  const float kFloorInset = house ? constants::kAgentRadius + 0.02f : 0.25f;
   constexpr float kEndMargin = 0.8f;  // Wall left either side of the door.
   constexpr float kStairWidth = 1.0f;
-  constexpr float kStairEndMargin = 0.4f;    // Flight ends clear of the interior's corners.
+  const float kStairEndMargin = house ? 0.74f : 0.4f;    // Flight ends clear of the interior's corners.
   constexpr float kStairMinSlope = 0.75f;    // Gentlest flight (rise over run) when the wall allows.
   constexpr float kStairMaxSlope = 1.1f;     // Steepest; still under kMaxWalkSlope.
   constexpr float kStairPassage = 2.0f * constants::kAgentRadius + 0.6f;  // Floor left beside the flight.
@@ -5924,11 +5918,11 @@ bool EmitHollowBuilding(Scene* scene, const Parcel& parcel, const std::vector<Pa
   constexpr float kBulkheadWall = 0.25f;   // Bulkhead wall thickness (issue #160).
   constexpr float kBulkheadHeadroom = 2.05f;  // Cap underside over the roof walk level.
   constexpr float kBulkheadCap = 0.2f;     // Cap slab thickness.
-  std::vector<glm::vec2> fp = parcel.footprint;
+  std::vector<glm::vec2> fp = house ? b->footprint : parcel.footprint;
   if (fp.size() < 3 || PolygonArea(fp) < kMinBuildingArea) return false;
   if (PolygonSignedArea(fp) < 0.0f) return false;  // Parcels are CCW; don't guess.
   const size_t n = fp.size();
-  const size_t door = static_cast<size_t>(parcel.frontageEdge) % n;
+  const size_t door = house ? 0 : static_cast<size_t>(parcel.frontageEdge) % n;
   const float doorEdgeLen = glm::distance(fp[door], fp[(door + 1) % n]);
   // Same per-kind doorway as the solid buildings' painted entrance
   // (warehouse loading bays stay wide), narrowed to fit short frontages.
@@ -5948,8 +5942,8 @@ bool EmitHollowBuilding(Scene* scene, const Parcel& parcel, const std::vector<Pa
   }
   // The doorway must lie in the wall, not in a solid sharp corner.
   const WallSpan doorSpan = WallSpanOf(fp, door);
-  if (0.5f * (doorEdgeLen - doorWidth) < doorSpan.lo ||
-      0.5f * (doorEdgeLen + doorWidth) > doorSpan.hi) {
+  if (0.5f * (doorEdgeLen - doorWidth) + b->doorOffset < doorSpan.lo ||
+      0.5f * (doorEdgeLen + doorWidth) + b->doorOffset > doorSpan.hi) {
     return false;
   }
 
@@ -5974,7 +5968,8 @@ bool EmitHollowBuilding(Scene* scene, const Parcel& parcel, const std::vector<Pa
       maxRise = std::max(maxRise, b->floors[f + 1].y0 - b->floors[f].y0);
     }
     float bestRun = 0.0f;
-    for (size_t e = 0; e < n; ++e) {
+    for (size_t i = 0; i < n; ++i) {
+      const size_t e = house ? (i + house->preferredStair) % n : i;
       if (e == door) continue;
       glm::vec2 d, in;
       frame(e, &d, &in);
@@ -5984,7 +5979,8 @@ bool EmitHollowBuilding(Scene* scene, const Parcel& parcel, const std::vector<Pa
       const float avail = uB - uA - 2.0f * kStairEndMargin;
       float run = std::min(maxRise / kStairMinSlope, avail);
       if (run < maxRise / kStairMaxSlope) continue;
-      const float u0 = 0.5f * (uA + uB) - 0.5f * run, u1 = u0 + run;
+      const float shift = house ? (avail - run) * house->stairShift : 0.0f;
+      const float u0 = 0.5f * (uA + uB) - 0.5f * run + shift, u1 = u0 + run;
       const auto at = [&](float u, float depth) { return fp[e] + d * u + in * depth; };
       bool fits = true;
       for (const glm::vec2& q : {at(u0, v), at(u1, v), at(u1, v + kStairWidth),
@@ -5998,6 +5994,7 @@ bool EmitHollowBuilding(Scene* scene, const Parcel& parcel, const std::vector<Pa
       stairU0 = u0;
       stairU1 = u1;
       stairV = v;
+      if (house) break;  // First fitting side in seeded order.
     }
     if (stairEdge < 0) return false;
   }
@@ -6158,7 +6155,7 @@ bool EmitHollowBuilding(Scene* scene, const Parcel& parcel, const std::vector<Pa
       addWall(e, 0.0f, len, 0.0f, height);
       continue;
     }
-    const float u0 = 0.5f * (len - doorWidth), u1 = u0 + doorWidth;
+    const float u0 = 0.5f * (len - doorWidth) + b->doorOffset, u1 = u0 + doorWidth;
     addWall(e, 0.0f, u0, 0.0f, height);
     addWall(e, u1, len, 0.0f, height);
     addWall(e, u0, u1, doorHeight, height - doorHeight);  // Lintel.
@@ -6263,7 +6260,18 @@ bool EmitHollowBuilding(Scene* scene, const Parcel& parcel, const std::vector<Pa
       return -1;
     };
     std::vector<std::vector<int>> floorPieces(storeys);  // Per storey (ground: none).
-    const ConvexDecomposition floorPlan = DecomposeToConvex(notched(interior, false));
+    ConvexDecomposition floorPlan;
+    if (house) {
+      // One rectangular furnished patch for all rooms and the hall, with
+      // a landing at either end. All transitions stay clear of partitions.
+      const auto a = interior[se], q = interior[(se + 1) % n];
+      const auto p = a + in * kStairWidth, r = q + in * kStairWidth;
+      floorPlan.pieces = {{a, wellLo0, wellLo1, p}, {wellHi0, q, r, wellHi1},
+                          {p, wellLo1, wellHi1, r, interior[(se + 2) % n], interior[(se + 3) % n]}};
+      floorPlan.links = {{0, 2}, {1, 2}};
+    } else {
+      floorPlan = DecomposeToConvex(notched(interior, false));
+    }
     const ConvexDecomposition ceilingPlan = DecomposeToConvex(notched(fp, true));
 
     // --- Roof access plan (issue #160), settled before the floors are laid
@@ -6450,6 +6458,7 @@ bool EmitHollowBuilding(Scene* scene, const Parcel& parcel, const std::vector<Pa
         std::vector<glm::vec3> vertices;
         for (const glm::vec2& p : piece) vertices.emplace_back(p.x, y, p.y);
         floorPieces[f].push_back(pushSurface(std::move(vertices), false, false));
+        if (house) scene->walkSurfaces.back().furnished = true;
       }
       for (const auto& [p, q] : plan.links) link(first + p, first + q);
       b->floorSurfaces.insert(b->floorSurfaces.end(), floorPieces[f].begin(),
@@ -6586,6 +6595,31 @@ bool EmitHollowBuilding(Scene* scene, const Parcel& parcel, const std::vector<Pa
   b->obstacle = AddPolygonBuilding(scene, fp, height - kRoofThickness, kRoofThickness, index,
                                    groundY);
   return b->obstacle >= 0;
+}
+
+// A frontage may run along a cliff, a street cut short by a level, or a
+// tunnel. Require actual surface pavement in front of the proposed gate.
+bool HouseStreet(const CityPlan& city, const MapGeneratorConfig& c, const Building& b,
+                 const GroundY& groundY) {
+  const auto& fp = b.footprint;
+  const glm::vec2 along = glm::normalize(fp[1] - fp[0]), out(along.y, -along.x);
+  const glm::vec2 door = (fp[0] + fp[1]) * 0.5f + along * b.doorOffset;
+  const glm::vec2 curb = door + out * (b.setback + c.sidewalkWidth);
+  const glm::vec2 road = curb + out * 0.6f;
+  if (glm::length(road) > UrbanMapHalfExtent(c) - 1.0f ||
+      TunnelBoreAt(city.terrain, door) || TunnelBoreAt(city.terrain, road) ||
+      std::abs(groundY(road.x, road.y) - groundY(door.x, door.y)) > 0.05f) return false;
+  for (const StreetCut& cut : city.streets.cuts) {
+    if (cut.terrainBoundary || cut.cls == UrbanStreetClass::Highway ||
+        std::abs(glm::dot(cut.dir, along)) < 0.999f) continue;
+    const float t = glm::dot(road - cut.origin, cut.dir);
+    const float width = cut.pave > 0 ? cut.pave : cut.width;
+    if (glm::distance(road, cut.origin + cut.dir * t) >= width * 0.5f) continue;
+    float lo, hi;
+    if (CutPavedExtent(cut, city.highway, c, &lo, &hi) && t > lo && t < hi &&
+        !cut.SurfaceKept(t - 0.01f, t + 0.01f).empty()) return true;
+  }
+  return false;
 }
 
 // Sidewalk rings, then one Building per parcel: a single prism over the
@@ -6755,6 +6789,32 @@ void EmitBuildings(Scene* scene, const CityPlan& city, const std::vector<Parcel>
       // top floor); a footprint that cannot hold the stair retries as a
       // single storey, and one that still cannot hold a doorway is dropped
       // rather than left as a solid, un-enterable prism.
+      const Parcel& lot = parcels[i];
+      if (!lot.offMap && !lot.forceResidential && !city.streets.cuts.empty()) {
+        HousePlan plan;
+        Building home = b;
+        const uint32_t plotSeed = seed ^ 0x292cf357u ^ (static_cast<uint32_t>(i) * 0x9e3779b9u);
+        if (FitHouse(ToPublicParcel(lot), lot.character, plotSeed, &home, &plan) &&
+            HouseStreet(city, c, home, groundY)) {
+          // Adjacent houses in a row get different roof finishes.
+          if (!scene->buildings.empty()) {
+            const Building& prev = scene->buildings.back();
+            if (prev.kind == BuildingKind::House && prev.block == home.block && prev.style == home.style)
+              home.style = (home.style + 1) % 3;
+          }
+          home.floors.clear();
+          for (int f = 0; f < home.floorCount; ++f) {
+            home.floors.push_back({home.baseY + f * home.floorHeight,
+                                   home.baseY + (f + 1) * home.floorHeight});
+          }
+          if (EmitHollowBuilding(scene, lot, parcels, home.Height(), index, groundY, false,
+                                 rearOpen, RoofAccessDraw{}, &home, &plan)) {
+            FurnishHouse(scene, index, home, plan);
+            scene->buildings.push_back(std::move(home));
+            continue;
+          }
+        }
+      }
       bool built = EmitHollowBuilding(scene, parcels[i], parcels, height, index, groundY,
                                       halfClosed, rearOpen, roofDraw, &b);
       if (!built && b.floors.size() > 1) {
@@ -6847,6 +6907,10 @@ void EmitMassing(Scene* scene, const std::vector<Parcel>& parcels, uint32_t seed
     // No-detail buildings past the playable circle (issue #398) are bare
     // boxes: no parapet, roof furniture or awning.
     if (b.simplified) continue;
+    if (b.kind == BuildingKind::House) {
+      rng.Unit01();  // Same parapet draw as a walkable apartment roof.
+      continue;
+    }
     const Parcel& parcel = parcels[b.parcel];
     const Obstacle& roofPrism =
         scene->obstacles[b.obstacle];
@@ -6908,6 +6972,7 @@ void EmitMassing(Scene* scene, const std::vector<Parcel>& parcels, uint32_t seed
       // Parapet: a low wall along every roof edge (most roofs).
       float parapet = 0.6f;
       switch (b.kind) {
+        case BuildingKind::House: break;
         case BuildingKind::Residential: parapet = 0.6f; break;
         case BuildingKind::MixedUse: parapet = 0.7f; break;
         case BuildingKind::Office: parapet = 0.9f; break;
@@ -6955,6 +7020,7 @@ void EmitMassing(Scene* scene, const std::vector<Parcel>& parcels, uint32_t seed
       std::vector<const Fixture*> menu;
       if (b.roofSurfaces.empty()) {
         switch (b.kind) {
+          case BuildingKind::House: break;
           case BuildingKind::Residential: want = rng.Int(1, 2); menu = {&kTank, &kAc}; break;
           case BuildingKind::MixedUse: want = rng.Int(1, 2); menu = {&kTank, &kAc, &kBulkhead}; break;
           case BuildingKind::Office: want = rng.Int(1, 3); menu = {&kAc, &kBulkhead}; break;
@@ -7056,6 +7122,7 @@ struct WindowSpec {
 };
 WindowSpec WindowSpecFor(BuildingKind kind) {
   switch (kind) {
+    case BuildingKind::House: return {0.78f, 1.22f, 1.15f, 0.85f};
     case BuildingKind::Residential: return {0.75f, 1.2f, 1.1f, 1.0f};
     case BuildingKind::MixedUse: return {0.75f, 1.2f, 1.1f, 1.0f};  // Upper floors.
     case BuildingKind::Office: return {0.4f, 2.4f, 2.6f, 0.45f};    // Full-floor ribbon glazing.
@@ -7191,7 +7258,12 @@ void EmitFacades(Scene* scene, const CityPlan& city, const std::vector<Parcel>& 
 
   std::vector<std::vector<glm::vec2>> footprints;
   footprints.reserve(scene->obstacles.size());
-  for (const Obstacle& o : scene->obstacles) footprints.push_back(ObstacleFootprint(o));
+  std::vector<std::vector<const Obstacle*>> partitions(scene->buildings.size());
+  for (const Obstacle& o : scene->obstacles) {
+    footprints.push_back(ObstacleFootprint(o));
+    if (o.kind == ObstacleKind::Interior && o.building >= 0)
+      partitions[o.building].push_back(&o);
+  }
   // The building line (block outline inset by the sidewalk) per block: a
   // footprint edge lying on it faces a street and gets the window grid.
   std::vector<std::vector<glm::vec2>> buildingLines(city.blocks.size());
@@ -7278,7 +7350,9 @@ void EmitFacades(Scene* scene, const CityPlan& city, const std::vector<Parcel>& 
       const glm::vec2 a = fp[e], q = fp[(e + 1) % n];
       street[e] = onLine(line, a) && onLine(line, q) && onLine(line, (a + q) * 0.5f);
     }
-    const int frontage = parcel.frontageEdge;
+    const bool house = b.kind == BuildingKind::House;
+    const int frontage = house ? b.frontageEdge : parcel.frontageEdge;
+    if (house) std::fill(street.begin(), street.end(), true);
     // Detached apartment rows have no wall on the street building line;
     // their selected long edge is still the principal, windowed facade.
     if (parcel.forceResidential) street[frontage] = true;
@@ -7326,15 +7400,19 @@ void EmitFacades(Scene* scene, const CityPlan& city, const std::vector<Parcel>& 
 
     b.frontageEdge = frontage;
     b.courtyardEdge = rearEdge;
-    b.exteriorSeed = exterior.Int(0, 0x7ffffffe);
+    const uint32_t exteriorSeed = exterior.Int(0, 0x7ffffffe);
+    if (!house) b.exteriorSeed = exteriorSeed;
+    std::optional<Rng> windows;
+    if (house) windows.emplace(b.exteriorSeed);
     const DoorSpec door = DoorSpecFor(b.kind);
     // Door u-ranges per edge, so the ground-floor window grid skips them.
     std::vector<glm::vec2> doorSpans(n, glm::vec2(0.0f, -1.0f));
 
     if (b.enterable) {
-      // The doorway EmitHollowBuilding cut (centred); keep its bay clear.
+      // Keep the bay of the actual doorway clear.
       const float len = glm::distance(fp[frontage], fp[(frontage + 1) % n]);
-      doorSpans[frontage] = glm::vec2(0.5f * (len - b.doorWidth), 0.5f * (len + b.doorWidth));
+      doorSpans[frontage] = b.doorOffset +
+          glm::vec2(0.5f * (len - b.doorWidth), 0.5f * (len + b.doorWidth));
       if (b.rearEdge >= 0) doorSpans[b.rearEdge] = glm::vec2(b.rearU0, b.rearU1);
       // Record the real doorways as FacadeOpening data too, so the
       // see-through pass can outline them like the windows. They get no
@@ -7493,6 +7571,13 @@ void EmitFacades(Scene* scene, const CityPlan& city, const std::vector<Parcel>& 
         if (floorTop > baseTop + 0.01f) break;
         if (rear && floor == 0) continue;  // Courtyard ground floors stay blank.
         float sill = spec.sill, head = spec.sill + spec.height, w = spec.width, gap = spec.gap;
+        if (house) {
+          if (!floor && static_cast<int>(e) == b.annexEdge) continue;
+          w = windows->Float(1.0f, 1.52f);
+          gap = windows->Float(0.72f, 1.33f);
+          sill = windows->Float(0.74f, 0.88f);
+          head = windows->Float(1.93f, 2.12f);
+        }
         if (floor == 0 && shopfront && street[e]) {
           // Shopfront glazing: sill near the floor, panes nearly full height.
           sill = 0.4f;
@@ -7505,7 +7590,31 @@ void EmitFacades(Scene* scene, const CityPlan& city, const std::vector<Parcel>& 
         const float y1 = std::min(floorBase + head, floorTop - 0.2f);
         if (y1 - y0 < 0.4f) continue;
         bool balconyDone = false;
-        for (const auto& [u0, u1] : FacadeColumns(len, w, gap, kEndMargin)) {
+        std::vector<std::pair<float, float>> columns;
+        if (house) {
+          std::vector<std::pair<float, float>> blocked;
+          if (floor == 0 && doorSpan.y > doorSpan.x) {
+            blocked.emplace_back(doorSpan.x - 0.4f, doorSpan.y + 0.4f);
+          }
+          const glm::vec2 dir = (q - a) / len, in(-dir.y, dir.x);
+          // A partition ending at a window would split the view down the middle.
+          for (const auto* wall : partitions[bi]) {
+            if (std::abs(wall->bounds.min.y - floorBase) > 0.01f) continue;
+            for (glm::vec2 p : wall->footprint) {
+              if (glm::dot(p - a, in) > 0.31f) continue;
+              const float u = glm::dot(p - a, dir);
+              blocked.emplace_back(u - 0.38f, u + 0.38f);
+            }
+          }
+          for (const auto& [lo, hi] : FreeIntervals(kEndMargin, len - kEndMargin, blocked)) {
+            if (hi - lo < 0.77f) continue;
+            for (auto [a0, a1] : FacadeColumns(hi - lo, std::min(w, hi - lo), gap, 0.0f))
+              columns.emplace_back(a0 + lo, a1 + lo);
+          }
+        } else {
+          columns = FacadeColumns(len, w, gap, kEndMargin);
+        }
+        for (const auto& [u0, u1] : columns) {
           if (floor == 0 && doorSpan.y > doorSpan.x && u1 > doorSpan.x - kDoorClearance &&
               u0 < doorSpan.y + kDoorClearance) {
             continue;  // The entrance takes this bay.
@@ -7518,15 +7627,17 @@ void EmitFacades(Scene* scene, const CityPlan& city, const std::vector<Parcel>& 
           // (the one the renderer would dress with a balcony) is a real
           // walkable doorway onto a balcony slab linked to that floor.
           if (b.enterable && !balconyDone && static_cast<int>(e) == frontage && floor >= 1 &&
+              (!house || (u0 >= 0.8f && u1 <= len - 0.8f)) &&
               floor >= (shopfront ? 2 : 1) && len > 4.0f && u1 - u0 >= 0.9f &&
-              (b.kind == BuildingKind::Residential || shopfront) &&
+              (b.kind == BuildingKind::Residential || shopfront ||
+               (house && floor == 1 && b.exteriorSeed % 5 < 2)) &&
               (u0 < len * 0.5f) == (b.exteriorSeed % 2 == 0) &&
               floor < static_cast<int>(b.floors.size())) {
             const float floorY = b.floors[floor].y0;
             const float head = std::min(floorY + 2.1f, floorTop - 0.2f);
             const glm::vec2 dir = (q - a) / len;
             const glm::vec2 out(dir.y, -dir.x);
-            constexpr float kInnerFace = 0.3f + 0.25f;  // Wall thickness + floor inset.
+            const float kInnerFace = 0.3f + (house ? constants::kAgentRadius + 0.02f : 0.25f);
             constexpr float kBalconyDepth = 0.95f;
             const glm::vec2 i0 = a + dir * u0 - out * kInnerFace;
             const glm::vec2 i1 = a + dir * u1 - out * kInnerFace;
@@ -7649,7 +7760,8 @@ constexpr int kFurnitureKinds = static_cast<int>(sizeof(kFurnitureSpecs) / sizeo
 // rows. Axis-aligned boxes with no polygon footprint, so the tower pick and
 // the building-height expectations never see them. Posts are thinner than
 // the agent radius, so they block LOS only trivially.
-void EmitStreetFurniture(Scene* scene, const CityPlan& city, const MapGeneratorConfig& c,
+void EmitStreetFurniture(Scene* scene, const CityPlan& city, const std::vector<Parcel>& parcels,
+                         const MapGeneratorConfig& c,
                          uint32_t seed, const GroundY& groundY) {
   Rng rng(seed ^ kFurnitureStream);
   rng.Chance(0.5f);  // Legacy presence draw, kept so the item layout stays stable.
@@ -7667,7 +7779,9 @@ void EmitStreetFurniture(Scene* scene, const CityPlan& city, const MapGeneratorC
     if (o.building >= 0 && !scene->buildings[o.building].footprint.empty()) {
       if (!outlined[o.building]) {
         outlined[o.building] = 1;
-        buildings.push_back(scene->buildings[o.building].footprint);
+        const Building& b = scene->buildings[o.building];
+        // Reserve the entire garden and side wing against curb furniture.
+        buildings.push_back(b.kind == BuildingKind::House ? parcels[b.parcel].footprint : b.footprint);
       }
       continue;
     }
@@ -7680,6 +7794,14 @@ void EmitStreetFurniture(Scene* scene, const CityPlan& city, const MapGeneratorC
   constexpr float kSpawnClearance = 3.0f;
   const float clearBehind = 2.0f * constants::kAgentRadius;
 
+  std::vector<glm::vec2> gates;
+  for (const Building& b : scene->buildings) {
+    if (b.kind != BuildingKind::House) continue;
+    const auto& fp = b.footprint;
+    const glm::vec2 along = glm::normalize(fp[1] - fp[0]);
+    gates.push_back((fp[0] + fp[1]) * 0.5f + along * b.doorOffset +
+                    glm::vec2(along.y, -along.x) * (b.setback + c.sidewalkWidth));
+  }
   std::vector<glm::vec2> placed;
   for (const UrbanBlock& block : city.blocks) {
     const std::vector<glm::vec2>& poly = block.vertices;
@@ -7726,6 +7848,7 @@ void EmitStreetFurniture(Scene* scene, const CityPlan& city, const MapGeneratorC
                    kSpawnClearance;
         }
         for (const glm::vec2& q : placed) clear &= glm::distance(q, center) >= kItemSpacing;
+        for (glm::vec2 gate : gates) clear &= glm::distance(curb, gate) > 0.85f;
         if (!fronted || !clear) continue;
         // The sampled ground inside a tunnel bore is the road below.
         if (TunnelBoreAt(city.terrain, center)) continue;
@@ -8200,15 +8323,18 @@ void EmitCoverItems(Scene* scene, const CityPlan& city, const std::vector<Parcel
       const glm::vec2 dir = (q - a) / len;
       const glm::vec2 out(dir.y, -dir.x);
       const float margin = 2.0f * constants::kAgentRadius;
-      const float depth = 4.0f * constants::kAgentRadius;
+      const float depth = b.kind == BuildingKind::House && edge == b.frontageEdge
+                              ? b.setback + c.sidewalkWidth + 1.2f
+                              : 4.0f * constants::kAgentRadius;
       const glm::vec2 p0 = a + dir * (u0 - margin), p1 = a + dir * (u1 + margin);
       doorBays.push_back({p0, p0 + out * depth, p1 + out * depth, p1});  // Counter-clockwise.
     };
     if (fp.size() >= 3) {
-      const int front = parcels[b.parcel].frontageEdge;
+      const int front = b.kind == BuildingKind::House ? b.frontageEdge : parcels[b.parcel].frontageEdge;
       const float len = glm::distance(fp[static_cast<size_t>(front) % fp.size()],
                                       fp[(static_cast<size_t>(front) + 1) % fp.size()]);
-      addBay(front, 0.5f * (len - b.doorWidth), 0.5f * (len + b.doorWidth));
+      addBay(front, b.doorOffset + 0.5f * (len - b.doorWidth),
+             b.doorOffset + 0.5f * (len + b.doorWidth));
     }
     addBay(b.rearEdge, b.rearU0, b.rearU1);
   }
@@ -8222,7 +8348,9 @@ void EmitCoverItems(Scene* scene, const CityPlan& city, const std::vector<Parcel
     if (o.building >= 0 && !scene->buildings[o.building].footprint.empty()) {
       if (!outlined[o.building]) {
         outlined[o.building] = 1;
-        buildings.push_back(scene->buildings[o.building].footprint);
+        const Building& b = scene->buildings[o.building];
+        // Reserve the entire garden and side wing against curb furniture.
+        buildings.push_back(b.kind == BuildingKind::House ? parcels[b.parcel].footprint : b.footprint);
       }
       continue;
     }
@@ -9051,7 +9179,7 @@ Scene GenerateArterialUrbanMap(uint32_t seed, const MapGeneratorConfig& c) {
   EmitTerrainCliffs(&scene, city, c);
   EmitBoundaryRing(&scene);
   // Furniture before ziplines: anchors and cables then keep clear of it.
-  EmitStreetFurniture(&scene, city, c, seed, groundY);
+  EmitStreetFurniture(&scene, city, parcels, c, seed, groundY);
   EmitTrafficControl(&scene, city, c, seed, groundY);
   EmitCoverItems(&scene, city, parcels, c, seed, blockGroundY);
   PlaceZiplines(&scene, city.blocks, seed, c, roofCount);

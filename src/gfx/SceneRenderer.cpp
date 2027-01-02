@@ -418,6 +418,11 @@ bool WallFrame(vec3 n, out vec3 t, out vec3 up, out vec2 uv) {
 // so angled frontages keep their bond and adjacent jambs line up.
 // Fade the courses before they become subpixel. No texture fetches.
 vec3 FacadeColor(vec3 n) {
+  // Pitched roofs retain their colour at neighbourhood scale.
+  if (vFinish == 9) return vec3(0.28, 0.34, 0.41);
+  if (vFinish == 10) return vec3(0.64, 0.31, 0.21);
+  if (vFinish == 11) return vec3(0.28, 0.44, 0.41);
+  if (vFinish == 15) return vec3(0.32, 0.50, 0.25);
   if (vFinish == 0 || gl_FragCoord.w < 1.0 / 72.0) return uColor.rgb;
   if (vFinish == 4) return vec3(0.76, 0.74, 0.68);
   if (vFinish == 5) return vec3(0.24, 0.28, 0.32);
@@ -431,6 +436,12 @@ vec3 FacadeColor(vec3 n) {
   if (fade == 0.0) return uColor.rgb;
   float stain = ThermalHash(uv * vec2(2.1, 0.29)) - 0.5;
   vec3 paint = vFinish == 2 ? vec3(0.71, 0.65, 0.56) : vec3(0.57, 0.58, 0.59);
+  if (vFinish >= 12) {
+    paint = vFinish == 12 ? vec3(0.51, 0.65, 0.54) :
+            vFinish == 13 ? vec3(0.83, 0.65, 0.40) : vec3(0.45, 0.61, 0.70);
+    // Horizontal lap siding, fading with the masonry below.
+    paint *= 0.88 + 0.12 * fract(uv.y * 4.0);
+  }
   if (vFinish == 1) {
     vec2 brick = uv * vec2(2.4, 5.8);
     brick.x += 0.5 * mod(floor(brick.y), 2.0);
@@ -1490,6 +1501,8 @@ PaneStyle PaneStyleFor(const tactics::Scene& scene, const tactics::FacadeOpening
   uint32_t h = static_cast<uint32_t>(opening.building) * 2654435761u;
   h ^= h >> 16;
   switch (kind) {
+    case tactics::BuildingKind::House:
+      return {false, 0.10f, 0.075f, true, 1, 1};
     case tactics::BuildingKind::Residential:
       return {false, 0.09f, 0.08f, (h % 100u) < 55u, 1, 1};
     case tactics::BuildingKind::MixedUse:
@@ -2364,6 +2377,7 @@ unsigned long long FacadeFingerprint(const tactics::Scene& scene) {
     mix(&b.frontageEdge, sizeof(b.frontageEdge));
     mix(&b.courtyardEdge, sizeof(b.courtyardEdge));
     mix(&b.exteriorSeed, sizeof(b.exteriorSeed));
+    mix(&b.setback, sizeof(b.setback));
     mix(&b.baseY, sizeof(b.baseY));
     mix(&b.groundFloorHeight, sizeof(b.groundFloorHeight));
     mix(b.floors.data(), b.floors.size() * sizeof(tactics::Building::Floor));

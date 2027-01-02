@@ -181,8 +181,9 @@ enum class BuildingKind : uint8_t {
   Commercial,   // Single-storey shop/warehouse hall, no awning (loading door).
   Civic,        // Landmark: the towers.
   Garage,       // Parking decks: low 2.8 floors, raw concrete.
+  House,        // Detached home with two or three storeys and a pitched roof.
 };
-constexpr int kBuildingKindCount = 6;
+constexpr int kBuildingKindCount = static_cast<int>(BuildingKind::House) + 1;
 const char* BuildingKindName(BuildingKind kind);
 
 // One generated building: the gameplay geometry stays the solid Obstacle
@@ -192,7 +193,7 @@ struct Building {
   int floorCount = 1;
   float groundFloorHeight = 3.0f;  // First floor; the rest are floorHeight.
   float floorHeight = 3.0f;
-  // Facade palette index the renderer reads (kind * variants + variant).
+  // Facade palette index, or the roof finish for a detached house.
   int style = 0;
   int obstacle = -1;       // Base prism (full parcel footprint).
   int parcel = -1;         // Index into UrbanParcels(seed, config).
@@ -216,6 +217,9 @@ struct Building {
   bool simplified = false;
   float doorWidth = 0.0f;   // Enterable only: frontage doorway size, per BuildingKind.
   float doorHeight = 0.0f;  // Lintel underside above the ground (>= kUnitHeight).
+  float doorOffset = 0.0f;  // Front door centre relative to the midpoint of its wall.
+  float setback = 0.0f;     // House front yard, measured from the sidewalk.
+  int annexEdge = -1;       // House side wall shared with a single-storey wing.
   // Enterable only: optional rear doorway (-1 = none, wall stays solid),
   // spanning u0..u1 along footprint edge `rearEdge`, same height as the
   // other rear doors.

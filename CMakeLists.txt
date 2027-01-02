@@ -79,6 +79,7 @@ set(GAME_LOGIC_SOURCES
   src/game/Collapse.cpp
   src/game/Geometry.cpp
   src/game/MapGenerator.cpp
+  src/game/House.cpp
   src/game/OilRig.cpp
   src/game/NavMesh.cpp
   src/game/Traversal.cpp

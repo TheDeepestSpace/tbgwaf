@@ -107,7 +107,7 @@ struct MapGeneratorConfig {
   float rearDoorOpenChance = 0.5f;     // Enterable: chance the rear wall has an open doorway.
   float bayHalfClosedChance = 0.5f;    // Enterable warehouses: chance the bay is half shuttered.
   // Roof access (issue #160, roadmap 5.6/5.7): every multi-storey enterable
-  // building gets a climbable stair from its top floor through a hatch in the
+  // building with a flat roof gets a climbable stair from its top floor through a hatch in the
   // roof slab onto a walkable roof -- either one more flight in the main
   // stairwell or a free flight on another interior wall, the hatch open or
   // under a bulkhead (both drawn from a dedicated seed stream, so toggling
@@ -284,7 +284,8 @@ std::vector<UrbanLot> UrbanLots(uint32_t seed, const MapGeneratorConfig& config 
 // behind the frontage; `corner` marks a piece at a block corner (two street
 // frontages). Buildings and parcels correspond 1:1:
 // Scene::buildings[i].parcel == i and GenerateUrbanMap's obstacle for
-// parcel i has that footprint.
+// parcel i has that footprint. For a detached house the parcel includes
+// the yard and any side wing. Building::footprint is its main shell.
 struct UrbanParcel {
   std::vector<glm::vec2> footprint;
   int frontageEdge = 0;

@@ -231,6 +231,29 @@ void FadeMaskExcludesAndRebakes() {
   CHECK(!grid.Update(scene, 1, 1.0f, 0, &mask));
 }
 
+void ProfiledPrismFollowsSilhouette() {
+  tactics::Scene scene = FlatScene(16.0f);
+  // A house's gabled attic (PR #546): an 8x8 box from y 4 to 8 whose
+  // profile is the triangular roof section, ridge at u = 4. Filling the
+  // whole box would bury both roof slopes under phantom solid and the AO
+  // rays off the drawn slope would self-occlude (dark blotches in the
+  // Light preset).
+  tactics::Obstacle attic = Box({-4.0f, 4.0f, -4.0f}, {4.0f, 8.0f, 4.0f});
+  attic.footprint = {{-4.0f, -4.0f}, {4.0f, -4.0f}, {4.0f, 4.0f}, {-4.0f, 4.0f}};
+  attic.profile = {{0.0f, 4.0f}, {8.0f, 4.0f}, {4.0f, 8.0f}};
+  scene.obstacles.push_back(attic);
+  tactics::VoxelOccupancy grid;
+  CHECK(grid.Update(scene, 1, 1.0f));
+  // Under the ridge the attic is solid to the top.
+  CHECK(grid.OccupiedAtWorld({0.0f, 4.5f, 0.0f}));
+  CHECK(grid.OccupiedAtWorld({0.0f, 6.5f, 0.0f}));
+  // Near the eaves only the bottom of the box is solid: the air above the
+  // slope (well inside the old box fill) must stay clear.
+  CHECK(grid.OccupiedAtWorld({-3.5f, 4.2f, 0.0f}));
+  CHECK(!grid.OccupiedAtWorld({-3.5f, 6.5f, 0.0f}));
+  CHECK(!grid.OccupiedAtWorld({3.5f, 6.5f, 0.0f}));
+}
+
 void VoxelBudgetGrowsVoxels() {
   tactics::Scene scene = FlatScene(500.0f);
   scene.obstacles.push_back(Box({0.0f, 0.0f, 0.0f}, {4.0f, 30.0f, 4.0f}));
@@ -255,6 +278,7 @@ int main() {
   AppendedObstacleDiffsOnlyItself();
   MaxDimClampsAxes();
   FadeMaskExcludesAndRebakes();
+  ProfiledPrismFollowsSilhouette();
   VoxelBudgetGrowsVoxels();
   if (g_failures == 0) std::printf("voxel_occupancy_tests: all passed\n");
   return g_failures == 0 ? 0 : 1;

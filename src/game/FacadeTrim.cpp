@@ -76,6 +76,7 @@ bool OpeningTrimShown(const Scene& scene, int opening) {
 bool RoofTrimShown(const Scene& scene, int building) {
   if (!Usable(scene, building)) return false;
   const Building& b = scene.buildings[building];
+  if (b.kind == Kind::House) return false;  // Pitched roof is solid geometry.
   TrimWall w;
   if (!TrimWallFrame(scene, building, b.frontageEdge, &w)) return false;
   const Obstacle& base = scene.obstacles[b.obstacle];

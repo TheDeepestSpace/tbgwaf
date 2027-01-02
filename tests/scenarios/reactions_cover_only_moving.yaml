@@ -48,6 +48,7 @@ script:
   - assert: {unit: 19, alive: true}
   - assert: {unit: 18, on_cover: false}
   - assert: {unit: 18, position: [4, 0, 2], tolerance: 0.05}
+  - assert: {unit: 18, spooked: []}
   - assert: {unit: 20, alive: true}
   - assert: {unit: 20, remembered_by: blue, remembered: false}
   - assert: {unit: 20, fired: false}

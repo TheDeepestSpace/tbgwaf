@@ -80,8 +80,9 @@ struct PlannedAction {
 //
 //   shootOnSight  fire at the nearest enemy in my FOV+LOS, whether or not
 //                 it can see me.
-//   returnFire    when I am fired at (see constants::kReactionHearingRadius
-//                 / kReactionNearMissRadius), fire back at the shooter if it
+//   returnFire    when I am fired at -- an enemy bullet passes or lands
+//                 within constants::kReactionNearMissRadius (2 m) of my
+//                 body, from any distance -- fire back at the shooter if it
 //                 is in my FOV+LOS.
 //   takeCover     on the same trigger, dive to the nearest reachable cover
 //                 tile (or hold if already on one). With returnFire on and
@@ -208,6 +209,18 @@ struct Unit {
   float grabElapsed = -1.0f;
   // Seconds since this figure began throwing a grenade (<0 = none); visual only.
   float throwElapsed = -1.0f;
+  // Spooked indicator (HUD, visual only): which reactions to being fired at
+  // this figure is playing out (kSpookedReturnFire / kSpookedTakeCover bits;
+  // 0 = none) and the indicator's opacity. Set by the simulator while the
+  // reaction lasts (at least constants::kSpookedMinSeconds), then faded out
+  // over constants::kSpookedFadeSeconds; mirrored in snapshots so followers
+  // and replays show the same indicator. `spookedHold` is the simulator's
+  // remaining minimum-show time.
+  static constexpr uint8_t kSpookedReturnFire = 1;
+  static constexpr uint8_t kSpookedTakeCover = 2;
+  uint8_t spookedKinds = 0;
+  float spookedAlpha = 0.0f;
+  float spookedHold = 0.0f;
   float runSpeed = constants::kMoveSpeed;  // World units per second while moving.
   // Loadout (issue #126): the model in the figure's hands and the carry/aim
   // animation class; since issue #138 also the magazine/fire-interval cap on

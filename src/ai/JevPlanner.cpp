@@ -985,10 +985,11 @@ std::string BuildVisibleState(const GameLogic& game, Team team,
       << ",\"reactions_legend\":"
       << JsonString("allies[].reactions are each figure's standing toggles while a round "
                     "executes: shoot_on_sight fires at any enemy in its view; return_fire "
-                    "fires back at an enemy shooting near it (a shot within " +
-                    std::to_string(static_cast<int>(constants::kReactionHearingRadius)) +
-                    " m, or a near miss) when that shooter is in view; take_cover dives to "
-                    "the nearest cover when shot at. Moving figures keep walking.")
+                    "fires back at an enemy whose bullet passes or lands within " +
+                    std::to_string(static_cast<int>(constants::kReactionNearMissRadius)) +
+                    " m of it (a near miss, from any distance) when that shooter is in view; "
+                    "take_cover dives to the nearest cover on the same near miss. Moving "
+                    "figures keep walking.")
       << ",\"map\":{\"half_extent\":" << game.GetScene().mapHalfExtent
       << ",\"grid_cells\":" << cells << ",\"cell_size\":"
       << 2.0f * game.GetScene().mapHalfExtent / static_cast<float>(cells)

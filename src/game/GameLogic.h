@@ -127,6 +127,11 @@ struct Tracer {
   float age = 0.0f;
   // The figure that fired it (-1 = unknown, e.g. a pre-#492 snapshot).
   int shooterId = -1;
+  // Living opposing figures this bullet near-missed (its flight passed or
+  // landed within constants::kReactionNearMissRadius of their body) when it
+  // was fired: the "being fired at" trigger, drawn as the debug near-miss
+  // sphere (RenderDebugOptions::nearMissSpheres).
+  std::vector<int> nearMissIds;
 };
 
 // One grenade detonation of the current/last round (issue #349). Kept like
@@ -216,6 +221,9 @@ struct GameSnapshot {
     uint8_t coverTileKind = 0;
     float coverYaw = 0.0f;
     float coverBlend = 0.0f;
+    // Spooked indicator (see Unit::spookedKinds); serialized only while set.
+    uint8_t spookedKinds = 0;
+    float spookedAlpha = 0.0f;
     // Multi-action turns (issue #399): the rest of this turn's chain ahead
     // of `plan*` (see Unit::planPrefix) and last round's frozen remainder
     // (Unit::carry). Serialized as an optional trailer, so snapshots of
@@ -565,6 +573,12 @@ class GameLogic {
   // Bullet lines of the current/last turn (see Tracer); cleared when the next
   // turn starts executing.
   const std::vector<Tracer>& Tracers() const { return replayGhosts_ ? replayTracers_ : tracers_; }
+  // Reactions `unitId` was spooked into this round (Unit::kSpooked* bits,
+  // 0 = none); simulator only, cleared when the next round starts.
+  uint8_t SpookedThisRound(int unitId) const {
+    auto it = spookedThisRound_.find(unitId);
+    return it == spookedThisRound_.end() ? 0 : it->second;
+  }
 
   // --- Free-aim shooting (issue #129). While AwaitingShootTarget, the
   // player may point-target any world position instead of locking onto a
@@ -1009,14 +1023,21 @@ class GameLogic {
   // Advances/finishes every active peek at the current execution clock.
   void AdvancePeeks();
   // "Being fired at" reactions (issue #492): every living figure an enemy
-  // bullet of this tick was fired near (kReactionHearingRadius) or flew
-  // past (kReactionNearMissRadius) returns fire on the shooter (returnFire,
-  // shooter in its FOV+LOS) and/or dives to the nearest reachable cover
-  // tile -- or holds if already on one (takeCover). With both on and the
-  // shooter visible the dive waits until the return-fire burst ends.
+  // bullet of this tick near-missed (flew past or landed within
+  // kReactionNearMissRadius of its body, from any distance; see
+  // Tracer::nearMissIds) returns fire on the shooter (returnFire, shooter in
+  // its FOV+LOS) and/or dives to the nearest reachable cover tile -- or
+  // holds if already on one (takeCover). With both on and the shooter
+  // visible the dive waits until the return-fire burst ends. Reacting
+  // figures get the spooked indicator (Unit::spookedKinds).
   void ApplyFiredAtReactions();
+  // Holds/fades each figure's spooked indicator after this tick's reactions.
+  void AdvanceSpooked(float dtSeconds);
+  // Marks `unit` spooked by reaction `kind` (Unit::kSpooked* bit).
+  void Spook(Unit& unit, uint8_t kind);
   // Dives `unit` to cover (or holds its tile); at most once per round.
-  void TakeCover(Unit& unit);
+  // True when it actually dove or held.
+  bool TakeCover(Unit& unit);
   bool LinksIntact(const Unit& unit, const std::vector<PathRide>& rides, size_t segment);
   // Route `unit` to the nearest cover tile reachable within `budget` and
   // replace/install its ActiveMove. False when no cover tile is in reach.
@@ -1429,8 +1450,12 @@ class GameLogic {
     Team team = Team::Blue;
     glm::vec3 from{0.0f};
     glm::vec3 to{0.0f};
+    std::vector<int> nearMissIds;  // Its tracer's (see Tracer::nearMissIds).
   };
   std::vector<FiredBullet> bulletsThisTick_;
+  // Reactions each figure showed the spooked indicator for this round
+  // (Unit::kSpooked* bits); cleared when the next round starts executing.
+  std::map<int, uint8_t> spookedThisRound_;
   std::vector<int> pendingCoverDives_;
   std::vector<int> tookCoverThisRound_;
   // Rounds left in each figure's magazine for reaction fire this round.

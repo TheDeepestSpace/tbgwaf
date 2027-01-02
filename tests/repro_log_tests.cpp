@@ -46,7 +46,10 @@ void PlayOddRagdollSession(GameLogic& game) {
   game.ClickUnit(1, Team::Blue);
   game.ChooseShoot();
   game.SetPlannedShotCount(5, Team::Blue);
-  game.PlaceAimPoint(glm::vec3(5.0f, 1.2f, 0.0f), Team::Blue);
+  // Aimed where red 2's walk crosses the line 2 s in: the third bullet
+  // downs it mid-walk with the pinned seed (no reaction fire needed -- red 2
+  // faces north, so blue's near misses can't set off its return fire).
+  game.PlaceAimPoint(glm::vec3(5.0f, 1.2f, 2.0f), Team::Blue);
   game.ConfirmAim(Team::Blue);
   game.ClickUnit(0, Team::Blue);
   game.ChoosePass();

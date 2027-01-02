@@ -626,14 +626,19 @@ constexpr float kPeekReturnSeconds = 0.7f;  // Pull back into cover.
 constexpr float kPeekTotalSeconds = kPeekOutSeconds + kPeekHoldSeconds + kPeekReturnSeconds;
 static_assert(kPeekTotalSeconds < kRoundDuration,
               "a peek must finish inside its round's execution window");
-// Reactions "being fired at" trigger (issue #492). One shot usually kills,
-// so a figure reacts to shots aimed its way rather than to being hit: an
-// enemy bullet fired (muzzle) within kReactionHearingRadius of the figure,
-// or whose flight passes/lands within kReactionNearMissRadius of its body
-// from any distance. Judged on the simulating tick from the bullet's own
-// muzzle/end points, so every replay of the round reacts identically.
-constexpr float kReactionHearingRadius = 15.0f;
+// Reactions "being fired at" trigger (issue #492): a near miss. One shot
+// usually kills, so a figure reacts to shots aimed its way rather than to
+// being hit: an enemy bullet whose flight passes or lands within
+// kReactionNearMissRadius of its body, fired from any distance. (Hearing a
+// shot fired nearby no longer counts.) Judged on the simulating tick from
+// the bullet's own muzzle/end points, so every replay of the round reacts
+// identically.
 constexpr float kReactionNearMissRadius = 2.0f;
+// Spooked indicator (HUD): shown over a figure while its reaction to being
+// fired at plays out (the return-fire burst, the dive), at least
+// kSpookedMinSeconds, then faded out over kSpookedFadeSeconds.
+constexpr float kSpookedMinSeconds = 1.0f;
+constexpr float kSpookedFadeSeconds = 0.6f;
 // Fixed step the headless simulators advance a round in (the server and the
 // in-process scenario runner), so reactions that trigger on the first tick
 // something is seen resolve identically in every test topology.

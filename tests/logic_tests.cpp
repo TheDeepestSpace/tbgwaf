@@ -5046,12 +5046,16 @@ void TestMovingFigureShootsAndKeepsWalking() {
 void TestReturnFireAnswersTheShooter() {
   // Every shot misses, so both bursts keep running and both sides live.
   for (bool returnFire : {true, false}) {
-    GameLogic game(LowBarrierDuelScene());
+    // Open ground: red's missed rounds fly past blue (near misses) instead
+    // of stopping in a barrier 4 m short of it.
+    Scene scene = LowBarrierDuelScene();
+    scene.obstacles.clear();
+    GameLogic game(scene);
     MakePassive(game);
     game.SetShotRollSource([] { return 0.999f; });
     game.SetReactions(0, Reactions{false, returnFire, false});
     game.SetReactions(1, ShootOnSightOnly());
-    // Blue faces red over the low barrier (both see each other).
+    // Blue faces red across open ground (both see each other).
     PassRest(game);
     game.CommitRound();
     RunRound(game);
@@ -5069,6 +5073,8 @@ struct FiredAtOutcome {
   bool redAlive = true;
   glm::vec3 blueEnd{0.0f};
   bool blueOnCover = false;
+  bool blueNearMissed = false;  // Red's round passed within the 2 m radius.
+  int blueSpooked = 0;          // GameLogic::SpookedThisRound(blue).
 };
 
 FiredAtOutcome RunFiredAt(const glm::vec3& redPos, const glm::vec3& aim,
@@ -5113,45 +5119,67 @@ FiredAtOutcome RunFiredAt(const glm::vec3& redPos, const glm::vec3& aim,
   out.redAlive = game.FindUnit(1)->alive;
   out.blueEnd = game.FindUnit(0)->position;
   out.blueOnCover = ClassifyCover(game.SightObstacles(), out.blueEnd).kind != CoverKind::None;
+  for (const Tracer& t : game.Tracers()) {
+    if (t.shooterId == 1 && std::find(t.nearMissIds.begin(), t.nearMissIds.end(), 0) !=
+                                t.nearMissIds.end()) {
+      out.blueNearMissed = true;
+    }
+  }
+  out.blueSpooked = game.SpookedThisRound(0);
   return out;
 }
 
-// The "being fired at" trigger (issue #492): a shot fired within the hearing
-// radius, or a near miss from any distance, makes the figure return fire;
-// a shot fired outside the radius that passes far from it does not.
+// The "being fired at" trigger (issue #492): a near miss -- a round passing
+// or landing within kReactionNearMissRadius of the figure, from any
+// distance -- makes the figure return fire; a shot that passes wider does
+// not, however close the shooter stands (hearing a shot is no trigger).
 void TestReturnFireTriggers() {
   const Reactions returnOnly{false, true, false};
-  const float r = constants::kReactionHearingRadius;
-  // Heard: red 10 m east fires further east, away from blue.
-  FiredAtOutcome out = RunFiredAt(glm::vec3(10.0f, 0.0f, 0.0f), glm::vec3(30.0f, 0.9f, 0.0f),
-                                  returnOnly, WeaponType::AssaultRifle);
+  const float r = constants::kReactionNearMissRadius;
+  // A sniper (0.8 deg scatter: +-0.14 m at 10 m) 10 m east puts a round
+  // just inside / just outside the radius beside blue's chest.
+  FiredAtOutcome out = RunFiredAt(glm::vec3(10.0f, 0.0f, 0.0f),
+                                  glm::vec3(0.0f, 0.9f, r - 0.4f), returnOnly,
+                                  WeaponType::SniperRifle);
+  CHECK(out.blueNearMissed);
   CHECK(out.blueFired);
-  // Just outside the radius, same away shot: not heard.
-  out = RunFiredAt(glm::vec3(r + 1.0f, 0.0f, 0.0f), glm::vec3(r + 21.0f, 0.9f, 0.0f), returnOnly,
-                   WeaponType::AssaultRifle);
+  CHECK(out.blueSpooked == Unit::kSpookedReturnFire);
+  out = RunFiredAt(glm::vec3(10.0f, 0.0f, 0.0f), glm::vec3(0.0f, 0.9f, r + 0.5f), returnOnly,
+                   WeaponType::SniperRifle);
+  CHECK(!out.blueNearMissed);
   CHECK(!out.blueFired);
-  // Just inside: heard.
-  out = RunFiredAt(glm::vec3(r - 1.0f, 0.0f, 0.0f), glm::vec3(r + 19.0f, 0.9f, 0.0f), returnOnly,
+  CHECK(out.blueSpooked == 0);
+  // Fired right next to blue but away from it: no longer a trigger.
+  out = RunFiredAt(glm::vec3(5.0f, 0.0f, 0.0f), glm::vec3(30.0f, 0.9f, 0.0f), returnOnly,
                    WeaponType::AssaultRifle);
-  CHECK(out.blueFired);
+  CHECK(!out.blueNearMissed);
+  CHECK(!out.blueFired);
   // Near miss from long range: a sniper 40 m out puts a round 1.2 m beside
   // blue's chest (its 0.8 deg scatter keeps it within the 2 m radius and
   // clear of the body).
   out = RunFiredAt(glm::vec3(40.0f, 0.0f, 0.0f), glm::vec3(0.0f, 1.2f, 1.2f), returnOnly,
                    WeaponType::SniperRifle);
+  CHECK(out.blueNearMissed);
   CHECK(out.blueFired);
   // Same long-range shot, aimed well wide (10 m beside blue): nothing.
   out = RunFiredAt(glm::vec3(40.0f, 0.0f, 0.0f), glm::vec3(0.0f, 1.2f, 10.0f), returnOnly,
                    WeaponType::SniperRifle);
+  CHECK(!out.blueNearMissed);
   CHECK(!out.blueFired);
-  // Return fire off: heard, but never fires.
-  out = RunFiredAt(glm::vec3(10.0f, 0.0f, 0.0f), glm::vec3(30.0f, 0.9f, 0.0f),
-                   Reactions::Passive(), WeaponType::AssaultRifle);
+  // Return fire off: near-missed, but never fires (nor is spooked).
+  const glm::vec3 nearMiss(0.0f, 0.9f, 1.2f);
+  out = RunFiredAt(glm::vec3(10.0f, 0.0f, 0.0f), nearMiss, Reactions::Passive(),
+                   WeaponType::SniperRifle);
+  CHECK(out.blueNearMissed);
   CHECK(!out.blueFired);
-  // Heard, but the shooter is behind blue (out of its FOV): no return fire.
-  out = RunFiredAt(glm::vec3(10.0f, 0.0f, 0.0f), glm::vec3(30.0f, 0.9f, 0.0f), returnOnly,
-                   WeaponType::AssaultRifle, /*blueYaw=*/3.14159265f);
+  CHECK(out.blueSpooked == 0);
+  // Near-missed, but the shooter is behind blue (out of its FOV): no return
+  // fire, so no spooked indicator either.
+  out = RunFiredAt(glm::vec3(10.0f, 0.0f, 0.0f), nearMiss, returnOnly, WeaponType::SniperRifle,
+                   /*blueYaw=*/3.14159265f);
+  CHECK(out.blueNearMissed);
   CHECK(!out.blueFired);
+  CHECK(out.blueSpooked == 0);
 }
 
 // Take cover alone: dives to the nearest cover without firing back. With
@@ -5160,22 +5188,24 @@ void TestReturnFireTriggers() {
 // at once. Off: stays put.
 void TestTakeCoverAloneAndWithReturnFire() {
   const glm::vec3 redPos(10.0f, 0.0f, 0.0f);
-  const glm::vec3 away(30.0f, 0.9f, 0.0f);
+  const glm::vec3 nearMiss(0.0f, 0.9f, 1.2f);  // 1.2 m beside blue's chest.
   auto onCover = [](const FiredAtOutcome& out) { return out.blueOnCover && out.blueEnd.z < -1.0f; };
   // Take cover only, shooter visible: dives, doesn't fire.
-  FiredAtOutcome out = RunFiredAt(redPos, away, Reactions{false, false, true},
-                                  WeaponType::AssaultRifle, 0.0f, true);
+  FiredAtOutcome out = RunFiredAt(redPos, nearMiss, Reactions{false, false, true},
+                                  WeaponType::SniperRifle, 0.0f, true);
   CHECK(!out.blueFired);
   CHECK(onCover(out));
+  CHECK(out.blueSpooked == Unit::kSpookedTakeCover);
   // Nothing on: stays put.
-  out = RunFiredAt(redPos, away, Reactions::Passive(), WeaponType::AssaultRifle, 0.0f, true);
+  out = RunFiredAt(redPos, nearMiss, Reactions::Passive(), WeaponType::SniperRifle, 0.0f, true);
   CHECK(!out.blueFired);
   CHECK(glm::length(out.blueEnd) < 1e-3f);
   // Both on, shooter hidden (blue faces away): no return fire, dives.
-  out = RunFiredAt(redPos, away, Reactions{false, true, true}, WeaponType::AssaultRifle,
+  out = RunFiredAt(redPos, nearMiss, Reactions{false, true, true}, WeaponType::SniperRifle,
                    3.14159265f, true);
   CHECK(!out.blueFired);
   CHECK(onCover(out));
+  CHECK(out.blueSpooked == Unit::kSpookedTakeCover);
 }
 
 // Both on, shooter visible: blue fires back first (here downing red with
@@ -5193,23 +5223,46 @@ void TestReturnFireBeforeTakingCover() {
   red.id = 1;
   red.team = Team::Red;
   red.position = glm::vec3(10.0f, 0.0f, 0.0f);
+  red.weapon = WeaponType::SniperRifle;  // Tight scatter: the miss stays a miss.
   scene.units.push_back(red);
   GameLogic game(scene);
   game.SetReactions(0, Reactions{false, true, true});
   game.SetReactions(1, Reactions::Passive());
-  // Red's shot has no figure on its line (no roll); blue's first bullet
-  // rolls a hit.
+  // Red's near miss (1.5 m beside blue) has no figure on its line (no
+  // roll); blue's first bullet rolls a hit.
   game.SetShotRollSource([] { return 0.0f; });
   game.ClickUnit(1, Team::Red);
   game.ChooseShoot();
-  game.PlaceAimPoint(glm::vec3(30.0f, 0.9f, 0.0f), Team::Red);
+  game.PlaceAimPoint(glm::vec3(0.0f, 0.9f, 1.5f), Team::Red);
   game.ConfirmAim(Team::Red);
   game.ClickUnit(0, Team::Blue);
   game.ChoosePass();
   game.CommitRound();
   float firstBlueShot = -1.0f, firstMove = -1.0f;
+  bool snapshotChecked = false;
   for (int i = 0; game.Mode() == InputMode::Executing && i < 2000; ++i) {
     game.Update(constants::kSimStepSeconds);
+    // Mid-reaction, the spooked indicator and the near-miss record survive
+    // the snapshot text round trip (what followers and replays draw from).
+    if (!snapshotChecked && game.FindUnit(0)->spookedKinds != 0) {
+      snapshotChecked = true;
+      const std::string text = SerializeSnapshot(game.ExportState());
+      CHECK(text.find(" nm ") != std::string::npos);
+      CHECK(text.find(" spooked ") != std::string::npos);
+      GameSnapshot snap;
+      CHECK(DeserializeSnapshot(text, &snap));
+      GameLogic follower(scene);
+      CHECK(follower.ImportState(snap));
+      CHECK(follower.FindUnit(0)->spookedKinds == game.FindUnit(0)->spookedKinds);
+      CHECK(follower.FindUnit(0)->spookedAlpha == 1.0f);
+      bool nearMissed = false;
+      for (const Tracer& t : follower.Tracers()) {
+        nearMissed |= std::find(t.nearMissIds.begin(), t.nearMissIds.end(), 0) !=
+                      t.nearMissIds.end();
+      }
+      CHECK(nearMissed);
+      CHECK(SerializeSnapshot(follower.ExportState()) == text);
+    }
     if (firstBlueShot < 0.0f && TeamFired(game, Team::Blue)) firstBlueShot = game.ExecutionElapsed();
     if (firstMove < 0.0f && glm::length(game.FindUnit(0)->position) > 1e-3f) {
       firstMove = game.ExecutionElapsed();
@@ -5221,6 +5274,13 @@ void TestReturnFireBeforeTakingCover() {
   CHECK(firstBlueShot < firstMove);
   CHECK(game.FindUnit(0)->position.z < -1.0f);
   CHECK(ClassifyCover(game.SightObstacles(), game.FindUnit(0)->position).kind != CoverKind::None);
+  CHECK(snapshotChecked);
+  CHECK(game.SpookedThisRound(0) == (Unit::kSpookedReturnFire | Unit::kSpookedTakeCover));
+  // The dive is over: the indicator has faded out by the end of planning's
+  // first second at the latest.
+  for (int i = 0; i < 60; ++i) game.Update(constants::kSimStepSeconds);
+  CHECK(game.FindUnit(0)->spookedKinds == 0);
+  CHECK(game.FindUnit(0)->spookedAlpha == 0.0f);
 }
 
 // Toggles survive the snapshot text round trip (follower mirroring, plan
@@ -5285,8 +5345,14 @@ void TestFiredAtReactionsDeterministic() {
       hashes->push_back(game.StateHash());
     }
   };
-  GameLogic a(LowBarrierDuelScene());
-  GameLogic b(LowBarrierDuelScene());
+  // The barrier moves to blue's far (-Z) side: cover to dive behind, not
+  // a wall stopping red's rounds short of blue (they must fly past it to
+  // be near misses).
+  Scene scene = LowBarrierDuelScene();
+  scene.obstacles = {
+      Obstacle{AABB{glm::vec3(-6.0f, 0.0f, -2.8f), glm::vec3(6.0f, 1.2f, -2.0f)}}};
+  GameLogic a(scene);
+  GameLogic b(scene);
   std::vector<uint64_t> ha, hb;
   play(a, &ha);
   play(b, &hb);

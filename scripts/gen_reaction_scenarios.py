@@ -15,16 +15,24 @@ stimulus doesn't end the game before the round closes; the scenario asserts
 blue never sees it and it never fires, so it can't change an outcome. Shot
 rolls are pinned to hits, so a shot that reaches a figure downs it.
 
+"Fired at" is a near miss only: an enemy bullet passing or landing within
+2 m (kReactionNearMissRadius) of the subject's body, from any distance. The
+lanes where red fires turn on the debug near-miss sphere
+(render.near_miss_spheres) so the film shows the trigger, and every lane
+asserts the subject's spooked indicator (shock lines + crosshair for Return
+fire / down arrow for Take cover).
+
 The expected outcome of each lane is derived from the rules here, so the
 files stay consistent with each other and with the rule text:
 
   walk_into_view  red walks out from behind a wall into the subject's
                   view, never looking at it (it can't see the subject)
   idle_sees_me    red stands in view, facing the subject
-  heard_inside    red (in view) fires into a backstop 13.5 m away: heard
-  heard_outside   same shot fired 16.5 m away: outside the 15 m radius
+  near_miss_inside   red (in view, 10 m out) puts a round ~1.8 m past the
+                     subject: inside the 2 m near-miss radius, so it reacts
+  near_miss_outside  same shot ~2.5 m past: outside the radius, no reaction
   near_miss       a sniper 40 m out puts a round 1.2 m past the subject
-  shooter_hidden  heard shot from a red behind the subject (out of view)
+  shooter_hidden  near miss from a red behind the subject (out of view)
   moving          the subject walks toward an idle red in view
   peeking         the subject peeks around a corner at a hidden red
 
@@ -53,8 +61,10 @@ CAMERA_LEAD = (0.1, -0.15)  # Target shift (x, z) as fractions of the map half e
 CAMERA_YAW = -135
 CAMERA_PITCH = 30
 
-LANES = ["walk_into_view", "idle_sees_me", "heard_inside", "heard_outside", "near_miss",
-         "shooter_hidden", "moving", "peeking"]
+LANES = ["walk_into_view", "idle_sees_me", "near_miss_inside", "near_miss_outside",
+         "near_miss", "shooter_hidden", "moving", "peeking"]
+# Lanes where red fires (the near-miss trigger): debug sphere on.
+FIRED_AT_LANES = ("near_miss_inside", "near_miss_outside", "near_miss", "shooter_hidden")
 
 # A passive red reserve (lane-local) keeps red in the game if the stimulus
 # falls. It stands west of the subject, facing away, behind a dedicated tall
@@ -142,6 +152,9 @@ def build(s, r, c, lane):
     on_cover = False
     subj_end = subj_pos
     red_end = None
+    near_missed = None  # Asserted only where red fires.
+    # Return fire has a standing shooter in view to answer (spooked crosshair).
+    red_fired_back = False
     if lane == "walk_into_view":
         obstacles.add("Wall the red walks out from behind: it starts hidden, then steps into view.",
                       (9, 3.75), (0.2, 2.25), WALL)
@@ -156,35 +169,43 @@ def build(s, r, c, lane):
         red_pos = (10.0, 0.0, 0.0)
         fired, red_alive = s, not s
         note = "red stands in view facing the subject: fires only with Shoot on sight"
-    elif lane in ("heard_inside", "heard_outside", "shooter_hidden"):
-        dist = {"heard_inside": 13.5, "heard_outside": 16.5, "shooter_hidden": 10.0}[lane]
-        red_pos, red_yaw = (dist, 0.0, 0.0), 90.0
-        red_action = {"action": "shoot", "at": (dist, 0.9, 5.5)}
-        obstacles.add("Backstop the red fires into: stops the round 5.5 m from it, well clear "
-                      "of the subject.", (dist, 6.2), (1, 0.2), WALL)
-        if lane == "shooter_hidden":
-            subj_yaw = 180.0
-            fired, red_alive, on_cover = False, True, c
-            note = ("red, behind the subject (out of its view), fires into a backstop 10 m away: "
-                    "heard, but there is no one to fire back at -- Take cover dives at once")
-        elif lane == "heard_inside":
+    elif lane in ("near_miss_inside", "near_miss_outside"):
+        inside = lane == "near_miss_inside"
+        miss = 1.8 if inside else 2.5
+        red_pos = (10.0, 0.0, 0.0)
+        red_action = {"action": "shoot", "at": (0.0, 0.9, miss)}
+        if inside:
             fired = s or r
             red_alive = not fired
             on_cover = c
-            note = ("red, in view 13.5 m away, fires into a backstop: heard. Shoot on sight / "
-                    "Return fire answer it; Take cover dives (after the return-fire burst)")
+            near_missed = True
+            red_fired_back = not s
+            note = (f"red, in view 10 m out, puts a round ~{fmt(miss)} m past the subject: inside "
+                    "the 2 m near-miss radius. Shoot on sight / Return fire answer it; Take cover "
+                    "dives (after the return-fire burst)")
         else:
             fired, red_alive = s, not s
-            note = ("same shot from 16.5 m: outside the 15 m hearing radius and nowhere "
-                    "near the subject, so only Shoot on sight fires")
+            near_missed = False
+            note = (f"same shot ~{fmt(miss)} m past the subject: outside the 2 m near-miss radius, "
+                    "so only Shoot on sight fires")
     elif lane == "near_miss":
         red_pos = (40.0, 0.0, 0.0)
         red_action = {"action": "shoot", "at": (0.0, 1.2, 1.2)}
         fired = s or r
         red_alive = not fired
         on_cover = c
-        note = ("a sniper 40 m out (far outside the hearing radius) puts a round 1.2 m past "
-                "the subject: a near miss, so Return fire / Take cover react")
+        near_missed = True
+        red_fired_back = not s
+        note = ("a sniper 40 m out puts a round 1.2 m past the subject: a near miss from any "
+                "distance, so Return fire / Take cover react")
+    elif lane == "shooter_hidden":
+        red_pos = (10.0, 0.0, 0.0)
+        red_action = {"action": "shoot", "at": (0.0, 0.9, 1.2)}
+        subj_yaw = 180.0
+        fired, red_alive, on_cover = False, True, c
+        near_missed = True
+        note = ("red, behind the subject (out of its view), puts a round 1.2 m past it: a near "
+                "miss, but there is no one in view to fire back at -- Take cover dives at once")
     elif lane == "moving":
         red_pos = (14.0, 0.0, 0.0)
         subj_action = {"action": "move", "destination": (6.0, 0.0, 0.0)}
@@ -251,10 +272,33 @@ def build(s, r, c, lane):
         asserts.append(f"  - assert: {{unit: {SUBJ}, position: {p3(subj_end)}, tolerance: 0.05}}")
     if red_end is not None:
         asserts.append(f"  - assert: {{unit: {RED}, position: {p3(red_end)}, tolerance: 0.05}}")
+    if near_missed is not None:
+        asserts.append(f"  - assert: {{unit: {SUBJ}, near_missed: {str(near_missed).lower()}}}")
+    # Spooked indicator: the reactions the near miss actually set off -- Return
+    # fire only at a shooter in view that is still standing to fire back at,
+    # Take cover whenever it dives.
+    spooked = []
+    if near_missed and r and red_fired_back:
+        spooked.append("return_fire")
+    if near_missed and c:
+        spooked.append("take_cover")
+    asserts.append(f"  - assert: {{unit: {SUBJ}, spooked: [{', '.join(spooked)}]}}")
     asserts.append(f"  - assert: {{unit: {RESERVE}, alive: true}}")
     # The reserve is out of the test: blue never saw it and it never fired.
     asserts.append(f"  - assert: {{unit: {RESERVE}, remembered_by: blue, remembered: false}}")
     asserts.append(f"  - assert: {{unit: {RESERVE}, fired: false}}")
+
+    # Where red fires: replay the round to just after the shot, so a capture
+    # holds the debug near-miss sphere and the spooked indicator mid-reaction
+    # (both are gone by the end-of-round captures), then back to live.
+    replay = []
+    if lane in FIRED_AT_LANES:
+        replay = ["  # Replay to 0.4 s in: near-miss sphere and spooked indicator on screen.",
+                  "  - action: timeline_play",
+                  "    seconds: 0.4",
+                  "  - action: timeline_pause",
+                  "  - action: timeline_seek",
+                  "    tick: 1"]
 
     name = f"reactions_{combo_name(s, r, c)}_{lane}"
     out = [GENERATED,
@@ -273,6 +317,10 @@ def build(s, r, c, lane):
            "",
            "shot_rolls: [0.0]",
            "",
+           *(["# Debug near-miss sphere: the film shows the 2 m trigger volume getting hit.",
+              "render:",
+              "  near_miss_spheres: true",
+              ""] if lane in FIRED_AT_LANES else []),
            "camera:",
            f"  target: {vec(*camera_target)}",
            f"  zoom: {fmt(camera_zoom)}",
@@ -291,7 +339,8 @@ def build(s, r, c, lane):
            *script,
            "  - action: commit",
            "  - assert: {round: 2}",
-           *asserts]
+           *asserts,
+           *replay]
     return name, "\n".join(out) + "\n"
 
 

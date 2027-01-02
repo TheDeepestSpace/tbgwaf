@@ -162,12 +162,21 @@ bool FigureTrackerRect(const tactics::Unit& unit, const gfx::OrbitCamera& camera
 int PickFigureByTracker(const std::vector<tactics::Unit>& units, const gfx::OrbitCamera& camera,
                         const PaneRect& rect, int windowHeight, glm::vec2 point);
 
+// Spooked indicator (issue #492 follow-up) over a figure reacting to being
+// fired at (Unit::spookedKinds, faded by Unit::spookedAlpha): comic-style
+// shock lines -- three short strokes fanning out above its tracker box -- in
+// the tracker green, plus a small crosshair beside them while it returns
+// fire and/or a down arrow while it takes cover.
+void DrawSpookedIndicator(const tactics::Unit& unit, const PaneRect& rect, int windowHeight,
+                          const gfx::OrbitCamera& camera);
+
 // Trackers for `team`'s living figures in its own pane, plus a Pending box
 // over every seen living enemy figure (`visibility` is the pane team's
 // fog-of-war set; null means fog is off and every enemy is seen). The
 // Selected/Confirmed symbology only shows while `planning`; otherwise
 // (round executing / replay showing) every box -- own and enemy -- is the
-// static Pending style.
+// static Pending style. Each drawn figure also gets its spooked indicator
+// (DrawSpookedIndicator) while it has one.
 void DrawFigureTrackers(const tactics::GameLogic& game, tactics::Team team, bool planning,
                         const PaneRect& rect, int windowHeight, const gfx::OrbitCamera& camera,
                         double time, const tactics::TeamVisibility* visibility = nullptr);

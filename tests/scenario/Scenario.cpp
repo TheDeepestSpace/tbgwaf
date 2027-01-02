@@ -334,6 +334,25 @@ ScenarioAssertion ParseAssertion(const YAML::Node& node) {
   if (node["grenades"]) assertion.grenades = node["grenades"].as<int>();
   if (node["fired"]) assertion.fired = node["fired"].as<bool>();
   if (node["on_cover"]) assertion.onCover = node["on_cover"].as<bool>();
+  if (node["near_missed"]) assertion.nearMissed = node["near_missed"].as<bool>();
+  if (node["spooked"]) {
+    if (!node["spooked"].IsSequence()) {
+      throw std::runtime_error("assert.spooked must be a list of return_fire / take_cover");
+    }
+    int bits = 0;
+    for (const auto& k : node["spooked"]) {
+      const std::string kind = k.as<std::string>();
+      if (kind == "return_fire") {
+        bits |= Unit::kSpookedReturnFire;
+      } else if (kind == "take_cover") {
+        bits |= Unit::kSpookedTakeCover;
+      } else {
+        throw std::runtime_error("assert.spooked: unknown reaction '" + kind +
+                                 "' (return_fire / take_cover)");
+      }
+    }
+    assertion.spooked = bits;
+  }
   if (node["grenades_in_flight"]) assertion.grenadesInFlight = node["grenades_in_flight"].as<int>();
   if (node["position"]) assertion.position = ParseVec3(node["position"], "assert.position");
   if (node["facing_degrees"]) assertion.facingDegrees = node["facing_degrees"].as<float>();
@@ -438,7 +457,8 @@ ScenarioAssertion ParseAssertion(const YAML::Node& node) {
     assertion.expectedWinner = raw == "none" ? std::optional<Team>() : ParseTeam(raw, "assert.winner");
   }
 
-  if ((assertion.alive || assertion.grenades || assertion.fired || assertion.onCover || assertion.position || assertion.facingDegrees ||
+  if ((assertion.alive || assertion.grenades || assertion.fired || assertion.onCover ||
+       assertion.nearMissed || assertion.spooked || assertion.position || assertion.facingDegrees ||
        assertion.coverPose || assertion.planned || assertion.planLegs || assertion.planThroughGap ||
        assertion.visible ||
        assertion.remembered || assertion.ghostAlpha || assertion.chainActions ||
@@ -446,7 +466,7 @@ ScenarioAssertion ParseAssertion(const YAML::Node& node) {
        assertion.carryType || assertion.peeking || assertion.needsPlan) &&
       !assertion.unit) {
     throw std::runtime_error(
-        "assert checking alive/grenades/fired/on_cover/position/facing_degrees/cover_pose/planned/plan_legs/plan_through_gap/visible/remembered/ghost_alpha requires 'unit'");
+        "assert checking alive/grenades/fired/on_cover/near_missed/spooked/position/facing_degrees/cover_pose/planned/plan_legs/plan_through_gap/visible/remembered/ghost_alpha requires 'unit'");
   }
   if ((assertion.remembered || assertion.ghostAlpha) && !assertion.rememberedByTeam) {
     throw std::runtime_error("assert 'remembered'/'ghost_alpha' require 'remembered_by'");
@@ -952,6 +972,31 @@ void CheckAssertionImpl(const GameLogic& game, const ScenarioAssertion& a, int s
                (*a.fired ? "true" : "false") + " but " + (fired ? "fired" : "did not fire"));
         }
       }
+      if (a.nearMissed) {
+        const bool missed = std::any_of(
+            game.Tracers().begin(), game.Tracers().end(), [&](const Tracer& t) {
+              return std::find(t.nearMissIds.begin(), t.nearMissIds.end(), unit->id) !=
+                     t.nearMissIds.end();
+            });
+        if (missed != *a.nearMissed) {
+          Fail("unit " + std::to_string(*a.unit) + " expected near_missed=" +
+               (*a.nearMissed ? "true" : "false") + " but " +
+               (missed ? "was near-missed" : "was not near-missed"));
+        }
+      }
+      if (a.spooked) {
+        const int got = game.SpookedThisRound(unit->id);
+        if (got != *a.spooked) {
+          auto names = [](int bits) {
+            std::string out;
+            if (bits & Unit::kSpookedReturnFire) out += "return_fire";
+            if (bits & Unit::kSpookedTakeCover) out += out.empty() ? "take_cover" : ", take_cover";
+            return "[" + out + "]";
+          };
+          Fail("unit " + std::to_string(*a.unit) + " expected spooked=" + names(*a.spooked) +
+               " but was " + names(got));
+        }
+      }
       if (a.onCover) {
         const bool on = ClassifyCover(game.SightObstacles(), unit->position).kind != CoverKind::None;
         if (on != *a.onCover) {
@@ -1397,6 +1442,9 @@ Scenario LoadScenarioFromFile(const std::string& path) {
     }
     if (render["squad_hover_unit"]) {
       scenario.squadHoverUnit = render["squad_hover_unit"].as<int>();
+    }
+    if (render["near_miss_spheres"]) {
+      scenario.nearMissSpheres = render["near_miss_spheres"].as<bool>();
     }
   }
 

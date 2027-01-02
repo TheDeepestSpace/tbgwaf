@@ -372,7 +372,8 @@ off the torso; the step eases out and back with the lean itself. The sim
 facing (FOV, aim) and exposure are never capped -- only the drawn body.
 
 **Take cover** is one of each figure's [Reactions](#reactions) (off by
-default). From the tick after it is fired at the figure dives: if it already
+default). From the tick after it is fired at (a near miss: see
+[Reactions](#reactions)) the figure dives: if it already
 stands on a cover tile it stops and holds it; otherwise it routes to the
 nearest cover tile reachable within the round's remaining window and runs
 there, replacing whatever was left of its planned move (queued legs are
@@ -390,18 +391,28 @@ until changed (a config edit outside the turn economy: no re-commit needed):
 | Toggle | Default | While a round executes |
 |---|---|---|
 | **Shoot on sight** | off | Fires at the nearest enemy in its FOV + line of sight, whether or not that enemy can see it. |
-| **Return fire** | on | When fired at, fires back at the shooter if the shooter is in its FOV + line of sight. |
-| **Take cover** | off | When fired at, dives to the nearest reachable cover (or holds a cover tile it stands on). With Return fire on and the shooter in view it fires back first and dives once that burst ends. |
+| **Return fire** | on | When fired at (near miss), fires back at the shooter if the shooter is in its FOV + line of sight. |
+| **Take cover** | off | When fired at (near miss), dives to the nearest reachable cover (or holds a cover tile it stands on). With Return fire on and the shooter in view it fires back first and dives once that burst ends. |
 
-"Fired at" is spatial and deterministic, judged from each enemy bullet's own
-muzzle/end points on the tick it leaves the barrel: a shot fired within
-`constants::kReactionHearingRadius` (15 m) of the figure, or one whose flight
-passes or lands within `constants::kReactionNearMissRadius` (2 m) of it from
-any distance. One shot usually kills, so the figure reacts to shots aimed its
+"Fired at" means a **near miss**, judged deterministically from each enemy
+bullet's own muzzle/end points on the tick it leaves the barrel: a round
+whose flight passes or lands within `constants::kReactionNearMissRadius`
+(2 m) of the figure's body, fired from any distance. Hearing a shot fired
+nearby is not a trigger, and neither is a round stopped by a wall short of
+the figure. One shot usually kills, so the figure reacts to shots aimed its
 way rather than waiting to be hit. A reaction burst spends the magazine at
 the normal hit odds while its target stays in view. Moving figures never stop
 on contact: they keep following their path and shoot while they walk if a
 toggle fires; a zipline rider does not react.
+
+A figure reacting to being fired at shows a **spooked** indicator above its
+tracker box for as long as the reaction lasts (at least 1 s, then fading):
+three short comic-style shock lines fanning out over its head in the HUD
+green, with a small crosshair beside them while it returns fire and/or a
+down arrow while it takes cover. Debug panel → **Near-miss spheres** (off by
+default; scenarios: `render: {near_miss_spheres: true}`) flashes a
+translucent 2 m sphere around a figure whenever a round passes through its
+near-miss radius, fading out with the tracer.
 
 Toggles travel per figure: the `reaction` protocol action
 (`{"unit":id,"reactions":[s,r,c]}`) and the `plans` message, snapshots (an

@@ -370,10 +370,32 @@ void GameLogic::StepReplayGhosts(float dtSeconds) {
   }
 }
 
+namespace {
+
+// Closest distance from `p` to the segment a-b.
+float PointSegmentDistance(const glm::vec3& p, const glm::vec3& a, const glm::vec3& b) {
+  const glm::vec3 ab = b - a;
+  const float len2 = glm::dot(ab, ab);
+  const float t = len2 > 1e-8f ? glm::clamp(glm::dot(p - a, ab) / len2, 0.0f, 1.0f) : 0.0f;
+  return glm::distance(p, a + ab * t);
+}
+
+}  // namespace
+
 void GameLogic::RecordTracer(const Unit& shooter, const glm::vec3& from, const glm::vec3& to,
                              float age) {
   const float at = mode_ == InputMode::Executing ? std::max(0.0f, executionElapsed_ - age) : 0.0f;
-  tracers_.push_back(Tracer{shooter.team, from, to, at, age, shooter.id});
+  tracers_.push_back(Tracer{shooter.team, from, to, at, age, shooter.id, {}});
+  // The near-miss trigger (issue #492): every living opposing figure whose
+  // body centre this bullet's flight passed or ended within
+  // kReactionNearMissRadius of, from any distance.
+  for (const Unit& unit : scene_.units) {
+    if (!unit.alive || unit.team == shooter.team) continue;
+    const glm::vec3 body = unit.position + glm::vec3(0.0f, 0.5f * constants::kUnitHeight, 0.0f);
+    if (PointSegmentDistance(body, from, to) <= constants::kReactionNearMissRadius) {
+      tracers_.back().nearMissIds.push_back(unit.id);
+    }
+  }
 
   // A shot passing close to an opposing figure tells that team where the
   // shooter is, even if the shooter was never seen.
@@ -614,6 +636,8 @@ GameSnapshot GameLogic::ExportState() const {
     u.coverTileKind = unit.coverTileKind;
     u.coverYaw = unit.coverYaw;
     u.coverBlend = unit.coverBlend;
+    u.spookedKinds = unit.spookedKinds;
+    u.spookedAlpha = unit.spookedAlpha;
     u.planPrefix = unit.planPrefix;
     u.carry = unit.carry;
     snap.units.push_back(std::move(u));
@@ -1213,6 +1237,8 @@ bool GameLogic::ImportState(const GameSnapshot& snap) {
     unit->coverTileKind = u.coverTileKind;
     unit->coverYaw = u.coverYaw;
     unit->coverBlend = u.coverBlend;
+    unit->spookedKinds = u.spookedKinds;
+    unit->spookedAlpha = u.spookedAlpha;
     unit->facingPitch = ClampAttackPitch(u.facingPitch);
     // Mark the imported pose as classified here so a planning-time
     // UpdateCoverPoses continues the blend instead of re-deriving from a
@@ -1473,6 +1499,30 @@ std::string SerializeSnapshot(const GameSnapshot& snap) {
       if (u.planThrowFuse != 0.0f) out << ' ' << u.id << ' ' << u.planThrowFuse;
     }
   }
+  // Near misses of each tracer (the reactions trigger; tracer index, count,
+  // ids), then spooked indicators (id, kinds, alpha): optional tagged
+  // trailers, only while any exist, so every other snapshot keeps its text.
+  size_t nearMissTracers = 0;
+  for (const Tracer& t : snap.tracers) nearMissTracers += !t.nearMissIds.empty();
+  if (nearMissTracers > 0) {
+    out << " nm " << nearMissTracers;
+    for (size_t i = 0; i < snap.tracers.size(); ++i) {
+      const Tracer& t = snap.tracers[i];
+      if (t.nearMissIds.empty()) continue;
+      out << ' ' << i << ' ' << t.nearMissIds.size();
+      for (int id : t.nearMissIds) out << ' ' << id;
+    }
+  }
+  size_t spooked = 0;
+  for (const auto& u : snap.units) spooked += u.spookedKinds != 0;
+  if (spooked > 0) {
+    out << " spooked " << spooked;
+    for (const auto& u : snap.units) {
+      if (u.spookedKinds != 0) {
+        out << ' ' << u.id << ' ' << static_cast<int>(u.spookedKinds) << ' ' << u.spookedAlpha;
+      }
+    }
+  }
   return out.str();
 }
 
@@ -1722,6 +1772,40 @@ bool DeserializeSnapshot(const std::string& text, GameSnapshot* outSnap) {
         if (!(in >> id >> fuse) || !std::isfinite(fuse) || fuse < 0.0f) return false;
         for (auto& u : snap.units) {
           if (u.id == id) u.planThrowFuse = fuse;
+        }
+      }
+      if (!(in >> tag)) tag.clear();
+    }
+    if (tag == "nm") {
+      size_t count = 0;
+      if (!(in >> count) || count > snap.tracers.size()) return false;
+      for (size_t i = 0; i < count; ++i) {
+        size_t index = 0, ids = 0;
+        if (!(in >> index >> ids) || index >= snap.tracers.size() || ids > kMaxEntries) {
+          return false;
+        }
+        Tracer& t = snap.tracers[index];
+        t.nearMissIds.resize(ids);
+        for (int& id : t.nearMissIds) {
+          if (!(in >> id)) return false;
+        }
+      }
+      if (!(in >> tag)) tag.clear();
+    }
+    if (tag == "spooked") {
+      size_t count = 0;
+      if (!(in >> count) || count > snap.units.size()) return false;
+      for (size_t i = 0; i < count; ++i) {
+        int id = 0, kinds = 0;
+        float alpha = 0.0f;
+        if (!(in >> id >> kinds >> alpha) || kinds < 0 || kinds > 3 || !std::isfinite(alpha)) {
+          return false;
+        }
+        for (auto& u : snap.units) {
+          if (u.id == id) {
+            u.spookedKinds = static_cast<uint8_t>(kinds);
+            u.spookedAlpha = std::clamp(alpha, 0.0f, 1.0f);
+          }
         }
       }
       if (!(in >> tag)) tag.clear();
@@ -2294,7 +2378,11 @@ void GameLogic::UpdateUnrecorded(float dtSeconds) {
     explosion.age = std::min(explosion.age + dtSeconds, 60.0f);
   }
 
-  if (mode_ == InputMode::Executing) AdvanceExecutingRound(dtSeconds);
+  if (mode_ == InputMode::Executing) {
+    AdvanceExecutingRound(dtSeconds);
+  } else {
+    AdvanceSpooked(dtSeconds);  // A finished round's indicators fade out.
+  }
 
   // Walk-cycle blend, judged *after* the movement step so a move that
   // finished (or a mover that died) this very tick already starts easing
@@ -2548,6 +2636,7 @@ void GameLogic::AdvanceExecutingTick(float dtSeconds) {
   // Figures fired at this tick (and still standing) return fire and/or dive
   // for cover from the next tick on, per their Reactions.
   ApplyFiredAtReactions();
+  AdvanceSpooked(dtSeconds);
   SyncFlag();
 
   // Chains hand over to their next action (issue #399), judged before the
@@ -2612,18 +2701,6 @@ void GameLogic::AdvancePeeks() {
   }
 }
 
-namespace {
-
-// Closest distance from `p` to the segment a-b.
-float PointSegmentDistance(const glm::vec3& p, const glm::vec3& a, const glm::vec3& b) {
-  const glm::vec3 ab = b - a;
-  const float len2 = glm::dot(ab, ab);
-  const float t = len2 > 1e-8f ? glm::clamp(glm::dot(p - a, ab) / len2, 0.0f, 1.0f) : 0.0f;
-  return glm::distance(p, a + ab * t);
-}
-
-}  // namespace
-
 void GameLogic::ApplyFiredAtReactions() {
   std::vector<FiredBullet> bullets = std::move(bulletsThisTick_);
   bulletsThisTick_.clear();
@@ -2633,17 +2710,17 @@ void GameLogic::ApplyFiredAtReactions() {
     if (!r.returnFire && !r.takeCover) continue;
     // A rider is committed to the cable: it neither reacts nor halts mid-air.
     if (IsUnitRiding(unit.id)) continue;
-    // The figure's body centre: a bullet passing within the near-miss
-    // radius of it (or fired within earshot) is a shot at this figure.
-    const glm::vec3 body = unit.position + glm::vec3(0.0f, 0.5f * constants::kUnitHeight, 0.0f);
+    // Fired at = near-missed: the bullet's flight passed or landed within
+    // kReactionNearMissRadius of this figure's body (judged when it was
+    // fired; see RecordTracer).
     const Unit* shooter = nullptr;
     float shooterDist = 0.0f;
     for (const FiredBullet& bullet : bullets) {
       if (bullet.team == unit.team) continue;
-      const bool heard = glm::distance(bullet.from, body) <= constants::kReactionHearingRadius;
-      const bool nearMiss =
-          PointSegmentDistance(body, bullet.from, bullet.to) <= constants::kReactionNearMissRadius;
-      if (!heard && !nearMiss) continue;
+      if (std::find(bullet.nearMissIds.begin(), bullet.nearMissIds.end(), unit.id) ==
+          bullet.nearMissIds.end()) {
+        continue;
+      }
       const Unit* candidate = FindUnit(bullet.shooterId);
       if (!candidate) continue;
       const float dist = glm::distance(unit.position, candidate->position);
@@ -2659,6 +2736,7 @@ void GameLogic::ApplyFiredAtReactions() {
         CanUnitSee(unit, *shooter, sightObstacles_, scene_.walkSurfaces, scene_.ground)) {
       StartReactionBurst(unit, *shooter);
       returning = HasReactionBurst(unit.id);
+      if (returning) Spook(unit, Unit::kSpookedReturnFire);
       if (recorder_.ptr) {
         LogSim("return_fire unit=" + std::to_string(unit.id) + " at=" +
                std::to_string(shooter->id) + " exec=" + std::to_string(executionElapsed_));
@@ -2674,10 +2752,11 @@ void GameLogic::ApplyFiredAtReactions() {
       if (std::find(pendingCoverDives_.begin(), pendingCoverDives_.end(), unit.id) ==
           pendingCoverDives_.end()) {
         pendingCoverDives_.push_back(unit.id);
+        Spook(unit, Unit::kSpookedTakeCover);
       }
       continue;
     }
-    TakeCover(unit);
+    if (TakeCover(unit)) Spook(unit, Unit::kSpookedTakeCover);
   }
   // Deferred dives whose return-fire burst has ended (target down, out of
   // view, or the magazine spent).
@@ -2692,19 +2771,58 @@ void GameLogic::ApplyFiredAtReactions() {
       continue;
     }
     it = pendingCoverDives_.erase(it);
-    TakeCover(*unit);
+    if (TakeCover(*unit)) Spook(*unit, Unit::kSpookedTakeCover);
   }
 }
 
-void GameLogic::TakeCover(Unit& unit) {
+void GameLogic::Spook(Unit& unit, uint8_t kind) {
+  unit.spookedKinds |= kind;
+  unit.spookedAlpha = 1.0f;
+  unit.spookedHold = constants::kSpookedMinSeconds;
+  spookedThisRound_[unit.id] |= kind;
+}
+
+void GameLogic::AdvanceSpooked(float dtSeconds) {
+  for (Unit& unit : scene_.units) {
+    if (unit.spookedKinds == 0) continue;
+    if (!unit.alive) {
+      unit.spookedKinds = 0;
+      unit.spookedAlpha = unit.spookedHold = 0.0f;
+      continue;
+    }
+    bool reacting = false;
+    if (mode_ == InputMode::Executing) {
+      unit.spookedHold = std::max(0.0f, unit.spookedHold - dtSeconds);
+      const bool pendingDive = std::find(pendingCoverDives_.begin(), pendingCoverDives_.end(),
+                                         unit.id) != pendingCoverDives_.end();
+      const bool diving = std::find(tookCoverThisRound_.begin(), tookCoverThisRound_.end(),
+                                    unit.id) != tookCoverThisRound_.end() &&
+                          IsUnitMoving(unit.id);
+      reacting = unit.spookedHold > 0.0f || HasReactionBurst(unit.id) || pendingDive || diving;
+    } else {
+      unit.spookedHold = 0.0f;  // The round is over, and so is the reaction.
+    }
+    if (reacting) {
+      unit.spookedAlpha = 1.0f;
+      continue;
+    }
+    unit.spookedAlpha -= dtSeconds / constants::kSpookedFadeSeconds;
+    if (unit.spookedAlpha <= 0.0f) {
+      unit.spookedAlpha = 0.0f;
+      unit.spookedKinds = 0;
+    }
+  }
+}
+
+bool GameLogic::TakeCover(Unit& unit) {
   const int id = unit.id;
   if (std::find(tookCoverThisRound_.begin(), tookCoverThisRound_.end(), id) !=
       tookCoverThisRound_.end()) {
-    return;  // One dive per figure per round.
+    return false;  // One dive per figure per round.
   }
   // A peeking figure is already returning to cover on its own schedule; a
   // rider is committed to the cable, as is a figure mid-crossing.
-  if (IsUnitPeeking(id) || IsUnitRiding(id) || unit.traversal.Active()) return;
+  if (IsUnitPeeking(id) || IsUnitRiding(id) || unit.traversal.Active()) return false;
   tookCoverThisRound_.push_back(id);
   const CoverTile here = ClassifyCover(sightObstacles_, unit.position);
   if (here.kind != CoverKind::None) {
@@ -2719,10 +2837,10 @@ void GameLogic::TakeCover(Unit& unit) {
       LogSim("take_cover unit=" + std::to_string(id) + " holds exec=" +
              std::to_string(executionElapsed_));
     }
-    return;
+    return true;
   }
   const float budget = (constants::kRoundDuration - executionElapsed_) * unit.runSpeed;
-  if (budget <= 0.25f) return;
+  if (budget <= 0.25f) return false;
   if (DivertToNearestCover(unit, budget)) {
     // The diverted route replaces whatever was left of the plan; queued
     // legs were priced from the old endpoint and no longer apply.
@@ -2733,7 +2851,9 @@ void GameLogic::TakeCover(Unit& unit) {
       LogSim("take_cover unit=" + std::to_string(id) + " dives exec=" +
              std::to_string(executionElapsed_));
     }
+    return true;
   }
+  return false;
 }
 
 void GameLogic::CrushFiguresUnderDebris() {
@@ -4803,9 +4923,10 @@ void GameLogic::ResolvePendingShots() {
   // and its hits go down.
   for (const Bullet& bullet : bullets) {
     const Unit& shooter = *bursts[bullet.burst].shooter;
-    bulletsThisTick_.push_back(FiredBullet{shooter.id, shooter.team, bullet.from, bullet.to});
     RecordTracer(*bursts[bullet.burst].shooter, bullet.from, bullet.to,
                  std::max(0.0f, executionElapsed_ - bullet.at));
+    bulletsThisTick_.push_back(FiredBullet{shooter.id, shooter.team, bullet.from, bullet.to,
+                                           tracers_.back().nearMissIds});
     if (recorder_.ptr) {
       char buf[224];
       std::snprintf(buf, sizeof buf,
@@ -5043,6 +5164,7 @@ void GameLogic::CommitRound() {
   executionElapsed_ = 0.0f;
   RefreshGrenadeViews();  // In-flight grenades show from the release point on.
   tracers_.clear();  // Last turn's shot lines and ghosts are gone.
+  spookedThisRound_.clear();
   FoldSightingsIntoContacts();  // ...but what they taught each team is kept.
   ClearSightings();
   // Ghosts made by this commit's tick-0 shots must survive the first sighting

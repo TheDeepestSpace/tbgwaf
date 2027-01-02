@@ -51,6 +51,7 @@ script:
   - assert: {unit: 0, on_cover: false}
   - assert: {unit: 0, position: [-4, 0, 0], tolerance: 0.05}
   - assert: {unit: 1, position: [14, 0, -4.5], tolerance: 0.05}
+  - assert: {unit: 0, spooked: []}
   - assert: {unit: 2, alive: true}
   - assert: {unit: 2, remembered_by: blue, remembered: false}
   - assert: {unit: 2, fired: false}

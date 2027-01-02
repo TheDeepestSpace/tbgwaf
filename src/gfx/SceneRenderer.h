@@ -102,6 +102,12 @@ struct RenderDebugOptions {
   // Issue #136: skip the camera-occlusion see-through pass (occluding
   // blocks/decks are then always drawn fully opaque).
   bool disableOcclusionFade = false;
+  // Debug (issue #492 follow-up): when an enemy bullet passes through a
+  // figure's near-miss radius (constants::kReactionNearMissRadius, the
+  // "being fired at" reactions trigger), flash a translucent sphere of that
+  // radius around the figure, fading out with the bullet's tracer. Off by
+  // default; the debug panel toggles it, scenarios set render.near_miss_spheres.
+  bool nearMissSpheres = false;
   // Drop all surface colour (lit geometry is drawn in greyscale); used by
   // the gallery's map-seed viewer.
   bool monochrome = false;

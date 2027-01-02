@@ -175,6 +175,16 @@ struct ScenarioAssertion {
   // stand (false) on a cover tile (ClassifyCover) -- e.g. after a take-cover
   // dive.
   std::optional<bool> onCover;
+  // Paired with `unit`: an enemy bullet of the current/last round did (true)
+  // / did not (false) near-miss the figure -- pass or land within
+  // constants::kReactionNearMissRadius of its body (Tracer::nearMissIds),
+  // the reactions "fired at" trigger.
+  std::optional<bool> nearMissed;
+  // Paired with `unit`: the spooked indicators the figure showed this round
+  // (GameLogic::SpookedThisRound), exactly: `spooked: [return_fire,
+  // take_cover]`, `[take_cover]`, ... `[]` = never spooked. Stored as
+  // Unit::kSpooked* bits.
+  std::optional<int> spooked;
   std::optional<glm::vec3> position;
   std::optional<std::string> coverPose;  // Paired with `unit`: none | stand (back to tall cover) | crouch.
   std::optional<float> facingDegrees;  // Paired with `unit`; degrees, atan2(dz, dx).
@@ -351,6 +361,9 @@ struct Scenario {
   //   squad_hover_unit: <id> -- pin that own-team figure's card hovered, so
   //     goldens show the tracker box around the figure (the headless
   //     runner has no real mouse).
+  //   near_miss_spheres: false (default) | true -- the debug near-miss
+  //     sphere (RenderDebugOptions::nearMissSpheres): flash the 2 m
+  //     reactions trigger volume around a figure a bullet passes through.
   enum class FovOverlay { Cpu, ShadowMap };
   FovOverlay fovOverlay = FovOverlay::Cpu;
   float fovProbeHeight = 0.0f;
@@ -363,6 +376,7 @@ struct Scenario {
   bool squadPanel = false;
   bool squadPanelCollapsed = false;
   std::optional<int> squadHoverUnit;
+  bool nearMissSpheres = false;
 };
 
 // Throws std::runtime_error with a descriptive message on malformed YAML.

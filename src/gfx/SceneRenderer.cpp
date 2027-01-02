@@ -8400,6 +8400,31 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
         pathLine_.Draw();
       }
     }
+    // Debug near-miss spheres: the reactions trigger volume of every figure
+    // a live tracer near-missed, fading out with that tracer. A fogged enemy
+    // figure keeps its secret.
+    if (debug.nearMissSpheres) {
+      constexpr float kNearMissSphereAlpha = 0.3f;
+      for (const tactics::Tracer& tracer : game.Tracers()) {
+        const float life = game.TracerAlpha(tracer);
+        if (life <= 0.0f) continue;
+        for (int id : tracer.nearMissIds) {
+          const Unit* unit = game.FindUnit(id);
+          if (!unit) continue;
+          if (fogActive && unit->team != team && !visibility.UnitVisible(id)) continue;
+          const glm::vec3 body =
+              unit->position + glm::vec3(0.0f, 0.5f * tactics::constants::kUnitHeight, 0.0f);
+          unlitShader_.SetMat4(
+              "uMVP", viewProj * glm::translate(glm::mat4(1.0f), body) *
+                          glm::scale(glm::mat4(1.0f),
+                                     glm::vec3(tactics::constants::kReactionNearMissRadius)));
+          unlitShader_.SetVec4("uColor",
+                               glm::vec4(1.0f, 0.85f, 0.2f, kNearMissSphereAlpha * life));
+          sphereMesh_.Draw();
+        }
+      }
+      unlitShader_.SetMat4("uMVP", viewProj);
+    }
     glDepthMask(GL_TRUE);
     glDisable(GL_BLEND);
   }

@@ -365,6 +365,7 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
   // Ink outlines (NPR over the AO view) only where a scenario asks for them;
   // the default goldens pin the plain AO view.
   renderDebug.npr = scenario.npr;
+  renderDebug.nearMissSpheres = scenario.nearMissSpheres;
   renderDebug.nprSettings = gfx::DefaultAppNprSettings();
   // Voxel AO (issue #447): the scenario's `render:` settings, overridden by
   // the --ao-preset/--ao-mode flags. The default stays the pre-#447

@@ -6,12 +6,16 @@ description: >
   Shoot on sight off, Return fire off, Take cover on; the red figure has all three off.
   Shot rolls are pinned to hits; a passive red reserve hides behind its own blocker
   so downing the stimulus doesn't end the game.
-  A sniper 40 m out (far outside the hearing radius) puts a round 1.2 m past the subject: a near miss, so Return fire / Take cover react.
+  A sniper 40 m out puts a round 1.2 m past the subject: a near miss from any distance, so Return fire / Take cover react.
 
 reactions:
   blue: {shoot_on_sight: false, return_fire: false, take_cover: true}
 
 shot_rolls: [0.0]
+
+# Debug near-miss sphere: the film shows the 2 m trigger volume getting hit.
+render:
+  near_miss_spheres: true
 
 camera:
   target: [3, -4]
@@ -47,6 +51,14 @@ script:
   - assert: {unit: 12, alive: true}
   - assert: {unit: 13, alive: true}
   - assert: {unit: 12, on_cover: true}
+  - assert: {unit: 12, near_missed: true}
+  - assert: {unit: 12, spooked: [take_cover]}
   - assert: {unit: 14, alive: true}
   - assert: {unit: 14, remembered_by: blue, remembered: false}
   - assert: {unit: 14, fired: false}
+  # Replay to 0.4 s in: near-miss sphere and spooked indicator on screen.
+  - action: timeline_play
+    seconds: 0.4
+  - action: timeline_pause
+  - action: timeline_seek
+    tick: 1

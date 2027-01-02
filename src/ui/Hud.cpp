@@ -924,6 +924,77 @@ void DrawFigureTracker(const Unit& unit, FigureTrackerState state, bool animate,
   dl->PopClipRect();
 }
 
+namespace {
+
+// `color` with its alpha scaled by `k` (0..1).
+ImU32 ScaleAlpha(ImU32 color, float k) {
+  const int a = static_cast<int>((color >> IM_COL32_A_SHIFT) & 0xFF);
+  const int scaled = static_cast<int>(std::round(static_cast<float>(a) * std::clamp(k, 0.0f, 1.0f)));
+  return (color & ~IM_COL32_A_MASK) | (static_cast<ImU32>(scaled) << IM_COL32_A_SHIFT);
+}
+
+}  // namespace
+
+void DrawSpookedIndicator(const Unit& unit, const PaneRect& rect, int windowHeight,
+                          const gfx::OrbitCamera& camera) {
+  if (!unit.alive || unit.spookedKinds == 0 || unit.spookedAlpha <= 0.0f) return;
+  glm::vec2 boxMin, boxMax;
+  if (!FigureTrackerRect(unit, camera, rect, windowHeight, &boxMin, &boxMax)) return;
+  ImDrawList* dl = ImGui::GetBackgroundDrawList();
+  dl->PushClipRect(ImVec2(static_cast<float>(rect.x), 0.0f),
+                   ImVec2(static_cast<float>(rect.x + rect.width), static_cast<float>(windowHeight)),
+                   true);
+  const TrackerPalette pal = TrackerColors(1.0f, /*overScene=*/true);
+  const ImU32 ink = ScaleAlpha(pal.confirmed, unit.spookedAlpha);
+  const ImU32 halo = ScaleAlpha(pal.tagBg, 0.8f * unit.spookedAlpha);
+  // Comic-style shock lines: three short strokes fanning out above the
+  // head (centre one straight up, the outer two tilted away), each on a
+  // dark halo so it reads over bright ground.
+  const float cx = std::round(0.5f * (boxMin.x + boxMax.x));
+  const float base = boxMin.y - 4.0f;  // Just above the tracker box.
+  struct Stroke {
+    ImVec2 a, b;
+  };
+  const Stroke strokes[3] = {
+      {ImVec2(cx - 7.0f, base - 2.0f), ImVec2(cx - 14.0f, base - 12.0f)},
+      {ImVec2(cx, base - 4.0f), ImVec2(cx, base - 16.0f)},
+      {ImVec2(cx + 7.0f, base - 2.0f), ImVec2(cx + 14.0f, base - 12.0f)},
+  };
+  for (const Stroke& st : strokes) dl->AddLine(st.a, st.b, halo, 4.5f);
+  for (const Stroke& st : strokes) dl->AddLine(st.a, st.b, ink, 2.5f);
+  // What the figure is doing about it, beside the strokes: a crosshair for
+  // Return fire, a down arrow for Take cover (both when both).
+  float gx = cx + 25.0f;
+  const float gy = base - 9.0f;
+  constexpr float kR = 5.0f;
+  auto glyph = [&](auto&& draw) {
+    draw(halo, 4.0f);
+    draw(ink, 1.8f);
+    gx += 2.0f * kR + 7.0f;
+  };
+  if (unit.spookedKinds & Unit::kSpookedReturnFire) {
+    glyph([&](ImU32 col, float w) {
+      dl->AddCircle(ImVec2(gx, gy), kR, col, 16, w);
+      dl->AddLine(ImVec2(gx - kR - 3.0f, gy), ImVec2(gx - 2.0f, gy), col, w);
+      dl->AddLine(ImVec2(gx + 2.0f, gy), ImVec2(gx + kR + 3.0f, gy), col, w);
+      dl->AddLine(ImVec2(gx, gy - kR - 3.0f), ImVec2(gx, gy - 2.0f), col, w);
+      dl->AddLine(ImVec2(gx, gy + 2.0f), ImVec2(gx, gy + kR + 3.0f), col, w);
+    });
+  }
+  if (unit.spookedKinds & Unit::kSpookedTakeCover) {
+    glyph([&](ImU32 col, float w) {
+      const ImVec2 l(gx - 4.5f, gy + 0.5f), r(gx + 4.5f, gy + 0.5f), tip(gx, gy + kR + 2.0f);
+      dl->AddLine(ImVec2(gx, gy - kR - 2.0f), ImVec2(gx, gy + 1.0f), col, w);
+      if (col == halo) {
+        dl->AddTriangle(l, r, tip, col, w);
+      } else {
+        dl->AddTriangleFilled(l, r, tip, col);
+      }
+    });
+  }
+  dl->PopClipRect();
+}
+
 void DrawFigureTrackers(const GameLogic& game, Team team, bool planning, const PaneRect& rect,
                         int windowHeight, const gfx::OrbitCamera& camera, double time,
                         const tactics::TeamVisibility* visibility) {
@@ -938,10 +1009,12 @@ void DrawFigureTrackers(const GameLogic& game, Team team, bool planning, const P
       if (visibility && !visibility->UnitVisible(unit.id)) continue;
       DrawFigureTracker(unit, FigureTrackerState::Pending, planning, time, rect, windowHeight,
                         camera);
+      DrawSpookedIndicator(unit, rect, windowHeight, camera);
       continue;
     }
     DrawFigureTracker(unit, TrackerStateFor(game, unit, planning), planning, time, rect,
                       windowHeight, camera);
+    DrawSpookedIndicator(unit, rect, windowHeight, camera);
   }
 }
 
@@ -1228,10 +1301,11 @@ SquadPanelActions DrawSquadPanel(const GameLogic& game, Team team, bool planning
       const ToggleDef toggles[] = {
           {"Shoot on sight", "Fire at any enemy in view, whether or not it can see this figure.",
            &tactics::Reactions::shootOnSight},
-          {"Return fire", "When shot at (a shot fired nearby, or a near miss), fire back at the "
-                          "shooter if it is in view.",
+          {"Return fire", "When shot at (a round passing within 2 m, from any distance), fire "
+                          "back at the shooter if it is in view.",
            &tactics::Reactions::returnFire},
-          {"Take cover", "When shot at, dive to the nearest reachable cover (or hold it). With "
+          {"Take cover", "When shot at (a round passing within 2 m), dive to the nearest reachable "
+                         "cover (or hold it). With "
                          "Return fire on and the shooter in view, fire back first.",
            &tactics::Reactions::takeCover},
       };
@@ -1483,6 +1557,9 @@ void DrawDebugPanel(gfx::RenderDebugOptions& debug, int& aoQualityPreset, bool& 
   ImGui::Checkbox("Disable FOV cones", &disableFov);
   ImGui::Checkbox("Cover view", &coverView);
   ImGui::Checkbox("Disable occlusion fade", &disableOcclusionFade);
+  // Reactions trigger volume (debug only): flash a sphere of the 2 m
+  // near-miss radius around a figure an enemy bullet passes through it.
+  ImGui::Checkbox("Near-miss spheres", &debug.nearMissSpheres);
   // Debug bomb (issue #350): a movable explosive for exercising the
   // destructible world. Its position is typed / dragged as world coordinates
   // (a marker in the 3D view shows where that is once placed); Detonate

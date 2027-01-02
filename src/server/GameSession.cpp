@@ -443,6 +443,13 @@ Json GameSession::DumpState() const {
     // test oracle can check scenario `fired` assertions (issue #492).
     j.Set("fired", Json(std::any_of(game_.Tracers().begin(), game_.Tracers().end(),
                                     [&](const Tracer& t) { return t.shooterId == u.id; })));
+    // Reactions trigger/indicator of this round, for `near_missed` / `spooked`.
+    j.Set("near_missed",
+          Json(std::any_of(game_.Tracers().begin(), game_.Tracers().end(), [&](const Tracer& t) {
+            return std::find(t.nearMissIds.begin(), t.nearMissIds.end(), u.id) !=
+                   t.nearMissIds.end();
+          })));
+    j.Set("spooked", Num(game_.SpookedThisRound(u.id)));
     units.Push(std::move(j));
   }
   dump.Set("units", std::move(units));

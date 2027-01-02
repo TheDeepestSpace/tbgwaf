@@ -181,7 +181,28 @@ void CheckNetAssertion(const Scenario& scenario, Rig& rig, const Json& dump,
   truth.ghostAlpha.reset();
   truth.planLegs.reset();  // Plans are not part of the oracle; checked below.
   truth.planThroughGap.reset();
+  truth.nearMissed.reset();  // Server-side round state; checked below.
+  truth.spooked.reset();
   scenario::CheckAssertion(oracle, truth, step, &result);
+
+  // 1a. Reactions trigger / spooked indicator, from the server's dump.
+  if (a.unit && (a.nearMissed || a.spooked)) {
+    for (const Json& e : dump["units"].AsArray()) {
+      if (static_cast<int>(e["id"].AsNumber(-1)) != *a.unit) continue;
+      if (a.nearMissed && e["near_missed"].AsBool(false) != *a.nearMissed) {
+        result.failures.push_back("step " + std::to_string(step) + " (assert): unit " +
+                                  std::to_string(*a.unit) + " expected near_missed=" +
+                                  (*a.nearMissed ? "true" : "false") + " on the server");
+      }
+      const int spooked = static_cast<int>(e["spooked"].AsNumber(0));
+      if (a.spooked && spooked != *a.spooked) {
+        result.failures.push_back("step " + std::to_string(step) + " (assert): unit " +
+                                  std::to_string(*a.unit) + " expected spooked bits " +
+                                  std::to_string(*a.spooked) + " but the server has " +
+                                  std::to_string(spooked));
+      }
+    }
+  }
 
   // 1b. Remaining move plan (issue #470): the server's own plan, and the
   //     owning client's mirror of it (legs anchored where the figure stands).

@@ -1,7 +1,9 @@
 {
- "head": "6815d2614716e06df6e272804d9b0130978aef48",
+ "head": "79e190df30c8f46e9f605c6af23bcf8d2ca32bb9",
  "scenarios": {
   "commit_survives_restart": "pass",
+  "debug_bundle_mid_match": "pass",
+  "debug_bundle_server_down": "pass",
   "delete_game_drops_own_seat": "pass",
   "my_games_delete_and_resume": "pass",
   "my_games_lists_only_own": "pass",

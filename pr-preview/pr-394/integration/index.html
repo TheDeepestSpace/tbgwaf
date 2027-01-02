@@ -92,9 +92,9 @@
            padding: 0.5rem 0.8rem; border-radius: 4px; }
 </style>
 </head>
-<body data-repo="TheDeepestSpace/tbgwaf" data-pr="394" data-head="6815d2614716e06df6e272804d9b0130978aef48">
+<body data-repo="TheDeepestSpace/tbgwaf" data-pr="394" data-head="79e190df30c8f46e9f605c6af23bcf8d2ca32bb9">
 <h1>Integration scenario review</h1>
-<p class="stamp">Results for <code>6815d26</code> · <a href="https://github.com/TheDeepestSpace/tbgwaf/actions/runs/53147317543">workflow run</a> · <span class="summary pass">all 6 scenarios passed</span></p>
+<p class="stamp">Results for <code>79e190d</code> · <a href="https://github.com/TheDeepestSpace/tbgwaf/actions/runs/53194229605">workflow run</a> · <span class="summary pass">all 8 scenarios passed</span></p>
 <p class="nav"><a href="../scenarios/">Gameplay scenario review &rarr;</a> ·
 <a href="../gallery/">Asset gallery &rarr;</a></p>
 <p>Every scenario under <code>tests/integration</code> at this PR's head, filmed by
@@ -109,11 +109,59 @@ changed &mdash; solid is the 3D game scene (left scale), dashed the GUI
 (right scale); memory is the RSS of the filming process (all actors) and of
 the server; network is each actor's WebSocket payload per second of video.
 Step times in the sidebar are video time.</p>
-<ul class="toc"><li><a href="#commit_survives_restart">commit_survives_restart <span class="pill existing">existing</span> <span class="status pass">pass</span> <span style="color:#8a919c">2 actors</span></a></li><li><a href="#delete_game_drops_own_seat">delete_game_drops_own_seat <span class="pill existing">existing</span> <span class="status pass">pass</span> <span style="color:#8a919c">2 actors</span></a></li><li><a href="#my_games_delete_and_resume">my_games_delete_and_resume <span class="pill existing">existing</span> <span class="status pass">pass</span> <span style="color:#8a919c">2 actors</span></a></li><li><a href="#my_games_lists_only_own">my_games_lists_only_own <span class="pill existing">existing</span> <span class="status pass">pass</span> <span style="color:#8a919c">5 actors</span></a></li><li><a href="#replay_matches_live">replay_matches_live <span class="pill existing">existing</span> <span class="status pass">pass</span> <span style="color:#8a919c">2 actors</span></a></li><li><a href="#restart_rejoin_same_state">restart_rejoin_same_state <span class="pill existing">existing</span> <span class="status pass">pass</span> <span style="color:#8a919c">2 actors</span></a></li></ul>
+<ul class="toc"><li><a href="#commit_survives_restart">commit_survives_restart <span class="pill existing">existing</span> <span class="status pass">pass</span> <span style="color:#8a919c">2 actors</span></a></li><li><a href="#debug_bundle_mid_match">debug_bundle_mid_match <span class="pill existing">existing</span> <span class="status pass">pass</span> <span style="color:#8a919c">3 actors</span></a></li><li><a href="#debug_bundle_server_down">debug_bundle_server_down <span class="pill existing">existing</span> <span class="status pass">pass</span> <span style="color:#8a919c">2 actors</span></a></li><li><a href="#delete_game_drops_own_seat">delete_game_drops_own_seat <span class="pill existing">existing</span> <span class="status pass">pass</span> <span style="color:#8a919c">2 actors</span></a></li><li><a href="#my_games_delete_and_resume">my_games_delete_and_resume <span class="pill existing">existing</span> <span class="status pass">pass</span> <span style="color:#8a919c">2 actors</span></a></li><li><a href="#my_games_lists_only_own">my_games_lists_only_own <span class="pill existing">existing</span> <span class="status pass">pass</span> <span style="color:#8a919c">5 actors</span></a></li><li><a href="#replay_matches_live">replay_matches_live <span class="pill existing">existing</span> <span class="status pass">pass</span> <span style="color:#8a919c">2 actors</span></a></li><li><a href="#restart_rejoin_same_state">restart_rejoin_same_state <span class="pill existing">existing</span> <span class="status pass">pass</span> <span style="color:#8a919c">2 actors</span></a></li></ul>
 <section class="scenario" id="commit_survives_restart" data-stem="commit_survives_restart">
 <h2>commit_survives_restart <span class="status pass">pass</span> <span class="pill existing">existing</span></h2>
 <div class="path">tests/integration/commit_survives_restart.yaml · 2 actors</div>
 <p class="description">Both players commit; the server is hard-killed (SIGKILL) right after one commit, before the other. The commit is on disk: after a restart the committed side is still committed and only the other player&#x27;s commit resolves the round. Also a plain client kill (no server restart).
+</p>
+
+<div class="layout">
+  <aside class="steps" aria-label="Scenario steps"></aside>
+  <div class="stage">
+    <div class="actors"></div>
+    <div class="transport">
+      <button class="prev" title="Previous step">&laquo; Step</button>
+      <button class="playpause" title="Play / pause">▶</button>
+      <button class="next" title="Next step">Step &raquo;</button>
+      <input class="seek" type="range" min="0" step="0.01" value="0">
+      <span class="clock">0:00</span>
+      <label class="follow"><input type="checkbox" checked> Follow the acting actors</label>
+    </div>
+    <div class="now"></div>
+  </div>
+</div>
+<div class="metrics"><div class="chart"><h3>FPS</h3><p class="sub">per actor, log scales: solid = game (3D scene, left), dashed = GUI (right); software GL, frames whose picture changed</p><div class="legend"></div><div class="plot"><canvas></canvas><div class="tip"></div></div></div><div class="chart"><h3>Memory</h3><p class="sub">resident set size, MiB</p><div class="legend"></div><div class="plot"><canvas></canvas><div class="tip"></div></div></div><div class="chart"><h3>Network</h3><p class="sub">WebSocket payload, KiB per second of video: solid received, dashed sent</p><div class="legend"></div><div class="plot"><canvas></canvas><div class="tip"></div></div></div></div>
+<details class="table"><summary>Per-step table</summary><table></table></details>
+</section>
+<section class="scenario" id="debug_bundle_mid_match" data-stem="debug_bundle_mid_match">
+<h2>debug_bundle_mid_match <span class="status pass">pass</span> <span class="pill existing">existing</span></h2>
+<div class="path">tests/integration/debug_bundle_mid_match.yaml · 3 actors</div>
+<p class="description">&quot;Download log&quot; mid-match saves one debug bundle with both halves: the client&#x27;s recording (frames, rounds, world changes) and the server&#x27;s record of the same game (world log, rounds, plans), and it replays cleanly. On My games the same works per row, for a finished game too, over the list&#x27;s own socket. Another device asking for that game with its own token gets the client half only: the server refuses it.
+</p>
+
+<div class="layout">
+  <aside class="steps" aria-label="Scenario steps"></aside>
+  <div class="stage">
+    <div class="actors"></div>
+    <div class="transport">
+      <button class="prev" title="Previous step">&laquo; Step</button>
+      <button class="playpause" title="Play / pause">▶</button>
+      <button class="next" title="Next step">Step &raquo;</button>
+      <input class="seek" type="range" min="0" step="0.01" value="0">
+      <span class="clock">0:00</span>
+      <label class="follow"><input type="checkbox" checked> Follow the acting actors</label>
+    </div>
+    <div class="now"></div>
+  </div>
+</div>
+<div class="metrics"><div class="chart"><h3>FPS</h3><p class="sub">per actor, log scales: solid = game (3D scene, left), dashed = GUI (right); software GL, frames whose picture changed</p><div class="legend"></div><div class="plot"><canvas></canvas><div class="tip"></div></div></div><div class="chart"><h3>Memory</h3><p class="sub">resident set size, MiB</p><div class="legend"></div><div class="plot"><canvas></canvas><div class="tip"></div></div></div><div class="chart"><h3>Network</h3><p class="sub">WebSocket payload, KiB per second of video: solid received, dashed sent</p><div class="legend"></div><div class="plot"><canvas></canvas><div class="tip"></div></div></div></div>
+<details class="table"><summary>Per-step table</summary><table></table></details>
+</section>
+<section class="scenario" id="debug_bundle_server_down" data-stem="debug_bundle_server_down">
+<h2>debug_bundle_server_down <span class="status pass">pass</span> <span class="pill existing">existing</span></h2>
+<div class="path">tests/integration/debug_bundle_server_down.yaml · 2 actors</div>
+<p class="description">With the server gone, &quot;Download log&quot; still saves a bundle at once: the client half only, recording why the server half is missing. It still names the game and replays from the frames the client kept. From the splash (no game, no socket) it works too.
 </p>
 
 <div class="layout">

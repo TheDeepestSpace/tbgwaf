@@ -3,6 +3,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <vector>
 
 #include "gfx/AimGizmo.h"
 #include "gfx/Camera.h"
@@ -160,6 +161,161 @@ void TestAimGizmo() {
   CHECK(!gfx::AimGizmoDrag(eye, glm::normalize(eye - center), center, normalYaw, &yaw, &pitch));
 }
 
+// Issue #584: the handle tracks the cursor from any camera angle. From behind
+// the figure the handle's cap is the far side of the aim sphere, so the near
+// ray crossing used to land ~180 degrees off and snap both axes to their
+// limits.
+void TestAimGizmoDragFromAnyAngle() {
+  using tactics::constants::kAttackPitchArc;
+  using tactics::kAttackArc;
+  const float normalYaw = 0.7f;
+  const glm::vec3 center = gfx::AimGizmoCenter(glm::vec3(3.0f, 5.25f, -2.0f), normalYaw);
+  const glm::vec3 n = gfx::AimGizmoDirection(normalYaw, 0.0f);
+  const glm::vec3 side(-n.z, 0.0f, n.x);
+  const glm::vec3 up(0.0f, 1.0f, 0.0f);
+  struct View {
+    const char* name;
+    glm::vec3 offset;
+  };
+
+  // 1) Sweep the handle across its arcs with the cursor ray aimed straight at
+  // it: every step recovers that aim, and a ~0.1 degree cursor nudge moves
+  // the aim only a little. Views that see the cap face-on enough for the
+  // cursor to pin one aim (not the edge-on ones below).
+  const View faceViews[] = {
+      {"front", n * 10.0f + up * 3.0f},
+      {"behind", -n * 10.0f + up * 3.0f},
+      {"behind level", -n * 9.0f},
+      {"behind above", -n * 7.0f + up * 8.0f},
+      {"front left", n * 8.0f + side * 5.0f + up * 2.0f},
+      {"behind right", -n * 8.0f - side * 5.0f + up * 2.0f},
+  };
+  const float limit = 0.95f;  // Stay inside the arcs so limits never clamp.
+  const auto target = [&](int i, int j, float* yawT, float* pitchT) {
+    const int jj = (i % 2 == 0) ? j : 20 - j;  // Serpentine: small steps.
+    *yawT = normalYaw + kAttackArc * limit * (i / 10.0f - 1.0f);
+    *pitchT = kAttackPitchArc * limit * (jj / 10.0f - 1.0f);
+  };
+  for (const View& view : faceViews) {
+    const glm::vec3 eye = center + view.offset;
+    float yaw = 0.0f, pitch = 0.0f;
+    target(0, 0, &yaw, &pitch);
+    glm::vec2 current(yaw, pitch);  // The drag starts on the handle.
+    int bad = 0, jumps = 0;
+    for (int i = 0; i <= 20; ++i) {
+      for (int j = 0; j <= 20; ++j) {
+        float yawT = 0.0f, pitchT = 0.0f;
+        target(i, j, &yawT, &pitchT);
+        const glm::vec3 handle = gfx::AimGizmoHandle(center, yawT, pitchT);
+        // The grab test (main.cpp) is pure ray math: nothing in front of the
+        // handle blocks it from behind.
+        if (gfx::RayPointDistance(eye, handle - eye, handle) > 1e-3f) ++bad;
+        if (!gfx::AimGizmoDrag(eye, handle - eye, center, normalYaw, &yaw, &pitch, &current)) {
+          ++bad;
+          continue;
+        }
+        if (std::fabs(yaw - yawT) > 2e-3f || std::fabs(pitch - pitchT) > 2e-3f) ++bad;
+        const glm::vec3 d = glm::normalize(handle - eye);
+        const glm::vec3 right = glm::normalize(glm::cross(d, up));
+        float nudgedYaw = 0.0f, nudgedPitch = 0.0f;
+        gfx::AimGizmoDrag(eye, d + right * 0.002f, center, normalYaw, &nudgedYaw, &nudgedPitch,
+                          &current);
+        if (std::fabs(nudgedYaw - yaw) > 0.1f || std::fabs(nudgedPitch - pitch) > 0.1f) ++jumps;
+        current = glm::vec2(yaw, pitch);
+      }
+    }
+    if (bad || jumps) std::printf("  view %s: %d mistracked, %d jumps\n", view.name, bad, jumps);
+    CHECK(bad == 0);
+    CHECK(jumps == 0);
+  }
+
+  // 2) From every view, edge-on ones included (the cap seen side-on, or from
+  // straight above, where the ray can cross it twice), grab the handle at the
+  // normal and sweep the cursor over the arcs' screen footprint plus a
+  // margin past the stops: the aim always stays within the arcs, and
+  // consecutive small cursor moves never jump it -- edge-on, where the arcs
+  // are squashed to a sliver and a pixel spans a lot of arc, never from one
+  // stop to the other.
+  const struct {
+    View view;
+    float maxStep;
+  } sweeps[] = {
+      {{"front", n * 10.0f + up * 3.0f}, 0.2f},
+      {{"behind", -n * 10.0f + up * 3.0f}, 0.2f},
+      {{"behind above", -n * 7.0f + up * 8.0f}, 0.2f},
+      {{"front left", n * 8.0f + side * 5.0f + up * 2.0f}, 0.2f},
+      {{"behind right", -n * 8.0f - side * 5.0f + up * 2.0f}, 0.2f},
+      {{"left", side * 10.0f + up * 2.0f}, kAttackArc},
+      {{"right", -side * 10.0f + up * 2.0f}, kAttackArc},
+      {{"above", up * 12.0f - n * 0.5f}, kAttackArc},
+  };
+  for (const auto& sweep : sweeps) {
+    const View& view = sweep.view;
+    const glm::vec3 eye = center + view.offset;
+    const glm::vec3 fwd = glm::normalize(gfx::AimGizmoHandle(center, normalYaw, 0.0f) - eye);
+    const glm::vec3 right = glm::normalize(glm::cross(fwd, std::fabs(fwd.y) > 0.9f ? n : up));
+    const glm::vec3 camUp = glm::cross(right, fwd);
+    // Screen half-extent (radians) of the arcs, from their corners, plus half.
+    float span = 0.0f;
+    for (float sy : {-1.0f, 1.0f}) {
+      for (float sp : {-1.0f, 1.0f}) {
+        const glm::vec3 corner = glm::normalize(
+            gfx::AimGizmoHandle(center, normalYaw + sy * kAttackArc, sp * kAttackPitchArc) - eye);
+        span = glm::max(span, std::atan2(std::fabs(glm::dot(corner, right)), glm::dot(corner, fwd)));
+        span = glm::max(span, std::atan2(std::fabs(glm::dot(corner, camUp)), glm::dot(corner, fwd)));
+      }
+    }
+    span *= 1.5f;
+    // Cursor path, in (right, up) screen angles: grab at the handle, slide
+    // down to the bottom edge, then serpentine out to one side. Run once to
+    // each side.
+    constexpr int kSteps = 200;
+    int jumps = 0, outside = 0;
+    for (float sideSign : {1.0f, -1.0f}) {
+      std::vector<glm::vec2> path;
+      for (int j = 0; j <= kSteps / 2; ++j) path.push_back({0.0f, -span * 2.0f * j / kSteps});
+      for (int i = 0; i <= kSteps; ++i) {
+        for (int j = 0; j <= kSteps; ++j) {
+          const int jj = (i % 2 == 0) ? j : kSteps - j;
+          path.push_back({sideSign * span * i / kSteps, span * (2.0f * jj / kSteps - 1.0f)});
+        }
+      }
+      glm::vec2 current(normalYaw, 0.0f);
+      for (const glm::vec2& uv : path) {
+        float yaw = 0.0f, pitch = 0.0f;
+        CHECK(gfx::AimGizmoDrag(eye, fwd + right * std::tan(uv.x) + camUp * std::tan(uv.y), center,
+                                normalYaw, &yaw, &pitch, &current));
+        if (std::fabs(yaw - normalYaw) > kAttackArc + 1e-4f ||
+            std::fabs(pitch) > kAttackPitchArc + 1e-4f) {
+          ++outside;
+        }
+        if (std::fabs(yaw - current.x) > sweep.maxStep ||
+            std::fabs(pitch - current.y) > sweep.maxStep) {
+          ++jumps;
+        }
+        current = glm::vec2(yaw, pitch);
+      }
+    }
+    if (jumps || outside) std::printf("  sweep %s: %d jumps, %d outside\n", view.name, jumps, outside);
+    CHECK(jumps == 0);
+    CHECK(outside == 0);
+  }
+
+  // Without a current aim the behind view still finds the
+  // front cap rather than the near, back-hemisphere crossing.
+  const glm::vec3 behind = center - n * 10.0f + up * 3.0f;
+  const glm::vec3 handle = gfx::AimGizmoHandle(center, normalYaw + 0.2f, -0.1f);
+  float yaw = 0.0f, pitch = 0.0f;
+  CHECK(gfx::AimGizmoDrag(behind, handle - behind, center, normalYaw, &yaw, &pitch));
+  CHECK(std::fabs(yaw - (normalYaw + 0.2f)) < 1e-3f);
+  CHECK(std::fabs(pitch + 0.1f) < 1e-3f);
+  // Past the rim from behind, the aim pins at the nearer stop.
+  const glm::vec3 pastRight = gfx::AimGizmoHandle(center, normalYaw + 0.9f, 0.0f);
+  CHECK(gfx::AimGizmoDrag(behind, pastRight - behind, center, normalYaw, &yaw, &pitch));
+  CHECK(std::fabs(yaw - (normalYaw + kAttackArc)) < 1e-4f);
+  CHECK(std::fabs(pitch) < 0.1f);
+}
+
 // The Squad preview reads left to right in the dropdowns' order (figure 1
 // leftmost), with every figure facing the viewer.
 void TestSquadPreviewMatchesListOrder() {
@@ -195,6 +351,7 @@ int main() {
   TestDioramaBlur();
   TestDomeProjection();
   TestAimGizmo();
+  TestAimGizmoDragFromAnyAngle();
   TestFocusOnEasesToPointAndZoom();
   TestClampTargetKeepsFocusOnMap();
   TestPanCancelsFocusGlide();

@@ -16,6 +16,7 @@
 #include "game/ActionChain.h"
 #include "game/GameLogic.h"
 #include "game/TurnTimeline.h"
+#include "gfx/AimGizmo.h"
 #include "gfx/Ragdoll.h"
 #include "RagdollBodyCheck.h"
 
@@ -234,6 +235,14 @@ ScenarioAction ParseAction(const YAML::Node& node) {
     }
     if (node["final_pitch_degrees"]) {
       action.finalPitchDegrees = node["final_pitch_degrees"].as<float>();
+    }
+    if (node["aim_gizmo_drag_from"]) {
+      action.aimGizmoDragFrom =
+          ParseVec3(node["aim_gizmo_drag_from"], "script[].aim_gizmo_drag_from");
+      if (!action.finalFacingDegrees || !action.finalPitchDegrees) {
+        throw std::runtime_error(
+            "script[].aim_gizmo_drag_from needs final_facing_degrees and final_pitch_degrees");
+      }
     }
     action.expectUnreachable = node["expect_unreachable"] && node["expect_unreachable"].as<bool>();
     // Only meaningful with `then` (issue #399): the append itself is refused.
@@ -455,6 +464,62 @@ ScenarioAssertion ParseAssertion(const YAML::Node& node) {
     throw std::runtime_error("assert 'visible' and 'visible_to' must be set together");
   }
   return assertion;
+}
+
+// `aim_gizmo_drag_from` (issue #584): grab the aim gizmo's handle and drag it
+// to the step's final facing/pitch in small cursor moves, each a ray from the
+// eye through where the handle should go, mapped by gfx::AimGizmoDrag and
+// applied through the game's setters -- main.cpp's drag path. Returns an
+// error message, empty on success.
+std::string DragAimGizmo(GameLogic& game, const ScenarioAction& action, Team team) {
+  constexpr float kDegToRad = 3.14159265f / 180.0f;
+  const Unit* unit = game.FindUnit(action.actor);
+  if (!unit || unit->plan.movePath.empty()) return "aim_gizmo_drag_from: no planned move";
+  const glm::vec3 dest = unit->plan.movePath.back();
+  float normalYaw = 0.0f;
+  if (!ClassifyAttackPosition(game.SightObstacles(), dest, &normalYaw)) {
+    return "aim_gizmo_drag_from: the move does not end at an attack position (no aim gizmo)";
+  }
+  const glm::vec3 center = gfx::AimGizmoCenter(dest, normalYaw);
+  const glm::vec3 eye = *action.aimGizmoDragFrom;
+  const auto handleAim = [&] {
+    const Unit* u = game.FindUnit(action.actor);
+    return glm::vec2(ClampAttackFacing(u->plan.endFacingYaw, normalYaw),
+                     ClampAttackPitch(u->plan.endFacingPitch));
+  };
+  const glm::vec2 start = handleAim();
+  const glm::vec2 goal(ClampAttackFacing(*action.finalFacingDegrees * kDegToRad, normalYaw),
+                       ClampAttackPitch(*action.finalPitchDegrees * kDegToRad));
+  // main.cpp's grab test: the cursor ray must pass through the handle.
+  const glm::vec3 grab = gfx::AimGizmoHandle(center, start.x, start.y);
+  if (gfx::RayPointDistance(eye, grab - eye, grab) > gfx::kAimGizmoGrabRadius) {
+    return "aim_gizmo_drag_from: could not grab the gizmo handle";
+  }
+  constexpr int kSteps = 24;
+  const float goalOffset = std::remainder(goal.x - start.x, 6.28318530718f);
+  for (int i = 1; i <= kSteps; ++i) {
+    const float t = static_cast<float>(i) / kSteps;
+    const glm::vec3 cursor =
+        gfx::AimGizmoHandle(center, start.x + goalOffset * t, start.y + (goal.y - start.y) * t);
+    const glm::vec2 current = handleAim();
+    float yaw = 0.0f, pitch = 0.0f;
+    if (!gfx::AimGizmoDrag(eye, cursor - eye, center, normalYaw, &yaw, &pitch, &current)) {
+      return "aim_gizmo_drag_from: the gizmo is behind the drag eye";
+    }
+    game.SetPlannedMoveFacing(action.actor, yaw, team);
+    game.SetPlannedMovePitch(action.actor, pitch, team);
+  }
+  const glm::vec2 end = handleAim();
+  if (std::fabs(std::remainder(end.x - goal.x, 6.28318530718f)) > 0.5f * kDegToRad ||
+      std::fabs(end.y - goal.y) > 0.5f * kDegToRad) {
+    char buf[200];
+    std::snprintf(buf, sizeof(buf),
+                  "aim_gizmo_drag_from: drag ended at facing %.1f / pitch %.1f degrees, "
+                  "expected %.1f / %.1f (the handle did not follow the cursor)",
+                  end.x / kDegToRad, end.y / kDegToRad, goal.x / kDegToRad, goal.y / kDegToRad);
+    return buf;
+  }
+  return "";
 }
 
 bool ExecuteActionImpl(GameLogic& game, const Scene& scene, const ScenarioAction& action,
@@ -714,7 +779,7 @@ bool ExecuteActionImpl(GameLogic& game, const Scene& scene, const ScenarioAction
         return Fail("has no path to destination " + ToString(destination) +
                     " (unreachable, or beyond the mover's round move budget)");
       }
-      if (action.finalFacingDegrees) {
+      if (action.finalFacingDegrees && !action.aimGizmoDragFrom) {
         const float yaw = *action.finalFacingDegrees * 3.14159265f / 180.0f;
         // The player aims the ghost by dragging from the destination toward
         // the facing direction (main.cpp); show that drag end as a click.
@@ -725,7 +790,10 @@ bool ExecuteActionImpl(GameLogic& game, const Scene& scene, const ScenarioAction
       if (action.then && game.FindUnit(action.actor)->planPrefix.size() == prefixBefore) {
         return Fail("the appended move was not added to the chain");
       }
-      if (action.finalPitchDegrees) {
+      if (action.aimGizmoDragFrom) {
+        const std::string error = DragAimGizmo(game, action, actorTeam);
+        if (!error.empty()) return Fail(error);
+      } else if (action.finalPitchDegrees) {
         // The player drags the aim gizmo's intersection handle (main.cpp);
         // the game clamps to the attack arc and forces level elsewhere.
         game.SetPlannedMovePitch(action.actor,

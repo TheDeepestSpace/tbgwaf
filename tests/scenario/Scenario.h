@@ -100,6 +100,13 @@ struct ScenarioAction {
   std::optional<float> finalPitchDegrees;   // Move only: up/down look at an
                                              // attack position (issue #370);
                                              // level anywhere else.
+  // Move only (issue #584): with the final facing/pitch, drags the aim
+  // gizmo's handle there the way main.cpp does -- a cursor ray cast from
+  // this eye point through each step of the handle's path, resolved by
+  // gfx::AimGizmoDrag -- instead of calling the setters directly. The step
+  // fails unless the drag lands on the requested aim, so a camera behind
+  // the figure pins that the handle follows the cursor there.
+  std::optional<glm::vec3> aimGizmoDragFrom;
   bool expectUnreachable = false;           // Move only: `destination` must be
                                              // rejected (no walk or zipline
                                              // plan fits the budget); nothing

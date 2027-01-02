@@ -10,6 +10,8 @@
 namespace tactics {
 
 float PolygonSignedArea(const std::vector<glm::vec2>& polygon);
+// Same sum over `count` vertices read in place (no vector needed).
+float PolygonSignedArea(const glm::vec2* polygon, size_t count);
 float PolygonArea(const std::vector<glm::vec2>& polygon);
 bool PointInConvexPolygon(const glm::vec2& point, const std::vector<glm::vec2>& polygon,
                           float epsilon = 1e-4f);

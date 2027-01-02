@@ -1865,18 +1865,29 @@ std::vector<UrbanRoad> BuildUrbanRoads(uint32_t seed, const MapGeneratorConfig& 
 }
 
 // Sutherland-Hodgman against one half-plane: keeps {p : dot(n, p) >= dMin}.
-std::vector<glm::vec2> KeepSide(const std::vector<glm::vec2>& polygon, glm::vec2 n, float dMin) {
-  std::vector<glm::vec2> out;
-  for (size_t i = 0; i < polygon.size(); ++i) {
+// Reads `count` vertices and writes the clipped polygon to `out`, which must
+// hold 2 * count points (each input vertex emits at most two); returns the
+// number written. The single copy of the clip arithmetic: KeepSide and the
+// allocation-free PolygonsOverlap both call it, so they agree bit for bit.
+size_t KeepSideInto(const glm::vec2* polygon, size_t count, glm::vec2 n, float dMin,
+                    glm::vec2* out) {
+  size_t written = 0;
+  for (size_t i = 0; i < count; ++i) {
     const glm::vec2 a = polygon[i];
-    const glm::vec2 b = polygon[(i + 1) % polygon.size()];
+    const glm::vec2 b = polygon[(i + 1) % count];
     const float da = glm::dot(n, a) - dMin;
     const float db = glm::dot(n, b) - dMin;
-    if (da >= 0.0f) out.push_back(a);
+    if (da >= 0.0f) out[written++] = a;
     if ((da >= 0.0f) != (db >= 0.0f) && std::fabs(da - db) > 1e-7f) {
-      out.push_back(a + (b - a) * (da / (da - db)));
+      out[written++] = a + (b - a) * (da / (da - db));
     }
   }
+  return written;
+}
+
+std::vector<glm::vec2> KeepSide(const std::vector<glm::vec2>& polygon, glm::vec2 n, float dMin) {
+  std::vector<glm::vec2> out(2 * polygon.size());
+  out.resize(KeepSideInto(polygon.data(), polygon.size(), n, dMin, out.data()));
   return out;
 }
 
@@ -4393,14 +4404,34 @@ std::vector<glm::vec2> AccessFootprint(const TerrainAccess& access, float margin
           b + along * margin + w, a - along * margin + w};
 }
 
+// Clips `a` by every edge half-plane of `b` (KeepSide in turn) and tests the
+// remainder's area. Map generation calls this hundreds of thousands of times
+// per map, so the clip ping-pongs between two stack buffers (heap only for a
+// polygon past kInline points) instead of allocating a vector per edge. Same
+// clip sequence and arithmetic as chaining KeepSide, so the same answers.
 bool PolygonsOverlap(const std::vector<glm::vec2>& a, const std::vector<glm::vec2>& b) {
-  auto intersection = a;
+  constexpr size_t kInline = 64;
+  glm::vec2 inlineBuffers[2][kInline];
+  std::vector<glm::vec2> heapBuffers[2];
+  const auto buffer = [&](int which, size_t points) -> glm::vec2* {
+    if (points <= kInline) return inlineBuffers[which];
+    if (heapBuffers[which].size() < points) heapBuffers[which].resize(points);
+    return heapBuffers[which].data();
+  };
+  int current = 0;
+  glm::vec2* intersection = buffer(current, a.size());
+  std::copy(a.begin(), a.end(), intersection);
+  size_t count = a.size();
   for (size_t i = 0; i < b.size(); ++i) {
+    if (count == 0) return false;  // Clipping nothing leaves nothing.
     const glm::vec2 edge = b[(i + 1) % b.size()] - b[i];
     const glm::vec2 n(-edge.y, edge.x);
-    intersection = KeepSide(intersection, n, glm::dot(n, b[i]));
+    glm::vec2* next = buffer(1 - current, 2 * count);
+    count = KeepSideInto(intersection, count, n, glm::dot(n, b[i]), next);
+    intersection = next;
+    current = 1 - current;
   }
-  return intersection.size() >= 3 && PolygonArea(intersection) > 1e-4f;
+  return count >= 3 && std::fabs(PolygonSignedArea(intersection, count)) > 1e-4f;
 }
 
 // Merge blocked param intervals and return the free runs of [lo, hi].

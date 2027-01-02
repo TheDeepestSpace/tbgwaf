@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <vector>
 
@@ -461,6 +462,10 @@ class NavMesh {
   };
   std::vector<std::vector<SurfaceBlocker>> surfaceBlockers_;
   std::vector<std::vector<glm::vec2>> paddedPolygons_;
+  // Lazily filled corner-to-corner visibility for FindPolygonGroundPath,
+  // cleared by Build. Meshes with more corners (16 MB of cache) go uncached.
+  static constexpr size_t kMaxCachedSightCorners = 4096;
+  mutable std::vector<std::vector<uint8_t>> sightCache_;
   // Per padded polygon: how far inside the outline the visible face sits
   // (the pad it was expanded by; 0 for low-deck headroom blockers).
   std::vector<float> paddedPolygonPad_;

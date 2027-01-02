@@ -508,6 +508,7 @@ void NavMesh::Build(const std::vector<Obstacle>& allObstacles, const NavRegion& 
   LinkTunnelRoofs(allObstacles);
   BuildSurfaceCaches(agentRadius);
   polygonMode_ = false;
+  sightCache_.clear();
   paddedPolygons_.clear();
   paddedPolygons_.reserve(obstacles.size());
   paddedPolygonPad_.clear();
@@ -2223,6 +2224,20 @@ bool NavMesh::FindPolygonGroundPath(glm::vec3 start, glm::vec3 goal,
     return true;
   };
   const size_t n = nodes.size();
+  // Nodes 2.. are the same polygon corners on every search of this mesh, so a
+  // sight line between two of them is tested only once. Without this a search
+  // for an unreachable goal (across a river) retests its whole component.
+  const size_t corners = n - 2;
+  const bool cacheSight = corners <= kMaxCachedSightCorners;
+  if (cacheSight && sightCache_.size() != corners) sightCache_.assign(corners, {});
+  const auto sees = [&](int a, size_t b) {
+    if (!cacheSight || a < 2 || b < 2) return clear(nodes[a], nodes[b]);
+    std::vector<uint8_t>& row = sightCache_[a - 2];
+    if (row.empty()) row.resize(corners, 0);
+    uint8_t& known = row[b - 2];  // 0 untested, 1 clear, 2 blocked.
+    if (known == 0) known = clear(nodes[a], nodes[b]) ? 1 : 2;
+    return known == 1;
+  };
   std::vector<float> distance(n, std::numeric_limits<float>::infinity());
   std::vector<int> parent(n, -1);
   std::vector<char> closed(n, false);
@@ -2247,7 +2262,7 @@ bool NavMesh::FindPolygonGroundPath(glm::vec3 start, glm::vec3 goal,
       if (next == static_cast<size_t>(current) || closed[next]) continue;
       const float candidate = d + glm::distance(nodes[current], nodes[next]);
       if (candidate >= distance[next]) continue;
-      if (!clear(nodes[current], nodes[next])) continue;
+      if (!sees(current, next)) continue;
       distance[next] = candidate;
       parent[next] = current;
       open.push({candidate + glm::distance(nodes[next], goalNode), static_cast<int>(next)});

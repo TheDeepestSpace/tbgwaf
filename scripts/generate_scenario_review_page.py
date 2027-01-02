@@ -8,7 +8,7 @@ scenario present at the PR's head — new, modified, and unchanged alike —
 via the tactics_visual_tests runner, and emits a static HTML page embedding
 the videos, grouped by classification. Deleted scenarios have nothing to
 render and are listed by name only. The page is deployed into the existing
-per-PR gh-pages preview by .github/workflows/pr-preview.yml.
+per-PR gh-pages preview by .github/workflows/ci.yml (publish_scenarios).
 
 Each scenario additionally gets a third column: a human-readable breakdown
 of its YAML (camera, script; the scenario `description` goes under its name), grouped into rounds (the steps between `action: commit`
@@ -934,9 +934,9 @@ REUSE_SAFE_PREFIXES = (
 )
 REUSE_SAFE_SUFFIXES = (".md",)
 # Files inside the safe prefixes that still force a re-render: these define
-# the recording pipeline itself.
+# the recording pipeline itself (the PR half lives in ci.yml since #550).
 REUSE_UNSAFE_PATHS = {
-    ".github/workflows/pr-preview.yml",
+    ".github/workflows/ci.yml",
     ".github/workflows/scenarios-master.yml",
 }
 

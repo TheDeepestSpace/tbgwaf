@@ -991,6 +991,13 @@ const Trajectory& CachedTrajectory(const Unit& unit) {
 
 }  // namespace
 
+bool RagdollCached(const Unit& unit) {
+  for (const Trajectory& t : Cache()) {
+    if (SameKey(t, unit)) return true;
+  }
+  return false;
+}
+
 RagdollPose SampleRagdollStep(const Unit& unit, int step) {
   const std::vector<RagdollPose>& frames = CachedTrajectory(unit).frames;
   return frames[static_cast<size_t>(glm::clamp(step, 0, static_cast<int>(frames.size()) - 1))];

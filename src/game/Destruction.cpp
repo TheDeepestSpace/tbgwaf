@@ -302,6 +302,12 @@ bool UprightOf(const Obstacle& o, Upright* out) {
   if (out->len < 0.02f || out->thickness < 1e-3f || out->thickness > kMaxWallThickness) {
     return false;
   }
+  // A sharp corner's fill is not a rectangle: it fractures as a solid, or
+  // cutting it as a wall would push it back out past the neighbouring face.
+  if (o.kind == ObstacleKind::Wall && !profiled &&
+      glm::distance(f[(e + 2) % 4] - f[(e + 1) % 4], out->tv) > 0.01f) {
+    return false;
+  }
   if (o.bounds.max.y - o.bounds.min.y < 0.05f) return false;
   out->d = (f[(e + 1) % 4] - f[e]) / out->len;
   if (profiled) {
@@ -905,8 +911,7 @@ std::vector<WorldChange> PlanExplosion(const Scene& scene, const BombSpec& bomb)
     const Obstacle& o = scene.obstacles[i];
     int building = o.building;
     for (int b = 0; building < 0 && b < static_cast<int>(scene.buildings.size()); ++b) {
-      if (scene.buildings[b].obstacle == static_cast<int>(i) ||
-          scene.buildings[b].upperObstacle == static_cast<int>(i)) {
+      if (scene.buildings[b].obstacle == static_cast<int>(i)) {
         building = b;
       }
     }

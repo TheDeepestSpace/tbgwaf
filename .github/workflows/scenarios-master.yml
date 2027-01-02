@@ -24,7 +24,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # Same knobs as pr-preview.yml: scenarios per shard, and the shard cap.
+  # Same knobs as plan_scenarios in ci.yml: scenarios per shard, and the shard cap.
   SCENARIO_TARGET_PER_SHARD: "3"
   SCENARIO_MAX_SHARDS: "18"
 
@@ -105,7 +105,7 @@ jobs:
     needs: [build_runner, plan_shards]
     if: needs.plan_shards.outputs.count != '0'
     runs-on: ubuntu-latest
-    # Keep in sync with scenario_shard in pr-preview.yml (same timeout and SCENARIO_* knobs).
+    # Keep in sync with scenario_shard in ci.yml (same timeout and SCENARIO_* knobs).
     timeout-minutes: 120
     container:
       image: ghcr.io/thedeepestspace/tbgwaf-dev:latest

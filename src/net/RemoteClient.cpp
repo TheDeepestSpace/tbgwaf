@@ -14,6 +14,7 @@
 #include "game/ReproLog.h"
 #include "net/ActionApply.h"
 #include "net/SceneSpec.h"
+#include "net/SquadCodec.h"
 
 namespace tactics::net {
 
@@ -242,6 +243,7 @@ void RemoteClient::HandleStart(const Json& m) {
     scene.distantCity = tactics::BuildDistantCityByKind(seed, kind, scene.mapHalfExtent);
     tactics::ApplySpawnHints(&scene);  // Same corner spawns as the server (#226).
     scene.flag.enabled = m["ctf"].IsBool() && m["ctf"].AsBool();
+    ApplySquadsFrom(m["squads"], &scene);  // Each team's chosen guns (default if absent).
     game_->Reset(scene);
   }
   {

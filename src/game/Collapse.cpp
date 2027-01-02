@@ -125,6 +125,12 @@ bool WallFrameOf(const Obstacle& o, WallFrame* out) {
   if (out->len < 0.02f || out->thickness < 1e-3f || out->thickness > kMaxWallThickness) {
     return false;
   }
+  // A sharp corner's fill is not a rectangle: it fractures as a solid, or
+  // cutting it as a wall would push it back out past the neighbouring face.
+  if (o.kind == ObstacleKind::Wall && !profiled &&
+      glm::distance(f[(e + 2) % 4] - f[(e + 1) % 4], f[(e + 3) % 4] - f[e]) > 0.01f) {
+    return false;
+  }
   if (o.bounds.max.y - o.bounds.min.y < 0.05f) return false;
   out->d = (f[(e + 1) % 4] - f[e]) / out->len;
   return true;
@@ -241,8 +247,7 @@ Poly BuildingHull(const Scene& scene, int building) {
     const bool owned =
         o.building == building ||
         (building >= 0 && building < static_cast<int>(scene.buildings.size()) &&
-         (scene.buildings[building].obstacle == static_cast<int>(i) ||
-          scene.buildings[building].upperObstacle == static_cast<int>(i)));
+         scene.buildings[building].obstacle == static_cast<int>(i));
     if (!owned || o.dead || o.navOnly || o.kind == ObstacleKind::Rubble) continue;
     for (const glm::vec2& p : ObstacleFootprint(o)) points.push_back(p);
   }
@@ -256,8 +261,7 @@ float BuildingTop(const Scene& scene, int building) {
     const bool owned =
         o.building == building ||
         (building >= 0 && building < static_cast<int>(scene.buildings.size()) &&
-         (scene.buildings[building].obstacle == static_cast<int>(i) ||
-          scene.buildings[building].upperObstacle == static_cast<int>(i)));
+         scene.buildings[building].obstacle == static_cast<int>(i));
     if (!owned || o.dead || o.navOnly || o.kind == ObstacleKind::Rubble) continue;
     top = std::max(top, o.bounds.max.y);
   }
@@ -1120,8 +1124,7 @@ std::vector<WorldChange> PlanDestruction(const Scene& scene, const BombSpec& bom
         if (c.target >= 0 && c.target < static_cast<int>(scratch.obstacles.size())) {
           touch(into, scratch.obstacles[c.target].building);
           for (int b = 0; b < static_cast<int>(scratch.buildings.size()); ++b) {
-            if (scratch.buildings[b].obstacle == c.target ||
-                scratch.buildings[b].upperObstacle == c.target) {
+            if (scratch.buildings[b].obstacle == c.target) {
               touch(into, b);
             }
           }

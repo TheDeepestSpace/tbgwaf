@@ -253,6 +253,22 @@ bool GroundBlockingPieces(const Obstacle& obstacle, const std::vector<TerrainTun
   if (clipped) *outPieces = std::move(pieces);
   return clipped;
 }
+// The obstacle's footprint grown by `pad`. A sharp building corner's wall
+// piece (issue #301) would miter into a spike reaching metres past the corner
+// (sealing e.g. a tunnel beside it), so non-rectangular walls are also held
+// to their bounds plus the pad.
+std::vector<glm::vec2> PaddedFootprint(const Obstacle& obstacle, float pad) {
+  const std::vector<glm::vec2> f = ObstacleFootprint(obstacle);
+  std::vector<glm::vec2> out = ExpandConvexPolygon(f, pad);
+  const bool rectangle =
+      f.size() == 4 && glm::distance(f[2] - f[1], f[3] - f[0]) < 0.01f;
+  if (obstacle.kind != ObstacleKind::Wall || rectangle) return out;
+  const AABB& b = obstacle.bounds;
+  out = ClipToHalfPlane(out, {1.0f, 0.0f}, b.min.x - pad);
+  out = ClipToHalfPlane(out, {-1.0f, 0.0f}, -(b.max.x + pad));
+  out = ClipToHalfPlane(out, {0.0f, 1.0f}, b.min.z - pad);
+  return ClipToHalfPlane(out, {0.0f, -1.0f}, -(b.max.z + pad));
+}
 }  // namespace
 
 void NavMesh::Build(const std::vector<AABB>& obstacles, float mapHalfExtent, float agentRadius) {
@@ -514,8 +530,7 @@ void NavMesh::Build(const std::vector<Obstacle>& allObstacles, const NavRegion& 
   paddedPolygonPad_.clear();
   for (const Obstacle& obstacle : obstacles) {
     polygonMode_ |= !obstacle.footprint.empty();
-    paddedPolygons_.push_back(
-        ExpandConvexPolygon(ObstacleFootprint(obstacle), ObstaclePad(obstacle, agentRadius)));
+    paddedPolygons_.push_back(PaddedFootprint(obstacle, ObstaclePad(obstacle, agentRadius)));
     paddedPolygonPad_.push_back(ObstaclePad(obstacle, agentRadius));
   }
   AddLowDeckBlockers(agentRadius);

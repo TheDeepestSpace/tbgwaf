@@ -16,9 +16,10 @@ permissions:
   contents: write
   pull-requests: write
 
-# Same group as pr-preview.yml: closing cancels that PR's in-flight preview runs.
+# Same group as ci.yml's PR runs (github.workflow is "CI" there): closing
+# cancels that PR's in-flight CI run, previews included.
 concurrency:
-  group: pr-preview-${{ github.event.pull_request.number }}
+  group: CI-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:

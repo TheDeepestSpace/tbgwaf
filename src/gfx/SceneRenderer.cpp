@@ -8452,25 +8452,69 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   };
   // A move path as walk -> ride -> walk: walked stretches in `walkColor`,
   // each zipline ride in the zipline tint.
+  const glm::vec3 cameraEye(glm::inverse(view)[3]);
   const auto drawMovePath = [&](const std::vector<glm::vec3>& path,
                                 const std::vector<tactics::PathRide>& rides,
                                 const glm::vec4& walkColor) {
     const glm::vec4& rideColor = walkColor;
     unlitShader_.SetMat4("uMVP", viewProj);
     const auto drawPoints = [&](const std::vector<glm::vec3>& points, const glm::vec4& color) {
-      const std::vector<glm::vec3> lifted = liftedPath(points);
-      pathLine_.SetPoints(lifted);
-      unlitShader_.SetVec4("uColor", color);
-      pathLine_.Draw();
-      // GL line width is fixed at 1px, so thicken the path with parallel
-      // copies shifted sideways (screen-right) by a few centimetres.
-      const glm::vec3 right(view[0][0], view[1][0], view[2][0]);
-      for (const float offset : {-0.06f, -0.03f, 0.03f, 0.06f}) {
-        std::vector<glm::vec3> shifted = lifted;
-        for (glm::vec3& p : shifted) p += right * offset;
-        pathLine_.SetPoints(shifted);
-        pathLine_.Draw();
+      // One solid camera-facing ribbon (GL lines are fixed at 1px; parallel
+      // 1px copies read as several thin lines up close). Miter joins keep
+      // it one continuous strip, so translucent legs don't double-blend at
+      // the bends, and a minimum on-screen width keeps it solid far away.
+      std::vector<glm::vec3> pts;
+      for (const glm::vec3& p : liftedPath(points)) {
+        if (pts.empty() || glm::distance(pts.back(), p) > 1e-4f) pts.push_back(p);
       }
+      if (pts.size() < 2) return;
+      constexpr float kHalfWidth = 0.06f;    // World units.
+      constexpr float kMinHalfPixels = 1.5f;  // On-screen floor.
+      const float worldPerPixel = 2.0f / (proj[1][1] * static_cast<float>(std::max(height, 1)));
+      std::vector<glm::vec3> left(pts.size()), right(pts.size());
+      for (size_t i = 0; i < pts.size(); ++i) {
+        const glm::vec3 prev = i > 0 ? glm::normalize(pts[i] - pts[i - 1]) : glm::vec3(0.0f);
+        const glm::vec3 next =
+            i + 1 < pts.size() ? glm::normalize(pts[i + 1] - pts[i]) : glm::vec3(0.0f);
+        glm::vec3 tangent = prev + next;
+        float miter = 1.0f;
+        if (glm::length(tangent) < 1e-4f) {
+          tangent = next;  // Full reversal: square off.
+        } else {
+          tangent = glm::normalize(tangent);
+          if (i > 0 && i + 1 < pts.size()) {
+            miter = 1.0f / std::max(glm::dot(tangent, next), 0.5f);
+          }
+        }
+        const glm::vec3 toEye = cameraEye - pts[i];
+        glm::vec3 side = glm::cross(tangent, toEye);
+        if (glm::length(side) < 1e-6f) side = glm::cross(tangent, glm::vec3(0.0f, 1.0f, 0.0f));
+        if (glm::length(side) < 1e-6f) side = glm::vec3(1.0f, 0.0f, 0.0f);
+        side = glm::normalize(side);
+        const float half =
+            std::max(kHalfWidth, kMinHalfPixels * worldPerPixel * glm::length(toEye)) * miter;
+        left[i] = pts[i] + side * half;
+        right[i] = pts[i] - side * half;
+      }
+      std::vector<glm::vec3> tris;
+      tris.reserve((pts.size() - 1) * 6);
+      for (size_t i = 0; i + 1 < pts.size(); ++i) {
+        for (const glm::vec3& v : {left[i], right[i], right[i + 1], left[i], right[i + 1],
+                                   left[i + 1]}) {
+          tris.push_back(v);
+        }
+      }
+      pathLine_.SetPoints(tris);
+      unlitShader_.SetVec4("uColor", color);
+      const GLboolean culling = glIsEnabled(GL_CULL_FACE);
+      glDisable(GL_CULL_FACE);
+      // Same depth bias as the frontier ribbons, against z-fighting.
+      const GLboolean offset = glIsEnabled(GL_POLYGON_OFFSET_FILL);
+      glEnable(GL_POLYGON_OFFSET_FILL);
+      glPolygonOffset(-2.0f, -4.0f);
+      pathLine_.DrawTriangles();
+      if (!offset) glDisable(GL_POLYGON_OFFSET_FILL);
+      if (culling) glEnable(GL_CULL_FACE);
     };
     const auto drawRange = [&](size_t first, size_t last, const glm::vec4& color) {
       if (last <= first) return;

@@ -209,8 +209,7 @@ int main(int argc, char** argv) {
     const glm::vec2 center = (ring[0] + ring[ring.size() / 2]) * 0.5f;
     const glm::vec2 face = (ring[0] + ring[1]) * 0.5f - center;
     shot.cameraTarget = {center.x, 0.5f * (tank->y0 + tank->y1 + tank->tankRoofRise), center.y};
-    shot.yawOffset = std::atan2(face.y, face.x) - gfx::OrbitCamera{}.Yaw() +
-                     (seed == 1 ? -0.6f : 0.6f);
+    shot.yawOffset = std::atan2(face.y, face.x) - gfx::OrbitCamera{}.Yaw() - 0.6f;
     shot.thermal = shot.npr = seed == 7;
     cases.push_back(std::move(shot));
   }
@@ -528,7 +527,7 @@ int main(int argc, char** argv) {
   }
   // Building archetypes and massing (issue #151): one close-framed golden
   // per forced block character, so each archetype mix (and its parapets,
-  // roof furniture, awnings and office setbacks) is pinned on its own. Seed
+  // roof furniture and awnings) is pinned on its own. Seed
   // 7's downtown-side blocks fill the frame; the layout is identical in all
   // three, only kinds/heights/dressing differ.
   const std::pair<const char*, tactics::BlockCharacter> kCharacters[] = {

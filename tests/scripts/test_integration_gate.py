@@ -78,14 +78,14 @@ class Wiring(unittest.TestCase):
         self.assertIn("integration_tests", ci_matrix.BINARIES)
 
     def test_filming_jobs_strict_and_gated(self):
-        job = workflow("pr-preview.yml")["jobs"]["integration_video"]
+        ci = workflow("ci.yml")
+        job = ci["jobs"]["integration_video"]
         film = [s for s in job["steps"] if "tactics_integration_visual" in s.get("run", "")]
         self.assertEqual(len(film), 1)
         self.assertIn("--strict", film[0]["run"])
         self.assertFalse(film[0].get("continue-on-error"), "filming must fail the job")
         self.assertFalse(job.get("continue-on-error"))
-        cfg = json.loads((ROOT / ".github/ci-gate.json").read_text())
-        self.assertIn("integration_video", cfg["external"]["pr-preview.yml"])
+        self.assertIn("integration_video", ci["jobs"]["ci-gate"]["needs"])
 
 
 if __name__ == "__main__":

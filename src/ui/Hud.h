@@ -7,6 +7,7 @@
 // via HudActions for the caller to apply.
 
 #include <cstddef>
+#include <functional>
 #include <optional>
 #include <string>
 #include <utility>
@@ -148,10 +149,11 @@ enum class FigureTrackerState { Pending, Selected, Confirmed };
 // the marching dashes from `time` (seconds); off, both hold still.
 void DrawFigureTracker(const tactics::Unit& unit, FigureTrackerState state, bool animate,
                        double time, const PaneRect& rect, int windowHeight,
-                       const gfx::OrbitCamera& camera);
+                       const gfx::OrbitCamera& camera, int squadNumber = 0);
 
 // The exact screen rectangle (window pixels, the one DrawFigureTracker
-// draws: padded, floored, pixel-snapped, clamped to the pane) for `unit`.
+// draws: the projected bounds of the figure's posed model or ragdoll, padded,
+// floored, pixel-snapped, clamped to the pane) for `unit`.
 // False when the figure is behind the camera or entirely off the pane.
 bool FigureTrackerRect(const tactics::Unit& unit, const gfx::OrbitCamera& camera,
                        const PaneRect& rect, int windowHeight, glm::vec2* outMin,
@@ -165,7 +167,8 @@ bool FigureTrackerRect(const tactics::Unit& unit, const gfx::OrbitCamera& camera
 int PickFigureByTracker(const std::vector<tactics::Unit>& units, const gfx::OrbitCamera& camera,
                         const PaneRect& rect, int windowHeight, glm::vec2 point);
 
-// Trackers for `team`'s living figures in its own pane, plus a Pending box
+// Trackers for `team`'s living figures in its own pane, numbered 1, 2, 3 ...
+// in squad card order at their top-left corner, plus a Pending box
 // over every seen living enemy figure (`visibility` is the pane team's
 // fog-of-war set; null means fog is off and every enemy is seen). The
 // Selected/Confirmed symbology only shows while `planning`; otherwise
@@ -174,6 +177,45 @@ int PickFigureByTracker(const std::vector<tactics::Unit>& units, const gfx::Orbi
 void DrawFigureTrackers(const tactics::GameLogic& game, tactics::Team team, bool planning,
                         const PaneRect& rect, int windowHeight, const gfx::OrbitCamera& camera,
                         double time, const tactics::TeamVisibility* visibility = nullptr);
+
+// Warning triangle size in screen pixels: an odd width, so the 3 px "!"
+// cutout sits exactly on the centre column.
+constexpr float kWarningWidth = 25.0f;
+constexpr float kWarningHeight = 22.0f;
+
+// Screen-space centre of the warning triangle for an opponent figure at
+// `position` (feet): centred over the figure, just above its tracker box,
+// clamped inside the pane and snapped so the icon's edges are whole pixels;
+// false when behind the camera. Shared by DrawOpponentWarnings and the
+// visual runner's "is it drawn there" check.
+bool OpponentWarningCenter(const glm::vec3& position, const PaneRect& rect, int windowHeight,
+                           const gfx::OrbitCamera& camera, glm::vec2* center);
+
+// Warning triangles (issue #491): one screen-space icon per opponent figure
+// (GameLogic::OpponentWarnings: the live figure while in view, else its
+// last-seen spot), re-projected every frame, fixed on-screen size, drawn into
+// the background draw list so it never takes input. One solid rounded
+// triangle in the tracker green with the "!" cut out (the scene shows
+// through). A spot outside the pane is clamped to the pane edge; a spot
+// behind the camera is hidden. `visibility` as for DrawFigureTrackers.
+void DrawOpponentWarnings(const tactics::GameLogic& game, tactics::Team team,
+                          const PaneRect& rect, int windowHeight,
+                          const gfx::OrbitCamera& camera,
+                          const tactics::TeamVisibility* visibility = nullptr);
+
+// Dead-figure marks (GameLogic::DeadMarks): an X'd tracker rectangle around
+// each dead teammate's body (with its squad number) and around each dead
+// opponent's body as last seen.
+// Background draw list (no input); drawn by DrawFigureTrackers.
+void DrawDeadFigureMarks(const tactics::GameLogic& game, tactics::Team team,
+                         const PaneRect& rect, int windowHeight,
+                         const gfx::OrbitCamera& camera,
+                         const tactics::TeamVisibility* visibility = nullptr);
+
+// Entries on ImGui's style colour + style var stacks right now. Must be 0
+// at the end of every frame (each HUD push popped); the app and the visual
+// recorder check it.
+int StyleStackDepth();
 
 // Squad profile cards panel (issue #425): one press on a card this frame,
 // reported back for the caller to apply (like HudActions). `Focus` is a
@@ -223,8 +265,7 @@ struct SquadPanelLayout {
 // selected figure awaits a move destination or shoot target its card keeps
 // that row, greyed out, and confirming / cancelling stay in the in-world
 // flow (floating action menu, placed-target confirm button, keys).
-// Hovering a card puts a drone-style tracker box (square corner brackets +
-// track label) on its figure (own figures are never fogged). The order row
+// Hovering a card brightens its frame. The order row
 // is live only while `planning`; otherwise (round executing / replay /
 // commit locked, or a dead figure) it is shown greyed out -- the real-time
 // HUD is the same cards at the same size; card clicks (focus) and hover
@@ -238,7 +279,6 @@ struct SquadPanelLayout {
 // cards and their order buttons were drawn this frame (SquadPanelLayout).
 SquadPanelActions DrawSquadPanel(const tactics::GameLogic& game, tactics::Team team,
                                  bool planning, const PaneRect& rect, int windowHeight,
-                                 const gfx::OrbitCamera& camera,
                                  std::optional<bool> forceCollapsed = std::nullopt,
                                  std::optional<int> forceHoverUnit = std::nullopt,
                                  double time = 0.0, SquadPanelLayout* layout = nullptr);
@@ -266,6 +306,71 @@ TimelineActions DrawTimeline(const tactics::TurnTimeline& timeline,
                              const tactics::TimelinePlayback& playback, tactics::Team team,
                              const PaneRect& rect, int windowHeight,
                              HudLayout* layout = nullptr);
+
+// Screen box of an in-flight grenade's marker: always square, the projected
+// sphere plus a small margin. False when behind the camera or off the pane.
+bool GrenadeMarkerRect(const glm::vec3& position, const PaneRect& rect, int windowHeight,
+                       const gfx::OrbitCamera& camera, glm::vec2* outMin, glm::vec2* outMax);
+
+// Screen-space centre of the warning triangle above a grenade marker box.
+glm::vec2 GrenadeWarningCenter(const glm::vec2& boxMin, const glm::vec2& boxMax,
+                               const PaneRect& rect, int windowHeight);
+
+// Corner brackets around every grenade in GameLogic::GrenadeMarkers, plus the
+// warning triangle above an enemy's. `visibility` only selects fog on/off.
+void DrawGrenadeMarkers(const tactics::GameLogic& game, tactics::Team team, const PaneRect& rect,
+                        int windowHeight, const gfx::OrbitCamera& camera,
+                        const tactics::TeamVisibility* visibility = nullptr);
+
+// --- The in-match HUD, shared by the interactive app and the visual runner ---
+// One pane's worth of in-match HUD input. Everything the app alone owns (menu,
+// debug panel, builder, server memory, leave room, net status, debug
+// bomb/grenade markers, rotation dome) stays outside DrawMatchHud.
+struct MatchPaneParams {
+  const tactics::GameLogic* game = nullptr;  // The state this pane shows.
+  tactics::Team team = tactics::Team::Blue;
+  PaneRect rect;
+  const gfx::OrbitCamera* camera = nullptr;
+  bool planning = false;  // Figure symbology / HUD buttons live.
+  double time = 0.0;      // Animation clock (the visual runner pins 0).
+  // The pane team's fog-of-war set; null means fog is off (everything seen).
+  const tactics::TeamVisibility* visibility = nullptr;
+  HudLayout* hudLayout = nullptr;     // Filled with button positions.
+  float* roundPanelBottom = nullptr;  // Receives the Round panel's bottom edge.
+  const NetHudInfo* net = nullptr;
+  // Visual preset button (see DrawHud); null means no button.
+  const bool* lightPreset = nullptr;
+  // Squad cards panel (off by default; see DrawSquadPanel).
+  bool squadPanel = false;
+  std::optional<bool> squadForceCollapsed;
+  std::optional<int> squadForceHoverUnit;
+  SquadPanelLayout* squadLayout = nullptr;
+  // Timeline strip; drawn only when both are set.
+  const tactics::TurnTimeline* timeline = nullptr;
+  const tactics::TimelinePlayback* playback = nullptr;
+};
+
+// What the player pressed in one pane this frame, for the caller to apply.
+struct MatchPaneActions {
+  HudActions hud;
+  std::optional<SquadPanelActions> squad;  // Set only when the panel was drawn.
+  std::optional<TimelineActions> timeline;  // Set only when the strip was drawn.
+};
+
+struct MatchHudParams {
+  const MatchPaneParams* panes = nullptr;
+  int paneCount = 0;
+  int windowHeight = 0;
+  bool thermal = false;  // Sensor-green HUD style, pushed for the draws below.
+  bool thermalBlackHot = false;
+};
+
+// Draws the whole in-match HUD: per pane the figure trackers, opponent
+// warning triangles, grenade markers, HUD, squad panel and timeline, then the pane divider
+// (two panes). Pushes/pops the thermal style around it. `apply`, when given,
+// is called right after each pane is drawn with that pane's presses.
+void DrawMatchHud(const MatchHudParams& params,
+                  const std::function<void(int pane, const MatchPaneActions&)>& apply = {});
 
 // Interactive-app-only debug panel (render toggles + FPS). Not called by the
 // visual runner. `fps` is a smoothed frames-per-second value; `top` is the

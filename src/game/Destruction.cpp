@@ -125,7 +125,10 @@ glm::vec2 VertexMean(const Poly& poly) {
   return poly.empty() ? sum : sum / static_cast<float>(poly.size());
 }
 
+// An empty polygon has a degenerate bound at the origin (never poly.front()).
 void Bounds2(const Poly& poly, glm::vec2* lo, glm::vec2* hi) {
+  *lo = *hi = glm::vec2(0.0f);
+  if (poly.empty()) return;
   *lo = *hi = poly.front();
   for (const glm::vec2& p : poly) {
     *lo = glm::min(*lo, p);
@@ -324,6 +327,7 @@ bool UprightOf(const Obstacle& o, Upright* out) {
 }
 
 void FitBoundsXZ(Obstacle* o) {
+  if (o->footprint.empty()) return;  // Empty means the bounds are the footprint.
   o->bounds.min.x = o->bounds.max.x = o->footprint.front().x;
   o->bounds.min.z = o->bounds.max.z = o->footprint.front().y;
   for (const glm::vec2& v : o->footprint) {
@@ -1393,11 +1397,13 @@ std::vector<WorldChange> PlanExplosion(const Scene& scene, const BombSpec& bomb)
         continue;
       }
       const Obstacle& base = scene.obstacles[b.obstacle];
+      // An empty footprint means the rectangular bounds (issue #571).
+      const Poly baseFootprint = ObstacleFootprint(base);
       glm::vec2 lo, hi;
-      Bounds2(base.footprint, &lo, &hi);
+      Bounds2(baseFootprint, &lo, &hi);
       if (bombXZ.x < lo.x - removedRadius || bombXZ.x > hi.x + removedRadius ||
           bombXZ.y < lo.y - removedRadius || bombXZ.y > hi.y + removedRadius ||
-          Indestructible(scene, static_cast<int>(bi), base.footprint)) {
+          Indestructible(scene, static_cast<int>(bi), baseFootprint)) {
         continue;
       }
       for (size_t i = 0; i < baseOpenings; ++i) {

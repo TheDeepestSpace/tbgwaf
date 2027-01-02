@@ -1,5 +1,7 @@
 #include "gfx/FigureRig.h"
 
+#include "gfx/FigureSkin.h"
+
 #include "game/Cover.h"
 #include "gfx/FigureDimensions.h"
 #include "gfx/Ragdoll.h"
@@ -1300,6 +1302,38 @@ Figure BuildFigure(const Unit& unit) {
   }
   if (unit.carryingFlag) AppendFlag(&parts, result.world[Back], 0.6f, false);
   return result;
+}
+
+std::vector<tactics::BodyShape> FigureShapes(const Unit& unit) {
+  const Figure figure = BuildFigure(unit);
+  // The skinned body: one world box around the vertices of each dominant bone.
+  const BoneMatrices skin = SkinMatrices(figure.world);
+  std::array<tactics::AABB, BoneCount> bounds;
+  bounds.fill({glm::vec3(1e9f), glm::vec3(-1e9f)});
+  for (const SkinVertex& vertex : GetFigureSkin().vertices) {
+    tactics::AABB& box = bounds[vertex.bones[vertex.weights.y > vertex.weights.x ? 1 : 0]];
+    const glm::vec3 p = SkinPosition(vertex, skin);
+    box.min = glm::min(box.min, p);
+    box.max = glm::max(box.max, p);
+  }
+  std::vector<tactics::BodyShape> shapes;
+  for (const tactics::AABB& box : bounds) {
+    if (box.min.x > box.max.x) continue;
+    shapes.push_back({glm::scale(glm::translate(glm::mat4(1.0f), box.min), box.max - box.min),
+                      /*rounded=*/false});
+  }
+  // The attachments, weapon first (BuildFigure's order).
+  size_t first = 0;
+  if (RagdollActive(unit) && SampleRagdollGun(unit).dropped) {
+    FigureParts weapon;
+    AppendWeapon(&weapon, figure.world[Weapon], unit.weapon);
+    first = weapon.size();
+  }
+  for (size_t i = first; i < figure.attachments.size(); ++i) {
+    const FigurePart& part = figure.attachments[i];
+    shapes.push_back({part.model, part.primitive == FigurePrimitive::Rounded});
+  }
+  return shapes;
 }
 
 FigurePose BuildFigureRestPose(const Unit& unit) {

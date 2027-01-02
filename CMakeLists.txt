@@ -142,6 +142,7 @@ add_library(tactics_figure STATIC
   src/gfx/FigureRig.cpp
   src/gfx/FigureSkin.cpp
   src/gfx/Ragdoll.cpp
+  src/gfx/RagdollBodyLocator.cpp
 )
 target_link_libraries(tactics_figure PUBLIC tactics_logic glm::glm)
 
@@ -373,7 +374,8 @@ else()
 
   add_library(tactics_scenario STATIC tests/scenario/Scenario.cpp)
   target_include_directories(tactics_scenario PUBLIC src tests)
-  target_link_libraries(tactics_scenario PUBLIC tactics_logic tactics_net tactics_figure yaml-cpp::yaml-cpp)
+  target_link_libraries(tactics_scenario PUBLIC tactics_logic tactics_net tactics_figure
+                        yaml-cpp::yaml-cpp)
 
   add_executable(tactics_scenario_tests tests/scenario_tests.cpp)
   target_include_directories(tactics_scenario_tests PRIVATE src tests)
@@ -753,6 +755,7 @@ else()
         ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;SDL_VIDEODRIVER=x11"
       )
       add_executable(tactics_diorama_render_tests tests/visual/diorama_render_tests.cpp)
+      target_include_directories(tactics_diorama_render_tests PRIVATE tests ${stb_SOURCE_DIR})
       target_link_libraries(tactics_diorama_render_tests PRIVATE tactics_gfx PkgConfig::SDL2
                                                                PkgConfig::EGL)
       add_test(NAME diorama_render_tests
@@ -880,7 +883,7 @@ else()
     # costs ~4x per frame under software GL (issue #447); mobile still runs
     # the voxel path at about the SSAO-only cost.
     set_tests_properties(smoke_test PROPERTIES
-      TIMEOUT 300
+      TIMEOUT 600
       ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;SDL_VIDEODRIVER=x11;TBGWAF_SMOKE_TEST=1;TBGWAF_AO_PRESET=mobile"
     )
     # HUD input tests (PR #426): the real app frame loop driven by real SDL

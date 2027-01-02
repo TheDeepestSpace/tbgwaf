@@ -291,6 +291,7 @@ void GameLogic::ResetSightingMemory() {
     sightedLastFrame_[t].assign(unitSlots, false);
     sightingTimer_[t].assign(unitSlots, 0.0f);
   }
+  ResetDeadMarks();
   lastUnitPosition_.assign(unitSlots, glm::vec3(0.0f));
   hasLastUnitPosition_ = false;
   wasExecuting_ = false;
@@ -299,6 +300,10 @@ void GameLogic::ResetSightingMemory() {
   replayTracers_.clear();
   replayTracersSeen_ = 0;
   replayTracerRound_ = -1;
+}
+
+void GameLogic::ResetDeadMarks() {
+  for (auto& marks : deadMarks_) marks.assign(scene_.units.size(), std::nullopt);
 }
 
 void GameLogic::ClearSightings() {
@@ -410,8 +415,106 @@ void GameLogic::FoldSightingsIntoContacts() {
       m.position = s.position;
       m.moveDirection = s.moveDirection;
       m.round = round;
+      m.seenPosition = s.position;
+      m.seenRound = round;
+      m.seenDead = !s.alive;
     }
   }
+}
+
+std::vector<GameLogic::OpponentWarning> GameLogic::OpponentWarnings(
+    Team viewingTeam, const tactics::TeamVisibility* visibility) const {
+  std::vector<OpponentWarning> out;
+  const int t = static_cast<int>(viewingTeam);
+  const bool executing = mode_ == InputMode::Executing;
+  for (const Unit& unit : scene_.units) {
+    if (unit.team == viewingTeam || unit.id < 0 ||
+        static_cast<size_t>(unit.id) >= contacts_[t].size()) {
+      continue;
+    }
+    LastContact m = contacts_[t][unit.id];
+    const auto& samples = sightings_[t][unit.id];
+    if (!samples.empty()) {  // Live/last-turn sightings are newer than folded ones.
+      m.seenPosition = samples.back().position;
+      m.seenRound = executing ? roundNumber_ : roundNumber_ - 1;
+      m.seenDead = !samples.back().alive;
+    }
+    // A seen body ends the warning even if the unit reads alive again (a
+    // networked client is told nothing about a body out of view).
+    const bool bodySeen = static_cast<size_t>(unit.id) < deadMarks_[t].size() &&
+                          deadMarks_[t][unit.id].has_value();
+    if (m.seenRound < 0 || m.seenDead || bodySeen) continue;
+    const bool inView = !visibility || visibility->UnitVisible(unit.id);
+    if (!unit.alive && inView) continue;
+    // In view: follow the figure itself every frame, not the sample cadence.
+    if (unit.alive && inView) m.seenPosition = unit.position;
+    const int age = roundNumber_ - m.seenRound;
+    float alpha = 1.0f;
+    if (age > kWarningTurns) {
+      if (age > kWarningTurns + 1 || executing) continue;
+      alpha = 1.0f - std::clamp(fadeClock_ / constants::kGhostFadeDuration, 0.0f, 1.0f);
+      if (alpha <= 0.0f) continue;
+    }
+    out.push_back({unit.id, m.seenPosition, alpha});
+  }
+  return out;
+}
+
+namespace {
+GameLogic::BodyLocator& BodyLocatorHook() {
+  static GameLogic::BodyLocator locator;
+  return locator;
+}
+}  // namespace
+
+void GameLogic::SetBodyLocator(BodyLocator locator) { BodyLocatorHook() = std::move(locator); }
+
+GameLogic::BodySighting GameLogic::LocateBody(const Unit& body, Team viewer,
+                                              const TeamVisibility& visibility) const {
+  if (const BodyLocator& locator = BodyLocatorHook()) {
+    return locator(*this, body, viewer, visibility);
+  }
+  BodySighting b;
+  b.visible = body.team == viewer || visibility.UnitVisible(body.id);
+  b.position = body.position;
+  if (body.knockdownElapsed >= 0.0f && body.knockdownDrop > 0.0f) {
+    // Free fall from the kill spot, as far as the drop goes.
+    constexpr float kGravity = 9.81f;
+    const float t = body.knockdownElapsed;
+    b.position.y -= std::min(body.knockdownDrop, 0.5f * kGravity * t * t);
+  }
+  return b;
+}
+
+void GameLogic::UpdateDeadMarks(Team viewer, const TeamVisibility& visibility) {
+  const int t = static_cast<int>(viewer);
+  for (const Unit& unit : scene_.units) {
+    if (unit.alive || unit.team == viewer || unit.id < 0 ||
+        static_cast<size_t>(unit.id) >= deadMarks_[t].size()) {
+      continue;
+    }
+    const BodySighting b = LocateBody(unit, viewer, visibility);
+    if (b.visible) deadMarks_[t][unit.id] = DeadMark{unit.id, b.position, b.shapes};
+  }
+}
+
+std::vector<GameLogic::DeadMark> GameLogic::DeadMarks(
+    Team viewingTeam, const tactics::TeamVisibility* visibility) const {
+  std::vector<DeadMark> out;
+  const int t = static_cast<int>(viewingTeam);
+  const TeamVisibility none;
+  for (const Unit& unit : scene_.units) {
+    if (unit.id < 0) continue;
+    // Own bodies, and every body with fog off, are marked live.
+    if (!unit.alive && (unit.team == viewingTeam || !visibility)) {
+      BodySighting b = LocateBody(unit, viewingTeam, none);
+      out.push_back({unit.id, b.position, std::move(b.shapes)});
+    } else if (unit.team != viewingTeam && static_cast<size_t>(unit.id) < deadMarks_[t].size() &&
+               deadMarks_[t][unit.id]) {
+      out.push_back(*deadMarks_[t][unit.id]);
+    }
+  }
+  return out;
 }
 
 std::optional<GameLogic::LastContact> GameLogic::LastKnownContact(Team viewingTeam,
@@ -473,7 +576,10 @@ void GameLogic::UpdateSightingMemory(float dtSeconds) {
   const bool executing = mode_ == InputMode::Executing;
   if (replayGhosts_) StepReplayGhosts(dtSeconds);
   if (executing && !wasExecuting_ && !replayGhosts_) {
-    // A new turn starts: last turn's ghosts are gone, entries re-sample.
+    // A new turn starts: last turn's ghosts are gone (entries re-sample), but
+    // what they taught each team is kept -- the commit path folds them, a
+    // snapshot-fed mirror only gets here.
+    FoldSightingsIntoContacts();
     ClearSightings();
   }
   if (executing) {
@@ -487,6 +593,7 @@ void GameLogic::UpdateSightingMemory(float dtSeconds) {
     const Team viewer = static_cast<Team>(t);
 
     const TeamVisibility visibility = ComputeVisibility(viewer);
+    UpdateDeadMarks(viewer, visibility);
     for (const Unit& unit : scene_.units) {
       if (unit.team == viewer || unit.id < 0 ||
           static_cast<size_t>(unit.id) >= sightings_[t].size()) {
@@ -3694,6 +3801,17 @@ const ThrowPreview& GameLogic::CachedThrowFor(const Unit& thrower, const glm::ve
 bool GameLogic::GrenadePointVisibleTo(Team team, const glm::vec3& position) const {
   return IsPointVisibleToTeam(team, position, scene_.units, sightObstacles_,
                               scene_.walkSurfaces, scene_.ground);
+}
+
+std::vector<GameLogic::GrenadeMarker> GameLogic::GrenadeMarkers(Team viewingTeam,
+                                                               bool fogActive) const {
+  std::vector<GrenadeMarker> out;
+  for (const GameSnapshot::Grenade& grenade : grenadeViews_) {
+    const bool enemy = grenade.team != viewingTeam;
+    if (enemy && fogActive && !GrenadePointVisibleTo(viewingTeam, grenade.position)) continue;
+    out.push_back({grenade.thrower, grenade.position, enemy});
+  }
+  return out;
 }
 
 void GameLogic::RefreshGrenadeViews() {

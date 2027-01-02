@@ -22,8 +22,7 @@ def repo(ci_needs="a, b", cfg=None, other=OTHER):
     (d / ".github/workflows/other.yml").write_text(other)
     (d / ".github/workflows/push.yml").write_text(PUSH_ONLY)
     base = {"gate_workflow": "ci.yml", "gate_job": "ci-gate",
-            "external": {"other.yml": ["build"]},
-            "excluded": {"other.yml:deploy": "deploys"}}
+            "excluded": {"other.yml:build": "builds", "other.yml:deploy": "deploys"}}
     (d / ".github/ci-gate.json").write_text(json.dumps(cfg or base))
     return d
 
@@ -37,13 +36,20 @@ class Test(unittest.TestCase):
         self.assertEqual(len(errs), 1)
         self.assertIn("ci.yml:b", errs[0])
 
-    def test_new_external_job_unlisted(self):
+    def test_new_job_in_other_workflow_unlisted(self):
         errs = cg.check(repo(other=OTHER + "  extra: {runs-on: x}\n"))
-        self.assertTrue(any("other.yml:extra" in e for e in errs))
+        self.assertEqual(len(errs), 1)
+        self.assertIn("other.yml:extra", errs[0])
+        self.assertIn("move it into ci.yml", errs[0])
+
+    def test_gate_workflow_job_can_be_excluded(self):
+        cfg = {"gate_workflow": "ci.yml", "gate_job": "ci-gate",
+               "excluded": {"ci.yml:b": "publishes", "other.yml:build": "x", "other.yml:deploy": "x"}}
+        self.assertEqual(cg.check(repo(ci_needs="a", cfg=cfg)), [])
 
     def test_allowlisted_job_ok_and_needs_reason(self):
-        cfg = {"gate_workflow": "ci.yml", "gate_job": "ci-gate", "external": {"other.yml": ["build"]},
-               "excluded": {"other.yml:deploy": " "}}
+        cfg = {"gate_workflow": "ci.yml", "gate_job": "ci-gate",
+               "excluded": {"other.yml:build": "x", "other.yml:deploy": " "}}
         errs = cg.check(repo(cfg=cfg))
         self.assertEqual(len(errs), 1)
         self.assertIn("no reason", errs[0])
@@ -57,14 +63,14 @@ class Test(unittest.TestCase):
         self.assertTrue(any("unknown job 'gone'" in e for e in errs))
 
     def test_gated_and_excluded(self):
-        cfg = {"gate_workflow": "ci.yml", "gate_job": "ci-gate", "external": {"other.yml": ["build", "deploy"]},
-               "excluded": {"other.yml:deploy": "x"}}
+        cfg = {"gate_workflow": "ci.yml", "gate_job": "ci-gate",
+               "excluded": {"ci.yml:a": "x", "other.yml:build": "x", "other.yml:deploy": "x"}}
         self.assertTrue(any("both" in e for e in cg.check(repo(cfg=cfg))))
 
-    def test_job_name_matching(self):
-        self.assertTrue(cg.job_matches("scenario_shard (3)", "scenario_shard"))
-        self.assertTrue(cg.job_matches("ci_image / build", "ci_image"))
-        self.assertFalse(cg.job_matches("ci_image2", "ci_image"))
+    def test_external_config_rejected(self):
+        cfg = {"gate_workflow": "ci.yml", "gate_job": "ci-gate", "external": {"other.yml": ["build"]},
+               "excluded": {"other.yml:build": "x", "other.yml:deploy": "x"}}
+        self.assertTrue(any("'external' is no longer supported" in e for e in cg.check(repo(cfg=cfg))))
 
     def test_real_repo_is_clean(self):
         self.assertEqual(cg.check(Path(__file__).resolve().parents[2]), [])

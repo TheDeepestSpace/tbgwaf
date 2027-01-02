@@ -460,6 +460,48 @@ void TestWallCoverAndCollision() {
 // figure leans on it (tall flat cover), on the brink above it gets nothing,
 // and beside a ramp cut or a stair's landing end the face turns a corner
 // the figure can peek around.
+// Tunnel mouths: the face ends at each portal, so a figure at its foot just
+// beside the mouth peeks around the corner into the bore. The bore's side
+// walls stop at the portal; running on past it they stood out of the face
+// as an unseen fin that refused the peek.
+void TestTunnelMouthPeek() {
+  int corners = 0;
+  for (const uint32_t seed : {70u, 72u}) {
+    currentSeed = seed;
+    const Scene s = GenerateUrbanMap(seed, TerrainConfig());
+    NavMesh nav;
+    nav.Build(s.obstacles, s.mapHalfExtent, constants::kAgentRadius, &s.ground, &s.walkSurfaces,
+              &s.terrainTunnels);
+    for (const TerrainTunnel& tunnel : s.terrainTunnels) {
+      const glm::vec2 dir = glm::normalize(glm::vec2(tunnel.exit.x - tunnel.entrance.x,
+                                                     tunnel.exit.z - tunnel.entrance.z));
+      // Each portal's two bore corners lie on the face; `out` leaves the bore.
+      const struct { glm::vec2 a, b, out; } portals[2] = {
+          {tunnel.bore[0], tunnel.bore[3], -dir}, {tunnel.bore[1], tunnel.bore[2], dir}};
+      for (const auto& portal : portals) {
+        for (const bool first : {true, false}) {
+          const glm::vec2 corner = first ? portal.a : portal.b;
+          const glm::vec2 away = glm::normalize(corner - (first ? portal.b : portal.a));
+          glm::vec2 front(-away.y, away.x);  // Off the face, in front of the mouth.
+          if (glm::dot(front, portal.out) < 0.0f) front = -front;
+          const glm::vec2 p = corner + away * 0.4f + front * 0.4f;
+          if (!InsidePlayableArea(s, p.x, p.y, 3.0f) || !nav.IsWalkable(p.x, p.y)) continue;
+          const glm::vec3 feet(p.x, s.ground.HeightAt(p.x, p.y), p.y);
+          CHECK(ClassifyCover(s.obstacles, feet).kind == CoverKind::Tactical);
+          bool peek = false;
+          for (const PeekOption& o : PeekOptions(s.obstacles, feet)) {
+            if (o.side == kPeekOver) continue;
+            peek |= glm::dot(glm::vec2(std::cos(o.stepYaw), std::sin(o.stepYaw)), -away) > 0.5f;
+          }
+          CHECK(peek);
+          ++corners;
+        }
+      }
+    }
+  }
+  CHECK(corners >= 8);
+}
+
 void TestLevelFacesAreCover() {
   currentSeed = 7;
   const Scene s = GenerateUrbanMap(7, TerrainConfig());
@@ -1346,6 +1388,7 @@ int main(int argc, char** argv) {
       TBG_TEST(TestReachability_16),
       TBG_TEST(TestWallCoverAndCollision),
       TBG_TEST(TestLevelFacesAreCover),
+      TBG_TEST(TestTunnelMouthPeek),
       TBG_TEST(TestHighwayTerrainInterplay),
       TBG_TEST(TestHighwayProfilesOverLevels),
       TBG_TEST(TestStreetsKeepClearOfLevels),

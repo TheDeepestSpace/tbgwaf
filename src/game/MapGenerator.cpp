@@ -4859,12 +4859,14 @@ void EmitTerrainCliffs(Scene* scene, const CityPlan& city, const MapGeneratorCon
   // Thin unseen walls along both sides give collision/LOS the same shell.
   for (const TerrainTunnelSpec& tunnel : terrain.tunnels) {
     const std::vector<glm::vec2> bore = tunnel.Bore(terrain.walls);
-    const std::vector<glm::vec2> floorZone = tunnel.FloorZone(terrain.walls);
     if (bore.size() != 4) continue;
     scene->terrainCutouts.push_back(bore);
     const glm::vec2 across(-tunnel.dir.y, tunnel.dir.x);
-    navWall(floorZone[0], floorZone[1], across * 0.6f, -across * 0.6f);
-    navWall(floorZone[3], floorZone[2], -across * 0.6f, across * 0.6f);
+    // Portal to portal only: the floor zone's apron reaches past each portal,
+    // and a wall there would stick out of the face as an unseen fin that
+    // blocks peeking around the mouth's corner.
+    navWall(bore[0], bore[1], across * 0.6f, -across * 0.6f);
+    navWall(bore[3], bore[2], -across * 0.6f, across * 0.6f);
 
     TerrainTunnel out;
     out.bore = bore;

@@ -290,9 +290,8 @@ void LitTriangleMesh::SetMesh(const std::vector<Vertex>& vertices,
   }
   glBindVertexArray(vao_);
   // New vertices invalidate any previously set bevel boxes; the attributes
-  // fall back to the zero generic value (no bevel) until SetBevelBoxes.
-  glDisableVertexAttribArray(5);
-  glDisableVertexAttribArray(6);
+  // fall back to the zero generic value (no bevel) until SetBevelVertices.
+  for (GLuint location = 5; location <= 9; ++location) glDisableVertexAttribArray(location);
   glBindBuffer(GL_ARRAY_BUFFER, vbo_);
   glBufferData(GL_ARRAY_BUFFER, vertices.size() * sizeof(Vertex), vertices.data(),
                GL_STATIC_DRAW);
@@ -302,23 +301,26 @@ void LitTriangleMesh::SetMesh(const std::vector<Vertex>& vertices,
   glBindVertexArray(0);
 }
 
-void LitTriangleMesh::SetBevelBoxes(const std::vector<BevelBox>& boxes) {
+void LitTriangleMesh::SetBevelVertices(const std::vector<BevelVertex>& bevel) {
   glBindVertexArray(vao_);
-  if (boxes.empty()) {
-    glDisableVertexAttribArray(5);
-    glDisableVertexAttribArray(6);
+  if (bevel.empty()) {
+    for (GLuint location = 5; location <= 9; ++location) glDisableVertexAttribArray(location);
     glBindVertexArray(0);
     return;
   }
   if (!bevelVbo_) glGenBuffers(1, &bevelVbo_);
   glBindBuffer(GL_ARRAY_BUFFER, bevelVbo_);
-  glBufferData(GL_ARRAY_BUFFER, boxes.size() * sizeof(BevelBox), boxes.data(), GL_STATIC_DRAW);
+  glBufferData(GL_ARRAY_BUFFER, bevel.size() * sizeof(BevelVertex), bevel.data(),
+               GL_STATIC_DRAW);
+  // 5: the four edge distances; 6..9: each edge's adjacent normal + cap.
   glEnableVertexAttribArray(5);
-  glVertexAttribPointer(5, 4, GL_FLOAT, GL_FALSE, sizeof(BevelBox),
-                        reinterpret_cast<void*>(offsetof(BevelBox, a)));
-  glEnableVertexAttribArray(6);
-  glVertexAttribPointer(6, 4, GL_FLOAT, GL_FALSE, sizeof(BevelBox),
-                        reinterpret_cast<void*>(offsetof(BevelBox, b)));
+  glVertexAttribPointer(5, 4, GL_FLOAT, GL_FALSE, sizeof(BevelVertex),
+                        reinterpret_cast<void*>(offsetof(BevelVertex, distance)));
+  for (GLuint i = 0; i < 4; ++i) {
+    glEnableVertexAttribArray(6 + i);
+    glVertexAttribPointer(6 + i, 4, GL_BYTE, GL_TRUE, sizeof(BevelVertex),
+                          reinterpret_cast<void*>(offsetof(BevelVertex, edge) + 4 * i));
+  }
   glBindVertexArray(0);
 }
 

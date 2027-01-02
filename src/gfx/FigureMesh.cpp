@@ -16,12 +16,12 @@ void SkinVertex(inout vec4 p, inout vec3 n) {}
 }
 
 std::string FigureVertexShader(const char* source) {
-  // Locations 0..6 belong to the static lit meshes. A uniform branch keeps
+  // Locations 0..9 belong to the static lit meshes. A uniform branch keeps
   // the same lighting, shadow coordinates and AO outputs for both paths.
   return "#version 300 es\nuniform mat4 uBones[" + std::to_string(BoneCount) + R"(];
 uniform bool uSkinned;
-layout(location = 7) in vec2 aBones;
-layout(location = 8) in vec2 aWeights;
+layout(location = 10) in vec2 aBones;
+layout(location = 11) in vec2 aWeights;
 mat4 SkinMatrix() {
   return uBones[int(aBones.x)] * aWeights.x + uBones[int(aBones.y)] * aWeights.y;
 }
@@ -55,8 +55,8 @@ void FigureMesh::Init() {
   };
   attribute(0, 3, GL_FLOAT, offsetof(SkinVertex, position));
   attribute(1, 3, GL_FLOAT, offsetof(SkinVertex, normal));
-  attribute(7, 2, GL_UNSIGNED_BYTE, offsetof(SkinVertex, bones));
-  attribute(8, 2, GL_FLOAT, offsetof(SkinVertex, weights));
+  attribute(10, 2, GL_UNSIGNED_BYTE, offsetof(SkinVertex, bones));
+  attribute(11, 2, GL_FLOAT, offsetof(SkinVertex, weights));
   glGenBuffers(1, &indices_);
   glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indices_);
   solidCount_ = static_cast<GLsizei>(skin.triangles.size());

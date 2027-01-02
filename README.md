@@ -294,18 +294,36 @@ to the backdrop, so the ghost stays in the same tonal range as the world
 behind it instead of reading as flat white patches that flip with the
 camera angle (PR #448 review).
 
-**Soft block edges (issue #448).** Building and obstacle blocks shade with a
-small edge bevel: within a constant world-space radius of a block edge the
-fragment normal turns toward the adjacent face, following a rounded-edge
-falloff, so edges catch light, shadow and AO softly instead of ending in
-hard cube seams (the geometry itself stays a hard prism -- silhouettes are
-unchanged). It applies in both the normal and the AO view; figures, spheres
-and torn fracture pieces are untouched. The debug panel's **Edge bevel**
-checkbox (on by default via the AO quality presets) carries a radius slider
-(default 0.06 m, up to 0.25 m) and a strength slider; off restores the
-legacy hard-edge output bit-exactly. The visual runner's `--bevel on|off`
-flag overrides it for before/after sweeps, and the `edge_bevel_corner`
-scenario pins a building-corner close-up of the default-on look.
+**Soft block edges (issues #448, #507).** Building and obstacle blocks shade
+with a small edge bevel: within a constant world-space radius of a block
+edge the fragment normal turns toward the adjacent face, following a
+rounded-edge falloff, so edges catch light, shadow and AO softly instead of
+ending in hard cube seams (the geometry itself stays a hard prism --
+silhouettes are unchanged). Only true edges bevel: at mesh build every edge
+of every block (any convex footprint, fractured profile pieces, and massing
+details such as roof parapets) is probed just outside its two faces, and an
+edge where a neighbour continues the surface (flush blocks, a slab under a
+parapet), covers a face (the ground, a block resting on it) or forms an
+inside corner stays hard. Where a face is buried against a neighbour that
+shares the edge -- the mitered joints of a wraparound parapet or facade
+corner -- the edge bevels toward the neighbour's face instead, so the
+merged outline's corner is rounded. The same rules cover the meshes that are
+not single prisms -- facade trim and storefronts, balconies and rails, window
+frames and reveals, door openings, decks, ramps, stairs and beams, terrain,
+street props and debris -- whose edges are found from their triangles.
+Triangles are cut where an edge ends so it never shades on into a covered
+stretch. Pavement kerbs (they alias into dotted lines), distant scenery,
+flat decals, figures and trees stay hard. The shader gets per-vertex distances
+to the (up to four) nearest exposed edges, see `gfx/BlockBevel.h`; a world
+change re-probes only the blocks near what changed. It applies in both the
+normal and the AO view; figures and spheres are untouched.
+The debug panel's **Edge bevel** checkbox (on by default via the AO
+quality presets) carries a radius slider (default 0.06 m, up to 0.25 m)
+and a strength slider; off restores the legacy hard-edge output
+bit-exactly. The visual runner's `--bevel on|off` flag overrides it for
+before/after sweeps; the `edge_bevel_corner` scenario pins a
+building-corner close-up of the default-on look and `edge_bevel_roof_wrap`
+a wraparound roof over a multi-block facade.
 
 **Debug → Diorama** adds a soft vignette and shallow depth of field to
 the current view. It starts on and works with AO and NPR enabled

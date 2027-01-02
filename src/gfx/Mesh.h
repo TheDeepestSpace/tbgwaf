@@ -8,6 +8,8 @@
 #include <GLES3/gl3.h>
 #include <glm/glm.hpp>
 
+#include "gfx/BlockBevel.h"
+
 namespace gfx {
 
 // Read-only per-frame render counters for the interactive debug panel.
@@ -123,16 +125,10 @@ class LitTriangleMesh {
     glm::vec3 pos;
     glm::vec3 normal;
   };
-  // The block box a vertex belongs to, for the soft edge bevel (issue
-  // #448): `a` = box center (world) + the box's local U axis x component,
-  // `b` = half extents along (U, world Y, V) + the U axis z component, U
-  // being a unit direction in the world XZ plane (so yawed rectangular
-  // pieces keep their frame). Zero half extents (the default) mark
-  // non-block geometry, which keeps hard edges.
-  struct BevelBox {
-    glm::vec4 a{0.0f};
-    glm::vec4 b{0.0f};
-  };
+  // Per-vertex soft edge bevel data (issue #507, see gfx/BlockBevel.h):
+  // the distances to and adjacent-face normals of the exposed block edges
+  // nearest the vertex's triangle. All zero (the default) keeps hard edges.
+  using BevelVertex = gfx::BevelVertex;
   void Init();
   void Destroy();
   void SetMesh(const std::vector<Vertex>& vertices, const std::vector<GLuint>& indices);
@@ -147,16 +143,16 @@ class LitTriangleMesh {
   void SetChunkedMesh(const std::vector<Vertex>& vertices, const std::vector<GLuint>& indices,
                       int gridCells, const std::vector<int>* triangleGroups = nullptr,
                       size_t firstDetailIndex = SIZE_MAX);
-  // Optional per-vertex bevel boxes (issue #448), parallel to the vertices
+  // Optional per-vertex bevel data (issue #507), parallel to the vertices
   // of the last SetMesh/SetChunkedMesh (which reorder only indices, never
   // vertices). Kept out of Vertex on purpose: only block meshes (obstacles,
   // the faded shells) pay the extra buffer, while terrain, pavement,
   // facades and every dynamic mesh stay at the compact layout, with
-  // attribute locations 5/6 disabled so the shader reads the all-zero
+  // attribute locations 5..9 disabled so the shader reads the all-zero
   // generic value = no bevel. Each SetMesh/SetChunkedMesh drops the bevel
-  // data again, so a rebuilt mesh can never pair stale boxes with new
+  // data again, so a rebuilt mesh can never pair stale data with new
   // vertices. An empty vector just disables the attributes.
-  void SetBevelBoxes(const std::vector<BevelBox>& boxes);
+  void SetBevelVertices(const std::vector<BevelVertex>& bevel);
   // Optional one-byte material per vertex, separate from the common
   // position/normal buffer. Meshes without it read zero at location 2.
   void SetMaterials(const std::vector<uint8_t>& materials);
@@ -206,7 +202,7 @@ class LitTriangleMesh {
   GLuint vao_ = 0;
   GLuint vbo_ = 0;
   GLuint ebo_ = 0;
-  GLuint bevelVbo_ = 0;  // Lazily created by SetBevelBoxes.
+  GLuint bevelVbo_ = 0;  // Lazily created by SetBevelVertices.
   GLsizei indexCount_ = 0;
   glm::vec3 boundsMin_{0.0f}, boundsMax_{0.0f};
   GLuint materials_ = 0;

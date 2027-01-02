@@ -1,4 +1,5 @@
 #include "gfx/SceneRenderer.h"
+#include "gfx/BlockGeometry.h"
 #include "gfx/BuildingExterior.h"
 #include "gfx/StreetFixtureMesh.h"
 
@@ -153,9 +154,7 @@ constexpr float kOccluderFadeOpacity = 0.5f;
 // rather than one uniform ghost. A floor slab that itself hides a probe (a
 // figure on the storey under it) keeps the shell opacity.
 constexpr float kInteriorFadeOpacity = 0.8f;
-// Walk surfaces (decks, ramps, floors) are drawn as slabs this thick under
-// their top plane; matches the gameplay LOS check (LineOfSightClear).
-constexpr float kDeckThickness = 0.45f;
+using tactics::kDeckThickness;
 // Spacing of the visibility probes laid along paths and across the movement
 // frontier. Finer spacing catches narrower slivers of hidden overlay at the
 // cost of more camera raycasts per frame.
@@ -259,12 +258,16 @@ void main() {
 const char* kLitVertexShaderSrc = R"(
 layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec3 aNormal;
-// Block box of the soft edge bevel (issue #448), already in world space:
-// center.xyz + U-axis x, half extents (U, Y, V) + U-axis z. Zero half
-// extents (the default, and the generic attribute value for meshes without
-// these arrays) mark non-block geometry, which keeps hard edges.
-layout(location = 5) in vec4 aBevelA;
-layout(location = 6) in vec4 aBevelB;
+// Soft edge bevel (issue #507, gfx/BlockBevel.h): signed in-face distance
+// to up to four exposed block edges, and per edge the outward normal of the
+// face across it (xyz) and its radius cap / 0.25 m (w). An edge without a
+// normal (all zero, or the (0, 0, 0, 1) generic attribute value of meshes
+// without these arrays) is unused, so non-block geometry keeps hard edges.
+layout(location = 5) in vec4 aBevelDist;
+layout(location = 6) in vec4 aBevelEdge0;
+layout(location = 7) in vec4 aBevelEdge1;
+layout(location = 8) in vec4 aBevelEdge2;
+layout(location = 9) in vec4 aBevelEdge3;
 uniform mat4 uMVP;
 uniform mat4 uModel;
 uniform mat4 uLightSpaceMatrix;
@@ -278,8 +281,11 @@ out vec2 vWallUv;
 out vec3 vWorldPos;
 out vec3 vWorldNormal;
 out vec4 vLightSpacePos;
-out vec4 vBevelA;
-out vec4 vBevelB;
+out vec4 vBevelDist;
+flat out vec4 vBevelEdge0;
+flat out vec4 vBevelEdge1;
+flat out vec4 vBevelEdge2;
+flat out vec4 vBevelEdge3;
 void main() {
   vec4 position = vec4(aPos, 1.0);
   vec3 normal = aNormal;
@@ -291,8 +297,11 @@ void main() {
   vWorldPos = world.xyz;
   vWorldNormal = transpose(inverse(mat3(uModel))) * normal;
   vLightSpacePos = uLightSpaceMatrix * world;
-  vBevelA = aBevelA;
-  vBevelB = aBevelB;
+  vBevelDist = aBevelDist;
+  vBevelEdge0 = aBevelEdge0;
+  vBevelEdge1 = aBevelEdge1;
+  vBevelEdge2 = aBevelEdge2;
+  vBevelEdge3 = aBevelEdge3;
   gl_Position = uMVP * position;
 }
 )";
@@ -306,8 +315,11 @@ in vec2 vWallUv;
 in vec3 vWorldPos;
 in vec3 vWorldNormal;
 in vec4 vLightSpacePos;
-in vec4 vBevelA;
-in vec4 vBevelB;
+in vec4 vBevelDist;
+flat in vec4 vBevelEdge0;
+flat in vec4 vBevelEdge1;
+flat in vec4 vBevelEdge2;
+flat in vec4 vBevelEdge3;
 uniform vec4 uColor;
 // Soft block-edge bevel (issue #448): radius in world metres (constant
 // whatever the block's scale; 0 = off, the legacy hard edges bit-exactly)
@@ -491,32 +503,30 @@ vec4 WithBoundary(vec4 color) {
   return vec4(mix(rgb, uHazeColor, haze), color.a);
 }
 
-// Soft, chamfered-looking block edges (issue #448): within uBevelRadius of
-// a block edge, follow the surface normal of the block's box with its edges
-// rounded at that radius -- the normal turns toward the adjacent face, so
+// Soft, chamfered-looking block edges (issues #448, #507): within
+// uBevelRadius of an exposed block edge the normal turns toward the face
+// across it -- reaching the two faces' bisector at the edge itself -- so
 // edges catch light, shadow and AO softly while the geometry stays a hard
-// prism. The box comes in per vertex (vBevelA/vBevelB: center, half extents
-// along its local U/Y/V axes, U a unit XZ direction for yawed pieces); zero
-// half extents mark non-block geometry (ground, figures, debris prisms),
-// which keeps hard edges. uBevelStrength blends between the hard and the
-// rounded normal.
+// prism. Only true edges carry data: seams against a flush neighbour,
+// inside (concave) corners and hidden edges were dropped on the CPU (see
+// gfx/BlockBevel.h), as was everything that is not a block (ground,
+// figures, debris), so those stay hard. For a right-angled box edge this is
+// exactly the rounded-box normal #448 used. uBevelStrength blends between
+// the hard and the rounded normal.
+vec3 BevelEdgeTerm(vec4 edge, float dist) {
+  float cap = edge.w * 0.25;  // gfx::kBevelMaxRadius.
+  // A disabled attribute reads (0, 0, 0, 1): no normal means no edge.
+  if (cap <= 0.0 || dot(edge.xyz, edge.xyz) < 0.25) return vec3(0.0);
+  float r = min(uBevelRadius, cap);
+  return normalize(edge.xyz) * clamp(1.0 - dist / r, 0.0, 1.0);
+}
+
 vec3 BevelNormal(vec3 n) {
   if (uBevelRadius <= 0.0 || uBevelStrength <= 0.0) return n;
-  vec3 h = vBevelB.xyz;
-  if (h.x <= 0.0 || h.y <= 0.0 || h.z <= 0.0) return n;
-  // Thin pieces cap the radius so opposite faces never share a bevel.
-  float r = min(uBevelRadius, min(h.x, min(h.y, h.z)) * 0.95);
-  if (r <= 0.0) return n;
-  vec2 u = vec2(vBevelA.w, vBevelB.w);  // The box's U axis in world XZ.
-  vec3 d = vWorldPos - vBevelA.xyz;
-  vec3 p = vec3(dot(d.xz, u), d.y, dot(d.xz, vec2(-u.y, u.x)));
-  vec3 q = abs(p) - (h - vec3(r));
-  vec3 rounded = max(q, vec3(0.0));
-  float len = length(rounded);
-  if (len < 1e-5) return n;
-  vec3 soft = sign(p) * (rounded / len);
-  vec3 world = vec3(soft.x * u.x - soft.z * u.y, soft.y, soft.x * u.y + soft.z * u.x);
-  return normalize(mix(n, world, uBevelStrength));
+  vec3 turn = BevelEdgeTerm(vBevelEdge0, vBevelDist.x) + BevelEdgeTerm(vBevelEdge1, vBevelDist.y) +
+              BevelEdgeTerm(vBevelEdge2, vBevelDist.z) + BevelEdgeTerm(vBevelEdge3, vBevelDist.w);
+  if (dot(turn, turn) < 1e-10) return n;
+  return normalize(mix(n, normalize(n + turn), uBevelStrength));
 }
 
 // `normal` is the shading normal (the terminator must match the diffuse
@@ -1086,19 +1096,6 @@ void DrawBoxLit(const Shader& shader, const CubeMesh& cube, const glm::mat4& vie
   DrawBoxLitModel(shader, cube, viewProj, lightSpaceMatrix, model, color);
 }
 
-// Bevel box for a dynamic CubeMesh draw of an axis-aligned block (issue
-// #448): CubeMesh VAOs carry no bevel arrays, so attribute locations 5/6
-// fall back to the generic current values set here. That state is global
-// (not per-VAO), so ClearCubeBevel must follow the draw -- its zero half
-// extents are what keep every other CubeMesh/SphereMesh draw unbevelled.
-void SetCubeBevel(const glm::vec3& minCorner, const glm::vec3& size) {
-  const glm::vec3 center = minCorner + 0.5f * size;
-  glVertexAttrib4f(5, center.x, center.y, center.z, 1.0f);
-  glVertexAttrib4f(6, 0.5f * size.x, 0.5f * size.y, 0.5f * size.z, 0.0f);
-}
-
-void ClearCubeBevel() { glVertexAttrib4f(6, 0.0f, 0.0f, 0.0f, 0.0f); }
-
 void DrawBoxDepth(const Shader& shader, const CubeMesh& cube, const glm::mat4& lightSpaceMatrix,
                   const glm::vec3& minCorner, const glm::vec3& size) {
   const glm::mat4 model =
@@ -1230,141 +1227,9 @@ StreetPropParts BuildStreetPropParts(const tactics::StreetProp& prop) {
 }
 
 
-// A quad from corner `a` spanned by `right` and `up`, facing up-cross-right
-// (the clockwise-outward winding the scene meshes use throughout).
-void AppendQuad(glm::vec3 a, glm::vec3 right, glm::vec3 up, LitVertices* vertices,
-                std::vector<GLuint>* indices) {
-  const glm::vec3 n = glm::normalize(glm::cross(up, right));
-  const GLuint i = static_cast<GLuint>(vertices->size());
-  vertices->insert(vertices->end(), {{a, n}, {a + right, n}, {a + right + up, n}, {a + up, n}});
-  indices->insert(indices->end(), {i, i + 1, i + 2, i, i + 2, i + 3});
-}
 
-// One wall face of a prism (edge a->b, heights lo..hi) minus the `holes`
-// rectangles (u0, y0, u1, y1 along the edge): recessed facade openings
-// (doors, factory windows) show their niche instead of a flat wall. The
-// face is split into vertical strips at every hole edge; each strip emits
-// the wall pieces between the holes stacked inside it.
-void AppendWallFaceWithHoles(glm::vec2 a, glm::vec2 b, float lo, float hi,
-                             const std::vector<glm::vec4>& holes, LitVertices* vertices,
-                             std::vector<GLuint>* indices) {
-  const float len = glm::distance(a, b);
-  if (len < 1e-4f) return;
-  const glm::vec2 dir = (b - a) / len;
-  const glm::vec3 right(dir.x, 0.0f, dir.y);
-  constexpr float kEps = 1e-3f;
-  std::vector<float> cuts{0.0f, len};
-  for (const glm::vec4& h : holes) {
-    cuts.push_back(glm::clamp(h.x, 0.0f, len));
-    cuts.push_back(glm::clamp(h.z, 0.0f, len));
-  }
-  std::sort(cuts.begin(), cuts.end());
-  const auto rect = [&](float u0, float u1, float y0, float y1) {
-    if (u1 - u0 < kEps || y1 - y0 < kEps) return;
-    const glm::vec2 p = a + dir * u0;
-    AppendQuad(glm::vec3(p.x, y0, p.y), right * (u1 - u0), glm::vec3(0.0f, y1 - y0, 0.0f),
-               vertices, indices);
-  };
-  for (size_t i = 0; i + 1 < cuts.size(); ++i) {
-    const float u0 = cuts[i], u1 = cuts[i + 1];
-    if (u1 - u0 < kEps) continue;
-    std::vector<glm::vec2> spans;  // y-ranges the holes cover in this strip.
-    for (const glm::vec4& h : holes) {
-      if (h.x <= u0 + kEps && h.z >= u1 - kEps) {
-        spans.emplace_back(glm::clamp(h.y, lo, hi), glm::clamp(h.w, lo, hi));
-      }
-    }
-    std::sort(spans.begin(), spans.end(),
-              [](const glm::vec2& p, const glm::vec2& q) { return p.x < q.x; });
-    float y = lo;
-    for (const glm::vec2& s : spans) {
-      rect(u0, u1, y, s.x);
-      y = std::max(y, s.y);
-    }
-    rect(u0, u1, y, hi);
-  }
-}
 
-// A fractured wall piece with a wall-plane silhouette (Obstacle::profile):
-// the convex (u, y) polygon extruded through the wall's thickness, so the
-// drawn torn edges match the gameplay raycast exactly.
-void AppendProfilePiece(const tactics::Obstacle& obstacle, LitVertices* vertices,
-                        std::vector<GLuint>* indices) {
-  const std::vector<glm::vec2>& fp = obstacle.footprint;
-  const std::vector<glm::vec2>& profile = obstacle.profile;
-  const glm::vec2 a = fp[0];
-  const glm::vec2 ab = fp[1] - a;
-  const float len = glm::length(ab);
-  if (len < 1e-5f) return;
-  const glm::vec2 d = ab / len;
-  const glm::vec2 tv = fp[3] - fp[0];
-  auto at = [&](const glm::vec2& p, float side) {
-    const glm::vec2 xz = a + d * p.x + tv * side;
-    return glm::vec3(xz.x, p.y, xz.y);
-  };
-  auto triangle = [&](glm::vec3 p, glm::vec3 q, glm::vec3 r, glm::vec3 normal) {
-    AppendTriangle(p, q, r, normal, vertices, indices);
-  };
-  const glm::vec3 outNormal(d.y, 0.0f, -d.x);  // As AppendPolygonPrism's faces.
-  // Both wall faces (the profile polygon is CCW seen from the +normal side).
-  for (size_t i = 1; i + 1 < profile.size(); ++i) {
-    triangle(at(profile[0], 0.0f), at(profile[i], 0.0f), at(profile[i + 1], 0.0f), outNormal);
-    triangle(at(profile[0], 1.0f), at(profile[i + 1], 1.0f), at(profile[i], 1.0f), -outNormal);
-  }
-  // The rim: one quad per profile edge, through the thickness.
-  for (size_t i = 0; i < profile.size(); ++i) {
-    const glm::vec2 p = profile[i], q = profile[(i + 1) % profile.size()];
-    const glm::vec3 p0 = at(p, 0.0f), q0 = at(q, 0.0f);
-    const glm::vec3 p1 = at(p, 1.0f), q1 = at(q, 1.0f);
-    const glm::vec2 edge = q - p;
-    const float edgeLen = glm::length(edge);
-    if (edgeLen < 1e-6f) continue;
-    // Edge normal in the wall plane (outward for a CCW profile), to world.
-    const glm::vec2 n2(edge.y / edgeLen, -edge.x / edgeLen);
-    const glm::vec3 normal = glm::normalize(glm::vec3(d.x, 0.0f, d.y) * n2.x +
-                                            glm::vec3(0.0f, 1.0f, 0.0f) * n2.y);
-    triangle(p0, q1, q0, normal);  // Clockwise outward, as the prism faces.
-    triangle(p0, p1, q1, normal);
-  }
-}
 
-// `holesPerEdge` (optional, indexed like the footprint's edges) cuts the
-// listed opening rectangles out of the wall faces; see
-// AppendWallFaceWithHoles. Box-bounds obstacles never carry openings.
-void AppendPolygonPrism(const tactics::Obstacle& obstacle, LitVertices* vertices,
-                        std::vector<GLuint>* indices,
-                        const std::vector<std::vector<glm::vec4>>* holesPerEdge = nullptr) {
-  if (obstacle.profile.size() >= 3 && obstacle.footprint.size() == 4) {
-    AppendProfilePiece(obstacle, vertices, indices);
-    return;
-  }
-  const std::vector<glm::vec2> polygon = tactics::ObstacleFootprint(obstacle);
-  auto triangle = [&](glm::vec3 a, glm::vec3 b, glm::vec3 c, glm::vec3 normal) {
-    AppendTriangle(a, b, c, normal, vertices, indices);
-  };
-  const float lo = obstacle.bounds.min.y, hi = obstacle.bounds.max.y;
-  for (size_t i = 1; i + 1 < polygon.size(); ++i) {
-    triangle({polygon[0].x, hi, polygon[0].y}, {polygon[i].x, hi, polygon[i].y},
-             {polygon[i + 1].x, hi, polygon[i + 1].y}, {0.0f, 1.0f, 0.0f});
-    triangle({polygon[0].x, lo, polygon[0].y}, {polygon[i + 1].x, lo, polygon[i + 1].y},
-             {polygon[i].x, lo, polygon[i].y}, {0.0f, -1.0f, 0.0f});
-  }
-  for (size_t i = 0; i < polygon.size(); ++i) {
-    const glm::vec2 a = polygon[i], b = polygon[(i + 1) % polygon.size()];
-    if (holesPerEdge && i < holesPerEdge->size() && !(*holesPerEdge)[i].empty() &&
-        !obstacle.footprint.empty()) {
-      AppendWallFaceWithHoles(a, b, lo, hi, (*holesPerEdge)[i], vertices, indices);
-      continue;
-    }
-    const glm::vec2 edge = glm::normalize(b - a);
-    const glm::vec3 normal(edge.y, 0.0f, -edge.x);
-    const glm::vec3 a0(a.x, lo, a.y), a1(a.x, hi, a.y);
-    const glm::vec3 b0(b.x, lo, b.y), b1(b.x, hi, b.y);
-    const GLuint j = static_cast<GLuint>(vertices->size());
-    vertices->insert(vertices->end(), {{a0, normal}, {b0, normal}, {b1, normal}, {a1, normal}});
-    indices->insert(indices->end(), {j, j + 1, j + 2, j, j + 2, j + 3});
-  }
-}
 
 // A debris chunk's prism at launch (a fracture cell of a wall or slab), as
 // the shape every client derives from the Debris piece. The caller poses it
@@ -1430,309 +1295,16 @@ void AppendWallLongFaces(const tactics::Obstacle& obstacle, LitVertices* vertice
   }
 }
 
-// --- Facade openings as pane extrusions (issue #152 follow-up) ---------------
-//
-// Windows carry a rectangular frame extruded out of the wall (plus an
-// exterior sill on some residential buildings); doors and factory-style
-// commercial windows are pushed into the building body instead: the wall
-// face gets a real hole (see AppendWallFaceWithHoles) lined with reveal
-// faces, the leaf/glazing sits at the back of the niche, and factory
-// windows add a grid of mullion bars. Offices keep flatter, thinner frames
-// over their full-floor ribbon glazing. All of it stays visual-only: the
-// gameplay Obstacle prism is untouched.
 
-// The opening's frame on its wall: `base` is the world point at (u=0, y=0),
-// `right` runs along the edge, `normal` points out of the wall.
-struct OpeningBasis {
-  glm::vec3 base{0.0f};
-  glm::vec3 right{0.0f};
-  glm::vec3 normal{0.0f};
-  bool valid = false;
-};
 
-OpeningBasis OpeningBasisFor(const tactics::Scene& scene,
-                             const tactics::FacadeOpening& opening) {
-  OpeningBasis basis;
-  // The wall edge: the opening's own once its prism was fractured (it then
-  // sits on the pieces left standing), else read off the prism's footprint.
-  glm::vec2 a, b;
-  if (opening.u1 <= opening.u0 || opening.y1 <= opening.y0 ||
-      !tactics::FacadeOpeningEdge(scene, opening, &a, &b)) {
-    return basis;
-  }
-  const float len = glm::length(b - a);
-  if (len < 1e-4f) return basis;
-  const glm::vec2 dir = (b - a) / len;
-  basis.base = glm::vec3(a.x, 0.0f, a.y);
-  basis.right = glm::vec3(dir.x, 0.0f, dir.y);
-  basis.normal = glm::vec3(dir.y, 0.0f, -dir.x);  // Outward, as AppendPolygonPrism.
-  basis.valid = true;
-  return basis;
-}
 
-// How the opening is built, decided from its kind and building archetype.
-struct PaneStyle {
-  bool recessed = false;  // Pushed into the wall instead of extruded from it.
-  float depth = 0.0f;     // Extrusion out of / recess into the wall.
-  float bar = 0.0f;       // Frame bar width (0: no frame, doors).
-  bool sill = false;      // Exterior sill under the window.
-  int gridU = 1, gridV = 1;  // Mullion grid panes (factory windows).
-};
 
-PaneStyle PaneStyleFor(const tactics::Scene& scene, const tactics::FacadeOpening& opening) {
-  if (opening.kind == tactics::FacadeOpening::Kind::Door) return {true, 0.22f, 0.0f, false, 1, 1};
-  tactics::BuildingKind kind = tactics::BuildingKind::Residential;
-  if (opening.building >= 0 && opening.building < static_cast<int>(scene.buildings.size())) {
-    kind = scene.buildings[opening.building].kind;
-  }
-  // Stable per-building draw for the touches that only some buildings get
-  // (residential sills, a factory window's mullion grid).
-  uint32_t h = static_cast<uint32_t>(opening.building) * 2654435761u;
-  h ^= h >> 16;
-  switch (kind) {
-    case tactics::BuildingKind::Residential:
-      return {false, 0.09f, 0.08f, (h % 100u) < 55u, 1, 1};
-    case tactics::BuildingKind::MixedUse:
-    case tactics::BuildingKind::Civic:
-      return {false, 0.09f, 0.08f, false, 1, 1};
-    case tactics::BuildingKind::Office:  // Flatter, thinner ribbon framing.
-    case tactics::BuildingKind::Garage:
-      return {false, 0.03f, 0.05f, false, 1, 1};
-    case tactics::BuildingKind::Commercial: {  // Factory-style grid panes.
-      constexpr int kGrids[4][2] = {{3, 3}, {4, 4}, {3, 4}, {4, 3}};
-      const int* grid = kGrids[h % 4u];
-      return {true, 0.16f, 0.06f, false, grid[0], grid[1]};
-    }
-  }
-  return {false, 0.09f, 0.08f, false, 1, 1};
-}
 
-bool OpeningRecessed(const tactics::Scene& scene, const tactics::FacadeOpening& opening) {
-  return PaneStyleFor(scene, opening).recessed;
-}
 
-// An enterable building's doorway is a real gap in its walls (cut by
-// EmitHollowBuilding); its Door record exists so the see-through pass can
-// outline it like the windows, and must get no pane geometry or recessed
-// niche — a leaf at the back of a niche would plug the open doorway.
-bool OpeningIsRealGap(const tactics::Scene& scene, const tactics::FacadeOpening& opening) {
-  return opening.kind == tactics::FacadeOpening::Kind::Door && opening.building >= 0 &&
-         opening.building < static_cast<int>(scene.buildings.size()) &&
-         scene.buildings[opening.building].enterable;
-}
 
-// A box in the opening's wall frame: u along the edge, y up, d along the
-// outward normal (negative reaches into the wall). `skipBack` leaves out the
-// -normal face when it rests flush against the wall.
-void AppendOpeningBox(const OpeningBasis& f, float u0, float u1, float y0, float y1, float d0,
-                      float d1, bool skipBack, LitVertices* vertices,
-                      std::vector<GLuint>* indices) {
-  if (u1 - u0 < 1e-4f || y1 - y0 < 1e-4f || d1 - d0 < 1e-4f) return;
-  const auto at = [&](float u, float y, float d) {
-    return f.base + f.right * u + glm::vec3(0.0f, y, 0.0f) + f.normal * d;
-  };
-  const glm::vec3 U = f.right * (u1 - u0);
-  const glm::vec3 Y(0.0f, y1 - y0, 0.0f);
-  const glm::vec3 D = f.normal * (d1 - d0);
-  AppendQuad(at(u0, y0, d1), U, Y, vertices, indices);                    // Front.
-  if (!skipBack) AppendQuad(at(u1, y0, d0), -U, Y, vertices, indices);    // Back.
-  AppendQuad(at(u0, y0, d0), D, Y, vertices, indices);                    // Left.
-  AppendQuad(at(u1, y0, d1), -D, Y, vertices, indices);                   // Right.
-  AppendQuad(at(u0, y1, d1), U, -D, vertices, indices);                   // Top.
-  AppendQuad(at(u0, y0, d0), U, D, vertices, indices);                    // Bottom.
-}
 
-// One facade opening's geometry for `part`; see the section comment above
-// for the shapes per kind.
-void AppendFacadeOpening(const tactics::Scene& scene, const tactics::FacadeOpening& opening,
-                         LitVertices* vertices, std::vector<GLuint>* indices) {
-  if (OpeningIsRealGap(scene, opening)) return;
-  const OpeningBasis f = OpeningBasisFor(scene, opening);
-  if (!f.valid) return;
-  const PaneStyle style = PaneStyleFor(scene, opening);
-  const float u0 = opening.u0, u1 = opening.u1, y0 = opening.y0, y1 = opening.y1;
-  const auto quad = [&](float qu0, float qu1, float qy0, float qy1, float d) {
-    const glm::vec3 a = f.base + f.right * qu0 + glm::vec3(0.0f, qy0, 0.0f) + f.normal * d;
-    AppendQuad(a, f.right * (qu1 - qu0), glm::vec3(0.0f, qy1 - qy0, 0.0f), vertices, indices);
-  };
-  if (style.recessed && opening.detached) {
-    // Its prism was fractured: the standing pieces have no niche cut for it,
-    // so the pane and its mullions sit flush on the wall face instead.
-    const float bar = style.bar;
-    for (int i = 1; i < style.gridU; ++i) {
-      const float u = u0 + (u1 - u0) * static_cast<float>(i) / style.gridU;
-      AppendOpeningBox(f, u - 0.5f * bar, u + 0.5f * bar, y0, y1, 0.0f, 0.05f, true, vertices,
-                       indices);
-    }
-    for (int i = 1; i < style.gridV; ++i) {
-      const float y = y0 + (y1 - y0) * static_cast<float>(i) / style.gridV;
-      AppendOpeningBox(f, u0, u1, y - 0.5f * bar, y + 0.5f * bar, 0.0f, 0.05f, true, vertices,
-                       indices);
-    }
-    quad(u0, u1, y0, y1, 0.015f);
-    return;
-  }
-  if (style.recessed) {
-    const float d = style.depth;
-    {
-      // Reveal faces lining the niche, wound to face into it.
-      const glm::vec3 Y(0.0f, y1 - y0, 0.0f);
-      const glm::vec3 U = f.right * (u1 - u0);
-      const glm::vec3 D = f.normal * d;
-      AppendQuad(f.base + f.right * u0 + glm::vec3(0.0f, y0, 0.0f), -D, Y, vertices, indices);
-      AppendQuad(f.base + f.right * u1 + glm::vec3(0.0f, y0, 0.0f) - D, D, Y, vertices, indices);
-      AppendQuad(f.base + f.right * u0 + glm::vec3(0.0f, y1, 0.0f) - D, U, D, vertices, indices);
-      AppendQuad(f.base + f.right * u0 + glm::vec3(0.0f, y0, 0.0f), U, -D, vertices, indices);
-      // Factory windows: mullion bars gridding the glazing at the niche back.
-      const float bar = style.bar;
-      for (int i = 1; i < style.gridU; ++i) {
-        const float u = u0 + (u1 - u0) * static_cast<float>(i) / style.gridU;
-        AppendOpeningBox(f, u - 0.5f * bar, u + 0.5f * bar, y0, y1, -d, -d + 0.10f, true,
-                         vertices, indices);
-      }
-      for (int i = 1; i < style.gridV; ++i) {
-        const float y = y0 + (y1 - y0) * static_cast<float>(i) / style.gridV;
-        AppendOpeningBox(f, u0, u1, y - 0.5f * bar, y + 0.5f * bar, -d, -d + 0.10f, true,
-                         vertices, indices);
-      }
-    }
-    quad(u0, u1, y0, y1, -d);  // Back of the niche.
-    return;
-  }
-  // Extruded frame: four bars ringing the rect, emitted as one ring (its
-  // front, outer and inner faces) rather than four boxes, whose butted
-  // faces would only be hidden inside it. Frames are most of a city's
-  // facade triangles, so the 24 instead of 40 per window add up.
-  const float bar = std::min({style.bar, 0.25f * (y1 - y0), 0.25f * (u1 - u0)});
-  if (bar > 1e-3f) {
-    const float d = style.depth;
-    const auto at = [&](float u, float y, float depth) {
-      return f.base + f.right * u + glm::vec3(0.0f, y, 0.0f) + f.normal * depth;
-    };
-    const glm::vec3 D = f.normal * d;
-    const glm::vec3 U = f.right * (u1 - u0), innerU = f.right * (u1 - u0 - 2.0f * bar);
-    const glm::vec3 Y(0.0f, y1 - y0, 0.0f), innerY(0.0f, y1 - y0 - 2.0f * bar, 0.0f);
-    const glm::vec3 barU = f.right * bar, barY(0.0f, bar, 0.0f);
-    AppendQuad(at(u0, y0, d), U, barY, vertices, indices);                    // Front: bottom bar,
-    AppendQuad(at(u0, y1 - bar, d), U, barY, vertices, indices);              // top bar,
-    AppendQuad(at(u0, y0 + bar, d), barU, innerY, vertices, indices);         // left bar,
-    AppendQuad(at(u1 - bar, y0 + bar, d), barU, innerY, vertices, indices);   // right bar.
-    AppendQuad(at(u0, y0, 0.0f), U, D, vertices, indices);                    // Outer: bottom,
-    AppendQuad(at(u0, y1, d), U, -D, vertices, indices);                      // top,
-    AppendQuad(at(u0, y0, 0.0f), D, Y, vertices, indices);                    // left,
-    AppendQuad(at(u1, y0, d), -D, Y, vertices, indices);                      // right.
-    AppendQuad(at(u0 + bar, y0 + bar, d), innerU, -D, vertices, indices);     // Inner: bottom,
-    AppendQuad(at(u0 + bar, y1 - bar, 0.0f), innerU, D, vertices, indices);   // top,
-    AppendQuad(at(u0 + bar, y0 + bar, d), -D, innerY, vertices, indices);     // left,
-    AppendQuad(at(u1 - bar, y0 + bar, 0.0f), D, innerY, vertices, indices);   // right.
-    if (style.sill) {
-      AppendOpeningBox(f, u0 - 0.08f, u1 + 0.08f, y0 - 0.08f, y0, 0.0f, 0.14f, true, vertices,
-                       indices);
-    }
-  }
-}
 
-// Unnormalised polygon normal (Newell), so collinear leading vertices --
-// fracture cells have plenty -- cannot zero it the way a cross product of the
-// first three vertices does (a NaN normal made the drawn floor top vanish).
-glm::vec3 PolygonNormal(const std::vector<glm::vec3>& polygon) {
-  glm::vec3 n(0.0f);
-  for (size_t i = 0; i < polygon.size(); ++i) {
-    const glm::vec3& a = polygon[i];
-    const glm::vec3& b = polygon[(i + 1) % polygon.size()];
-    n.x += (a.y - b.y) * (a.z + b.z);
-    n.y += (a.z - b.z) * (a.x + b.x);
-    n.z += (a.x - b.x) * (a.y + b.y);
-  }
-  return n;
-}
 
-// `hiddenEdges[i]` (optional) skips the side wall under polygon edge i, for
-// edges butted against a neighbouring slab: the wall would only show as a
-// seam, most visibly through the faded see-through pass.
-void AppendSurfacePatch(const std::vector<glm::vec3>& polygon, float thickness,
-                        LitVertices* vertices, std::vector<GLuint>* indices,
-                        const std::vector<char>* hiddenEdges = nullptr) {
-  if (polygon.size() < 3) return;
-  glm::vec3 topNormal = PolygonNormal(polygon);
-  if (glm::length(topNormal) < 1e-9f) return;
-  topNormal = glm::normalize(topNormal);
-  if (topNormal.y < 0.0f) topNormal = -topNormal;
-  auto triangle = [&](glm::vec3 a, glm::vec3 b, glm::vec3 c, glm::vec3 normal) {
-    AppendTriangle(a, b, c, normal, vertices, indices);
-  };
-  for (size_t i = 1; i + 1 < polygon.size(); ++i) {
-    triangle(polygon[0], polygon[i], polygon[i + 1], topNormal);
-    if (thickness > 0.0f) {
-      triangle(polygon[0] - glm::vec3(0, thickness, 0),
-               polygon[i + 1] - glm::vec3(0, thickness, 0),
-               polygon[i] - glm::vec3(0, thickness, 0), -topNormal);
-    }
-  }
-  if (thickness > 0.0f) {
-    for (size_t i = 0; i < polygon.size(); ++i) {
-      if (hiddenEdges && (*hiddenEdges)[i]) continue;
-      const glm::vec3 a = polygon[i], b = polygon[(i + 1) % polygon.size()];
-      glm::vec3 normal = glm::cross(b - a, glm::vec3(0, -1, 0));
-      if (glm::length(normal) > 1e-6f) normal = glm::normalize(normal);
-      triangle(a, b - glm::vec3(0, thickness, 0), b, normal);
-      triangle(a, a - glm::vec3(0, thickness, 0), b - glm::vec3(0, thickness, 0), normal);
-    }
-  }
-}
-
-// Steps drawn over a stair flight (WalkSurface::stair, roadmap 5.5): the
-// flight is a sloped quad whose two lowest vertices form the bottom edge and
-// two highest the top edge. Each step is a flat tread at the slope's height
-// at its upper end, a vertical riser at its lower end and two side
-// triangles, so a sawtooth sits on the slab that movement actually follows.
-// Non-quads (or flat patches) fall back to nothing extra.
-void AppendStairSteps(const std::vector<glm::vec3>& quad, LitVertices* vertices,
-                      std::vector<GLuint>* indices) {
-  if (quad.size() != 4) return;
-  // Pair the vertices: bottom edge = the two lowest, top edge = the rest,
-  // matched so the two side rails do not cross.
-  std::vector<int> order = {0, 1, 2, 3};
-  std::sort(order.begin(), order.end(), [&](int a, int b) { return quad[a].y < quad[b].y; });
-  glm::vec3 b0 = quad[order[0]], b1 = quad[order[1]];
-  glm::vec3 t0 = quad[order[2]], t1 = quad[order[3]];
-  const float rise = 0.5f * (t0.y + t1.y) - 0.5f * (b0.y + b1.y);
-  if (rise < 0.1f) return;
-  if (glm::distance(b0, t0) + glm::distance(b1, t1) > glm::distance(b0, t1) + glm::distance(b1, t0)) {
-    std::swap(t0, t1);
-  }
-  constexpr float kRiser = 0.19f;
-  const int steps = std::max(1, static_cast<int>(std::lround(rise / kRiser)));
-  const glm::vec3 along0 = t0 - b0, along1 = t1 - b1;  // Lower to upper rail.
-  glm::vec3 across = b1 - b0;
-  const glm::vec3 up(0.0f, 1.0f, 0.0f);
-  glm::vec3 forward = glm::normalize(glm::vec3(along0.x + along1.x, 0.0f, along0.z + along1.z));
-  if (glm::dot(glm::cross(across, forward), up) < 0.0f) {
-    // Make (across, forward, up) right-handed so faces wind outward.
-    std::swap(b0, b1);
-    std::swap(t0, t1);
-    across = -across;
-  }
-  auto tri = [&](glm::vec3 a, glm::vec3 b, glm::vec3 c, glm::vec3 n) {
-    AppendTriangle(a, b, c, n, vertices, indices);
-  };
-  for (int i = 0; i < steps; ++i) {
-    const float s0 = static_cast<float>(i) / steps, s1 = static_cast<float>(i + 1) / steps;
-    // Slope points at the step's lower and upper ends on both rails.
-    const glm::vec3 lo0 = b0 + (t0 - b0) * s0, lo1 = b1 + (t1 - b1) * s0;
-    const glm::vec3 hi0 = b0 + (t0 - b0) * s1, hi1 = b1 + (t1 - b1) * s1;
-    const float treadY = 0.5f * (hi0.y + hi1.y);
-    const glm::vec3 r0(lo0.x, treadY, lo0.z), r1(lo1.x, treadY, lo1.z);  // Riser top corners.
-    // Tread (up), riser (facing down the flight), two side triangles.
-    tri(r0, r1, glm::vec3(hi1.x, treadY, hi1.z), up);
-    tri(r0, glm::vec3(hi1.x, treadY, hi1.z), glm::vec3(hi0.x, treadY, hi0.z), up);
-    tri(lo0, r1, r0, -forward);
-    tri(lo0, lo1, r1, -forward);
-    const glm::vec3 side = glm::normalize(across);
-    tri(lo1, glm::vec3(hi1.x, treadY, hi1.z), r1, side);   // Right side (b1 rail).
-    tri(lo0, r0, glm::vec3(hi0.x, treadY, hi0.z), -side);  // Left side (b0 rail).
-  }
-}
 
 void BuildSurfacePatch(const std::vector<glm::vec3>& polygon, float thickness,
                        LitTriangleMesh* mesh, const std::vector<char>* hiddenEdges = nullptr) {
@@ -1742,86 +1314,6 @@ void BuildSurfacePatch(const std::vector<glm::vec3>& polygon, float thickness,
   mesh->SetMesh(vertices, indices);
 }
 
-void AppendTankFittings(const tactics::MassingDetail& tank, LitVertices* vertices,
-                        std::vector<GLuint>* indices) {
-  const auto& ring = tank.footprint;
-  const glm::vec2 center = (ring[0] + ring[ring.size() / 2]) * 0.5f;
-  const float height = tank.y1 - tank.y0;
-  // The hoops get closer together towards the bottom of the drum.
-  tactics::Obstacle hoop;
-  for (const auto& p : ring) hoop.footprint.push_back(center + (p - center) * 1.04f);
-  for (float t : {0.04f, 0.16f, 0.32f, 0.53f, 0.76f}) {
-    hoop.bounds.min.y = tank.y0 + height * t;
-    hoop.bounds.max.y = hoop.bounds.min.y + 0.035f;
-    AppendPolygonPrism(hoop, vertices, indices);
-  }
-  // Overhanging eave and shallow conical lid.
-  for (auto& p : hoop.footprint) p += (p - center) * 0.05f;
-  hoop.bounds.min.y = tank.y1 - 0.055f;
-  hoop.bounds.max.y = tank.y1;
-  AppendPolygonPrism(hoop, vertices, indices);
-  const glm::vec3 apex(center.x, tank.y1 + tank.tankRoofRise, center.y);
-  const auto rim = [&](size_t i) {
-    const auto& p = hoop.footprint[i % ring.size()];
-    return glm::vec3(p.x, tank.y1, p.y);
-  };
-  for (size_t i = 0; i < ring.size(); ++i) {
-    const auto a = rim(i), b = rim(i + 1);
-    AppendTriangle(a, b, apex, glm::normalize(glm::cross(apex - a, b - a)), vertices, indices);
-  }
-
-  // Raised vent at the peak.
-  for (auto& p : hoop.footprint) p = center + (p - center) * 0.09f;
-  hoop.bounds.min.y = apex.y - 0.06f;
-  hoop.bounds.max.y = apex.y + 0.07f;
-  AppendPolygonPrism(hoop, vertices, indices);
-
-  // A short service ladder, mounted off the first facet to clear the hoops.
-  const glm::vec2 mid = (ring[0] + ring[1]) * 0.5f;
-  const glm::vec2 dir = glm::normalize(ring[1] - ring[0]);
-  const OpeningBasis face{{mid.x, 0, mid.y}, {dir.x, 0, dir.y}, {dir.y, 0, -dir.x}, true};
-  for (float x : {-0.17f, 0.17f}) {
-    AppendOpeningBox(face, x - 0.02f, x + 0.02f, tank.y0, tank.y1 + 0.12f,
-                     0.08f, 0.12f, false, vertices, indices);
-    for (float y : {tank.y0 + 0.1f, tank.y1 - 0.1f}) {
-      AppendOpeningBox(face, x - 0.02f, x + 0.02f, y, y + 0.04f, -0.04f, 0.08f,
-                       true, vertices, indices);
-    }
-  }
-  for (float y = tank.y0 + 0.22f; y < tank.y1; y += 0.25f) {
-    AppendOpeningBox(face, -0.15f, 0.15f, y, y + 0.03f, 0.085f, 0.115f, false, vertices, indices);
-  }
-}
-
-void AppendMassingPrism(const tactics::MassingDetail& detail, LitVertices* vertices,
-                        std::vector<GLuint>* indices) {
-  if (detail.top.size() == detail.footprint.size() && detail.top.size() >= 3 &&
-      detail.depth > 0.0f) {
-    AppendSurfacePatch(detail.top, detail.depth, vertices, indices);
-    return;
-  }
-  if (detail.footprint.size() < 3 || detail.y1 <= detail.y0) return;
-  tactics::Obstacle prism;
-  prism.footprint = detail.footprint;
-  prism.bounds.min.y = detail.y0;
-  prism.bounds.max.y = detail.y1;
-  AppendPolygonPrism(prism, vertices, indices);
-}
-
-// Keep the lid and fittings out of the FOV depth maps. Sight tests use
-// the drum alone, while lighting and the see-through pass use the full mesh.
-void AppendMassingDetail(const tactics::MassingDetail& detail, LitVertices* vertices,
-                         std::vector<GLuint>* indices, std::vector<uint8_t>* materials = nullptr) {
-  const size_t start = vertices->size();
-  AppendMassingPrism(detail, vertices, indices);
-  if (detail.tankRoofRise <= 0 || detail.dead) return;
-  if (materials) {
-    materials->resize(start, 0);
-    materials->resize(vertices->size(), static_cast<uint8_t>(Finish::Copper));
-  }
-  AppendTankFittings(detail, vertices, indices);
-  if (materials) materials->resize(vertices->size(), static_cast<uint8_t>(Finish::Iron));
-}
 
 // A terrain stair as one concrete wedge: the sloped flight and the flat
 // landing on top, each extruded down to the stair's base, sides outward.
@@ -1858,30 +1350,12 @@ void BuildTerrainStairMesh(const std::vector<tactics::TerrainStair>& stairs,
   LitVertices vertices;
   std::vector<GLuint> indices;
   for (const tactics::TerrainStair& stair : stairs) AppendTerrainStair(stair, &vertices, &indices);
+  std::vector<LitTriangleMesh::BevelVertex> bevel;
+  StampMeshBevel(nullptr, &vertices, &indices, 0, &bevel);
   mesh->SetMesh(vertices, indices);
+  mesh->SetBevelVertices(bevel);
 }
 
-// Edges of `surface` shared (same endpoints, either direction) with one of its
-// chain neighbours, i.e. the joints between consecutive deck/ramp slabs.
-std::vector<char> SharedEdges(const std::vector<tactics::WalkSurface>& surfaces,
-                              const tactics::WalkSurface& surface) {
-  const std::vector<glm::vec3>& v = surface.vertices;
-  std::vector<char> shared(v.size(), 0);
-  auto same = [](const glm::vec3& p, const glm::vec3& q) { return glm::distance(p, q) < 1e-3f; };
-  for (int neighbor : surface.neighbors) {
-    const std::vector<glm::vec3>& w = surfaces[neighbor].vertices;
-    for (size_t i = 0; i < v.size(); ++i) {
-      const glm::vec3& a = v[i];
-      const glm::vec3& b = v[(i + 1) % v.size()];
-      for (size_t j = 0; j < w.size(); ++j) {
-        const glm::vec3& c = w[j];
-        const glm::vec3& d = w[(j + 1) % w.size()];
-        if ((same(a, c) && same(b, d)) || (same(a, d) && same(b, c))) shared[i] = 1;
-      }
-    }
-  }
-  return shared;
-}
 
 // Axis-aligned box with outward normals (same faces as CubeMesh, in world
 // space), for the legacy sidewalk slabs in the static scene mesh.
@@ -1950,6 +1424,16 @@ void BuildPavementMesh(const std::vector<tactics::RoadSurface>& patches, float t
   mesh->SetChunkedMesh(vertices, indices, kCullGridCells, &groups);
 }
 
+// A terrain solid (levels, stairs, tunnel roofs): one surface, bevelled at
+// its true edges, grouped as SetChunkedMesh.
+void SetBevelledMesh(LitTriangleMesh* mesh, LitVertices* vertices, std::vector<GLuint>* indices,
+                     std::vector<int>* groups = nullptr) {
+  std::vector<LitTriangleMesh::BevelVertex> bevel;
+  StampMeshBevel(nullptr, vertices, indices, 0, &bevel, nullptr, nullptr, groups);
+  mesh->SetChunkedMesh(*vertices, *indices, kCullGridCells, groups);
+  mesh->SetBevelVertices(bevel);
+}
+
 // Tunnel roofs (issue #156): the slab restoring the raised level over each
 // bore, as its own mesh grouped by the roof's walk-surface index. It is
 // drawn with the terrain (same concrete, same depth bias) but, unlike the
@@ -1992,35 +1476,71 @@ void BuildTunnelRoofMesh(const std::vector<tactics::TerrainTunnel>& tunnels,
     AppendSurfacePatch(roof, 0.45f, &vertices, &indices, &hidden);
     groups.resize(indices.size() / 3, tunnel.roofSurface);
   }
-  mesh->SetChunkedMesh(vertices, indices, kCullGridCells, &groups);
+  SetBevelledMesh(mesh, &vertices, &indices, &groups);
+}
+
+// A vertex's bevel data carried along with a moving chunk: the distances
+// hold, the adjacent faces turn.
+void TurnBevel(const glm::mat3& turn, LitTriangleMesh::BevelVertex* v) {
+  for (auto& edge : v->edge) {
+    if (edge[3] == 0) continue;
+    const glm::vec3 n = turn * (glm::vec3(edge[0], edge[1], edge[2]) / 127.0f);
+    for (int k = 0; k < 3; ++k) {
+      edge[k] = static_cast<int8_t>(std::lround(std::clamp(n[k], -1.0f, 1.0f) * 127.0f));
+    }
+  }
+}
+
+// The scene's ground alone, as bevel occluders.
+tactics::Scene GroundOnly(const tactics::Scene& scene) {
+  tactics::Scene ground;
+  ground.ground = scene.ground;
+  return ground;
 }
 
 void BuildStreetFixtureMeshes(
-    const std::vector<tactics::Obstacle>& obstacles,
+    const tactics::Scene& scene, const std::vector<tactics::Obstacle>& obstacles,
     const std::vector<tactics::StreetProp>& props, LitTriangleMesh* furnitureMesh,
     LitTriangleMesh* depthMesh,
     std::array<LitTriangleMesh, static_cast<size_t>(StreetPropMaterial::Count)>* materialMeshes) {
   LitVertices furnitureVertices;
   std::vector<GLuint> furnitureIndices;
+  // Each fixture and prop bevels as one surface of its own parts.
+  const BevelOccluders ground(GroundOnly(scene));
+  std::vector<LitTriangleMesh::BevelVertex> furnitureBevel;
   for (const tactics::Obstacle& obstacle : obstacles) {
     if (!tactics::IsStreetFixture(obstacle.kind)) continue;
+    const size_t first = furnitureIndices.size();
     AppendStreetFixture(obstacle, &furnitureVertices, &furnitureIndices);
+    StampMeshBevel(&ground, &furnitureVertices, &furnitureIndices, first, &furnitureBevel);
   }
   furnitureMesh->SetChunkedMesh(furnitureVertices, furnitureIndices, kCullGridCells);
+  if (!furnitureBevel.empty()) furnitureBevel.resize(furnitureVertices.size());
+  furnitureMesh->SetBevelVertices(furnitureBevel);
 
   LitVertices depthVertices;
   std::vector<GLuint> depthIndices;
   std::array<LitVertices, static_cast<size_t>(StreetPropMaterial::Count)> vertices;
   std::array<std::vector<GLuint>, static_cast<size_t>(StreetPropMaterial::Count)> indices;
+  std::array<std::vector<LitTriangleMesh::BevelVertex>,
+             static_cast<size_t>(StreetPropMaterial::Count)>
+      bevel;
   for (const tactics::StreetProp& prop : props) {
+    std::array<size_t, static_cast<size_t>(StreetPropMaterial::Count)> first;
+    for (size_t i = 0; i < first.size(); ++i) first[i] = indices[i].size();
     for (const StreetPropPart& part : BuildStreetPropParts(prop)) {
       AppendBoxModel(part.model, &depthVertices, &depthIndices);
       AppendBoxModel(part.model, &vertices[part.material], &indices[part.material]);
+    }
+    for (size_t i = 0; i < first.size(); ++i) {
+      StampMeshBevel(&ground, &vertices[i], &indices[i], first[i], &bevel[i]);
     }
   }
   depthMesh->SetChunkedMesh(depthVertices, depthIndices, kCullGridCells);
   for (size_t i = 0; i < materialMeshes->size(); ++i) {
     (*materialMeshes)[i].SetChunkedMesh(vertices[i], indices[i], kCullGridCells);
+    if (!bevel[i].empty()) bevel[i].resize(vertices[i].size());
+    (*materialMeshes)[i].SetBevelVertices(bevel[i]);
   }
 }
 
@@ -2375,44 +1895,32 @@ unsigned long long FacadeFingerprint(const tactics::Scene& scene) {
   return h;
 }
 
-// All facade opening geometry merged into a single mesh, its triangles
-// grouped by building so camera-faded buildings' openings can be skipped.
-void BuildFacadeMesh(const tactics::Scene& scene, LitTriangleMesh* mesh) {
-  LitVertices vertices;
-  std::vector<GLuint> indices;
-  std::vector<int> groups;
-  for (const tactics::FacadeOpening& opening : scene.facadeOpenings) {
-    if (opening.dead) continue;
-    AppendFacadeOpening(scene, opening, &vertices, &indices);
-    groups.resize(indices.size() / 3, opening.building);
-  }
-  const size_t firstDetail = indices.size();
-  std::vector<uint8_t> materials(vertices.size(), 0);
-  AppendBuildingExteriors(scene, &vertices, &indices, &groups, &materials);
-  mesh->SetChunkedMesh(vertices, indices, BuildingGrid(scene), &groups, firstDetail);
-  mesh->SetMaterials(materials);
+
+
+// All facade opening geometry and exterior trim merged into a single mesh,
+// its triangles grouped by building so camera-faded buildings' openings can
+// be skipped.
+void BuildFacadeMesh(const tactics::Scene& scene, const BevelOccluders& occluders,
+                     const BevelChanges& changes, FacadeBevelCache* cache, LitTriangleMesh* mesh) {
+  FacadeGeometry facade;
+  BuildFacadeGeometry(scene, occluders, changes, cache, &facade);
+  mesh->SetChunkedMesh(facade.vertices, facade.indices, BuildingGrid(scene), &facade.groups,
+                       facade.firstDetail);
+  mesh->SetMaterials(facade.materials);
+  mesh->SetBevelVertices(facade.bevel);
 }
 
-// Opening rectangles each obstacle's wall faces must cut out (recessed
-// doors and factory windows), keyed by obstacle index, per footprint edge:
-// (u0, y0, u1, y1) along the edge, as AppendWallFaceWithHoles reads them.
-std::unordered_map<int, std::vector<std::vector<glm::vec4>>> RecessHolesByObstacle(
-    const tactics::Scene& scene) {
-  std::unordered_map<int, std::vector<std::vector<glm::vec4>>> holes;
-  for (const tactics::FacadeOpening& o : scene.facadeOpenings) {
-    if (o.dead) continue;
-    if (o.detached || OpeningIsRealGap(scene, o) || !OpeningRecessed(scene, o)) continue;
-    if (o.obstacle < 0 || o.obstacle >= static_cast<int>(scene.obstacles.size())) continue;
-    const tactics::Obstacle& wall = scene.obstacles[o.obstacle];
-    if (wall.footprint.empty() || o.wallEdge < 0 ||
-        o.wallEdge >= static_cast<int>(wall.footprint.size())) {
-      continue;
-    }
-    auto& perEdge = holes[o.obstacle];
-    perEdge.resize(wall.footprint.size());
-    perEdge[o.wallEdge].emplace_back(o.u0, o.y0, o.u1, o.y1);
-  }
-  return holes;
+void BuildDeckMesh(const tactics::Scene& scene, const BevelOccluders& occluders,
+                   LitTriangleMesh* mesh, LitTriangleMesh* casterOnly,
+                   std::vector<BevelBlock>* bevelBlocks, std::vector<int>* bevelChains) {
+  DeckGeometry deck;
+  BuildDeckGeometry(scene, occluders, &deck);
+  mesh->SetChunkedMesh(deck.vertices, deck.indices, BuildingGrid(scene), &deck.groups);
+  mesh->SetBevelVertices(deck.bevel);
+  casterOnly->SetChunkedMesh(deck.casterVertices, deck.casterIndices, BuildingGrid(scene),
+                             &deck.casterGroups);
+  *bevelBlocks = std::move(deck.blocks);
+  *bevelChains = std::move(deck.chain);
 }
 
 // Content hash of Scene::walkSurfaces (vertices and neighbour links, which
@@ -2441,7 +1949,8 @@ unsigned long long DeckFingerprint(const tactics::Scene& scene) {
 
 // One lit batch per paint, with groups for the owning slab or obstacle's
 // see-through pass. Local X follows the beam, Y its depth and Z its width.
-void BuildBeams(const tactics::Scene& scene, tactics::Beam::Paint paint, LitTriangleMesh* mesh) {
+void BuildBeams(const tactics::Scene& scene, tactics::Beam::Paint paint,
+                const BevelOccluders& occluders, LitTriangleMesh* mesh) {
   LitVertices vertices;
   std::vector<GLuint> indices;
   std::vector<int> groups;
@@ -2459,68 +1968,85 @@ void BuildBeams(const tactics::Scene& scene, tactics::Beam::Paint paint, LitTria
     AppendBoxModel(model, &vertices, &indices);
     groups.resize(indices.size() / 3, static_cast<int>(i));
   }
+  std::vector<LitTriangleMesh::BevelVertex> bevel;
+  StampMeshBevel(&occluders, &vertices, &indices, 0, &bevel, nullptr, nullptr, &groups);
   mesh->SetChunkedMesh(vertices, indices, kCullGridCells, &groups);
+  mesh->SetBevelVertices(bevel);
 }
 
-// Every walk surface as one static mesh (0.45-thick slabs, shared chain
-// edges hidden): decks, ramps, roof slabs, stoops and rear platforms are
-// scene-static, so re-tessellating them per frame (and per pane) is wasted
-// work once facade stoops multiply their count (issue #152).
-// `facadeDrawn` balcony slabs go to `casterOnly` instead: the facade draws
-// their visible top, but the facade isn't a shadow caster, so the slab
-// still casts from the depth pass.
-void BuildDeckMesh(const tactics::Scene& scene, LitTriangleMesh* mesh,
-                   LitTriangleMesh* casterOnly) {
-  LitVertices vertices, casterVertices;
-  std::vector<GLuint> indices, casterIndices;
-  std::vector<int> groups, casterGroups;
-  for (size_t i = 0; i < scene.walkSurfaces.size(); ++i) {
-    if (scene.walkSurfaces[i].terrain) continue;
-    if (scene.walkSurfaces[i].facadeDrawn) {
-      AppendSurfacePatch(scene.walkSurfaces[i].vertices, kDeckThickness, &casterVertices,
-                         &casterIndices);
-      casterGroups.resize(casterIndices.size() / 3, static_cast<int>(i));
-    }
-    if (scene.walkSurfaces[i].climbProxy || scene.walkSurfaces[i].facadeDrawn) {
-      groups.resize(indices.size() / 3, static_cast<int>(i));
-      continue;
-    }
-    const std::vector<char> hidden = SharedEdges(scene.walkSurfaces, scene.walkSurfaces[i]);
-    AppendSurfacePatch(scene.walkSurfaces[i].vertices, kDeckThickness, &vertices, &indices,
-                       &hidden);
-    if (scene.walkSurfaces[i].stair) {
-      AppendStairSteps(scene.walkSurfaces[i].vertices, &vertices, &indices);
-    }
-    groups.resize(indices.size() / 3, static_cast<int>(i));
+// The classified soft-bevel block of solid `id` spanning [lo, hi]: its
+// `previous` classification when `changes` cannot affect it, else the
+// occluders' prebuilt block (or `build()`) classified afresh.
+template <class Build>
+void ReuseOrClassify(const BevelOccluders& occluders, const BevelChanges& changes, int id,
+                     const glm::vec3& lo, const glm::vec3& hi, const Build& build,
+                     BevelBlock* previous, BevelBlock* out) {
+  if (previous && !previous->Empty() && !changes.Touches(lo, hi)) {
+    *out = std::move(*previous);
+    return;
   }
-  mesh->SetChunkedMesh(vertices, indices, BuildingGrid(scene), &groups);
-  casterOnly->SetChunkedMesh(casterVertices, casterIndices, BuildingGrid(scene), &casterGroups);
+  const BevelBlock* prebuilt = occluders.SolidBlock(id);
+  *out = prebuilt ? *prebuilt : build();
+  occluders.Classify(out, id);
 }
 
-// One walk surface exactly as the deck mesh draws it (slab with shared chain
-// edges hidden, steps over a stair flight), for the per-surface see-through
-// re-draw.
-void AppendWalkSurface(const std::vector<tactics::WalkSurface>& surfaces, int index,
-                       LitVertices* vertices, std::vector<GLuint>* indices) {
-  const tactics::WalkSurface& surface = surfaces[index];
-  const std::vector<char> hidden = SharedEdges(surfaces, surface);
-  AppendSurfacePatch(surface.vertices, kDeckThickness, vertices, indices, &hidden);
-  if (surface.stair) AppendStairSteps(surface.vertices, vertices, indices);
+bool SlopedDetail(const tactics::MassingDetail& d) {
+  return d.top.size() == d.footprint.size() && d.top.size() >= 3 && d.depth > 0.0f;
 }
 
 // One prism per massing detail, merged into a single mesh, grouped by
-// building like the facade mesh.
-void BuildMassingMesh(const tactics::Scene& scene, LitTriangleMesh* mesh) {
+// building like the facade mesh. Parapets, roof furniture and pier caps
+// bevel their exposed edges like the obstacles (issue #507): `bevelBlocks`
+// (indexed like scene.massing) comes back classified against `occluders`.
+void BuildMassingMesh(const tactics::Scene& scene, const BevelOccluders& occluders,
+                      const BevelChanges& changes, LitTriangleMesh* mesh,
+                      std::vector<BevelBlock>* bevelBlocks, BevelBlock* railBevel) {
   LitVertices vertices;
   std::vector<GLuint> indices;
   std::vector<int> groups;
+  std::vector<LitTriangleMesh::BevelVertex> bevel;
+  std::vector<BevelBlock> previous = std::move(*bevelBlocks);
+  bevelBlocks->assign(scene.massing.size(), BevelBlock());
+  std::vector<size_t> rails;
   std::vector<uint8_t> materials;
-  for (const tactics::MassingDetail& d : scene.massing) {
+  for (size_t i = 0; i < scene.massing.size(); ++i) {
+    const tactics::MassingDetail& d = scene.massing[i];
     if (d.dead) continue;
-    AppendMassingDetail(d, &vertices, &indices, &materials);
-    groups.resize(indices.size() / 3, static_cast<int>(&d - scene.massing.data()));
+    const size_t firstIndex = indices.size();
+    const size_t firstVertex = vertices.size();
+    AppendMassingPrism(d, &vertices, &indices);
+    if (SlopedDetail(d)) {
+      for (size_t t = firstIndex; t + 2 < indices.size(); t += 3) rails.push_back(t);
+      groups.resize(indices.size() / 3, static_cast<int>(i));
+      continue;
+    }
+    BevelBlock& block = (*bevelBlocks)[i];
+    glm::vec2 lo(std::numeric_limits<float>::max()), hi(-std::numeric_limits<float>::max());
+    for (const glm::vec2& p : d.footprint) {
+      lo = glm::min(lo, p);
+      hi = glm::max(hi, p);
+    }
+    ReuseOrClassify(occluders, changes, BevelOccluders::MassingId(i),
+                    glm::vec3(lo.x, d.y0, lo.y), glm::vec3(hi.x, d.y1, hi.y),
+                    [&] { return BevelBlockFor(d); }, i < previous.size() ? &previous[i] : nullptr,
+                    &block);
+    StampSolidBevel(block, firstIndex, &vertices, &indices, &bevel);
+    AppendBeveledTankFittings(d, occluders, &vertices, &indices, &bevel, &materials,
+                              firstVertex);
+    groups.resize(indices.size() / 3, static_cast<int>(i));
   }
+  // Sloped deck rails continue one another: their edges come from all of
+  // them together.
+  std::vector<BevelTriangle> triangles;
+  for (const size_t t : rails) {
+    triangles.push_back({vertices[indices[t]].pos, vertices[indices[t + 1]].pos,
+                         vertices[indices[t + 2]].pos, vertices[indices[t]].normal});
+  }
+  *railBevel = BevelBlockFromTriangles(triangles, &occluders, nullptr);
+  StampBevelTriangles(*railBevel, rails, &vertices, &indices, &bevel);
   mesh->SetChunkedMesh(vertices, indices, BuildingGrid(scene), &groups);
+  if (!bevel.empty()) bevel.resize(vertices.size());
+  mesh->SetBevelVertices(bevel);
   if (!materials.empty()) {
     materials.resize(vertices.size(), 0);
     mesh->SetMaterials(materials);
@@ -2577,77 +2103,33 @@ unsigned long long ObstacleFingerprint(const tactics::Scene& scene) {
   return h;
 }
 
-// The box frame of an obstacle the soft edge bevel (issue #448) can treat
-// as a block: a plain bounds box, or a 4-point rectangular footprint (yawed
-// building wall pieces, collapse slabs). Out-params are the box center,
-// half extents along (U, world Y, V) and the unit U axis in world XZ.
-// False for everything else: fractured pieces with a torn `profile` keep
-// their hard edges, and non-rectangular convex footprints have no box frame
-// (noted in the PR as the chamfered-mesh follow-up).
-bool ObstacleBevelBox(const tactics::Obstacle& o, glm::vec3* center, glm::vec3* half,
-                      glm::vec2* axis) {
-  if (!o.profile.empty()) return false;
-  const float midY = 0.5f * (o.bounds.min.y + o.bounds.max.y);
-  const float halfY = 0.5f * (o.bounds.max.y - o.bounds.min.y);
-  if (o.footprint.empty()) {
-    *center = glm::vec3(0.5f * (o.bounds.min.x + o.bounds.max.x), midY,
-                        0.5f * (o.bounds.min.z + o.bounds.max.z));
-    *half = glm::vec3(0.5f * (o.bounds.max.x - o.bounds.min.x), halfY,
-                      0.5f * (o.bounds.max.z - o.bounds.min.z));
-    *axis = glm::vec2(1.0f, 0.0f);
-    return true;
-  }
-  if (o.footprint.size() != 4) return false;
-  const std::vector<glm::vec2>& f = o.footprint;
-  const glm::vec2 e0 = f[1] - f[0], e1 = f[2] - f[1];
-  const float lenU = glm::length(e0), lenV = glm::length(e1);
-  if (lenU < 1e-4f || lenV < 1e-4f) return false;
-  // A rectangle: opposite edges cancel and adjacent edges are perpendicular.
-  if (glm::length(e0 + (f[3] - f[2])) > 1e-3f || glm::length(e1 + (f[0] - f[3])) > 1e-3f ||
-      std::fabs(glm::dot(e0, e1)) > 1e-3f * lenU * lenV) {
-    return false;
-  }
-  const glm::vec2 c = 0.25f * (f[0] + f[1] + f[2] + f[3]);
-  *center = glm::vec3(c.x, midY, c.y);
-  *half = glm::vec3(0.5f * lenU, halfY, 0.5f * lenV);
-  *axis = e0 / lenU;
-  return true;
-}
-
-// Fills the bevel boxes of the vertices appended for one obstacle:
-// `boxes` is the parallel per-vertex array handed to SetBevelBoxes, grown
-// (zero-filled) to the vertex count either way so the two stay aligned.
-void StampBevelBox(const tactics::Obstacle& obstacle, size_t firstVertex, size_t vertexCount,
-                   std::vector<LitTriangleMesh::BevelBox>* boxes) {
-  boxes->resize(vertexCount);
-  glm::vec3 center, half;
-  glm::vec2 axis;
-  if (!ObstacleBevelBox(obstacle, &center, &half, &axis)) return;
-  for (size_t v = firstVertex; v < vertexCount; ++v) {
-    (*boxes)[v].a = glm::vec4(center, axis.x);
-    (*boxes)[v].b = glm::vec4(half, axis.y);
-  }
-}
-
 // Every drawn obstacle (not nav-only cliff edges or street furniture, which
 // has its own batch) as one static mesh, grouped by obstacle index so the
 // camera-faded ones can be skipped: `drawn` with the recessed facade
 // openings cut into its walls, `caster` solid for the shadow map.
+// `bevelBlocks` (indexed like scene.obstacles) comes back with the edge
+// classification of the soft bevel (issue #507) against `occluders`, which
+// the faded see-through batches reuse; blocks `changes` does not touch keep
+// their previous classification.
 void BuildObstacleMeshes(const tactics::Scene& scene,
                          const std::unordered_map<int, std::vector<std::vector<glm::vec4>>>& holes,
-                         LitTriangleMesh* drawn, LitTriangleMesh* caster) {
+                         LitTriangleMesh* drawn, LitTriangleMesh* caster,
+                         const std::vector<BevelNiche>& niches, const BevelOccluders& occluders,
+                         const BevelChanges& changes, std::vector<BevelBlock>* bevelBlocks) {
   LitVertices drawnVertices, casterVertices;
   std::vector<uint8_t> materials;
   std::vector<GLuint> drawnIndices, casterIndices;
-  std::vector<LitTriangleMesh::BevelBox> bevelBoxes;
+  std::vector<LitTriangleMesh::BevelVertex> bevel;
   std::vector<int> groups;
+  std::vector<BevelBlock> previous = std::move(*bevelBlocks);
+  bevelBlocks->assign(scene.obstacles.size(), BevelBlock());
   for (size_t i = 0; i < scene.obstacles.size(); ++i) {
     const tactics::Obstacle& obstacle = scene.obstacles[i];
     if (obstacle.navOnly || tactics::IsStreetFixture(obstacle.kind)) continue;
     // Rubble is drawn dynamically (DrawDebris): chunks animate their fall
     // before coming to rest, so they stay out of the static mesh.
     if (obstacle.kind == tactics::ObstacleKind::Rubble) continue;
-    const size_t firstDrawnVertex = drawnVertices.size();
+    const size_t firstDrawnIndex = drawnIndices.size();
     if (obstacle.footprint.empty()) {
       AppendBox(obstacle.bounds, &drawnVertices, &drawnIndices);
       AppendBox(obstacle.bounds, &casterVertices, &casterIndices);
@@ -2657,15 +2139,27 @@ void BuildObstacleMeshes(const tactics::Scene& scene,
                          obstacleHoles == holes.end() ? nullptr : &obstacleHoles->second);
       AppendPolygonPrism(obstacle, &casterVertices, &casterIndices);
     }
-    StampBevelBox(obstacle, firstDrawnVertex, drawnVertices.size(), &bevelBoxes);
+    BevelBlock& block = (*bevelBlocks)[i];
+    ReuseOrClassify(occluders, changes, static_cast<int>(i), obstacle.bounds.min,
+                    obstacle.bounds.max, [&] { return BevelBlockFor(obstacle); },
+                    i < previous.size() ? &previous[i] : nullptr, &block);
+    if (holes.count(static_cast<int>(i))) {
+      // Only the drawn, holed wall turns into its reveals; the faded
+      // redraws keep it whole.
+      BevelBlock holed = block;
+      AddNicheEdges(&holed, niches, static_cast<int>(i));
+      StampSolidBevel(holed, firstDrawnIndex, &drawnVertices, &drawnIndices, &bevel);
+    } else {
+      StampSolidBevel(block, firstDrawnIndex, &drawnVertices, &drawnIndices, &bevel);
+    }
     AppendWallMaterials(scene, i, drawnVertices, &materials);
     groups.resize(drawnIndices.size() / 3, static_cast<int>(i));
   }
   drawn->SetChunkedMesh(drawnVertices, drawnIndices, BuildingGrid(scene), &groups);
   drawn->SetMaterials(materials);
-  // SetChunkedMesh reorders only the indices, so the per-vertex bevel boxes
-  // stay aligned. The caster feeds depth-only passes and skips them.
-  drawn->SetBevelBoxes(bevelBoxes);
+  // SetChunkedMesh reorders only the indices, so the per-vertex bevel data
+  // stays aligned. The caster feeds depth-only passes and skips it.
+  drawn->SetBevelVertices(bevel);
   caster->SetChunkedMesh(casterVertices, casterIndices, BuildingGrid(scene));
 }
 
@@ -3478,8 +2972,8 @@ void BuildUrbanTierMeshes(const tactics::HeightField& hf,
   }
   // Tunnel roofs are a separate mesh (BuildTunnelRoofMesh): the camera
   // see-through pass needs to leave a crossed roof out of the opaque pass.
-  base->SetChunkedMesh(baseVertices, baseIndices, kCullGridCells);
-  raised->SetChunkedMesh(raisedVertices, raisedIndices, kCullGridCells);
+  SetBevelledMesh(base, &baseVertices, &baseIndices);
+  SetBevelledMesh(raised, &raisedVertices, &raisedIndices);
 }
 
 // Triangulated terrain heightfield with central-difference normals, plus a
@@ -4793,6 +4287,16 @@ void SceneRenderer::Destroy() {
   fovSceneKey_ = 0;
   massingMesh_.Destroy();
   massingKey_ = 0;
+  bevelKey_ = 0;
+  bevelOccluders_ = BevelOccluders();
+  obstacleBevel_.clear();
+  massingBevel_.clear();
+  railBevel_ = BevelBlock();
+  deckBevel_.clear();
+  deckChain_.clear();
+  facadeBevelCache_.clear();
+  facadeBevelChanges_ = BevelChanges();
+  obstacleBevelChanges_ = BevelChanges();
   facadeMesh_.Destroy();
   facadeRecessHoles_.clear();
   facadeKey_ = 0;
@@ -5178,6 +4682,7 @@ void SceneRenderer::UpdateDebris(const tactics::GameLogic& game) {
   std::vector<GLuint> indices, fovIndices;
   std::vector<uint8_t> materials;
   std::vector<LitTriangleMesh::SurfaceFrame> frames;
+  std::vector<LitTriangleMesh::BevelVertex> bevel;
   debrisChunks_.clear();
   for (const auto& [change, t] : falls) {
     const tactics::WorldChange& c = *change;
@@ -5196,12 +4701,26 @@ void SceneRenderer::UpdateDebris(const tactics::GameLogic& game) {
           debrisTrim_.try_emplace((static_cast<unsigned long long>(c.id) << 24) ^ i);
       DebrisTrim& dress = trim->second;
       if (fresh) {
-        AppendChunkExterior(game.GetScene(), piece, &dress.vertices, &dress.indices,
-                            &dress.materials);
-        LitVertices prism;
-        std::vector<GLuint> prismIndices;
-        AppendDebrisPrism(shape, &prism, &prismIndices);
-        AppendChunkWallMaterials(game.GetScene(), piece, prism, &dress.prismMaterials);
+        LitVertices exterior;
+        std::vector<GLuint> exteriorIndices;
+        std::vector<uint8_t> exteriorMaterials, prismMaterials;
+        AppendChunkExterior(game.GetScene(), piece, &exterior, &exteriorIndices,
+                            &exteriorMaterials);
+        AppendDebrisPrism(shape, &dress.vertices, &dress.indices);
+        AppendChunkWallMaterials(game.GetScene(), piece, dress.vertices, &prismMaterials);
+        const GLuint base = static_cast<GLuint>(dress.vertices.size());
+        dress.materials = prismMaterials;
+        dress.materials.resize(base, 0);
+        dress.materials.insert(dress.materials.end(), exteriorMaterials.begin(),
+                               exteriorMaterials.end());
+        dress.vertices.insert(dress.vertices.end(), exterior.begin(), exterior.end());
+        dress.materials.resize(dress.vertices.size(), 0);
+        for (const GLuint k : exteriorIndices) dress.indices.push_back(base + k);
+        // A loose chunk has every edge to itself (issue #507).
+        std::vector<GLuint> copied;
+        StampMeshBevel(nullptr, &dress.vertices, &dress.indices, 0, &dress.bevel, &copied, nullptr,
+                       nullptr, &dress.materials);
+        for (const GLuint source : copied) dress.materials.push_back(dress.materials[source]);
         // Masonry frames at launch, where the chunk still lies in its wall:
         // the same projection FacadeColor makes of a standing wall.
         const auto frame = [](const LitTriangleMesh::Vertex& v, uint8_t* material) {
@@ -5218,78 +4737,65 @@ void SceneRenderer::UpdateDebris(const tactics::GameLogic& game) {
           return f;
         };
         bool any = false;
-        for (size_t v = 0; v < prism.size(); ++v) {
-          dress.frames.push_back(frame(prism[v], &dress.prismMaterials[v]));
-          any |= dress.prismMaterials[v] != 0;
-        }
         for (size_t v = 0; v < dress.vertices.size(); ++v) {
           dress.frames.push_back(frame(dress.vertices[v], &dress.materials[v]));
           any |= dress.materials[v] != 0;
         }
         if (!any) {
-          dress.prismMaterials.clear();
+          dress.materials.clear();
           dress.frames.clear();
         }
       }
-      // The chunk's launch prism, carried along its recorded track.
+      // The chunk, carried along its recorded track.
       const glm::mat4 pose = tactics::DebrisPose(flight, t);
       const glm::mat3 turn(pose);
-      const auto append = [&](LitVertices* vs, std::vector<GLuint>* is, bool dressed) {
-        const size_t first = vs->size();
-        AppendDebrisPrism(shape, vs, is);
-        if (dressed) {
-          const GLuint base = static_cast<GLuint>(vs->size());
-          vs->insert(vs->end(), dress.vertices.begin(), dress.vertices.end());
-          for (const GLuint k : dress.indices) is->push_back(base + k);
-        }
+      const auto posed = [&](LitVertices* vs, size_t first) {
         for (size_t v = first; v < vs->size(); ++v) {
           (*vs)[v].pos = glm::vec3(pose * glm::vec4((*vs)[v].pos, 1.0f));
           (*vs)[v].normal = turn * (*vs)[v].normal;
         }
       };
-      // Material and posed frame per vertex of append(..., true), prism first.
-      const auto dressing = [&](size_t count, std::vector<uint8_t>* ms,
-                                std::vector<LitTriangleMesh::SurfaceFrame>* fs) {
-        const size_t prismCount = count - dress.vertices.size();
-        if (dress.frames.size() != count) {
-          ms->resize(ms->size() + prismCount, 0);
-          ms->insert(ms->end(), dress.materials.begin(), dress.materials.end());
-          fs->resize(fs->size() + count);
-          return;
+      DebrisChunk chunk;
+      chunk.vertices = dress.vertices;
+      chunk.indices = dress.indices;
+      chunk.materials = dress.materials;
+      chunk.materials.resize(chunk.vertices.size(), 0);
+      chunk.frames.resize(chunk.vertices.size());
+      for (size_t v = 0; v < dress.frames.size(); ++v) {
+        chunk.frames[v] = dress.frames[v];
+        chunk.frames[v].tangent = turn * chunk.frames[v].tangent;
+      }
+      chunk.bevel = dress.bevel;
+      chunk.bevel.resize(chunk.vertices.size());
+      for (auto& b : chunk.bevel) TurnBevel(turn, &b);
+      posed(&chunk.vertices, 0);
+      const GLuint first = static_cast<GLuint>(vertices.size());
+      vertices.insert(vertices.end(), chunk.vertices.begin(), chunk.vertices.end());
+      for (const GLuint k : chunk.indices) indices.push_back(first + k);
+      materials.insert(materials.end(), chunk.materials.begin(), chunk.materials.end());
+      frames.insert(frames.end(), chunk.frames.begin(), chunk.frames.end());
+      bevel.insert(bevel.end(), chunk.bevel.begin(), chunk.bevel.end());
+      if (!chunk.indices.empty()) {
+        chunk.min = glm::vec3(std::numeric_limits<float>::infinity());
+        chunk.max = glm::vec3(-std::numeric_limits<float>::infinity());
+        for (const auto& v : chunk.vertices) {
+          chunk.min = glm::min(chunk.min, v.pos);
+          chunk.max = glm::max(chunk.max, v.pos);
         }
-        ms->insert(ms->end(), dress.prismMaterials.begin(), dress.prismMaterials.end());
-        ms->insert(ms->end(), dress.materials.begin(), dress.materials.end());
-        for (LitTriangleMesh::SurfaceFrame f : dress.frames) {
-          f.tangent = turn * f.tangent;
-          fs->push_back(f);
-        }
-      };
-      const size_t before = vertices.size();
-      append(&vertices, &indices, true);
-      materials.resize(before, 0);
-      frames.resize(before);
-      dressing(vertices.size() - before, &materials, &frames);
-      {
-        DebrisChunk chunk;
-        append(&chunk.vertices, &chunk.indices, true);
-        dressing(chunk.vertices.size(), &chunk.materials, &chunk.frames);
-        if (!chunk.indices.empty()) {
-          chunk.min = glm::vec3(std::numeric_limits<float>::infinity());
-          chunk.max = glm::vec3(-std::numeric_limits<float>::infinity());
-          for (const auto& v : chunk.vertices) {
-            chunk.min = glm::min(chunk.min, v.pos);
-            chunk.max = glm::max(chunk.max, v.pos);
-          }
-          debrisChunks_.push_back(std::move(chunk));
-        }
+        debrisChunks_.push_back(std::move(chunk));
       }
       // Solid chunks block sight like any obstacle -- from where they are
       // now, mid-flight included -- so they join the figures' depth maps.
-      if (flight.solid) append(&fovVertices, &fovIndices, false);
+      if (flight.solid) {
+        const size_t before = fovVertices.size();
+        AppendDebrisPrism(shape, &fovVertices, &fovIndices);
+        posed(&fovVertices, before);
+      }
     }
   }
   ++debrisGeneration_;
   debrisMesh_.SetMesh(vertices, indices);
+  debrisMesh_.SetBevelVertices(bevel);
   if (std::any_of(materials.begin(), materials.end(), [](uint8_t m) { return m != 0; })) {
     materials.resize(vertices.size(), 0);
     debrisMesh_.SetMaterials(materials);
@@ -5422,7 +4928,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
                           a.secondaryYaw == b.secondaryYaw;
                  });
   if (!sameStreetFurniture || !sameStreetProps) {
-    BuildStreetFixtureMeshes(obstacles, streetProps, &streetFurnitureMesh_,
+    BuildStreetFixtureMeshes(game.GetScene(), obstacles, streetProps, &streetFurnitureMesh_,
                              &streetPropDepthMesh_, &streetPropMeshes_);
     streetFurnitureKey_.clear();
     streetFurnitureKey_.reserve(furnitureIndex);
@@ -5434,20 +4940,49 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     streetPropKey_ = streetProps;
   }
 
-  // Building massing (visual only), rebuilt when the scene's records change.
-  {
-    const unsigned long long massingKey = MassingFingerprint(game.GetScene());
-    if (massingKey != massingKey_) {
-      BuildMassingMesh(game.GetScene(), &massingMesh_);
-      massingKey_ = massingKey;
-    }
-  }
   // A wall piece can break without changing a single opening.
   const auto obstacleKey = ObstacleFingerprint(game.GetScene());
+  // Building massing (visual only), rebuilt when the scene's records change
+  // -- or the obstacles, which decide (with the massing) which block edges
+  // keep the soft bevel (issue #507). The obstacle mesh then follows.
+  {
+    const unsigned long long massingKey = MassingFingerprint(game.GetScene());
+    if (massingKey != massingKey_ || obstacleKey != bevelKey_) {
+      // Only blocks near what changed are probed again (see BevelChanges).
+      BevelOccluders next(game.GetScene(), RecessNiches(game.GetScene()));
+      const BevelChanges changes = BevelChanges::Between(bevelOccluders_, next);
+      bevelOccluders_ = std::move(next);
+      bevelKey_ = obstacleKey;
+      obstacleBevelChanges_.Merge(changes);
+      facadeBevelChanges_.Merge(changes);
+      BuildMassingMesh(game.GetScene(), bevelOccluders_, changes, &massingMesh_, &massingBevel_,
+                       &railBevel_);
+      // The deck mesh is one build: redo it only if a slab is near a change.
+      for (const tactics::WalkSurface& surface : game.GetScene().walkSurfaces) {
+        glm::vec3 lo(1e9f), hi(-1e9f);
+        for (const glm::vec3& v : surface.vertices) {
+          lo = glm::min(lo, v);
+          hi = glm::max(hi, v);
+        }
+        if (!surface.terrain && changes.Touches(lo, hi)) {
+          deckKey_ = 0;
+          break;
+        }
+      }
+      // Empty the meshes too: a scene with no beams matches the cleared key,
+      // so the rebuild below would leave the old beams drawn.
+      for (auto& mesh : beamMeshes_) mesh.SetMesh({}, {});
+      beamKey_.clear();
+      massingKey_ = massingKey;
+      obstacleKey_ = 0;
+    }
+  }
   {
     const auto facadeKey = FacadeFingerprint(game.GetScene()) ^ obstacleKey ^ massingKey_;
     if (facadeKey != facadeKey_) {
-      BuildFacadeMesh(game.GetScene(), &facadeMesh_);
+      BuildFacadeMesh(game.GetScene(), bevelOccluders_, facadeBevelChanges_, &facadeBevelCache_,
+                      &facadeMesh_);
+      facadeBevelChanges_ = BevelChanges();
       facadeRecessHoles_ = RecessHolesByObstacle(game.GetScene());
       facadeKey_ = facadeKey;
       obstacleKey_ = 0;
@@ -5457,14 +4992,17 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
   // holes cut into them) change.
   if (obstacleKey != obstacleKey_) {
     BuildObstacleMeshes(game.GetScene(), facadeRecessHoles_, &obstacleMesh_,
-                        &obstacleCasterMesh_);
+                        &obstacleCasterMesh_, RecessNiches(game.GetScene()), bevelOccluders_,
+                        obstacleBevelChanges_, &obstacleBevel_);
+    obstacleBevelChanges_ = BevelChanges();
     obstacleKey_ = obstacleKey;
   }
   // Batched walk-surface slabs, rebuilt when the surfaces change.
   {
     const unsigned long long deckKey = DeckFingerprint(game.GetScene());
     if (deckKey != deckKey_) {
-      BuildDeckMesh(game.GetScene(), &deckMesh_, &deckCasterMesh_);
+      BuildDeckMesh(game.GetScene(), bevelOccluders_, &deckMesh_, &deckCasterMesh_, &deckBevel_,
+                    &deckChain_);
       deckKey_ = deckKey;
     }
   }
@@ -5477,7 +5015,8 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       (!beams.empty() && (beamOwnersKey_ != (deckKey_ ^ obstacleKey_) ||
                           !std::equal(beams.begin(), beams.end(), beamKey_.begin(), sameBeam)))) {
     for (size_t i = 0; i < beamMeshes_.size(); ++i) {
-      BuildBeams(game.GetScene(), static_cast<tactics::Beam::Paint>(i), &beamMeshes_[i]);
+      BuildBeams(game.GetScene(), static_cast<tactics::Beam::Paint>(i), bevelOccluders_,
+                 &beamMeshes_[i]);
     }
     beamKey_ = beams;
     beamOwnersKey_ = deckKey_ ^ obstacleKey_;
@@ -6305,6 +5844,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     std::vector<GLuint> indices;
     std::vector<uint8_t> materials;
     std::vector<LitTriangleMesh::SurfaceFrame> frames;
+    std::vector<LitTriangleMesh::BevelVertex> bevel;
     bool dressed = false;
     for (size_t c = 0; c < debrisChunks_.size(); ++c) {
       if ((c < fadeChunk.size() && fadeChunk[c] != 0) != faded) continue;
@@ -6314,11 +5854,13 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       for (const GLuint i : chunk.indices) indices.push_back(base + i);
       materials.insert(materials.end(), chunk.materials.begin(), chunk.materials.end());
       frames.insert(frames.end(), chunk.frames.begin(), chunk.frames.end());
+      bevel.insert(bevel.end(), chunk.bevel.begin(), chunk.bevel.end());
       dressed |= std::any_of(chunk.materials.begin(), chunk.materials.end(),
                              [](uint8_t m) { return m != 0; });
     }
     if (indices.empty()) return false;
     geometryMesh_.SetMesh(vertices, indices);
+    geometryMesh_.SetBevelVertices(bevel);
     if (dressed) {
       geometryMesh_.SetMaterials(materials);
       geometryMesh_.SetSurfaceFrames(frames);
@@ -6846,7 +6388,16 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       batch.steps.clear();
       LitVertices vertices;
       std::vector<GLuint> indices;
-      std::vector<LitTriangleMesh::BevelBox> bevelBoxes;
+      std::vector<LitTriangleMesh::BevelVertex> bevel;
+      // A faded piece keeps the bevel of its opaque drawing: obstacles reuse
+      // the static mesh's edge classification, a plain building's merged
+      // prism is classified against everything but its own pieces.
+      const auto obstacleBevel = [&](int index) -> const BevelBlock& {
+        static const BevelBlock kNone;
+        return index >= 0 && index < static_cast<int>(obstacleBevel_.size())
+                   ? obstacleBevel_[index]
+                   : kNone;
+      };
       for (const Piece& p : pieces) {
         FadedBatch::Step step;
         step.material = static_cast<int>(p.material);
@@ -6861,34 +6412,49 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
           continue;
         }
         const size_t firstIndex = indices.size();
-        const size_t firstVertex = vertices.size();
         switch (p.type) {
           case PieceType::Chunks:
             for (size_t c = 0; c < debrisChunks_.size(); ++c) {
               if (c >= fadeChunk.size() || fadeChunk[c] == 0) continue;
               const GLuint base = static_cast<GLuint>(vertices.size());
+              bevel.resize(base);
+              bevel.insert(bevel.end(), debrisChunks_[c].bevel.begin(),
+                           debrisChunks_[c].bevel.end());
               vertices.insert(vertices.end(), debrisChunks_[c].vertices.begin(),
                               debrisChunks_[c].vertices.end());
               for (const GLuint i : debrisChunks_[c].indices) indices.push_back(base + i);
             }
             break;
           case PieceType::Massing:
-            AppendMassingDetail(massing[p.index], &vertices, &indices);
+            AppendMassingPrism(massing[p.index], &vertices, &indices);
+            if (SlopedDetail(massing[p.index])) {
+              StampBevel(railBevel_, firstIndex, &vertices, &indices, &bevel);
+            } else if (p.index >= 0 && p.index < static_cast<int>(massingBevel_.size())) {
+              StampSolidBevel(massingBevel_[p.index], firstIndex, &vertices, &indices, &bevel);
+            }
+            AppendBeveledTankFittings(massing[p.index], bevelOccluders_, &vertices, &indices,
+                                      &bevel, nullptr);
             break;
-          case PieceType::Plain:
+          case PieceType::Plain: {
             AppendPolygonPrism(plainPrisms[p.index], &vertices, &indices);
-            StampBevelBox(plainPrisms[p.index], firstVertex, vertices.size(), &bevelBoxes);
+            BevelBlock block = BevelBlockFor(plainPrisms[p.index]);
+            bevelOccluders_.Classify(&block, -1, p.index);
+            StampSolidBevel(block, firstIndex, &vertices, &indices, &bevel);
             break;
+          }
           case PieceType::Obstacle:
             AppendPolygonPrism(obstacles[p.index], &vertices, &indices);
-            StampBevelBox(obstacles[p.index], firstVertex, vertices.size(), &bevelBoxes);
+            StampSolidBevel(obstacleBevel(p.index), firstIndex, &vertices, &indices, &bevel);
             break;
           case PieceType::WallFaces:
             AppendWallLongFaces(obstacles[p.index], &vertices, &indices);
-            StampBevelBox(obstacles[p.index], firstVertex, vertices.size(), &bevelBoxes);
+            StampSolidBevel(obstacleBevel(p.index), firstIndex, &vertices, &indices, &bevel);
             break;
           case PieceType::Surface:
             AppendWalkSurface(walkSurfaces, p.index, &vertices, &indices);
+            if (p.index < static_cast<int>(deckChain_.size())) {
+              StampBevel(deckBevel_[deckChain_[p.index]], firstIndex, &vertices, &indices, &bevel);
+            }
             break;
           case PieceType::Box:
           case PieceType::TunnelRoof:
@@ -6912,8 +6478,8 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
       batch.mesh.SetMesh(vertices, indices);
       // Zero-pad to the full vertex count (pieces appended after the last
       // stamped one), so the arrays stay parallel; all-zero stays off.
-      if (!bevelBoxes.empty()) bevelBoxes.resize(vertices.size());
-      batch.mesh.SetBevelBoxes(bevelBoxes);
+      if (!bevel.empty()) bevel.resize(vertices.size());
+      batch.mesh.SetBevelVertices(bevel);
     };
     const int fadedPane = team == tactics::Team::Blue ? 0 : 1;
     FadedBatch& interiorBatch = fadedInterior_[fadedPane];
@@ -6968,13 +6534,13 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
           pieces.push_back({PieceType::Plain, f.plain, ThermalMaterial::Building, buildingColor});
         } else if (f.obstacle >= 0) {
           const tactics::Obstacle& obstacle = obstacles[f.obstacle];
-          const PieceType type =
-              obstacle.footprint.empty()
-                  ? PieceType::Box
-                  : (mark && obstacle.kind == tactics::ObstacleKind::Wall &&
-                             obstacle.footprint.size() == 4 && obstacle.profile.empty()
-                         ? PieceType::WallFaces
-                         : PieceType::Obstacle);
+          // Bounds boxes go into the merged mesh as well (not a dynamic
+          // CubeMesh draw), so they keep their per-edge bevel (issue #507).
+          const PieceType type = mark && obstacle.kind == tactics::ObstacleKind::Wall &&
+                                         obstacle.footprint.size() == 4 &&
+                                         obstacle.profile.empty()
+                                     ? PieceType::WallFaces
+                                     : PieceType::Obstacle;
           pieces.push_back({type, f.obstacle, ThermalMaterial::Building, buildingColor});
         } else if (walkSurfaces[f.surface].terrain) {
           pieces.push_back({PieceType::TunnelRoof, f.surface, ThermalMaterial::Concrete,
@@ -7037,12 +6603,8 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
           drawRun(batch, step);
         } else if (step.kind == FadedBatch::Step::Kind::Box) {
           const tactics::Obstacle& obstacle = obstacles[step.index];
-          // A camera-faded block keeps the soft edge bevel of its opaque
-          // drawing (issue #448); the generic attributes carry the box.
-          SetCubeBevel(obstacle.bounds.min, obstacle.bounds.max - obstacle.bounds.min);
           DrawBoxLit(litShader_, cubeMesh_, viewProj, lightSpaceMatrix_, obstacle.bounds.min,
                      obstacle.bounds.max - obstacle.bounds.min, step.color);
-          ClearCubeBevel();
         } else {
           // A tunnel roof: its drawn slab is the bore (the walk footprint
           // overhangs onto the solid tier), and the paving on it stands

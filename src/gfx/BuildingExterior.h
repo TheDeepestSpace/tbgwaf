@@ -22,10 +22,13 @@ void AppendWallMaterials(const tactics::Scene& scene, size_t obstacleIndex,
 // The trim is part of the wall: it is cut to the wall pieces still
 // standing (and the live openings in them), so a blast breaks it along the
 // very cracks it breaks the wall.
+// `solids` (optional, one list per building) receives the trim parts that
+// have a volume, which cover each other's edges for the soft bevel.
 void AppendBuildingExteriors(const tactics::Scene& scene,
                              std::vector<LitTriangleMesh::Vertex>* vertices,
                              std::vector<GLuint>* indices, std::vector<int>* groups,
-                             std::vector<uint8_t>* materials);
+                             std::vector<uint8_t>* materials,
+                             std::vector<std::vector<tactics::Obstacle>>* solids = nullptr);
 
 // The trim a debris chunk carries away from its wall: every part of the
 // facade over the chunk's outer face, in world space at launch (pose it with

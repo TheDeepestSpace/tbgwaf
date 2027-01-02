@@ -1,0 +1,28 @@
+name: edge_bevel_roof_wrap
+tags: [other, rendering]
+description: >
+  Close-up of a building with a wraparound roof parapet and a multi-block
+  facade under the desktop hybrid preset (issue #507): the soft bevel
+  rounds only true edges -- the parapet's outer rim and wrap corner, the
+  facade's outer corners -- while the seams between blocks that continue
+  one surface (roof slab under the parapet, stacked wall pieces, mitered
+  parapet joints) stay invisible.
+
+map:
+  generate: {seed: 7, type: urban, elevated: false, features: {terrain: off}}
+
+units:
+  - {id: 0, team: blue, position: [-3, 0, 3], facing_degrees: 180}
+  - {id: 1, team: red, position: [0, 0, 3], facing_degrees: 150}
+
+camera:
+  target: [-1, -16]
+  zoom: -172
+
+render:
+  thermal: true
+  ao_preset: desktop
+  ao_mode: hybrid
+
+script:
+  - assert: {unit: 0, position: [-3, 0, 3], tolerance: 0.05}

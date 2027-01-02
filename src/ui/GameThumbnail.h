@@ -1,8 +1,8 @@
 #pragma once
 
 // Offscreen thumbnails shared by the app and the filming/golden drivers:
-// 320x180 textures rendered through the same SceneRenderer pass as gameplay
-// (Builder cards, My games cards).
+// textures rendered through the same SceneRenderer pass as gameplay
+// (Builder cards and My games cards at 320x180, the Squad screen's preview).
 
 #include <GLES3/gl3.h>
 #include <glm/glm.hpp>
@@ -18,6 +18,7 @@
 #include "gfx/SceneRenderer.h"
 #include "net/GamesClient.h"
 #include "net/Protocol.h"
+#include "ui/SquadPreview.h"
 
 namespace tactics::ui {
 
@@ -28,15 +29,15 @@ using tactics::TeamVisibility;
 inline constexpr int kThumbnailWidth = 320;
 inline constexpr int kThumbnailHeight = 180;
 
-// Renders into `*texture` (created on first use at thumbnail size) through
-// `draw(fbo)`; shared by the Builder cards and the My games cards.
+// Renders into `*texture` (created on first use, `width` x `height`) through
+// `draw(fbo)`; shared by the Builder cards, the My games cards and the Squad preview.
 template <typename Draw>
-inline void RenderIntoThumbnail(GLuint* texture, Draw draw) {
+inline void RenderIntoThumbnail(GLuint* texture, Draw draw, int width = kThumbnailWidth,
+                                int height = kThumbnailHeight) {
   if (*texture == 0) {
     glGenTextures(1, texture);
     glBindTexture(GL_TEXTURE_2D, *texture);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, kThumbnailWidth, kThumbnailHeight, 0, GL_RGBA,
-                 GL_UNSIGNED_BYTE, nullptr);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -47,7 +48,7 @@ inline void RenderIntoThumbnail(GLuint* texture, Draw draw) {
   // The scene pass uses depth and stencil.
   glGenRenderbuffers(1, &depthStencil);
   glBindRenderbuffer(GL_RENDERBUFFER, depthStencil);
-  glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, kThumbnailWidth, kThumbnailHeight);
+  glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, width, height);
   glBindRenderbuffer(GL_RENDERBUFFER, 0);
   glGenFramebuffers(1, &fbo);
   glBindFramebuffer(GL_FRAMEBUFFER, fbo);
@@ -122,6 +123,27 @@ inline void RenderGameThumbnail(gfx::SceneRenderer& renderer, const tactics::net
     renderer.RenderPane(preview, viewer, /*fogActive=*/false, TeamVisibility{}, camera, 0, 0,
                         kThumbnailWidth, kThumbnailHeight, overlays, fbo, options);
   });
+}
+
+// The Squad screen's preview (ui/SquadPreview.h) drawn into `fbo`
+// (kSquadPreviewWidth x kSquadPreviewHeight).
+inline void DrawSquadPreview(gfx::SceneRenderer& renderer, const tactics::Squad& squad, GLuint fbo,
+                             gfx::RenderDebugOptions options) {
+  GameLogic preview(SquadPreviewScene(squad));
+  preview.UpdateSightingMemory(0.0f);
+  const gfx::OrbitCamera camera = SquadPreviewCamera();
+  options.disableFov = true;
+  options.disableTrees = true;
+  renderer.RenderPane(preview, Team::Blue, /*fogActive=*/false, TeamVisibility{}, camera, 0, 0,
+                      kSquadPreviewWidth, kSquadPreviewHeight, gfx::PaneOverlays{}, fbo, options);
+}
+
+// The same preview into `*texture` (created on first use, re-rendered in place).
+inline void RenderSquadPreview(gfx::SceneRenderer& renderer, const tactics::Squad& squad,
+                               GLuint* texture, const gfx::RenderDebugOptions& options) {
+  RenderIntoThumbnail(
+      texture, [&](GLuint fbo) { DrawSquadPreview(renderer, squad, fbo, options); },
+      kSquadPreviewWidth, kSquadPreviewHeight);
 }
 
 }  // namespace tactics::ui

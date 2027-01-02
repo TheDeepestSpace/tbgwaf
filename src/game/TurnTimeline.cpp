@@ -103,6 +103,8 @@ void TimelinePlayback::ShowFrame(const TurnTimeline& timeline, const GameLogic& 
       return;
     }
   }
+  // Rewinding: bodies seen later than this frame have not been seen yet.
+  if (index < frame_) replay_->ResetDeadMarks();
   replay_->ClearAllPlans();
   replay_->RestartGhostPlayback(keepGhosts);
   replay_->UpdateSightingMemory(0.0f);

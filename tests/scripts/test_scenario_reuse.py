@@ -88,12 +88,12 @@ class SafeListTests(unittest.TestCase):
             self.assertFalse(page.reuse_safe(path), path)
 
     def test_recording_pipeline_workflows_stay_unsafe(self):
-        self.assertFalse(page.reuse_safe(".github/workflows/pr-preview.yml"))
+        self.assertFalse(page.reuse_safe(".github/workflows/ci.yml"))
         self.assertFalse(page.reuse_safe(".github/workflows/scenarios-master.yml"))
 
     def test_safe_paths(self):
         for path in ("docs/turn-timeline.md", "docs/screenshots/a.png", "README.md",
-                     ".github/workflows/ci.yml", "tests/goldens/x/turn_00_blue.png",
+                     ".github/workflows/pages.yml", "tests/goldens/x/turn_00_blue.png",
                      "tests/scripts/test_scenario_reuse.py", "tests/beta/BetaPlay.cpp",
                      "src/README.md"):
             self.assertTrue(page.reuse_safe(path), path)

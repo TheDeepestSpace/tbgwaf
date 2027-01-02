@@ -2,13 +2,13 @@
 
 Every PR preview push used to re-record videos for **every** scenario across
 up to 18 `scenario_shard` jobs, even when the output could not differ from
-what master already published. The `plan_shards` job now decides, per
+what master already published. The `plan_scenarios` job (ci.yml; `plan_shards` in scenarios-master.yml) now decides, per
 scenario, whether to record or to reuse master's published video, and sizes
 the shard matrix only from what actually needs recording.
 
 ## How a scenario qualifies for reuse
 
-Reuse is **deny-by-default**. For a PR push, `plan_shards`:
+Reuse is **deny-by-default**. For a PR push, `plan_scenarios`:
 
 1. Fetches master's published `scenarios/manifest.json` from gh-pages: the
    commit the master videos were recorded at plus each scenario's outcome
@@ -52,7 +52,7 @@ full re-render (below).
 
 ## Forcing a full re-render
 
-Apply the `preview-full-rerender` label to the PR, then re-run the preview
+Apply the `preview-full-rerender` label to the PR, then re-run the CI
 workflow (the label is checked live, not from the event snapshot). Master
 (`scenarios-master.yml`) always records everything.
 

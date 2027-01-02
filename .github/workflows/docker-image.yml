@@ -28,7 +28,7 @@ on:
 # Intentionally no `concurrency:` here. This is a reusable workflow (workflow_call
 # only); inside it github.workflow is the caller's name, so a group could collide
 # with the caller's own group and cancel/deadlock it. Callers (ci.yml,
-# docker-build.yml, pr-preview.yml) own cancel-older behaviour.
+# docker-build.yml) own cancel-older behaviour.
 
 jobs:
   build:

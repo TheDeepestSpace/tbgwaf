@@ -205,21 +205,19 @@ second rider waits at the anchor), and a rider can't shoot. Scenarios add
 lines with `map.ziplines: [{from: [x,y,z], to: [x,y,z]}]` and assert an
 out-of-reach move with `expect_unreachable: true`.
 
-Empty urban blocks now carry **trees** (issue #270): up to 2–4 per block,
-space permitting, with canopies set back behind the wrapping sidewalk.
-Blocks with buildings, furniture or deck structures stay bare; existing
-corner traffic signs on the sidewalk are retained. Three procedural blob
-canopies and trunks vary in size, rotation and color from a separate seeded
-stream. Trees are decoration only: they never enter collision, navigation,
-LOS, FOV shadow geometry or replay snapshots. No external assets are used.
-Disable placement with `MapGeneratorConfig::features.trees` or scenario
-`map.generate.features: {trees: off}`.
+Large, level vacant blocks in arterial cities become **parks**. Four
+paths connect the surrounding sidewalks to an octagonal plaza. The seed
+varies the paving width, plaza size and whether the paths follow the
+street grid or cross it diagonally. Both lawns and paths use the existing
+walkable ground. Trees grow on the lawns, keeping all four routes open.
+Smaller lots and the legacy grid retain their groves.
 
-Tree meshes and instance buffers are cached, with at most three draws per
-pane in AO view (plus three sunlight-shadow draws in color view), and no
-additional camera probes. Existing screenshot goldens omit this decoration;
-`tree_render_tests` covers instancing, scene changes and both AO polarities.
-For a native review capture, run
+Trees (issue #270) block movement and sight. Their three procedural meshes
+vary in scale and rotation, and their crowns can overlap. Disable parks
+and trees together with `MapGeneratorConfig::features.trees` or scenario
+`map.generate.features: {trees: off}`. The `city_park_seed_*` map views
+cover the park layout. `tree_render_tests` covers mesh caching, field of
+view tint and both AO polarities. For a native review capture, run
 `xvfb-run -a build/tactics_tree_render_tests /tmp/urban-trees.png`.
 
 The app defaults to the prototype per-unit shadow-map FOV mask (tints
@@ -434,6 +432,16 @@ visibility, round number, winner). They run as the
 `scenario_tests` ctest target; see `tests/scenario/Scenario.h` for the full
 field reference and `tests/scenarios/*.yaml` for examples.
 
+Each scenario also gets a *Script* breakdown pane on the review page (see
+below). CI's `scenario-breakdowns` job fails the PR if any scenario's
+breakdown can't be built (invalid YAML, or a flow-mapping value with an
+unquoted `, ` such as `{comment: a, b}`, which YAML reads as an extra `b` key);
+run the same check locally before pushing:
+
+```sh
+python3 scripts/generate_scenario_review_page.py --check-breakdowns
+```
+
 ### Visual regression tests
 
 The same scenarios also run in an expensive *visual* mode (the
@@ -543,8 +551,10 @@ over the test-control server with the tools `new_game`, `get_state`,
 `list_candidates`, `act`, `commit_turn` and `get_events`. The scheduled
 `beta-tester-l1` job uses it to let an LLM agent play both teams and probe
 exploits. Desyncs against an in-process oracle, crashes and hangs are
-detected and filed automatically. Gameplay findings go to the beta page for
-triage. See [docs/beta-tester.md](docs/beta-tester.md).
+detected automatically. Every distinct finding, including gameplay, rule and
+exploit judgement calls, is filed as a `beta-tester-l1` issue (`needs-triage`
+for judgement calls) assigned to the owner and linked from the beta page.
+See [docs/beta-tester.md](docs/beta-tester.md).
 
 ### Weapons & the asset/animation gallery
 

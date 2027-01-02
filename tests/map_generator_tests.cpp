@@ -293,7 +293,6 @@ void TestBuildingKindsFloorsAndHeights() {
     const Scene scene = GenerateUrbanMap(seed, FlatConfig());
     const std::vector<UrbanParcel> parcels = UrbanParcels(seed, FlatConfig());
     int perKind[kBuildingKindCount] = {};
-    int setbacks = 0;
     for (size_t i = 0; i < scene.buildings.size(); ++i) {
       const Building& b = scene.buildings[i];
       ++perKind[static_cast<int>(b.kind)];
@@ -310,22 +309,10 @@ void TestBuildingKindsFloorsAndHeights() {
         }
       }
       if (b.kind == BuildingKind::Commercial) CHECK(b.floorCount == 1);
-      if (b.upperObstacle >= 0) {
-        ++setbacks;
-        CHECK(b.kind == BuildingKind::Office);
-        const Obstacle& upper = scene.obstacles[b.upperObstacle];
-        CHECK(upper.building == static_cast<int>(i));
-        CHECK(std::fabs(upper.bounds.min.y - base.bounds.max.y) < kEps);
-        CHECK(std::fabs(upper.bounds.max.y - (base.bounds.min.y + height)) < kEps);
-        CHECK(PolygonArea(upper.footprint) < PolygonArea(base.footprint));
-        for (const glm::vec2& v : upper.footprint) CHECK(PointInConvexPolygon(v, base.footprint));
-      } else {
-        CHECK(std::fabs(base.bounds.max.y - base.bounds.min.y - height) < kEps);
-      }
+      CHECK(std::fabs(base.bounds.max.y - base.bounds.min.y - height) < kEps);
     }
     CHECK(perKind[static_cast<int>(BuildingKind::Civic)] == c.towerCount);
     for (int k = 0; k < kBuildingKindCount; ++k) CHECK(perKind[k] > 0);
-    (void)setbacks;  // Seed-dependent; asserted on the forced-downtown city below.
     // Every obstacle with a footprint is a building or a pier column/footing.
     for (const Obstacle& o : scene.obstacles) {
       CHECK(o.footprint.empty() || o.building >= 0 || o.kind == ObstacleKind::Pier ||
@@ -379,9 +366,6 @@ void TestBuildingKindsFloorsAndHeights() {
   }
   CHECK(townOffice > homesOffice);
   CHECK(homesRes > townRes);
-  int townSetbacks = 0;
-  for (const Building& b : town.buildings) townSetbacks += b.upperObstacle >= 0;
-  CHECK(townSetbacks > 0);
   CHECK(homesRes * 2 > static_cast<int>(base.buildings.size()));
   BlockCharacter parsed = BlockCharacter::Auto;
   CHECK(ParseBlockCharacter("industrial", &parsed) && parsed == BlockCharacter::Industrial);
@@ -522,7 +506,7 @@ void TestMassingStaysOnItsBuilding() {
       }
       CHECK(d.building >= 0 && d.building < static_cast<int>(scene.buildings.size()));
       const Building& b = scene.buildings[d.building];
-      const Obstacle& roof = scene.obstacles[b.upperObstacle >= 0 ? b.upperObstacle : b.obstacle];
+      const Obstacle& roof = scene.obstacles[b.obstacle];
       switch (d.kind) {
         case MassingDetail::Kind::Parapet:
         case MassingDetail::Kind::RoofFixture: {
@@ -584,7 +568,7 @@ void TestMassingStaysOnItsBuilding() {
     int ringed = 0, detailed = 0;
     for (size_t i = 0; i < scene.buildings.size(); ++i) {
       const Building& b = scene.buildings[i];
-      const Obstacle& roof = scene.obstacles[b.upperObstacle >= 0 ? b.upperObstacle : b.obstacle];
+      const Obstacle& roof = scene.obstacles[b.obstacle];
       if (b.simplified) {
         CHECK(parapetsPerBuilding[i] == 0);
         continue;
@@ -3830,7 +3814,14 @@ void TestWindowsAreWallCutouts() {
       // Just the wall pieces on this edge: the cutout itself is under test.
       std::vector<Obstacle> own;
       for (const Obstacle& w : scene.obstacles) {
-        if (w.building == o.building && w.footprint.size() == 4 &&
+        // Sharp corners are closed by non-rectangular wall pieces (issue #301).
+        const std::vector<glm::vec2>& f = w.footprint;
+        const bool cornerFill =
+            w.building == o.building && w.kind == ObstacleKind::Wall &&
+            (f.size() != 4 || glm::distance(f[2] - f[1], f[3] - f[0]) > 0.01f);
+        if (cornerFill) {
+          own.push_back(w);
+        } else if (w.building == o.building && w.footprint.size() == 4 &&
             MinimumPolygonWidth(w.footprint) < 0.5f &&
             std::fabs(glm::dot(w.footprint[0] - a, in)) < 1e-3f &&
             glm::dot(glm::normalize(w.footprint[1] - w.footprint[0]), d) > 0.999f) {
@@ -4116,6 +4107,74 @@ void TestRoofReachableByStairs() {
   }
 }
 
+void TestParkPathsJoinSidewalks() {
+  std::set<int> widths;
+  bool raised = false;
+  for (uint32_t seed : {4u, 42u}) {
+    MapGeneratorConfig c = seed == 4 ? OldSizeConfig() : MapGeneratorConfig{};
+    if (seed == 4) {
+      c.elevatedHighway = OverpassMode::Off;
+      c.features.terrain.mode = FeatureMode::Off;
+    }
+    const Scene scene = GenerateUrbanMap(seed, c);
+    const auto blocks = UrbanBlocks(seed, c);
+    CHECK(!scene.parks.empty());
+    for (const UrbanPark& park : scene.parks) {
+      const glm::vec2 center = XZ(park.center);
+      raised |= park.center.y > 0.1f;
+      const auto block = std::find_if(blocks.begin(), blocks.end(), [&](const UrbanBlock& b) {
+        return PointInConvexPolygon(center, b.vertices);
+      });
+      CHECK(block != blocks.end());
+      if (block == blocks.end()) continue;
+      const auto interior = InsetConvexPolygon(block->vertices, c.sidewalkWidth);
+      CHECK(park.plaza.size() == 8 && PointInConvexPolygon(center, park.plaza));
+      NavMesh nav;
+      nav.Build(scene.obstacles, NavRegion{block->x0, block->x1, block->z0, block->z1},
+                constants::kAgentRadius, &scene.ground, &scene.walkSurfaces, &scene.terrainTunnels);
+      std::vector<std::vector<glm::vec2>> pieces{park.plaza};
+      for (size_t i = 0; i < park.paths.size(); ++i) {
+        const auto& path = park.paths[i];
+        pieces.push_back(path);
+        pieces.push_back(park.lawns[i]);
+        if (park.plaza.size() != 8) continue;
+        // Full width at the plaza, two corners on the inner sidewalk edge.
+        const glm::vec2 a = park.plaza[2 * i], b = park.plaza[2 * i + 1];
+        CHECK(PointInConvexPolygon(a, path, kEps) && PointInConvexPolygon(b, path, kEps));
+        widths.insert(static_cast<int>(100 * glm::distance(a, b)));
+        int exits = 0;
+        for (const glm::vec2 p : path) {
+          if (PointStrictlyInConvexPolygon(p, interior, 0.01f)) continue;
+          ++exits;
+          CHECK(nav.GroundSegmentTraversable(center, p));
+        }
+        CHECK(exits >= 2);
+      }
+      // The nine pieces tile the entire sidewalk inset on one terrain tier.
+      float area = 0.0f;
+      for (size_t i = 0; i < pieces.size(); ++i) {
+        CHECK(PolygonSignedArea(pieces[i]) > 0.1f);
+        area += PolygonArea(pieces[i]);
+        for (const auto p : pieces[i]) {
+          CHECK(InsidePlayableArea(scene, p.x, p.y));
+          CHECK(PointInConvexPolygon(p, interior, 0.01f));
+          CHECK(std::fabs(scene.ground.HeightAt(p.x, p.y) - park.center.y) < 0.01f);
+        }
+        for (size_t j = 0; j < i; ++j) CHECK(!FootprintsOverlap(pieces[i], pieces[j]));
+      }
+      CHECK(std::fabs(area - PolygonArea(interior)) < 0.02f);
+      for (const auto& tree : scene.trees) {
+        const glm::vec2 p = XZ(tree.position);
+        if (!PointInConvexPolygon(p, interior)) continue;
+        const float radius = tree.scale * kTreeCanopyRadius;
+        CHECK(DistanceToConvexPolygon(p, park.plaza) >= radius - kEps);
+        for (const auto& path : park.paths) CHECK(DistanceToConvexPolygon(p, path) >= radius - kEps);
+      }
+    }
+  }
+  CHECK(raised && widths.size() > 1);
+}
+
 // A roof with no stairs up to it (single-storey or solid building) is still
 // walkable: it carries one lone slab of its own, and figures reach it by
 // jumping, climbing or dropping from a neighbouring roof.
@@ -4129,7 +4188,7 @@ void TestStairlessRoofsReachableFromOtherRoofs() {
     for (size_t bi = 0; bi < scene.buildings.size(); ++bi) {
       const Building& b = scene.buildings[bi];
       if (b.simplified || !b.roofSurfaces.empty()) continue;
-      const Obstacle& roof = scene.obstacles[b.upperObstacle >= 0 ? b.upperObstacle : b.obstacle];
+      const Obstacle& roof = scene.obstacles[b.obstacle];
       glm::vec2 centre(0.0f);
       for (const glm::vec2& v : roof.footprint) centre += v / static_cast<float>(roof.footprint.size());
       int on = 0;
@@ -4180,11 +4239,14 @@ void TestTreesStayOnEmptyBlocksAndAreSolid() {
     size_t total = 0;
     for (uint32_t seed : {1u, 7u, 42u, 2024u}) {
       const Scene scene = GenerateUrbanMap(seed, config);
-      CHECK(scene.trees == GenerateUrbanMap(seed, config).trees);
+      const Scene repeat = GenerateUrbanMap(seed, config);
+      CHECK(scene.trees == repeat.trees);
+      CHECK(scene.parks == repeat.parks);
+      if (config.arteryCount == 0) CHECK(scene.parks.empty());
       MapGeneratorConfig off = config;
       off.features.trees.mode = FeatureMode::Off;
       const Scene bare = GenerateUrbanMap(seed, off);
-      CHECK(bare.trees.empty());
+      CHECK(bare.trees.empty() && bare.parks.empty());
       CHECK(scene.ground.heights == bare.ground.heights);
       // Trees only append solid obstacles; everything else is unchanged.
       CHECK(scene.obstacles.size() == bare.obstacles.size() + scene.trees.size());
@@ -4249,6 +4311,74 @@ void TestTreesStayOnEmptyBlocksAndAreSolid() {
   CHECK(variants.size() == 3);
   CHECK(BuildDefaultScene().trees.empty());
   CHECK(GenerateHillyMap(7).trees.empty());
+}
+
+// Issue #301: on a sharp wedge (seed 618949235, urban-elevated, a warehouse
+// with a ~6 degree tip) one long wall's rectangle stuck out through the
+// other's face, so the front wall read as sunken. No wall, roof slab, parapet
+// or roof fixture may leave its building's footprint, and the walls must
+// still close every corner.
+void TestBuildingGeometryStaysWithinFootprint() {
+  std::vector<Scene> scenes;
+  for (const char* kind : {"urban", "urban-elevated"}) {
+    scenes.push_back(GenerateMapByKind(618949235u, kind));
+  }
+  for (uint32_t seed : kSeeds) scenes.push_back(GenerateUrbanMap(seed, FlatConfig()));
+  for (const Scene& scene : scenes) {
+    for (size_t bi = 0; bi < scene.buildings.size(); ++bi) {
+      const Building& b = scene.buildings[bi];
+      if (b.simplified) continue;  // Bare off-map boxes (issue #398): no thin walls.
+      std::vector<glm::vec2> fp =
+          b.footprint.empty() ? ObstacleFootprint(scene.obstacles[b.obstacle]) : b.footprint;
+      if (PolygonSignedArea(fp) < 0.0f) std::reverse(fp.begin(), fp.end());
+      // Distance `p` pokes out past the worst footprint edge.
+      const auto outside = [&](glm::vec2 p) {
+        float worst = 0.0f;
+        for (size_t i = 0; i < fp.size(); ++i) {
+          const glm::vec2 a = fp[i], c = fp[(i + 1) % fp.size()];
+          const glm::vec2 d = glm::normalize(c - a);
+          worst = std::max(worst, d.y * (p - a).x - d.x * (p - a).y);
+        }
+        return worst;
+      };
+      constexpr float kSlack = 0.011f;  // Near-right corners are left untrimmed.
+      for (const Obstacle& o : scene.obstacles) {
+        if (o.building != static_cast<int>(bi)) continue;
+        // A solid prism of the outline itself (a few are not even convex).
+        if (o.footprint == b.footprint || (b.footprint.empty() && static_cast<int>(&o - scene.obstacles.data()) == b.obstacle)) continue;
+        for (const glm::vec2& p : ObstacleFootprint(o)) CHECK(outside(p) <= kSlack);
+      }
+      for (const MassingDetail& m : scene.massing) {
+        if (m.building != static_cast<int>(bi) || m.kind == MassingDetail::Kind::Awning) continue;
+        for (const glm::vec2& p : m.footprint) CHECK(outside(p) <= kSlack);
+      }
+      if (!b.enterable) continue;
+      // Just inside each corner, at knee height, there is wall.
+      glm::vec2 centre(0.0f);
+      for (const glm::vec2& v : fp) centre += v / static_cast<float>(fp.size());
+      for (size_t i = 0; i < fp.size(); ++i) {
+        const glm::vec2 v = fp[i];
+        const glm::vec2 probe = v + glm::normalize(centre - v) * 0.05f;
+        if (outside(probe) > 0.0f) continue;
+        bool walled = false;
+        for (const Obstacle& o : scene.obstacles) {
+          walled |= o.building == static_cast<int>(bi) && o.kind == ObstacleKind::Wall &&
+                    o.bounds.min.y < b.baseY + 0.5f && o.bounds.max.y > b.baseY + 0.5f &&
+                    PointInConvexPolygon(probe, ObstacleFootprint(o), 1e-3f);
+        }
+        CHECK(walled);
+      }
+    }
+  }
+  // The tip of the wedge is two near-right corners around a 1.4 cm end; make
+  // sure the case that motivated this is still in the sample.
+  bool tip = false;
+  for (const Building& b : scenes[1].buildings) {
+    for (size_t i = 0; b.enterable && i < b.footprint.size(); ++i) {
+      tip |= glm::distance(b.footprint[i], b.footprint[(i + 1) % b.footprint.size()]) < 0.05f;
+    }
+  }
+  CHECK(tip);
 }
 
 // Distant-city continuation (issues #397/#398): deterministic, strictly
@@ -4332,7 +4462,6 @@ void TestCircleSplitsDetail() {
       if (b.simplified) {
         CHECK(!b.enterable);
         CHECK(b.floorSurfaces.empty() && b.stairSurfaces.empty());
-        CHECK(b.upperObstacle < 0);
         const std::vector<glm::vec2>& fp = scene.obstacles[b.obstacle].footprint;
         glm::vec2 centre(0.0f);
         for (const glm::vec2& v : fp) centre += v / static_cast<float>(fp.size());
@@ -4433,11 +4562,13 @@ void TestCutBuildingInsideStaysEnterable() {
 int main(int argc, char** argv) {
   const std::vector<TestCase> cases = {
       TBG_TEST(TestNavMeshIgnoresOverheadObstacles),
+      TBG_TEST(TestBuildingGeometryStaysWithinFootprint),
       TBG_TEST(TestEnterableBuildingsHaveDoorways),
       TBG_TEST(TestAllBuildingsEnterableAcrossSeeds),
       TBG_TEST(TestWindowsAreWallCutouts),
       TBG_TEST(TestEnterableFloorsReachableByStairs),
       TBG_TEST(TestRoofReachableByStairs),
+      TBG_TEST(TestParkPathsJoinSidewalks),
       TBG_TEST(TestStairlessRoofsReachableFromOtherRoofs),
       TBG_TEST(TestTreesStayOnEmptyBlocksAndAreSolid),
       TBG_TEST(TestRoadPatchesDoNotZFight),

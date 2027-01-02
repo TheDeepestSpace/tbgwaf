@@ -137,6 +137,7 @@ int main(int argc, char** argv) {
     bool distantCity = false;  // Issues #397/#398: draw Scene::distantCity.
     bool whiteHot = false;
     bool npr = false;
+    bool showTrees = false;  // Include the park and tree layer.
   };
   std::vector<MapCase> cases;
   // Whole-city overviews (issue #398 and on): the playable circle inside its
@@ -159,6 +160,24 @@ int main(int argc, char** argv) {
   gradeConfig.features.terrain.mode = tactics::FeatureMode::Off;
   for (const uint32_t seed : kCitySeeds) {
     city("city_seed_" + std::to_string(seed), seed, gradeConfig, kCityCameraZoom);
+  }
+  // Diagonal paths on the broad central block and a street-aligned park
+  // in the black-hot view. Include the trees to pin clearance over the walks.
+  for (uint32_t seed : {4u, 7u}) {
+    MapCase shot{"city_park_seed_" + std::to_string(seed),
+                 tactics::GenerateUrbanMap(seed, gradeConfig), seed == 4 ? 34.0f : 22.0f,
+                 false, seed == 4 ? 0.23f : 0.06f, seed == 4 ? 0.52f : -0.42f};
+    const auto& parks = shot.scene.parks;
+    if (parks.empty()) {
+      std::fprintf(stderr, "Missing park in seed %u\n", seed);
+      return 1;
+    }
+    shot.cameraTarget = std::min_element(parks.begin(), parks.end(), [](const auto& a, const auto& b) {
+      return glm::length(a.center) < glm::length(b.center);
+    })->center;
+    shot.showTrees = true;
+    shot.thermal = seed == 7;
+    cases.push_back(std::move(shot));
   }
   // Street-level detail (#423). The same flat seed already in the suite,
   // close enough to see the mixed-use shop, balconies and rear stairs.
@@ -190,8 +209,7 @@ int main(int argc, char** argv) {
     const glm::vec2 center = (ring[0] + ring[ring.size() / 2]) * 0.5f;
     const glm::vec2 face = (ring[0] + ring[1]) * 0.5f - center;
     shot.cameraTarget = {center.x, 0.5f * (tank->y0 + tank->y1 + tank->tankRoofRise), center.y};
-    shot.yawOffset = std::atan2(face.y, face.x) - gfx::OrbitCamera{}.Yaw() +
-                     (seed == 1 ? -0.6f : 0.6f);
+    shot.yawOffset = std::atan2(face.y, face.x) - gfx::OrbitCamera{}.Yaw() - 0.6f;
     shot.thermal = shot.npr = seed == 7;
     cases.push_back(std::move(shot));
   }
@@ -509,7 +527,7 @@ int main(int argc, char** argv) {
   }
   // Building archetypes and massing (issue #151): one close-framed golden
   // per forced block character, so each archetype mix (and its parapets,
-  // roof furniture, awnings and office setbacks) is pinned on its own. Seed
+  // roof furniture and awnings) is pinned on its own. Seed
   // 7's downtown-side blocks fill the frame; the layout is identical in all
   // three, only kinds/heights/dressing differ.
   const std::pair<const char*, tactics::BlockCharacter> kCharacters[] = {
@@ -611,7 +629,7 @@ int main(int argc, char** argv) {
                     &game.GetScene().walkSurfaces);
       overlays.navMeshDebug = &navMesh;
     }
-    debug.disableTrees = true;  // Tree rendering has its own coverage, preserving existing goldens.
+    debug.disableTrees = !mapCase.showTrees;
     renderer.RenderPane(game, tactics::Team::Blue, /*fogActive=*/false, tactics::TeamVisibility{},
                         camera, 0, 0, kWindowWidth, kWindowHeight, overlays, 0, debug);
     const visual::Image image = visual::CaptureFramebuffer(kWindowWidth, kWindowHeight);

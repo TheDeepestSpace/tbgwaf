@@ -19,6 +19,14 @@ bool ReadId(const Json& j, int* out) {
   return true;
 }
 
+// Move facing / pitch in radians. The range is checked on the double: a finite
+// value beyond float range would cast to inf and reach the sim as a NaN yaw.
+bool ReadAngle(const Json& j, float* out) {
+  if (!j.IsNumber() || !(std::fabs(j.AsNumber()) <= 1e5)) return false;
+  *out = static_cast<float>(j.AsNumber());
+  return true;
+}
+
 struct KindName {
   const char* name;
   ActionKind kind;
@@ -163,13 +171,14 @@ bool ParseAction(const Json& m, Action* out, std::string* error) {
         if (!DecodeVec3(p, &v)) return Fail("bad waypoint");
         a.waypoints.push_back(v);
       }
+      float angle = 0.0f;
       if (m.Has("facing")) {
-        if (!m["facing"].IsNumber() || !std::isfinite(m["facing"].AsNumber())) return Fail("bad facing");
-        a.facing = static_cast<float>(m["facing"].AsNumber());
+        if (!ReadAngle(m["facing"], &angle)) return Fail("bad facing");
+        a.facing = angle;
       }
       if (m.Has("pitch")) {
-        if (!m["pitch"].IsNumber() || !std::isfinite(m["pitch"].AsNumber())) return Fail("bad pitch");
-        a.pitch = static_cast<float>(m["pitch"].AsNumber());
+        if (!ReadAngle(m["pitch"], &angle)) return Fail("bad pitch");
+        a.pitch = angle;
       }
       break;
     }

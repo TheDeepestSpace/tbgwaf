@@ -82,6 +82,11 @@ void TestParseAction() {
            R"({"t":"move","unit":2,"waypoints":[[1,2]]})",              // bad vec
            R"({"t":"move","unit":2,"waypoints":[[1,2,"x"]]})",          // bad coordinate
            R"({"t":"move","unit":2,"waypoints":[[1e9,0,0]]})",          // out of range
+           R"({"t":"move","unit":2,"waypoints":[[1,0,2]],"facing":1e300})",  // inf as float (#554)
+           R"({"t":"move","unit":2,"waypoints":[[1,0,2]],"facing":-1e300})",
+           R"({"t":"move","unit":2,"waypoints":[[1,0,2]],"pitch":1e300})",
+           R"({"t":"move","unit":2,"waypoints":[[1,0,2]],"facing":"0"})",
+           R"({"t":"pass","unit":1,"then":[{"t":"move","unit":1,"waypoints":[[1,0,2]],"facing":1e300}]})",
            R"({"t":"shoot","unit":0})",                                 // no target
            R"({"t":"shoot","unit":-1,"target":1})",                     // negative id
            R"({"t":"shoot","unit":1.5,"target":1})",                    // fractional id

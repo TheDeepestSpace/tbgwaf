@@ -79,13 +79,11 @@ bool RoofTrimShown(const Scene& scene, int building) {
   TrimWall w;
   if (!TrimWallFrame(scene, building, b.frontageEdge, &w)) return false;
   const Obstacle& base = scene.obstacles[b.obstacle];
-  if (base.dead || b.upperObstacle >= static_cast<int>(scene.obstacles.size())) return false;
-  const Obstacle& roof = b.upperObstacle >= 0 ? scene.obstacles[b.upperObstacle] : base;
-  if (roof.dead || roof.footprint.empty()) return false;
+  if (base.dead || base.footprint.empty()) return false;
   for (const auto& line : scene.ziplines) {
     for (const glm::vec3& p : {line.a, line.b}) {
-      if (std::abs(p.y - roof.bounds.max.y) < 0.2f &&
-          PointInConvexPolygon({p.x, p.z}, roof.footprint))
+      if (std::abs(p.y - base.bounds.max.y) < 0.2f &&
+          PointInConvexPolygon({p.x, p.z}, base.footprint))
         return false;
     }
   }
@@ -112,8 +110,7 @@ void RoofTrimPieces(const Scene& scene, int building, std::vector<TrimPiece>* ou
   TrimWall w;
   if (!TrimWallFrame(scene, building, b.frontageEdge, &w)) return;
   const Obstacle& base = scene.obstacles[b.obstacle];
-  const Obstacle& roof = b.upperObstacle >= 0 ? scene.obstacles[b.upperObstacle] : base;
-  const float y = roof.bounds.max.y;
+  const float y = base.bounds.max.y;
   const glm::vec2 outDir(w.dir.y, -w.dir.x);
   const auto world = [&](float u, float d) { return w.a + w.dir * u + outDir * d; };
   for (float fraction : {0.5f, 0.27f, 0.73f}) {
@@ -121,7 +118,7 @@ void RoofTrimPieces(const Scene& scene, int building, std::vector<TrimPiece>* ou
     const glm::vec2 center = world(x, -1.8f);
     bool fits = true;
     for (float u : {-1.65f, 1.65f}) {
-      for (float d : {-1.2f, 1.2f}) fits &= PointInConvexPolygon(world(x + u, d - 1.8f), roof.footprint);
+      for (float d : {-1.2f, 1.2f}) fits &= PointInConvexPolygon(world(x + u, d - 1.8f), base.footprint);
     }
     for (const MassingDetail& f : scene.massing) {
       if (f.building != building || f.kind != MassingDetail::Kind::RoofFixture) continue;

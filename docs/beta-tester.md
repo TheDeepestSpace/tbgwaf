@@ -93,7 +93,9 @@ Issue #459. Every three days the `beta-tester-l1` job
 (`.the-intern/schedules.yaml`, prompt `.the-intern/prompts/beta-tester-l1.md`)
 plays a few games. It doesn't look at pixels: it uses a structured, fog-filtered
 state API and hunts exploits and rule edge cases. Its findings go to the
-"L1 agent" section of <https://thedeepestspace.github.io/tbgwaf/beta/>.
+"L1 agent" section of <https://thedeepestspace.github.io/tbgwaf/beta/>, and
+every distinct finding is filed as a GitHub issue (issue #552). The issues are
+the record; there is no findings log in the repo.
 
 ```mermaid
 flowchart LR
@@ -103,9 +105,10 @@ flowchart LR
   P --> O["in-process oracle (shadow GameLogic) + ReproRecorder"]
   P --> F[("beta-out/: games/, findings/, summary.json")]
   F --> R["beta_route.py (no LLM)"]
-  R -->|"crash / assert / hang / desync"| I["file_beta_issue.py: beta-tester issues, signature dedup, max 3/run"]
-  R -->|"gameplay / rule / exploit"| T["beta page: needs triage"]
-  R --> L[".the-intern/beta-findings.md"]
+  A -->|"gh issue list: duplicate / skip / new"| D[("beta-out/decisions.json")]
+  D --> R
+  R -->|"every finding"| I["file_beta_issue.py: beta-tester-l1 issues (+ needs-triage), assigned to owner, signature dedup, max 10/run"]
+  R --> T["beta page: each finding linked to its issue"]
 ```
 
 ### The tool: `tactics_beta_play`
@@ -170,19 +173,39 @@ limit is hit, every call except `end_session` is refused. The page shows the
 call count, the tool-traffic token estimate and, if the agent passes it, its
 own reported token usage for each run.
 
+### Dedup by the agent
+
+Before routing, the agent searches the filed issues (open and closed,
+labels `beta-tester-l1` and `beta-tester`) for each finding, by signature and
+by topic, and decides: **new** (the router files it), **duplicate** of an
+open issue under another signature (it comments there only if the run adds
+something, such as a new repro), or **nothing to do** (it matches an issue
+closed as not useful: never refiled, never reopened). Duplicate / skip calls
+go to `beta-out/decisions.json`:
+`[{"signature": "exploit-…", "action": "duplicate" | "skip", "issue": 123}]`.
+
 ### Routing: `scripts/beta/beta_route.py`
 
 This step is deterministic and costs no tokens.
-- Dedups each finding by signature against `.the-intern/beta-findings.md`.
 - Copies artifacts to `gh-pages:beta/l1/<run>/<finding>/`. With
-  `--visual-tests`, it also records a video of each new finding's scenario.
-- Crash-class findings go to `scripts/beta/file_beta_issue.py`. It adds the
-  `beta-tester` label, links the page, the artifacts and the video, and
-  returns an existing issue instead of filing a new one when the signature is
-  already in an open or closed issue. At most 3 new issues are filed per run.
-  Capped findings are not logged, so the next run files them. L0 (#458) is
-  meant to share this filer.
-- Triage-class findings are only listed under **Needs triage**.
+  `--visual-tests`, it also records a video of each finding it files.
+- Files one issue per distinct finding of any kind via
+  `scripts/beta/file_beta_issue.py`: labels `beta-tester-l1` and
+  `beta-tester`, plus `needs-triage` for gameplay / rule / exploit; assigned
+  to and mentioning the owner (`--owner`, default TheDeepestSpace). The body
+  has the kind, the details (expected vs observed and the `rules_ref`), repro
+  steps with the scenario YAML inlined and links to `scenario.yaml` /
+  `repro.jsonl`, the video, the beta page entry and the signature.
+- Backstop dedup: a signature already in the body of an open or closed
+  `beta-tester-l1` / `beta-tester` issue is linked, not refiled; a closed
+  one is never reopened. The agent's decisions link findings to the issue
+  it picked.
+- At most `--max-issues` (default 10) new issues per run. Extras stay on the
+  page under **Not filed yet**; the next run files earlier runs' unfiled
+  findings (from `beta/l1/runs.json`) before its own.
+- Without `--file-issues` it is a dry run: nothing is created, and the
+  report's `dry_run` list has the title, labels, assignee and body of each
+  issue it would file.
 - Rewrites only the part of `beta/index.html` between `<!-- beta-l1:begin -->`
   and `<!-- beta-l1:end -->`, and keeps the last 30 runs in
   `beta/l1/runs.json`.
@@ -190,5 +213,5 @@ This step is deterministic and costs no tokens.
 Tests: `beta_play_tests` (ctest; covers the tool layer against a real
 testctl server, including a full arena game, MCP framing, the budget,
 YAML/ReproLog replay and crash routing on a killed server) and
-`tests/scripts/test_beta_route.py` (routing, dedup, issue cap and page
-merge, with a fake `gh`).
+`tests/scripts/test_beta_route.py` (filing, open/closed dedup, agent
+decisions, issue cap and backlog, dry run and page merge, with a fake `gh`).

@@ -71,6 +71,9 @@ struct ScenarioAction {
   // BeginMove opens move planning (select + Move) and deliberately stops
   // there, leaving the movement frontier up for the visual runner's
   // post-action capture; no destination is clicked and no plan is recorded.
+  // With `waypoints`, those legs are placed first (same input flow as a
+  // Move) and planning still stays open, so the capture shows the
+  // mid-plan HUD (Done/Commit buttons) a player must use to finish.
   // Bomb (issue #350) is the debug-bomb flow: place it at `destination`
   // (field `bombRadius`), then either detonate immediately or -- with
   // `bombAt` set -- arm it to go off that many seconds into the next
@@ -95,6 +98,11 @@ struct ScenarioAction {
   std::vector<glm::vec3> waypoints;  // Move only: earlier leg ends, clicked in
                                       // order before `destination` (multi-leg
                                       // plan, one leg executes per round).
+  // Move/BeginMove (issue #394): after any waypoints, drag the next-position
+  // marker through these pointer positions (GameLogic::DragMoveMarker, so it
+  // holds at the last legal spot past the boundary). A Move releases on the
+  // last one and commits wherever the marker is, instead of `destination`.
+  std::vector<glm::vec3> dragPath;
   std::optional<float> finalFacingDegrees;  // Move only: re-aims the planned
                                              // wireframe before commit.
   std::optional<float> finalPitchDegrees;   // Move only: up/down look at an
@@ -166,6 +174,7 @@ struct ScenarioAssertion {
   std::optional<bool> alive;
   std::optional<int> grenades;  // Paired with `unit`: remaining grenade supply.
   std::optional<glm::vec3> position;
+  std::optional<glm::vec3> marker;  // Where the next-position marker sits (`tolerance`).
   std::optional<std::string> coverPose;  // Paired with `unit`: none | stand (back to tall cover) | crouch.
   std::optional<float> facingDegrees;  // Paired with `unit`; degrees, atan2(dz, dx).
   // Paired with `unit`: the figure has (true) / lacks (false) a plan for the
@@ -334,6 +343,14 @@ struct Scenario {
   bool thermal = true;
   bool thermalBlackHot = true;
   bool npr = false;
+  // `input: mouse` (default) | `touch` (issue #394): which move-planning
+  // flow the script drives, and which HUD the visual runner draws.
+  //   mouse: a click on the ground places each leg, the figure's "Done"
+  //     button finishes the plan.
+  //   touch: the auto-placed marker is dragged to each leg end and sealed
+  //     with the "Commit" button above the timeline; "Done" next to it
+  //     finishes the plan.
+  bool touchInput = false;
   bool diorama = false;
   std::string aoPreset;
   std::string aoMode;
@@ -390,6 +407,10 @@ struct PlaybackHooks {
   // would be clicking is actually visible); do not mutate it. `button` is
   // the button's on-screen label.
   std::function<void(const GameLogic&, Team team, const char* button)> onMenuClick;
+
+  // Move-planning input flow (see Scenario::touchInput). RunScenario sets it
+  // from the scenario; ExecuteAction callers pass it themselves.
+  bool touchInput = false;
 
   // Fired holdFramesAfterAction times (min 1) for each Move step, right after
   // ChooseMove() while the game is in AwaitingMoveDestination, so a capture

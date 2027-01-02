@@ -13,6 +13,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <algorithm>
+#include <cmath>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -21,6 +23,7 @@
 #include "game/MapGenerator.h"
 #include "game/Visibility.h"
 #include "gfx/Camera.h"
+#include "gfx/MoveMarkerGeometry.h"
 #include "gfx/SceneRenderer.h"
 
 namespace {
@@ -109,6 +112,38 @@ int main(int argc, char** argv) {
 
   const Sample idleFov = RenderFrames(&renderer, game, cameras, frames, false);
   const Sample idleNoFov = RenderFrames(&renderer, game, cameras, frames, true);
+
+  // Move selected with the next-position marker shown (issue #392): held
+  // still, and dragged to a new spot every frame. Plus the CPU cost of one
+  // rebuild of the marker's draped geometry, which a still marker caches.
+  Sample markerStill, markerDrag;
+  double markerBuildMs = 0.0;
+  for (const tactics::Unit& snapshot : game.GetScene().units) {
+    if (!snapshot.alive || snapshot.team != tactics::Team::Blue) continue;
+    game.ClickUnit(snapshot.id, snapshot.team);
+    game.ChooseMove();
+    const std::optional<glm::vec3> placed = game.PlaceDefaultMoveMarker(snapshot.team);
+    if (!placed) break;
+    RenderFrames(&renderer, game, cameras, 5, false);
+    markerStill = RenderFrames(&renderer, game, cameras, frames, false);
+    glm::vec3 marker = *placed;
+    for (int f = 0; f < frames; ++f) {
+      const float a = 0.37f * f;
+      marker = game.DragMoveMarker(*placed + glm::vec3(std::cos(a), 0.0f, std::sin(a)),
+                                   snapshot.team, marker);
+      markerDrag.frameMs += RenderFrames(&renderer, game, cameras, 1, false).frameMs / frames;
+    }
+    const Uint64 start = SDL_GetPerformanceCounter();
+    for (int i = 0; i < 100; ++i) {
+      gfx::BuildStrikeMarkGeometry(game.GetScene(), marker, glm::vec3(1.0f, 0.0f, 0.0f));
+    }
+    markerBuildMs = 10.0 * static_cast<double>(SDL_GetPerformanceCounter() - start) /
+                    static_cast<double>(SDL_GetPerformanceFrequency());
+    break;
+  }
+  for (int i = 0; i < 4 && game.Mode() != tactics::InputMode::AwaitingSelection; ++i) {
+    game.CancelAction();
+  }
 
   // Plan a move for every living figure on both teams: pick the farthest
   // reached frontier node as the destination, so each gets a destination
@@ -202,6 +237,9 @@ int main(int argc, char** argv) {
   std::printf("frame cost (%d frames, %d panes, whole-map camera):\n", frames, kPaneCount);
   row("planning idle, fov on", idleFov);
   row("planning idle, fov off", idleNoFov);
+  std::printf("  marker shown (move selected): still %.2f ms, dragged %.2f ms, "
+              "strike mark rebuild %.3f ms\n",
+              markerStill.frameMs, markerDrag.frameMs, markerBuildMs);
   row("all moves planned, fov on", movesFov);
   row("all moves planned, fov off", movesNoFov);
   row("+ shots planned, fov on", shotsFov);

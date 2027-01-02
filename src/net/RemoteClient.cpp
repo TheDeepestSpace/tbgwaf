@@ -937,7 +937,7 @@ int RemoteClient::QueueAction(Action action) {
   return action.seq;
 }
 
-void RemoteClient::SyncPlans() {
+void RemoteClient::SyncPlans(bool flushHeld) {
   if (!team_ || spectate_) return;
   const auto selected = game_->SelectedUnitId();
   const bool midPlan = game_->Mode() == InputMode::AwaitingMoveDestination ||
@@ -946,6 +946,7 @@ void RemoteClient::SyncPlans() {
   for (const Unit& u : game_->GetScene().units) {
     if (u.team != *team_ || !u.alive) continue;
     if (midPlan && selected && *selected == u.id) continue;  // Still being planned.
+    if (!flushHeld && u.id == planSyncHold_) continue;       // Mid facing drag.
     const Action action = PlanToAction(u);
     const std::string sig = Signature(action);
     auto it = syncedPlan_.find(u.id);
@@ -973,16 +974,21 @@ void RemoteClient::Update(float dt) {
   if (playback_) {
     AdvancePlayback(dt);
   } else if (game_->Mode() != InputMode::GameOver && game_->Mode() != InputMode::Executing &&
-             !CommitLocked()) {
+             !CommitLocked() && lastAckedSeq_ >= lastSentSeq_) {
     // Once committed, the plans are locked in on the server; local mirror
     // noise must not be shipped (a plan edit would be refused anyway).
+    // And only when nothing is in flight: a rapid edit stream (e.g. a drag)
+    // coalesces into one action per server round trip instead of one per
+    // frame -- the server replays the whole move for each (PR #394).
     SyncPlans();
   }
 }
 
 void RemoteClient::RequestCommit() {
   if (spectate_ || status_ != Status::Playing || playback_ || CommitLocked()) return;
-  SyncPlans();  // The server must hold our latest plans before it counts the commit.
+  // The server must hold our latest plans before it counts the commit --
+  // including a unit mid facing-drag (the drag's current value is the plan).
+  SyncPlans(/*flushHeld=*/true);
   Action commit;
   commit.kind = ActionKind::Commit;
   commitSeq_ = QueueAction(commit);

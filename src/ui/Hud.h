@@ -64,6 +64,9 @@ struct HudActions {
   bool throwGrenade = false;  // Throw: enter throw targeting.
   bool cancel = false;
   bool done = false;
+  // Move planning (issue #394): the marker's "Commit" button was pressed;
+  // places a leg at the marker and keeps planning (chain more, then Done).
+  bool commitMove = false;
   // Multi-action turns (issue #399): "Then..." pressed on the action menu;
   // route to GameLogic::ChooseThen.
   bool then = false;
@@ -118,6 +121,11 @@ struct NetHudInfo {
 // (follows collapse); untouched if the panel isn't drawn (game over).
 // `net` (server mode only) greys the Commit button once this side committed
 // and shows the waiting/ready line under it.
+// Touch input mode (issue #394): move planning then shows Commit/Done buttons
+// above the timeline and taps only move the marker; off (mouse), a click
+// commits and no buttons are drawn.
+void SetTouchHud(bool touch);
+
 // `lightPreset` (issue #515; null = no button, as in the visual goldens):
 // the active visual preset. A "Visual" button on the Commit row opens a
 // small popup offering only Dark / Light; a pick is reported through

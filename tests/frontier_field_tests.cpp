@@ -5,6 +5,7 @@
 
 #include <glm/glm.hpp>
 
+#include "game/GameLogic.h"
 #include "gfx/FrontierField.h"
 
 namespace {
@@ -357,6 +358,63 @@ void TestLevelEdgeContourUsesExactLine() {
   }
 }
 
+// PR #394: the marker clamped by dragging past the move boundary stays inside
+// the drawn outline, and the drawn budget edge is itself reachable. Rays at
+// all angles: grid-step distances used to draw the outline short of the true
+// reach between the move directions.
+void TestClampedMoveMarkerStaysInsideDrawnFrontier() {
+  tactics::Scene scene;
+  tactics::Unit unit;
+  unit.id = 0;
+  unit.team = tactics::Team::Blue;
+  unit.position = glm::vec3(0.0f);
+  unit.runSpeed = 2.0f;  // Keeps the whole reach inside the map.
+  scene.units.push_back(unit);
+  tactics::GameLogic game(scene);
+  game.ClickUnit(0, tactics::Team::Blue);
+  game.ChooseMove();
+  const tactics::ReachField* field = game.MoveFrontier();
+  CHECK(field != nullptr);
+  if (!field) return;
+  const float budget = field->budget;
+  const std::vector<gfx::FrontierOutline> outlines = gfx::TraceFrontierOutline(*field);
+  // Distance from the figure to the drawn outline along unit direction `d`.
+  const auto drawnRadius = [&](glm::vec2 d) {
+    float best = std::numeric_limits<float>::infinity();
+    for (const gfx::FrontierOutline& outline : outlines) {
+      const size_t n = outline.points.size();
+      for (size_t k = 0; k + (outline.closed ? 0 : 1) < n; ++k) {
+        const glm::vec3 a = outline.points[k], b = outline.points[(k + 1) % n];
+        const glm::vec2 p(a.x, a.z), e(b.x - a.x, b.z - a.z);
+        const float den = d.x * e.y - d.y * e.x;
+        if (std::fabs(den) < 1e-9f) continue;
+        const float t = (p.x * e.y - p.y * e.x) / den;
+        const float u = (p.x * d.y - p.y * d.x) / den;
+        if (t > 0.0f && u >= 0.0f && u <= 1.0f) best = std::min(best, t);
+      }
+    }
+    return best;
+  };
+  for (int degrees = 0; degrees < 360; degrees += 3) {
+    const float a = static_cast<float>(degrees) * 0.01745329252f;
+    const glm::vec2 d(std::cos(a), std::sin(a));
+    const float drawn = drawnRadius(d);
+    CHECK(std::fabs(drawn - budget) < 0.06f);
+    // Drag outward in small steps, as a pointer would.
+    std::optional<glm::vec3> marker;
+    for (float r = 1.0f; r < budget + 2.0f; r += 0.01f) {
+      const glm::vec3 pointer(d.x * r, 0.0f, d.y * r);
+      const glm::vec3 next = game.DragMoveMarker(pointer, tactics::Team::Blue, marker);
+      marker = next;
+    }
+    const float held = glm::length(glm::vec2(marker->x, marker->z));
+    // The smoothed arc cuts a few centimetres inside the circle, well within
+    // the drawn line's half width.
+    CHECK(held <= drawn + 0.05f);
+    CHECK(held >= drawn - 0.07f);
+  }
+}
+
 }  // namespace
 
 void TestThinStraightBandHasSmoothOutline() {
@@ -542,6 +600,7 @@ void TestBudgetArcOutlineIsSmooth() {
 }
 
 int main() {
+  TestClampedMoveMarkerStaysInsideDrawnFrontier();
   TestOutlineAlongObliqueWallIsOneStraightLine();
   TestOutlineIgnoresEdgesBuriedInAbuttingOutline();
   TestOutlineAlongLevelEdgeIsOneStraightLine();

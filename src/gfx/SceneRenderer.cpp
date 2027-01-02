@@ -1,4 +1,5 @@
 #include "gfx/SceneRenderer.h"
+#include "gfx/MoveMarkerGeometry.h"
 #include "gfx/BuildingExterior.h"
 #include "gfx/StreetFixtureMesh.h"
 
@@ -519,7 +520,13 @@ vec3 BevelNormal(vec3 n) {
   return normalize(mix(n, world, uBevelStrength));
 }
 
-float ComputeShadow(vec3 normal) {
+// `normal` is the shading normal (the terminator must match the diffuse
+// term); `surface` is the rasterized triangle's own normal, which is what
+// the depth map holds and so what the slope-scaled bias must follow.
+// They differ on smooth-shaded meshes: tree canopies carry radial normals
+// from the crown's center, so a lobe facet steep to the sun was biased as
+// if it faced it and self-shadowed in speckles (issue #576).
+float ComputeShadow(vec3 normal, vec3 surface) {
   if (uDisableShadows != 0) return 0.0;
   // A face turned away from the sun is in its own shadow whatever the map
   // says. The slope-scaled bias below is at its largest there, so the map
@@ -542,7 +549,7 @@ float ComputeShadow(vec3 normal) {
   // surfaces and their simplified shadow casters (solid walls behind
   // recessed facades, prop depth proxies). Neither depends on the map's
   // size or the light depth range.
-  float cosTheta = clamp(facing, 0.0, 1.0);
+  float cosTheta = clamp(dot(surface, -uLightDir), 0.0, 1.0);
   float tanTheta = min(sqrt(1.0 - cosTheta * cosTheta) / max(cosTheta, 1e-3), 6.0);
   float biasMeters = max(uShadowTexelMeters * (1.0 + 1.5 * tanTheta),
                          0.05 + 0.15 * (1.0 - cosTheta));
@@ -630,6 +637,10 @@ void main() {
   vec3 viewDir = normalize(uViewPos - vWorldPos);
   if (dot(normal, viewDir) < 0.0) normal = -normal;
   if (dot(face, viewDir) < 0.0) face = -face;
+  // Flat triangle normal from screen-space derivatives (taken here, in
+  // uniform control flow), turned to the side `face` is on.
+  vec3 surface = normalize(cross(dFdx(vWorldPos), dFdy(vWorldPos)));
+  if (dot(surface, face) < 0.0) surface = -surface;
   // Alpha tags see-through geometry for its outline-only pass: 0.75 the
   // faded shell, 0.5 the pronounced interior, 0.625 an interior surface at
   // the shell's opacity, 0.375 a stair seen through a floor slab
@@ -648,7 +659,7 @@ void main() {
   vec3 bumped = BrickRelief(face, normal, cavity);
 
   float diffuse = max(dot(uNpr != 0 ? normal : bumped, -uLightDir), 0.0);
-  float shadow = ComputeShadow(face);
+  float shadow = ComputeShadow(face, surface);
   const float kAmbient = 0.35;
   float lit = kAmbient + (1.0 - shadow) * diffuse * 0.65;
   // Masonry finishes (FacadeColor) or the flat colour, plus water streaks.
@@ -698,7 +709,7 @@ void main() {
       return;
     }
     // Optional sun shadows (debug sliders; 0 skips the shadow-map lookup).
-    float shadowAtten = uThermalShadow > 0.0 ? ComputeShadow(face) * uThermalShadow : 0.0;
+    float shadowAtten = uThermalShadow > 0.0 ? ComputeShadow(face, surface) * uThermalShadow : 0.0;
     float sunShade = (1.0 - shadowAtten) * FadedAoShade();
     float heat;
     float skyFacing = clamp(bumped.y, 0.0, 1.0);
@@ -2749,25 +2760,6 @@ class SidewalkPatchIndex {
   std::vector<std::vector<int>> buckets_;
 };
 
-bool PatchContainsXZ(const tactics::RoadSurface& patch, float x, float z) {
-  if (patch.vertices.size() < 3) return false;
-  float area = 0.0f;
-  for (size_t i = 0; i < patch.vertices.size(); ++i) {
-    const glm::vec3& a = patch.vertices[i];
-    const glm::vec3& b = patch.vertices[(i + 1) % patch.vertices.size()];
-    area += a.x * b.z - a.z * b.x;
-  }
-  const float sign = area >= 0.0f ? 1.0f : -1.0f;
-  for (size_t i = 0; i < patch.vertices.size(); ++i) {
-    const glm::vec3& a = patch.vertices[i];
-    const glm::vec3& b = patch.vertices[(i + 1) % patch.vertices.size()];
-    if (sign * ((b.x - a.x) * (z - a.z) - (b.z - a.z) * (x - a.x)) < -1e-4f) {
-      return false;
-    }
-  }
-  return true;
-}
-
 void DrawUnit(const Shader& shader, const CubeMesh& cube, const SphereMesh& sphere,
               const FigureMesh& body, const glm::mat4& viewProj, const glm::mat4& lightSpaceMatrix,
               const Unit& unit) {
@@ -3233,52 +3225,6 @@ void DrawHighlight(const Shader& shader, const TriangleMesh& ring, const glm::ma
   shader.SetMat4("uMVP", viewProj * model);
   shader.SetVec4("uColor", color);
   ring.Draw();
-}
-
-// 3x5 digit glyphs, one row per entry, MSB = leftmost column.
-constexpr unsigned char kDigitGlyphs[10][5] = {
-    {7, 5, 5, 5, 7}, {2, 6, 2, 2, 7}, {7, 1, 7, 4, 7}, {7, 1, 7, 1, 7}, {5, 5, 7, 1, 1},
-    {7, 4, 7, 1, 7}, {7, 4, 7, 5, 7}, {7, 1, 1, 1, 1}, {7, 5, 7, 5, 7}, {7, 5, 7, 1, 7}};
-
-// Snaps a ground-plane direction to the nearest world axis.
-glm::vec3 SnapToAxis(const glm::vec3& v) {
-  if (std::abs(v.x) >= std::abs(v.z)) return glm::vec3(v.x < 0.0f ? -1.0f : 1.0f, 0.0f, 0.0f);
-  return glm::vec3(0.0f, 0.0f, v.z < 0.0f ? -1.0f : 1.0f);
-}
-
-// The thick-rim ring with the number `n` (1-99) drawn inside it as flat
-// yellow digits. Digits are built from axis-aligned cells and oriented to
-// read upright for `view`'s camera (snapped to the nearest world axis).
-void DrawNumberedHighlight(const Shader& shader, const TriangleMesh& ring, const CubeMesh& cube,
-                           const glm::mat4& viewProj, const glm::mat4& view,
-                           const glm::vec3& position, const glm::vec4& color, int n,
-                           const glm::vec3& normal) {
-  DrawHighlight(shader, ring, viewProj, position, color, normal);
-  n = std::clamp(n, 0, 99);
-  const int digitCount = n >= 10 ? 2 : 1;
-  const float cell = 0.07f;  // Two digits (7 cells wide) still fit inside the rim.
-  const float textWidth = (digitCount * 3 + (digitCount - 1)) * cell;
-  const glm::vec3 right = SnapToAxis(glm::vec3(view[0][0], 0.0f, view[2][0]));
-  const glm::vec3 up = SnapToAxis(glm::vec3(-view[0][2], 0.0f, -view[2][2]));
-  for (int d = 0; d < digitCount; ++d) {
-    const int digit = digitCount == 2 ? (d == 0 ? n / 10 : n % 10) : n;
-    for (int row = 0; row < 5; ++row) {
-      for (int col = 0; col < 3; ++col) {
-        if (!(kDigitGlyphs[digit][row] & (4 >> col))) continue;
-        const float u0 = -textWidth / 2 + (d * 4 + col) * cell;
-        const float v0 = 2.5f * cell - (row + 1) * cell;
-        const glm::vec3 a = position + right * u0 + up * v0;
-        const glm::vec3 b = position + right * (u0 + cell) + up * (v0 + cell);
-        const glm::vec3 lo = glm::min(a, b);
-        const glm::vec3 hi = glm::max(a, b);
-        // Lift each cell onto the ring's plane so digits don't sink into slopes.
-        const glm::vec3 mid = 0.5f * (lo + hi) - position;
-        const float planeY = position.y - (normal.x * mid.x + normal.z * mid.z) / normal.y;
-        DrawBox(shader, cube, viewProj, glm::vec3(lo.x, planeY + 0.01f, lo.z),
-                glm::vec3(hi.x - lo.x, 0.04f, hi.z - lo.z), color);
-      }
-    }
-  }
 }
 
 // Tessellate flat pads and gentle grades coarsely, retaining the full grid
@@ -4280,6 +4226,53 @@ void DrawAimMarker(const Shader& colorShader, ColorTriangleMesh& mesh,
   appendBox(glm::vec3(kArm, kThick, kThick));
   appendBox(glm::vec3(kThick, kArm, kThick));
   appendBox(glm::vec3(kThick, kThick, kArm));
+  colorShader.Use();
+  mesh.SetVertices(vertices);
+  colorShader.SetMat4("uMVP", viewProj);
+  mesh.Draw();
+}
+
+// The move-destination marker: a military-map strike mark, a flat X of fixed
+// world size. The arms sit diagonally to the camera so it reads as an X (never
+// a "+") from any yaw, draped over the surface under them
+// (BuildStrikeMarkGeometry), and the parts something still hides show through
+// faintly.
+void DrawStrikeMark(const Shader& colorShader, ColorTriangleMesh& mesh,
+                    const std::vector<glm::vec3>& triangles, const glm::mat4& viewProj,
+                    const glm::vec4& color) {
+  constexpr float kHiddenAlpha = 0.3f;
+  std::vector<ColorTriangleMesh::Vertex> vertices;
+  vertices.reserve(triangles.size());
+  for (const glm::vec3& p : triangles) vertices.push_back({p, color});
+  colorShader.Use();
+  mesh.SetVertices(vertices);
+  colorShader.SetMat4("uMVP", viewProj);
+  const GLboolean blending = glIsEnabled(GL_BLEND);
+  glEnable(GL_BLEND);
+  glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+  glEnable(GL_POLYGON_OFFSET_FILL);
+  glPolygonOffset(-1.0f, -2.0f);
+  mesh.Draw();
+  glDisable(GL_POLYGON_OFFSET_FILL);
+  for (ColorTriangleMesh::Vertex& v : vertices) v.color.a *= kHiddenAlpha;
+  mesh.SetVertices(vertices);
+  glDepthFunc(GL_GREATER);
+  glDepthMask(GL_FALSE);
+  mesh.Draw();
+  glDepthMask(GL_TRUE);
+  glDepthFunc(GL_LESS);
+  if (!blending) glDisable(GL_BLEND);
+}
+
+// The leg number of a strike mark, as flat yellow digits in the wedge between
+// the X's two far arms so neither hides the other (BuildLegNumberGeometry).
+// Blending is left as the caller set it.
+void DrawLegNumber(const Shader& colorShader, ColorTriangleMesh& mesh,
+                   const std::vector<glm::vec3>& triangles, const glm::mat4& viewProj,
+                   const glm::vec4& color) {
+  std::vector<ColorTriangleMesh::Vertex> vertices;
+  vertices.reserve(triangles.size());
+  for (const glm::vec3& p : triangles) vertices.push_back({p, color});
   colorShader.Use();
   mesh.SetVertices(vertices);
   colorShader.SetMat4("uMVP", viewProj);
@@ -5293,6 +5286,22 @@ void SceneRenderer::UpdateDebris(const tactics::GameLogic& game) {
   ++fovMapGeneration_;
   debrisMoving_ = moving;
   debrisKey_ = key;
+}
+
+const std::vector<glm::vec3>& SceneRenderer::MarkerGeometry(
+    const MarkerKey& key, const std::function<std::vector<glm::vec3>()>& build) {
+  for (const MarkerCache& entry : markerCache_) {
+    if (entry.key == key) return entry.triangles;
+  }
+  // Room for both panes' marks and a long chain of leg ends; a dragged marker
+  // just cycles the oldest entries out.
+  constexpr size_t kEntries = 32;
+  if (markerCache_.size() < kEntries) markerCache_.resize(markerCache_.size() + 1);
+  else markerCacheNext_ %= kEntries;
+  MarkerCache& entry = markerCache_[markerCacheNext_++];
+  entry.key = key;
+  entry.triangles = build();
+  return entry.triangles;
 }
 
 void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
@@ -7535,6 +7544,29 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     DrawHighlight(unlitShader_, highlightRing_, viewProj, OnSurface(position), color,
                   SurfaceNormal(position));
   };
+  const auto DrawStrikeMarkOnSurface = [&](const glm::vec3& position, const glm::vec4& color) {
+    const glm::vec3 at = OnSurface(position);
+    const glm::vec3 screenRight(view[0][0], view[1][0], view[2][0]);
+    const glm::vec3 right = glm::normalize(glm::vec3(screenRight.x, 0.0f, screenRight.z));
+    DrawStrikeMark(colorShader_, aimOverlayMesh_,
+                   MarkerGeometry({game.SightRevision(), at, right, 0}, [&] {
+                     return BuildStrikeMarkGeometry(game.GetScene(), at, right);
+                   }),
+                   viewProj, color);
+    unlitShader_.Use();
+  };
+  const auto DrawLegEnd = [&](const glm::vec3& position, const glm::vec4& color, int leg) {
+    DrawStrikeMarkOnSurface(position, color);
+    const glm::vec3 at = OnSurface(position);
+    // The digits depend on the camera's ground-plane right and up axes.
+    const glm::vec3 up(-view[0][2], 0.0f, -view[2][2]);
+    DrawLegNumber(colorShader_, aimOverlayMesh_,
+                  MarkerGeometry({game.SightRevision(), at, glm::normalize(up), leg}, [&] {
+                    return BuildLegNumberGeometry(game.GetScene(), at, view, leg);
+                  }),
+                  viewProj, color);
+    unlitShader_.Use();
+  };
   // Each pane shows only its own team's FOV cones -- your own vision,
   // not intel about what the enemy can see. Translucent overlay: blend
   // on, no depth writes (so it never occludes anything drawn after it).
@@ -8480,12 +8512,12 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
     drawMovePath(*overlays.movePreviewPath,
                  overlays.movePreviewRides ? *overlays.movePreviewRides : kNoRides,
                  previewColor);
-    // Mark the final position with the same ring used for selection.
-    DrawHighlightOnSurface(overlays.movePreviewPath->back(), previewColor);
+    // Mark the final position with the strike mark.
+    DrawStrikeMarkOnSurface(overlays.movePreviewPath->back(), previewColor);
     glDisable(GL_BLEND);
   } else if (overlays.invalidHoverHighlight) {
-    DrawHighlightOnSurface(*overlays.invalidHoverHighlight,
-                  glm::vec4(0.9f, 0.15f, 0.15f, 1.0f));
+    DrawStrikeMarkOnSurface(*overlays.invalidHoverHighlight,
+                            glm::vec4(0.9f, 0.15f, 0.15f, 1.0f));
   }
   // Throw arc + blast radius ring; a ring is a flat polyline at the landing
   // height, drawn with the same line routine as move paths. Whatever of the
@@ -8638,15 +8670,13 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
         // marker at each leg end so they read apart from the leg about to
         // execute (solid).
         const glm::vec4 later(pathGreen, 0.5f);
-        const glm::vec4 firstRingColor(pathGreen, 1.0f);
+        const glm::vec4 firstMarkColor(pathGreen, 1.0f);
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
         const bool chaining = game.Mode() == InputMode::AwaitingMoveDestination &&
                               game.SelectedUnitId() == unit.id;
         if (chaining || !unit.plan.queuedLegs.empty()) {
-          DrawNumberedHighlight(unlitShader_, highlightRing_, cubeMesh_, viewProj, view,
-                                OnSurface(unit.plan.movePath.back()), firstRingColor, 1,
-                                SurfaceNormal(unit.plan.movePath.back()));
+          DrawLegEnd(unit.plan.movePath.back(), firstMarkColor, 1);
         }
         int legNumber = 1;
         for (const auto& leg : unit.plan.queuedLegs) {
@@ -8658,9 +8688,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
                        legIndex < unit.plan.queuedLegRides.size() ? unit.plan.queuedLegRides[legIndex]
                                                                   : kNoLegRides,
                        later);
-          DrawNumberedHighlight(unlitShader_, highlightRing_, cubeMesh_, viewProj, view,
-                                OnSurface(leg.back()), later, legNumber,
-                                SurfaceNormal(leg.back()));
+          DrawLegEnd(leg.back(), later, legNumber);
         }
         glDisable(GL_BLEND);
       }

@@ -159,6 +159,7 @@ set(APP_GFX_SOURCES
   src/gfx/VoxelAo.cpp
   src/gfx/VisualPreset.cpp
   src/gfx/SceneRenderer.cpp
+  src/gfx/MoveMarkerGeometry.cpp
   src/gfx/BuildingExterior.cpp
   src/gfx/StreetFixtureMesh.cpp
   src/gfx/Trees.cpp
@@ -228,6 +229,7 @@ if(EMSCRIPTEN)
     src/gfx/AmbientOcclusion.cpp
     src/gfx/VoxelAo.cpp
     src/gfx/SceneRenderer.cpp
+    src/gfx/MoveMarkerGeometry.cpp
     src/gfx/BuildingExterior.cpp
     src/gfx/StreetFixtureMesh.cpp
     src/gfx/Trees.cpp
@@ -276,6 +278,14 @@ else()
   target_link_libraries(tactics_logic_tests PRIVATE tactics_logic)
   add_test(NAME logic_tests COMMAND tactics_logic_tests)
 
+  # Server-side move-apply profiler (PR #394 preview hang). Manual-run only,
+  # like the render profilers, but headless: it times ApplyPlanAction (the
+  # server's full click-flow replay of a relayed move) and facing-only
+  # re-sends of the same move, in lazy (server) or eager frontier mode.
+  add_executable(tactics_move_apply_profile tests/performance/move_apply_profile_main.cpp)
+  target_include_directories(tactics_move_apply_profile PRIVATE src)
+  target_link_libraries(tactics_move_apply_profile PRIVATE tactics_logic tactics_net)
+
   # Voxel-AO occupancy bake (issue #447): CPU-side, no GL.
   add_executable(tactics_voxel_occupancy_tests tests/voxel_occupancy_tests.cpp)
   target_include_directories(tactics_voxel_occupancy_tests PRIVATE src)
@@ -319,10 +329,16 @@ else()
   add_test(NAME camera_tests COMMAND tactics_camera_tests)
 
   add_executable(tactics_frontier_field_tests tests/frontier_field_tests.cpp
-                 src/gfx/FrontierField.cpp src/game/Cover.cpp src/game/Geometry.cpp)
+                 src/gfx/FrontierField.cpp)
   target_include_directories(tactics_frontier_field_tests PRIVATE src)
-  target_link_libraries(tactics_frontier_field_tests PRIVATE glm::glm)
+  target_link_libraries(tactics_frontier_field_tests PRIVATE tactics_logic)
   add_test(NAME frontier_field_tests COMMAND tactics_frontier_field_tests)
+
+  add_executable(tactics_move_marker_tests tests/move_marker_tests.cpp
+                 src/gfx/MoveMarkerGeometry.cpp)
+  target_include_directories(tactics_move_marker_tests PRIVATE src)
+  target_link_libraries(tactics_move_marker_tests PRIVATE tactics_logic)
+  add_test(NAME move_marker_tests COMMAND tactics_move_marker_tests)
 
   add_executable(tactics_ragdoll_tests tests/ragdoll_tests.cpp)
   target_link_libraries(tactics_ragdoll_tests PRIVATE tactics_figure)
@@ -528,6 +544,7 @@ else()
       src/gfx/VoxelAo.cpp
       src/gfx/VisualPreset.cpp
       src/gfx/SceneRenderer.cpp
+      src/gfx/MoveMarkerGeometry.cpp
       src/gfx/BuildingExterior.cpp
       src/gfx/StreetFixtureMesh.cpp
       src/gfx/Trees.cpp

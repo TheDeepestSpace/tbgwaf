@@ -1657,19 +1657,22 @@ void TestStaleEchoDoesNotRevertFreshPlans() {
   red.client.OnOpen();
   for (int i = 0; i < 3; ++i) { blue.Pump(w); red.Pump(w); }
 
-  // Plan A and queue its action, then re-plan to B and queue that too; only
-  // now ship both. The server answers each with an ack + a plans echo, so the
-  // first echo still describes plan A while B's ack is outstanding.
+  // Plan A, ship it and deliver only its ack (the one-action-in-flight
+  // window, PR #394, holds a second queue until then); then re-plan to B and
+  // ship that. The server answered A with ack + plans echo, so the plansA
+  // echo still describes plan A while B's ack is outstanding.
   CHECK(PlanMoveLocally(blue, 0, 5.0f));
   blue.client.Update(0.016f);
+  for (const auto& t : blue.client.TakeOutgoing()) w.Send(1, t);
+  CHECK(w.inbox[1].size() >= 2);  // ackA, plansA.
+  blue.client.OnMessage(w.inbox[1][0]);  // ackA alone: the window reopens.
   CHECK(PlanMoveLocally(blue, 0, 3.0f));
   blue.client.Update(0.016f);
   const glm::vec3 wantedDest = blue.game.FindUnit(0)->plan.movePath.back();
   for (const auto& t : blue.client.TakeOutgoing()) w.Send(1, t);
-  CHECK(w.inbox[1].size() >= 4);  // ackA, plansA, ackB, plansB.
+  CHECK(w.inbox[1].size() >= 4);  // + ackB, plansB.
 
-  // Deliver only ackA + the stale plansA echo: plan B must survive.
-  blue.client.OnMessage(w.inbox[1][0]);
+  // Deliver the stale plansA echo while B is in flight: plan B must survive.
   blue.client.OnMessage(w.inbox[1][1]);
   CHECK(blue.game.FindUnit(0)->plan.type == PlannedActionType::Move);
   CHECK(glm::distance(blue.game.FindUnit(0)->plan.movePath.back(), wantedDest) < 0.05f);

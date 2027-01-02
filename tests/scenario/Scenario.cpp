@@ -214,8 +214,16 @@ ScenarioAction ParseAction(const YAML::Node& node) {
       }
       action.moveRayFrom = ParseVec3(node["ray_from"], "script[].ray_from");
       action.moveRayDir = ParseVec3(node["ray_dir"], "script[].ray_dir");
-    } else {
+    } else if (!node["drag"]) {
       action.destination = ParseVec3(node["destination"], "script[].destination");
+    } else if (node["destination"]) {
+      throw std::runtime_error("script 'move' cannot mix 'destination' with 'drag'");
+    }
+    if (const YAML::Node drag = node["drag"]) {
+      if (!drag.IsSequence() || drag.size() == 0) {
+        throw std::runtime_error("script[].drag must be a non-empty list of [x, y, z]");
+      }
+      for (const auto& point : drag) action.dragPath.push_back(ParseVec3(point, "script[].drag[]"));
     }
     if (const YAML::Node waypoints = node["waypoints"]) {
       if (!waypoints.IsSequence()) {
@@ -267,6 +275,20 @@ ScenarioAction ParseAction(const YAML::Node& node) {
     action.expectNoop = node["expect_noop"] && node["expect_noop"].as<bool>();
   } else if (kind == "begin_move") {
     action.kind = ScenarioAction::Kind::BeginMove;
+    if (const YAML::Node drag = node["drag"]) {
+      if (!drag.IsSequence() || drag.size() == 0) {
+        throw std::runtime_error("script[].drag must be a non-empty list of [x, y, z]");
+      }
+      for (const auto& point : drag) action.dragPath.push_back(ParseVec3(point, "script[].drag[]"));
+    }
+    if (const YAML::Node waypoints = node["waypoints"]) {
+      if (!waypoints.IsSequence()) {
+        throw std::runtime_error("script[].waypoints must be a list of [x, y, z]");
+      }
+      for (const auto& wp : waypoints) {
+        action.waypoints.push_back(ParseVec3(wp, "script[].waypoints[]"));
+      }
+    }
   } else if (kind == "throw" || kind == "aim_throw") {
     action.kind = ScenarioAction::Kind::Throw;
     action.throwAimOnly = kind == "aim_throw";
@@ -297,6 +319,7 @@ ScenarioAssertion ParseAssertion(const YAML::Node& node) {
   if (node["grenades"]) assertion.grenades = node["grenades"].as<int>();
   if (node["grenades_in_flight"]) assertion.grenadesInFlight = node["grenades_in_flight"].as<int>();
   if (node["position"]) assertion.position = ParseVec3(node["position"], "assert.position");
+  if (node["marker"]) assertion.marker = ParseVec3(node["marker"], "assert.marker");
   if (node["facing_degrees"]) assertion.facingDegrees = node["facing_degrees"].as<float>();
   if (node["cover_pose"]) {
     assertion.coverPose = node["cover_pose"].as<std::string>();
@@ -500,7 +523,9 @@ bool ExecuteActionImpl(GameLogic& game, const Scene& scene, const ScenarioAction
   if (action.kind == ScenarioAction::Kind::NewGame) {
     // Same call the UI's new-game paths make (playbooks survive it). The
     // timeline restarts with the match, as in main.cpp (issue #143).
-    NotifyMenuClick(Team::Blue, "New Match");
+    // The HUD's "New Match" button is only on the game-over panel; a
+    // mid-match restart goes through the main menu instead.
+    if (game.Mode() == InputMode::GameOver) NotifyMenuClick(Team::Blue, "New Match");
     game.Reset(scene);
     game.UpdateSightingMemory(0.0f);
     timeline.Reset(game);
@@ -599,12 +624,14 @@ bool ExecuteActionImpl(GameLogic& game, const Scene& scene, const ScenarioAction
   // Issue #399: "Then..." appends the step's action to the figure's chain.
   const size_t prefixBefore = game.FindUnit(action.actor)->planPrefix.size();
   if (action.then && !continuingAim) {
-    NotifyMenuClick(actorTeam, "Then...");
+    // The HUD has no "Then..." button: the player arms it by clicking the
+    // ghost where the chain so far ends (main.cpp).
+    const Unit* chained = game.FindUnit(action.actor);
+    NotifyClick(actorTeam, tactics::ChainEndPosition(*chained, tactics::ChainActions(*chained)));
     game.ChooseThen();
     if (!game.AppendPending()) {
       if (action.expectNoop) {
-        NotifyMenuClick(actorTeam, "Cancel");
-        game.CancelAction();
+        game.CancelAction();  // Esc: the action menu has no Cancel button.
         return true;
       }
       return Fail("'Then...' was refused (nothing planned to append to, or the chain already "
@@ -612,10 +639,71 @@ bool ExecuteActionImpl(GameLogic& game, const Scene& scene, const ScenarioAction
     }
   }
 
+  // Move planning (issues #392/#394). The next-position marker is the move
+  // hover preview, auto-placed ahead of the figure / chain end.
+  std::optional<glm::vec3> marker;
+  // The player drags the auto-placed marker to the target and drops it
+  // (issue #392): glide the hover preview there so video captures show
+  // the drag, then the drop places the leg.
+  auto dragMarkerTo = [&](const glm::vec3& target) {
+    if (hooks.onFrame && marker) {
+      constexpr int kDragFrames = 12;
+      for (int i = 1; i < kDragFrames; ++i) {
+        const float t = static_cast<float>(i) / kDragFrames;
+        glm::vec3 p = glm::mix(*marker, target, t);
+        // Keep the glide on walkable surfaces (lerping between heights
+        // would float the marker mid-air).
+        if (const auto hit = game.ResolveMoveRay(p + glm::vec3(0.0f, 8.0f, 0.0f),
+                                                 glm::vec3(0.0f, -1.0f, 0.0f))) {
+          p = *hit;
+        }
+        game.HoverGround(p, actorTeam);
+        hooks.onFrame(game);
+      }
+    }
+    game.HoverGround(target, actorTeam);  // Preview exactly the drop point.
+  };
+  // Places one leg at `target` the way the scenario's input flow does:
+  // mouse clicks the ground there; touch drags the marker there and presses
+  // the Commit button (main.cpp's hud.commitMove path). Either way the next
+  // leg's marker is then auto-placed ahead of the new chain end.
+  auto placeLeg = [&](const glm::vec3& target) {
+    dragMarkerTo(target);
+    if (hooks.touchInput) {
+      // No Commit button over an illegal (red) spot: nothing is placed.
+      if (const auto end = game.MovePreviewEnd()) {
+        NotifyMenuClick(actorTeam, "Commit");
+        game.ClickGround(*end, actorTeam);
+      }
+    } else {
+      NotifyClick(actorTeam, target);
+      game.ClickGround(target, actorTeam);
+    }
+    marker = game.PlaceDefaultMoveMarker(actorTeam);
+  };
+  // Drags the marker through the scripted pointer positions, sampled the same
+  // way with or without a capture so where it sticks is deterministic.
+  auto dragThrough = [&](const std::vector<glm::vec3>& points) {
+    constexpr int kDragFrames = 12;
+    glm::vec3 pointer = marker.value_or(points.front());
+    for (const glm::vec3& target : points) {
+      for (int i = 1; i <= kDragFrames; ++i) {
+        const glm::vec3 p = glm::mix(pointer, target, static_cast<float>(i) / kDragFrames);
+        marker = game.DragMoveMarker(p, actorTeam, marker);
+        if (hooks.onFrame) hooks.onFrame(game);
+      }
+      pointer = target;
+    }
+  };
+
   switch (action.kind) {
     case ScenarioAction::Kind::Move: {
       NotifyMenuClick(actorTeam, "Move");
       game.ChooseMove();
+      // Issue #392: planning opens with the next-position marker auto-placed
+      // right in front of the figure (the hover preview), so the frontier
+      // hold frames below capture it just like the app.
+      marker = game.PlaceDefaultMoveMarker(actorTeam);
       if (hooks.onMoveFrontier) {
         for (int i = 0; i < std::max(1, hooks.holdFramesAfterAction); ++i) {
           hooks.onMoveFrontier(game, actorTeam);
@@ -629,8 +717,7 @@ bool ExecuteActionImpl(GameLogic& game, const Scene& scene, const ScenarioAction
         }
       }
       for (const glm::vec3& waypoint : action.waypoints) {
-        NotifyClick(actorTeam, waypoint);
-        game.ClickGround(waypoint, actorTeam);
+        placeLeg(waypoint);
         if (glm::distance(game.MoveChainEnd(), waypoint) > 0.01f) {
           return Fail("waypoint " + ToString(waypoint) + " was rejected (no path, or beyond one round's reach of the previous leg)");
         }
@@ -644,7 +731,7 @@ bool ExecuteActionImpl(GameLogic& game, const Scene& scene, const ScenarioAction
         if (!resolved) {
           if (action.expectUnreachable) {
             NotifyMenuClick(actorTeam, "Cancel");
-            game.CancelAction();
+            game.CancelAction();  // Back to the menu, then deselect.
             game.CancelAction();
             return true;
           }
@@ -653,8 +740,20 @@ bool ExecuteActionImpl(GameLogic& game, const Scene& scene, const ScenarioAction
         }
         destination = *resolved;
       }
-      NotifyClick(actorTeam, destination);
-      game.ClickGround(destination, actorTeam);
+      if (action.dragPath.empty()) {
+        placeLeg(destination);
+      } else {
+        // Release where the drag ends: the marker, not the pointer, commits.
+        dragThrough(action.dragPath);
+        if (hooks.touchInput) {
+          NotifyClick(actorTeam, action.dragPath.back());  // The finger lifts.
+          NotifyMenuClick(actorTeam, "Commit");
+        } else {
+          NotifyClick(actorTeam, action.dragPath.back());
+        }
+        if (marker) game.ClickGround(*marker, actorTeam);
+        marker = game.PlaceDefaultMoveMarker(actorTeam);
+      }
       if (action.expectUnreachable) {
         // Walk and zipline plans alike must have been rejected: nothing planned.
         const bool nothing =
@@ -669,6 +768,10 @@ bool ExecuteActionImpl(GameLogic& game, const Scene& scene, const ScenarioAction
         game.CancelAction();  // ...and deselect.
         return true;
       }
+      // Finish through the HUD's Done button (the figure's action panel with
+      // a mouse, the Commit panel on touch), never a bare FinishMovePlan():
+      // the visual runner fails the step if the button is not on screen,
+      // so a flow with no way to finish the plan cannot slip through.
       NotifyMenuClick(actorTeam, "Done");
       game.FinishMovePlan();
       if (game.Mode() != InputMode::AwaitingSelection) {
@@ -702,6 +805,19 @@ bool ExecuteActionImpl(GameLogic& game, const Scene& scene, const ScenarioAction
       if (game.Mode() != InputMode::AwaitingMoveDestination) {
         return Fail("could not open move planning (begin_move)");
       }
+      // Touch needs the auto-placed marker for its Commit button; mid-plan
+      // legs re-place it anyway. (Plain mouse begin_move captures keep the
+      // bare frontier.)
+      if (hooks.touchInput || !action.waypoints.empty() || !action.dragPath.empty()) {
+        marker = game.PlaceDefaultMoveMarker(actorTeam);
+      }
+      for (const glm::vec3& waypoint : action.waypoints) {
+        placeLeg(waypoint);
+        if (glm::distance(game.MoveChainEnd(), waypoint) > 0.01f) {
+          return Fail("waypoint " + ToString(waypoint) + " was rejected (no path, or beyond one round's reach of the previous leg)");
+        }
+      }
+      if (!action.dragPath.empty()) dragThrough(action.dragPath);
       if (hooks.onMoveFrontier) {
         for (int i = 0; i < std::max(1, hooks.holdFramesAfterAction); ++i) {
           hooks.onMoveFrontier(game, actorTeam);
@@ -825,8 +941,13 @@ bool ExecuteActionImpl(GameLogic& game, const Scene& scene, const ScenarioAction
       game.ChoosePass();
       return true;
     case ScenarioAction::Kind::Peek: {
-      NotifyMenuClick(actorTeam, action.peekSide == kPeekOver ? "Peek over"
-                                               : action.peekSide == 0 ? "Peek L" : "Peek R");
+      // A refused peek (expect_noop) has no button on screen -- the HUD only
+      // offers open corners -- so there is nothing to press; ChoosePeek is
+      // still called to prove the game refuses it too.
+      if (!action.expectNoop) {
+        NotifyMenuClick(actorTeam, action.peekSide == kPeekOver ? "Peek over"
+                                                 : action.peekSide == 0 ? "Peek L" : "Peek R");
+      }
       game.ChoosePeek(action.peekSide);
       const tactics::Unit* actor = game.FindUnit(action.actor);
       const bool planned = actor && actor->plan.type == PlannedActionType::Peek &&
@@ -835,8 +956,7 @@ bool ExecuteActionImpl(GameLogic& game, const Scene& scene, const ScenarioAction
         if (planned) {
           return Fail("peek was expected to be refused, but it was planned");
         }
-        NotifyMenuClick(actorTeam, "Cancel");
-        game.CancelAction();  // Deselect, mirroring a real player backing out.
+        game.CancelAction();  // Esc: deselect, mirroring a real player backing out.
         return true;
       }
       if (!planned) {
@@ -868,6 +988,16 @@ void CheckAssertionImpl(const GameLogic& game, const ScenarioAssertion& a, int s
   auto Fail = [&](const std::string& msg) {
     result->failures.push_back("step " + std::to_string(stepIndex) + " (assert): " + msg);
   };
+
+  if (a.marker) {
+    const std::optional<glm::vec3> at = game.MovePreviewEnd();
+    if (!at) {
+      Fail("expected a legal marker near " + ToString(*a.marker) + " but there is none");
+    } else if (const float off = glm::distance(*at, *a.marker); off > a.tolerance) {
+      Fail("expected marker near " + ToString(*a.marker) + " but is at " + ToString(*at) +
+           " (off by " + std::to_string(off) + ")");
+    }
+  }
 
   if (a.unit) {
     const Unit* unit = game.FindUnit(*a.unit);
@@ -1344,6 +1474,14 @@ Scenario LoadScenarioFromFile(const std::string& path) {
       scenario.squadHoverUnit = render["squad_hover_unit"].as<int>();
     }
   }
+  if (const YAML::Node input = root["input"]) {
+    const std::string mode = input.as<std::string>();
+    if (mode == "touch") {
+      scenario.touchInput = true;
+    } else if (mode != "mouse") {
+      throw std::runtime_error("input must be 'mouse' or 'touch', got '" + mode + "'");
+    }
+  }
 
   if (const YAML::Node scriptNode = root["script"]) {
     for (const auto& stepNode : scriptNode) {
@@ -1386,6 +1524,7 @@ ScenarioResult RunScenario(const Scenario& scenario, const PlaybackHooks& caller
   // Stream mid-round state to the follower like a networked pane would
   // (throttled: every few ticks is plenty to witness any exposure window).
   PlaybackHooks hooks = callerHooks;
+  hooks.touchInput = scenario.touchInput;
   int executedTicks = 0;
   hooks.onExecutedTick = [&](const GameLogic& g) {
     if (callerHooks.onExecutedTick) callerHooks.onExecutedTick(g);

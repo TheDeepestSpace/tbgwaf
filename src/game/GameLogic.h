@@ -323,6 +323,14 @@ class GameLogic {
   // under-prices a spot, so everything a client could pick inside it passes,
   // and Jev's orders (planned without a frontier) are not held to it.
   void SetMoveRangeGate(bool enabled) { moveRangeGate_ = enabled; }
+  // Lazy mode (the headless server): plan-flow steps only mark the frontier
+  // stale instead of recomputing it, and EnsureMoveFrontier() builds it on
+  // demand where validation really needs the field (the range gate, dodge
+  // routing). A relayed action replays the whole click flow, so the eager
+  // rebuild cost every action hundreds of milliseconds (PR #394 preview
+  // hang). Off by default: an interactive client draws the frontier every
+  // frame and wants it fresh the moment planning state changes.
+  void SetMoveFrontierLazy(bool lazy) { moveFrontierLazy_ = lazy; }
   // Figure-overlap rejection (issue #267) is on by default; tests that
   // deliberately walk figures through each other (playbook / zipline-queue
   // scenarios) turn it off.
@@ -707,6 +715,22 @@ class GameLogic {
   // origin of the next leg.
   glm::vec3 MoveChainEnd() const;
   void HoverGround(const glm::vec3& point, Team byTeam);
+  // Auto-placed next-position marker (issue #392): points the hover preview
+  // at a default next position for the selected mover -- right in front of
+  // the chain end along its facing (the travel direction when chaining), or
+  // the closest nearby spot the move rules allow when straight ahead is
+  // blocked or out of range. Returns the marker point (the preview may still
+  // be invalid when nothing nearby is legal), nullopt outside move planning.
+  std::optional<glm::vec3> PlaceDefaultMoveMarker(Team byTeam);
+  // Where the current hover preview ends (the next-position marker), when valid.
+  std::optional<glm::vec3> MovePreviewEnd() const;
+  // Moves the next-position marker toward `point` (mouse hover, touch drag or
+  // tap). The marker never leaves the legal area: an illegal `point` leaves it
+  // at `current` (its last legal spot), with the preview showing that spot.
+  // Follows `point` anyway when there is no legal `current` to hold, or when
+  // `byTeam` is not the mover's. Returns where the marker now is.
+  glm::vec3 DragMoveMarker(const glm::vec3& point, Team byTeam,
+                           const std::optional<glm::vec3>& current);
   // Camera-ray form of the move hover/click: resolves the ray to the
   // walkable surface the move selector should land on. While a move
   // frontier is up, surfaces the mover cannot stop on this leg are
@@ -1144,6 +1168,9 @@ class GameLogic {
   // the cached one already covers this figure at this origin.
   void EnsureNavMeshFor(const Unit& mover, const glm::vec3& origin);
   void RefreshMoveFrontier();
+  // Rebuilds the frontier now if a lazy-mode refresh deferred it (see
+  // SetMoveFrontierLazy); a no-op in eager mode or when it is current.
+  void EnsureMoveFrontier();
   void UpdateCoverPoses(float dtSeconds);
   // True when a living enemy `unit` can see could still land a shot on the
   // chest `unit` would hold in cover pose `poseKind` (1 stand, 2 crouch):
@@ -1339,6 +1366,12 @@ class GameLogic {
   std::vector<glm::vec3> movePreviewPath_;
   bool movePreviewValid_ = false;
   bool movePreviewBlocked_ = false;
+  // DragMoveMarker memo: the last refused point, so a pointer resting outside
+  // the legal area doesn't re-run the pathfinder every frame.
+  int refusedDragUnit_ = -1;
+  glm::vec3 refusedDragFrom_{0.0f};
+  glm::vec3 refusedDragPoint_{0.0f};
+  int refusedDragRevision_ = -1;
   // HoverGround memo key: the preview stands until one of its inputs moves
   // (unit -1 = no valid preview cached). See HoverGround.
   int hoverKeyUnit_ = -1;
@@ -1353,6 +1386,10 @@ class GameLogic {
   size_t frontierRoundsAhead_ = 0;
   CoverMap moveCover_;  // Cover per moveFrontier_ node (issue #290); UI reads only.
   bool moveFrontierEnabled_ = true;
+  bool moveFrontierLazy_ = false;
+  // Lazy mode only: the frontier no longer matches the planning state and
+  // EnsureMoveFrontier() must rebuild it before the next dependent read.
+  bool moveFrontierDirty_ = false;
   bool moveRangeGate_ = true;
   bool overlapCheckEnabled_ = true;
   int frontierRevision_ = 0;  // Stamped into recomputed fields (ReachField::revision).

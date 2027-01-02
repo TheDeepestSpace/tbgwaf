@@ -171,9 +171,22 @@ void CheckNetAssertion(const Scenario& scenario, Rig& rig, const Json& dump,
   truth.rememberedByTeam.reset();
   truth.remembered.reset();
   truth.ghostAlpha.reset();
+  truth.marker.reset();  // Client-side preview; checked on the mirrors below.
   truth.planLegs.reset();  // Plans are not part of the oracle; checked below.
   truth.planThroughGap.reset();
   scenario::CheckAssertion(oracle, truth, step, &result);
+
+  if (a.marker) {
+    // The marker lives only on the planning player's mirror.
+    const Team planner =
+        rig.For(Team::Red).game.MovePreviewEnd() ? Team::Red : Team::Blue;
+    ScenarioAssertion preview;
+    preview.marker = a.marker;
+    preview.tolerance = a.tolerance;
+    ScenarioResult mirrorResult;
+    scenario::CheckAssertion(rig.For(planner).game, preview, step, &mirrorResult);
+    for (auto& f : mirrorResult.failures) result.failures.push_back("client " + f);
+  }
 
   // 1b. Remaining move plan (issue #470): the server's own plan, and the
   //     owning client's mirror of it (legs anchored where the figure stands).

@@ -1,0 +1,25 @@
+name: move_marker_ramp
+tags: [movement, elevated-highway]
+description: >
+  PR #394: the next-position marker on a climbing overpass ramp lies flat on
+  the slope, fully visible.
+
+camera:
+  target: [-52, 13]
+  zoom: -175
+
+map:
+  generate: {type: urban, seed: 7, arteries: 2, elevated: true, elevated_layout: ramp-up-ramp-down, features: {furniture: off, terrain: off}}
+
+units:
+  - {id: 0, team: blue, position: [-66.08, 0, 16.71], facing_degrees: -15}
+  - {id: 1, team: red, position: [60, 0, -18], facing_degrees: 180}
+
+script:
+  - action: begin_move
+    actor: 0
+    drag:
+      - [-58, 0.6, 14.4]
+      - [-51.31, 1.25864, 12.65]
+    comment: Marker on the ramp.
+  - assert: {marker: [-51.31, 1.25864, 12.65], tolerance: 0.3}

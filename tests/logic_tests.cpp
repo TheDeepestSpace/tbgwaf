@@ -1121,6 +1121,75 @@ void TestClickChainsLegsAcrossRounds() {
   CHECK(game.FindUnit(0)->plan.queuedLegs.empty());
 }
 
+// Issue #392: move planning auto-places the next-position marker (the hover
+// preview) right in front of the figure, or at the closest nearby legal spot
+// when straight ahead is blocked.
+void TestDefaultMoveMarkerAutoPlacement() {
+  {
+    GameLogic game(LegacyScene());
+    MakePassive(game);
+    // Outside move planning there is nothing to place.
+    CHECK(!game.PlaceDefaultMoveMarker(Team::Blue).has_value());
+    game.ClickUnit(0, Team::Blue);
+    game.ChooseMove();
+    // Only the mover's own team places its marker.
+    CHECK(!game.PlaceDefaultMoveMarker(Team::Red).has_value());
+    const auto marker = game.PlaceDefaultMoveMarker(Team::Blue);
+    CHECK(marker.has_value());
+    CHECK(game.MovePreviewValid());
+    CHECK(game.MovePreviewEnd().has_value());
+    CHECK(glm::distance(*game.MovePreviewEnd(), *marker) < 0.3f);
+    // Open ground ahead: about a stride straight in front (facing +x).
+    const glm::vec3 delta = *marker - game.FindUnit(0)->position;
+    CHECK(delta.x > 1.0f && delta.x <= 2.5f);
+    CHECK(std::fabs(delta.z) < 0.5f);
+    CHECK(std::fabs(marker->y) < 0.1f);
+  }
+  {
+    // A wall right in front: the marker falls back to the closest legal
+    // spot beside it instead of landing inside the obstacle.
+    tactics::Scene scene = LegacyScene();  // Unit 0 at (-8, 0, -4), facing +x.
+    const tactics::AABB wall{glm::vec3(-7.5f, 0.0f, -7.0f), glm::vec3(-5.0f, 2.0f, -1.0f)};
+    scene.obstacles.push_back(tactics::Obstacle{wall});
+    GameLogic game(scene);
+    MakePassive(game);
+    game.ClickUnit(0, Team::Blue);
+    game.ChooseMove();
+    const auto marker = game.PlaceDefaultMoveMarker(Team::Blue);
+    CHECK(marker.has_value());
+    CHECK(game.MovePreviewValid());
+    CHECK(!(marker->x > wall.min.x && marker->x < wall.max.x && marker->z > wall.min.z &&
+            marker->z < wall.max.z));
+    // Still a nearby suggestion, not a jump across the map.
+    CHECK(glm::distance(*marker, game.FindUnit(0)->position) < 3.0f);
+  }
+}
+
+void TestDragMoveMarkerHoldsAtLastLegalSpot() {
+  GameLogic game(LegacyScene());  // Unit 0 at (-8, 0, -4).
+  MakePassive(game);
+  game.ClickUnit(0, Team::Blue);
+  game.ChooseMove();
+  const glm::vec3 legal(-6.0f, 0.0f, -4.0f);
+  const glm::vec3 outside(60.0f, 0.0f, -4.0f);  // Off the map.
+  // With no legal spot to hold yet, the marker follows the pointer (invalid).
+  CHECK(game.DragMoveMarker(outside, Team::Blue, std::nullopt) == outside);
+  CHECK(!game.MovePreviewValid());
+  glm::vec3 marker = game.DragMoveMarker(legal, Team::Blue, outside);
+  CHECK(marker == legal);
+  // Past the boundary it holds, including while the pointer rests there.
+  for (int frame = 0; frame < 2; ++frame) {
+    marker = game.DragMoveMarker(outside, Team::Blue, marker);
+    CHECK(marker == legal);
+    CHECK(game.MovePreviewValid());
+  }
+  // Back inside, it follows again.
+  const glm::vec3 back(-7.0f, 0.0f, -3.0f);
+  marker = game.DragMoveMarker(back, Team::Blue, marker);
+  CHECK(marker == back);
+  CHECK(game.MovePreviewValid());
+}
+
 void TestFutureLegOverlapRejected() {
   GameLogic game(LegacyScene());
   MakePassive(game);
@@ -1190,6 +1259,52 @@ void TestFutureLegDodgesPlannedFigure() {
   }
   game.FinishMovePlan();
   CHECK(!game.HasPlanOverlap());
+}
+
+// PR #394 (preview hang): the server runs the same click flow to re-check a
+// relayed move, and rebuilding the display frontier on every step cost each
+// re-send ~0.5 s -- a facing drag's stream of re-sends hung the match. In
+// lazy mode (SetMoveFrontierLazy, the server's setting) the plan flow must
+// never build the frontier for a plain move, yet a leg that crosses another
+// figure's planned walk still needs it (the dodge routes off its parent
+// grid), so it is built on demand and the dodge lands exactly as in eager
+// mode (TestFutureLegDodgesPlannedFigure).
+void TestLazyFrontierSkipsDisplayFieldButStillDodges() {
+  GameLogic game(LegacyScene());
+  MakePassive(game);
+  game.SetMoveRangeGate(false);  // As the server configures it.
+  game.SetMoveFrontierLazy(true);
+
+  // Plain move, two chained legs: accepted without ever pricing the field.
+  game.ClickUnit(1, Team::Blue);
+  game.ChooseMove();
+  CHECK(game.MoveFrontier() == nullptr);  // Deferred, not computed.
+  game.ClickGround(glm::vec3(-4.0f, 0.0f, 0.0f), Team::Blue);
+  game.ClickGround(glm::vec3(4.0f, 0.0f, 0.0f), Team::Blue);
+  CHECK(game.MoveFrontier() == nullptr);
+  game.FinishMovePlan();
+  CHECK(game.FindUnit(1)->plan.queuedLegs.size() == 1);
+
+  // Red4 heads down the same lane in round 2: the straight route collides,
+  // so accepting the click requires the on-demand frontier's dodge grid.
+  game.ClickUnit(4, Team::Red);
+  game.ChooseMove();
+  game.ClickGround(glm::vec3(6.0f, 0.0f, 0.0f), Team::Red);
+  const glm::vec3 goal(-2.0f, 0.0f, 0.0f);
+  const Unit* red = game.FindUnit(4);
+  std::vector<glm::vec3> straight{glm::vec3(6.0f, 0.0f, 0.0f), goal};
+  CHECK(game.FutureLegOverlapsFigure(*red, straight, {}, 1));  // Head-on collision.
+  game.ClickGround(goal, Team::Red);
+  CHECK(red->plan.queuedLegs.size() == 1);
+  if (red->plan.queuedLegs.size() == 1) {
+    const auto& leg = red->plan.queuedLegs[0];
+    CHECK(glm::distance(leg.back(), goal) < 0.4f);
+    CHECK(leg.size() > 2);  // Bends around Blue1 rather than running straight at it.
+    CHECK(!game.FutureLegOverlapsFigure(*red, leg, {}, 1));
+  }
+  game.FinishMovePlan();
+  CHECK(!game.HasPlanOverlap());
+  CHECK(game.MoveFrontier() == nullptr);  // Still no display field left behind.
 }
 
 // Issue #431: a dodge route around another figure's planned walk is smooth:
@@ -7695,9 +7810,12 @@ int main() {
   TestIdleRoundRunsFullDuration();
   TestMoveFrontierRoutesAroundObstacle();
   TestClickChainsLegsAcrossRounds();
+  TestDefaultMoveMarkerAutoPlacement();
+  TestDragMoveMarkerHoldsAtLastLegalSpot();
   TestManualReplanClearsQueuedLegs();
   TestFutureLegOverlapRejected();
   TestFutureLegDodgesPlannedFigure();
+  TestLazyFrontierSkipsDisplayFieldButStillDodges();
   TestDodgeRouteIsSmooth();
   TestElevatedLegDodgesBlockedApproach();
   TestFrontierCarvesSealedRampFoot();

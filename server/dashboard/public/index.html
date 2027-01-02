@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tbgwaf infrastructure</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <h1>tbgwaf infrastructure</h1>
+  <span id="live" role="status">connecting…</span>
+  <nav id="nav"></nav>
+</header>
+<section id="auth" hidden>
+  <div id="login" hidden><button id="signin">Sign in with passkey</button></div>
+  <details id="setup">
+    <summary id="setup-title">Enroll the passkey</summary>
+    <ol>
+      <li><button id="challenge">Get a challenge</button></li>
+      <li>Sign it with your owner key:<pre id="command">—</pre></li>
+      <li><textarea id="signature" rows="7" placeholder="-----BEGIN SSH SIGNATURE-----" aria-label="Signature"></textarea></li>
+      <li><button id="register">Register passkey</button></li>
+    </ol>
+  </details>
+  <p id="auth-error" role="alert"></p>
+</section>
+<p id="error" role="alert"></p>
+<main id="topology"></main>
+<aside id="logs" hidden>
+  <div><strong id="logs-title"></strong><button id="logs-close">Close</button></div>
+  <pre id="logs-lines"></pre>
+</aside>
+<script src="/app.js" type="module"></script>
+</body>
+</html>

@@ -309,21 +309,53 @@ EM_JS(int, tbgwaf_server_spectate, (), { return Module.tbgwafServerSpectate ? 1 
 
 // WebSocket plumbing: events are queued as "O" (open), "C" (closed) and
 // "M<text frame>" and drained by the frame loop.
+//
+// Room machines (docs/persistence.md, "Rooms"): a lobby that runs rooms on
+// their own machines answers a join with {"t":"redirect","path":..} (or a
+// full "url"). That is handled here, invisibly to the C++ client: the socket
+// is swapped for one to the room (same origin + path, signed ticket in the
+// query) and everything sent so far (the join) is sent again there.
 EM_JS(void, tbgwaf_ws_open, (const char* url), {
   const queue = [];
   Module.tbgwafWsQueue = queue;
-  const ws = new WebSocket(UTF8ToString(url));
-  Module.tbgwafWs = ws;
-  ws.onopen = () => queue.push("O");
-  ws.onclose = () => queue.push("C");
-  ws.onerror = () => {};
-  ws.onmessage = (e) => { if (typeof e.data === "string") queue.push("M" + e.data); };
+  const base = UTF8ToString(url);
+  Module.tbgwafWsSent = [];
+  Module.tbgwafWsRecording = true;
+  const attach = (ws, redirected) => {
+    Module.tbgwafWs = ws;
+    ws.onopen = () => {
+      if (!redirected) { queue.push("O"); return; }
+      for (const m of Module.tbgwafWsSent) ws.send(m);
+    };
+    ws.onclose = () => queue.push("C");
+    ws.onerror = () => {};
+    ws.onmessage = (e) => {
+      if (typeof e.data !== "string") return;
+      if (e.data.indexOf("\"redirect\"") >= 0) {
+        let m = null;
+        try { m = JSON.parse(e.data); } catch (err) {}
+        if (m && m.t === "redirect" && (m.url || m.path)) {
+          const next = m.url ||
+              new URL(m.path, base.replace(/^ws/, "http")).href.replace(/^http/, "ws");
+          ws.onopen = ws.onclose = ws.onmessage = null;
+          ws.close();
+          attach(new WebSocket(next), true);
+          return;
+        }
+      }
+      Module.tbgwafWsRecording = false;  // Joined (or refused): nothing more to replay.
+      queue.push("M" + e.data);
+    };
+  };
+  attach(new WebSocket(base), false);
 });
 
 EM_JS(void, tbgwaf_ws_send, (const char* msg), {
+  const text = UTF8ToString(msg);
+  if (Module.tbgwafWsRecording && Module.tbgwafWsSent) Module.tbgwafWsSent.push(text);
   const ws = Module.tbgwafWs;
   if (!ws || ws.readyState !== 1) return;
-  ws.send(UTF8ToString(msg));
+  ws.send(text);
   // Lets a page that runs two clients order their joins (first = Blue).
   if (!Module.tbgwafSentOnce) {
     Module.tbgwafSentOnce = true;

@@ -1,0 +1,35 @@
+# The infrastructure dashboard: its own app, deployed from master only
+# (server-deploy.yml, job "dashboard").
+app = "tbgwaf-dashboard"
+primary_region = "iad"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  PORT = "8080"
+  TBGWAF_DASHBOARD_ORIGIN = "https://tbgwaf-dashboard.fly.dev"
+  TBGWAF_DASHBOARD_CREDENTIAL = "/data/passkey.json"
+
+# Holds the one enrolled passkey (public key only).
+[mounts]
+  source = "tbgwaf_dashboard_data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  # Kept running: outstanding sign-in challenges and sessions are in memory.
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    interval = "30s"
+    timeout = "5s"
+    method = "GET"
+    path = "/health"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"

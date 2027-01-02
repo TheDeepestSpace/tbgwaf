@@ -15,8 +15,11 @@ std::string AcceptKey(const std::string& clientKey);
 
 struct HttpRequest {
   std::string method;
-  std::string path;
+  std::string path;     // Without the query string.
+  std::string query;    // After '?', "" if none.
   std::string upgrade;  // Lowercased Upgrade header.
+  size_t contentLength = 0;
+  std::string secret;   // X-Tbgwaf-Secret (lobby <-> room calls).
   std::string key;      // Sec-WebSocket-Key.
   std::string version;  // Sec-WebSocket-Version.
 };
@@ -26,7 +29,11 @@ enum class ParseStatus { NeedMore, Ok, Bad };
 ParseStatus ParseHttpRequest(const std::string& buf, size_t maxBytes, HttpRequest* out,
                              size_t* consumed);
 std::string HandshakeResponse(const std::string& clientKey);
-std::string HttpTextResponse(int status, const std::string& reason, const std::string& body);
+std::string HttpTextResponse(int status, const std::string& reason, const std::string& body,
+                             const std::string& extraHeaders = "");
+// Value of `key` in a query string ("a=1&ticket=x"), "" if absent. No
+// percent-decoding: the values this server reads are URL-safe.
+std::string QueryParam(const std::string& query, const std::string& key);
 
 enum class Opcode : uint8_t { Continuation = 0, Text = 1, Binary = 2, Close = 8, Ping = 9, Pong = 10 };
 

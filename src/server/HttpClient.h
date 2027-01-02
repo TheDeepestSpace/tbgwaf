@@ -2,6 +2,8 @@
 
 #include <functional>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace tactics::server {
 
@@ -29,5 +31,18 @@ bool ParseHttpUrl(const std::string& url, HttpUrl* out);
 bool HttpPostJson(const HttpUrl& url, const std::string& path, const std::string& body,
                   int timeoutMs, HttpResponse* response, std::string* error,
                   const std::function<bool()>& cancelled = nullptr);
+
+struct HttpOptions {
+  std::vector<std::pair<std::string, std::string>> headers;  // Extra request headers.
+  std::function<bool()> cancelled;
+  size_t maxResponseBytes = 1 << 20;
+  std::string peer = "Jev adapter";  // Named in transport error messages.
+};
+
+// Same as HttpPostJson for any method (GET/POST/DELETE) with extra headers:
+// the lobby's calls to the Fly Machines API and to its room machines.
+bool HttpRequestJson(const std::string& method, const HttpUrl& url, const std::string& path,
+                     const std::string& body, int timeoutMs, HttpResponse* response,
+                     std::string* error, const HttpOptions& options = {});
 
 }  // namespace tactics::server

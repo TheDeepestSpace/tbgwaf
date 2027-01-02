@@ -29,6 +29,11 @@ jobs:
           npm run lint:jev
           npm run test:jev
 
+      - name: Test infrastructure dashboard
+        run: |
+          npm run lint:dashboard
+          npm run test:dashboard
+
   # Fast, build-free gate: every tests/scenarios/*.y{a,}ml must render a Script
   # breakdown on the scenario review page (issue #450).
   scenario-breakdowns:

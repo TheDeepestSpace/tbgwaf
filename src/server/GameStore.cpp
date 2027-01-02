@@ -5,6 +5,8 @@
 #include <chrono>
 #include <cstdio>
 
+#include "net/Json.h"
+
 namespace tactics::server {
 
 namespace {
@@ -139,6 +141,19 @@ bool GameStore::CreateGame(const Game& game, const std::string& blueToken,
   }
   if (!ok) error_ = sqlite3_errmsg(db_);
   if (!Exec(ok ? "COMMIT" : "ROLLBACK")) ok = false;
+  if (ok && hook_) {
+    net::Json e;
+    e.Set("op", "create");
+    e.Set("id", game.id);
+    e.Set("room", game.room);
+    e.Set("seed", static_cast<double>(game.seed));
+    e.Set("map", game.mapKind);
+    e.Set("ctf", net::Json(game.ctf));
+    e.Set("round_limit", game.roundLimit);
+    e.Set("blue", blueToken);
+    e.Set("red", redToken);
+    Emit(e.Dump(/*exact=*/true));
+  }
   return ok;
 }
 
@@ -191,7 +206,18 @@ bool GameStore::PutOrders(const std::string& gameId, int round, int team, const 
   if (!db_) return false;
   Stmt s(db_, "INSERT OR REPLACE INTO orders (game_id, round, team, json) VALUES (?1, ?2, ?3, ?4)");
   s.Text(1, gameId).Int(2, round).Int(3, team).Text(4, json);
-  if (s.Run()) return true;
+  if (s.Run()) {
+    if (hook_) {
+      net::Json e;
+      e.Set("op", "orders");
+      e.Set("id", gameId);
+      e.Set("round", round);
+      e.Set("team", team);
+      e.Set("json", json);
+      Emit(e.Dump(/*exact=*/true));
+    }
+    return true;
+  }
   error_ = sqlite3_errmsg(db_);
   return false;
 }
@@ -209,6 +235,19 @@ bool GameStore::PutTurn(const std::string& gameId, const Turn& turn, bool finish
   const bool ok = t.Run() && g.Run();
   if (!ok) error_ = sqlite3_errmsg(db_);
   if (!Exec(ok ? "COMMIT" : "ROLLBACK")) return false;
+  if (ok && hook_) {
+    net::Json e;
+    e.Set("op", "turn");
+    e.Set("id", gameId);
+    e.Set("round", turn.round);
+    e.Set("blue", turn.messages[0]);
+    e.Set("red", turn.messages[1]);
+    e.Set("spectator", turn.messages[2]);
+    e.Set("hash", turn.stateHash);
+    e.Set("finished", net::Json(finished));
+    e.Set("winner", winner);
+    Emit(e.Dump(/*exact=*/true));
+  }
   return ok;
 }
 
@@ -333,7 +372,73 @@ bool GameStore::Forget(const std::string& gameId, const std::string& token, bool
   if (!ok) error_ = sqlite3_errmsg(db_);
   if (!Exec(ok ? "COMMIT" : "ROLLBACK")) return false;
   if (ok && erased) *erased = none;
+  if (ok && hook_) {
+    net::Json e;
+    e.Set("op", "forget");
+    e.Set("id", gameId);
+    e.Set("token", token);
+    Emit(e.Dump(/*exact=*/true));
+  }
   return ok;
+}
+
+std::optional<std::array<std::string, 2>> GameStore::Seats(const std::string& gameId) const {
+  if (!db_) return std::nullopt;
+  Stmt s(db_, "SELECT team, token FROM players WHERE game_id = ?1");
+  s.Text(1, gameId);
+  std::array<std::string, 2> seats;
+  bool any = false;
+  while (s.Step()) {
+    const int64_t team = s.I(0);
+    if (team == 0 || team == 1) seats[static_cast<size_t>(team)] = s.Col(1);
+    any = true;
+  }
+  if (!any) return std::nullopt;
+  return seats;
+}
+
+bool GameStore::ApplyWriteEvent(const std::string& eventJson) {
+  net::Json e;
+  if (!net::Json::Parse(eventJson, &e) || !e.IsObject() || !e["op"].IsString() ||
+      !e["id"].IsString()) {
+    error_ = "malformed store event";
+    return false;
+  }
+  const std::string op = e["op"].AsString();
+  const std::string id = e["id"].AsString();
+  const std::string str = "";
+  auto text = [&](const char* key) { return e[key].IsString() ? e[key].AsString() : str; };
+  if (op == "create") {
+    if (Find(id)) return true;
+    Game g;
+    g.id = id;
+    g.room = text("room");
+    g.seed = static_cast<uint32_t>(e["seed"].AsNumber());
+    g.mapKind = text("map");
+    g.ctf = e["ctf"].AsBool();
+    g.roundLimit = static_cast<int>(e["round_limit"].AsNumber());
+    return CreateGame(g, text("blue"), text("red"));
+  }
+  if (op == "orders") {
+    return PutOrders(id, static_cast<int>(e["round"].AsNumber()),
+                     static_cast<int>(e["team"].AsNumber()), text("json"));
+  }
+  if (op == "turn") {
+    Turn t;
+    t.round = static_cast<int>(e["round"].AsNumber());
+    t.messages[0] = text("blue");
+    t.messages[1] = text("red");
+    t.messages[2] = text("spectator");
+    t.stateHash = text("hash");
+    return PutTurn(id, t, e["finished"].AsBool(), text("winner"));
+  }
+  if (op == "forget") {
+    // Already forgotten (a retried event) is not an error.
+    if (!TeamOf(id, text("token"))) return true;
+    return Forget(id, text("token"));
+  }
+  error_ = "unknown store event " + op;
+  return false;
 }
 
 }  // namespace tactics::server

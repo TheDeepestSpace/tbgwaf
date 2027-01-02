@@ -1,6 +1,8 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -88,6 +90,19 @@ class GameStore {
   std::vector<Order> Orders(const std::string& gameId) const;
   std::vector<Turn> Turns(const std::string& gameId) const;
   bool RoomCodeUsed(const std::string& room) const;
+  // Both seats' tokens (Blue, Red) of a game; nullopt if there is no such game.
+  std::optional<std::array<std::string, 2>> Seats(const std::string& gameId) const;
+
+  // Room machines (docs/persistence.md, "Rooms") keep an in-memory store and
+  // mirror every successful write to the lobby, which owns the database. The
+  // hook gets one JSON event per write ({"op":"create"|"orders"|"turn"|"forget",
+  // ...}, see ApplyWriteEvent); ApplyWriteEvent replays such an event here.
+  // Set/cleared by the owner; never called while unset.
+  using WriteHook = std::function<void(const std::string& eventJson)>;
+  void SetWriteHook(WriteHook hook) { hook_ = std::move(hook); }
+  // Applies a mirrored write. An already stored game on "create" is fine
+  // (the room re-sends after a retry); false with error() on a failed write.
+  bool ApplyWriteEvent(const std::string& eventJson);
   // "Delete" from My games: drops the token's seat (the opponent keeps the
   // game in their list). Once no device holds a seat (the other one gone too,
   // or it was Jev) the game and all its rows are erased; `*erased` says so.
@@ -104,6 +119,10 @@ class GameStore {
   std::string path_;
   std::string error_;
   bool wasReset_ = false;
+  WriteHook hook_;
+  void Emit(const std::string& eventJson) const {
+    if (hook_) hook_(eventJson);
+  }
 };
 
 }  // namespace tactics::server

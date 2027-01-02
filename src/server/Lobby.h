@@ -64,6 +64,19 @@ class Lobby {
   net::Json OnControl(const net::Json& message);
 
   size_t RoomCount() const { return rooms_.size(); }
+  struct RoomOccupancy {
+    std::string name;
+    int players = 0;  // Connected human seats.
+    int spectators = 0;
+  };
+  std::vector<RoomOccupancy> Occupancy() const {
+    std::vector<RoomOccupancy> out;
+    for (const auto& [name, room] : rooms_) {
+      out.push_back({name, (room.conns[0] >= 0) + (room.conns[1] >= 0),
+                     static_cast<int>(room.spectators.size())});
+    }
+    return out;
+  }
 
  private:
   // One Jev-controlled seat (a team with no connection).

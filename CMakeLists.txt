@@ -417,6 +417,10 @@ else()
       src/server/HttpClient.cpp
       src/server/JevBot.cpp
       src/server/Lobby.cpp
+      src/server/LobbyLink.cpp
+      src/server/RoomLauncher.cpp
+      src/server/RoomRouter.cpp
+      src/server/RoomTicket.cpp
       src/server/SceneStore.cpp
       src/server/WebSocket.cpp
       src/server/Server.cpp
@@ -495,6 +499,12 @@ else()
     add_executable(tactics_server_tests tests/server_tests.cpp)
     target_link_libraries(tactics_server_tests PRIVATE tactics_server_lib)
     add_test(NAME server_tests COMMAND tactics_server_tests)
+
+    # Lobby + room machines: tickets, store mirroring, both room launchers
+    # (the machines one against a fake Fly Machines API).
+    add_executable(tactics_room_tests tests/room_tests.cpp)
+    target_link_libraries(tactics_room_tests PRIVATE tactics_server_lib)
+    add_test(NAME room_tests COMMAND tactics_room_tests)
   endif()
 
   if(TBGWAF_BUILD_CLIENT)

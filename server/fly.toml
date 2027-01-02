@@ -10,6 +10,8 @@ primary_region = "iad"
   PORT = "8080"
   # Stored matches (SQLite) live on the volume below; see docs/persistence.md.
   TBGWAF_DB_PATH = "/data/tbgwaf.db"
+  # Dual-stack: room machines reach the lobby over Fly's IPv6 private network.
+  TBGWAF_BIND = "::"
 
 # One volume, so one machine: a Fly volume attaches to a single machine, and
 # SQLite must have a single writer. Never scale beyond one machine (the deploy
@@ -25,6 +27,9 @@ primary_region = "iad"
   # Scale to zero when nobody is connected: an idle backend costs ~nothing, so
   # one app per PR is cheap. Stored matches are on the volume and survive a stop;
   # a match in progress is restored from the database on the next start.
+  # With room machines (TBGWAF_ROOM_LAUNCHER=machines) server-deploy.yml sets
+  # min_machines_running = 1: players talk to their room, not the lobby, so
+  # the proxy would otherwise stop the lobby mid-match.
   auto_stop_machines = "stop"
   auto_start_machines = true
   min_machines_running = 0
@@ -35,6 +40,8 @@ primary_region = "iad"
     method = "GET"
     path = "/health"
 
+# A resident match needs ~525 MB, so 512 MB was too small. Room machines
+# (started by the lobby, not by this file) get 1 GB too: TBGWAF_ROOM_MEMORY_MB.
 [[vm]]
   size = "shared-cpu-1x"
-  memory = "512mb"
+  memory = "1024mb"

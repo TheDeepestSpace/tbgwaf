@@ -75,6 +75,9 @@ struct HudActions {
   // Multi-shot bursts (issue #138): set when the player dragged the shot
   // bar to a new level this frame; route to GameLogic::SetPlannedShotCount.
   std::optional<int> shots;
+  // Airburst (issue #513): set when the blast slider beside an aimed throw
+  // moved this frame (fuse seconds); route to GameLogic::SetThrowFuse.
+  std::optional<float> throwFuse;
   // Set when the pane's Playbook view edited its team's squad-wide reaction
   // table; a config edit, not a turn action.
   std::optional<tactics::SquadPlaybook> playbook;

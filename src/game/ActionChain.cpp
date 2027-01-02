@@ -4,39 +4,11 @@
 #include <cmath>
 #include <istream>
 #include <ostream>
+#include <string>
 
 #include "game/Cover.h"
 
 namespace tactics {
-
-const PathRide* RideAtSegment(const std::vector<PathRide>& rides, size_t segment) {
-  for (const PathRide& ride : rides) {
-    if (ride.segment >= 0 && static_cast<size_t>(ride.segment) == segment) return &ride;
-  }
-  return nullptr;
-}
-
-float MovePathCost(const std::vector<glm::vec3>& path, const std::vector<PathRide>& rides) {
-  float cost = 0.0f;
-  for (size_t i = 0; i + 1 < path.size(); ++i) {
-    const float length = glm::distance(path[i], path[i + 1]);
-    cost += RideAtSegment(rides, i) ? length * constants::kZiplineCostFactor : length;
-  }
-  return cost;
-}
-
-glm::vec3 PathPositionAt(const std::vector<glm::vec3>& path, const std::vector<PathRide>& rides,
-                         float runSpeed, float t) {
-  if (path.empty()) return glm::vec3(0.0f);
-  float budget = t * runSpeed;
-  for (size_t i = 0; i + 1 < path.size(); ++i) {
-    const float length = glm::distance(path[i], path[i + 1]);
-    const float cost = RideAtSegment(rides, i) ? length * constants::kZiplineCostFactor : length;
-    if (cost > budget) return cost > 1e-6f ? glm::mix(path[i], path[i + 1], budget / cost) : path[i];
-    budget -= cost;
-  }
-  return path.back();
-}
 
 float ShootActionSeconds(WeaponType weapon, int shots) {
   return static_cast<float>(std::max(1, shots)) * StatsOf(weapon).shotIntervalSeconds;
@@ -50,7 +22,8 @@ bool IsChainAction(const PlannedAction& action) {
 float ActionTotalSeconds(const Unit& unit, const PlannedAction& action) {
   switch (action.type) {
     case PlannedActionType::Move:
-      return unit.runSpeed > 0.0f ? MovePathCost(action.movePath, action.moveRides) / unit.runSpeed
+      return unit.runSpeed > 0.0f ? MovePathCost(action.movePath, action.moveRides, unit.runSpeed) /
+                                        unit.runSpeed
                                   : 0.0f;
     case PlannedActionType::Peek:
       return constants::kPeekTotalSeconds;
@@ -121,7 +94,7 @@ std::vector<const PlannedAction*> ChainActions(const Unit& unit, const PlannedAc
 }
 
 glm::vec3 ChainEndPosition(const Unit& unit, const std::vector<const PlannedAction*>& actions) {
-  glm::vec3 pos = unit.position;
+  glm::vec3 pos = unit.PlanningPosition();
   for (const PlannedAction* a : actions) {
     if (a->type == PlannedActionType::Move && !a->movePath.empty()) pos = a->movePath.back();
   }
@@ -135,6 +108,8 @@ Unit ChainStandIn(const Unit& unit, const std::vector<const PlannedAction*>& act
     out.position = a->movePath.back();
     out.facingYaw = a->endFacingYaw;
   }
+  out.position = ChainEndPosition(unit, actions);
+  out.traversal = {};
   out.turnLag = 0.0f;
   return out;
 }
@@ -160,7 +135,11 @@ glm::vec3 ChainPositionAt(const Unit& unit, const std::vector<const PlannedActio
 }
 
 void WriteActionList(std::ostream& out, const std::vector<PlannedAction>& actions) {
-  out << ' ' << actions.size();
+  // A list holding an airburst throw (issue #513) tags its count "F<n>" and
+  // ends every action with its fuse; any other list keeps the historical text.
+  bool fuses = false;
+  for (const PlannedAction& a : actions) fuses |= a.throwFuse != 0.0f;
+  out << ' ' << (fuses ? "F" : "") << actions.size();
   for (const PlannedAction& a : actions) {
     out << ' ' << static_cast<int>(a.type) << ' ' << a.shootTargetId << ' '
         << (a.hasAimPoint ? 1 : 0) << ' ' << a.aimPoint.x << ' ' << a.aimPoint.y << ' '
@@ -169,15 +148,24 @@ void WriteActionList(std::ostream& out, const std::vector<PlannedAction>& action
         << a.movePath.size();
     for (const glm::vec3& p : a.movePath) out << ' ' << p.x << ' ' << p.y << ' ' << p.z;
     out << ' ' << a.moveRides.size();
-    for (const PathRide& r : a.moveRides) out << ' ' << r.segment << ' ' << r.zipline;
+    for (const PathRide& r : a.moveRides) WriteRide(out, r);
+    if (fuses) out << ' ' << a.throwFuse;
   }
 }
 
 bool ReadActionList(std::istream& in, std::vector<PlannedAction>* actions) {
   constexpr size_t kMaxActions = 64;
   constexpr size_t kMaxPoints = 1024;
-  size_t count = 0;
-  if (!(in >> count) || count > kMaxActions) return false;
+  std::string countText;
+  if (!(in >> countText) || countText.empty()) return false;
+  const bool fuses = countText[0] == 'F';
+  if (fuses) countText.erase(0, 1);
+  if (countText.empty() || countText.size() > 4 ||
+      countText.find_first_not_of("0123456789") != std::string::npos) {
+    return false;
+  }
+  const size_t count = static_cast<size_t>(std::stoul(countText));
+  if (count > kMaxActions) return false;
   std::vector<PlannedAction> list(count);
   for (PlannedAction& a : list) {
     int type = 0, hasAim = 0;
@@ -201,7 +189,10 @@ bool ReadActionList(std::istream& in, std::vector<PlannedAction>* actions) {
     if (!(in >> rides) || rides > kMaxPoints) return false;
     a.moveRides.resize(rides);
     for (PathRide& r : a.moveRides) {
-      if (!(in >> r.segment >> r.zipline)) return false;
+      if (!ReadRide(in, &r)) return false;
+    }
+    if (fuses) {
+      if (!(in >> a.throwFuse) || !std::isfinite(a.throwFuse) || a.throwFuse < 0.0f) return false;
     }
   }
   *actions = std::move(list);

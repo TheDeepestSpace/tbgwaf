@@ -19,12 +19,26 @@ struct ThrowPreview {
   // (arc[0], t = 0) to detonation (arc.back(), t = fuse).
   std::vector<glm::vec3> arc;
   // Impact points where the grenade rebounded off an obstacle, a walk
-  // surface or the terrain, in flight order.
+  // surface or the terrain, in flight order, and the seconds after release
+  // each happened at (parallel to `bounces`).
   std::vector<glm::vec3> bounces;
+  std::vector<float> bounceTimes;
   glm::vec3 landing{0.0f};  // Where it detonates (== arc.back()).
   float blastRadius = constants::kGrenadeBlastRadius;
   float fuse = constants::kGrenadeFuseSeconds;  // Seconds from release to blast.
+  // Seconds into the round the grenade leaves the hand. Not part of the
+  // flight (SimulateThrow leaves it 0); planning previews set it so the
+  // overlay can tell what falls past the 5 s mark (issue #513).
+  float releaseAt = 0.0f;
 };
+
+// Seconds from release to blast for a planned throw: its airburst fuse, or
+// the full kGrenadeFuseSeconds (issue #513).
+float ThrowFuseOf(const PlannedAction& action);
+// Canonical airburst fuse: 0 (the full fuse) for anything non-finite, <= 0
+// or within half a step of the full fuse; otherwise snapped to whole
+// kSimStepSeconds steps and clamped to [kMinThrowFuseSeconds, full fuse).
+float NormalizeThrowFuse(float seconds);
 
 // Horizontal distance from `unit` to `point`.
 float ThrowDistance(const Unit& unit, const glm::vec3& point);
@@ -34,11 +48,14 @@ bool CanThrowAt(const Unit& unit, const glm::vec3& point);
 
 // Deterministic 30 Hz flight of a grenade thrown by `unit` at `point`:
 // a gravity arc tuned to pass through `point`, bounced off the given
-// geometry on each short step segment, detonating at the fixed fuse.
+// geometry on each short step segment, detonating `fuse` seconds after
+// release (the full fuse by default; a shorter airburst fuse cuts the same
+// flight short, wherever it is then -- on the ground or in the air).
 ThrowPreview SimulateThrow(const Unit& unit, const glm::vec3& point,
                            const std::vector<Obstacle>& obstacles,
                            const std::vector<WalkSurface>& walkSurfaces,
-                           const HeightField& terrain);
+                           const HeightField& terrain,
+                           float fuse = constants::kGrenadeFuseSeconds);
 
 // Debug grenade (debug menu): a grenade launched from an arbitrary point
 // (the camera) along `direction` at kDebugGrenadeSpeed, under the same

@@ -16,6 +16,8 @@
 #include "game/ActionChain.h"
 #include "game/GameLogic.h"
 #include "game/TurnTimeline.h"
+#include "gfx/Ragdoll.h"
+#include "RagdollBodyCheck.h"
 
 namespace tactics::scenario {
 namespace {
@@ -265,10 +267,12 @@ ScenarioAction ParseAction(const YAML::Node& node) {
     action.expectNoop = node["expect_noop"] && node["expect_noop"].as<bool>();
   } else if (kind == "begin_move") {
     action.kind = ScenarioAction::Kind::BeginMove;
-  } else if (kind == "throw") {
+  } else if (kind == "throw" || kind == "aim_throw") {
     action.kind = ScenarioAction::Kind::Throw;
+    action.throwAimOnly = kind == "aim_throw";
     if (!node["at"]) throw std::runtime_error("script 'throw' action requires 'at'");
     action.shootAt = ParseVec3(node["at"], "script[].at");
+    if (node["fuse"]) action.throwFuse = node["fuse"].as<float>();
     action.expectNoop = node["expect_noop"] && node["expect_noop"].as<bool>();
   } else if (kind == "pass") {
     action.kind = ScenarioAction::Kind::Pass;
@@ -280,7 +284,7 @@ ScenarioAction ParseAction(const YAML::Node& node) {
   } else {
     throw std::runtime_error(
         "unknown script action '" + kind +
-        "' (expected move/begin_move/shoot/aim/pass/throw/peek/cancel/focus/commit/new_game/"
+        "' (expected move/begin_move/shoot/aim/pass/throw/aim_throw/peek/cancel/focus/commit/new_game/"
         "timeline_seek/timeline_play/timeline_pause/wait/bomb/camera)");
   }
   return action;
@@ -291,6 +295,7 @@ ScenarioAssertion ParseAssertion(const YAML::Node& node) {
   if (node["unit"]) assertion.unit = node["unit"].as<int>();
   if (node["alive"]) assertion.alive = node["alive"].as<bool>();
   if (node["grenades"]) assertion.grenades = node["grenades"].as<int>();
+  if (node["grenades_in_flight"]) assertion.grenadesInFlight = node["grenades_in_flight"].as<int>();
   if (node["position"]) assertion.position = ParseVec3(node["position"], "assert.position");
   if (node["facing_degrees"]) assertion.facingDegrees = node["facing_degrees"].as<float>();
   if (node["cover_pose"]) {
@@ -307,6 +312,14 @@ ScenarioAssertion ParseAssertion(const YAML::Node& node) {
     for (const auto& leg : node["plan_legs"]) {
       assertion.planLegs->push_back(ParseVec3(leg, "assert.plan_legs"));
     }
+  }
+  if (node["plan_through_gap"]) {
+    const YAML::Node gap = node["plan_through_gap"];
+    if (!gap.IsSequence() || gap.size() != 2) {
+      throw std::runtime_error("assert.plan_through_gap must be [[x0, z0], [x1, z1]]");
+    }
+    assertion.planThroughGap.emplace(ParseVec2(gap[0], "assert.plan_through_gap"),
+                                     ParseVec2(gap[1], "assert.plan_through_gap"));
   }
   if (node["tolerance"]) assertion.tolerance = node["tolerance"].as<float>();
   if (node["visible_to"]) {
@@ -367,6 +380,13 @@ ScenarioAssertion ParseAssertion(const YAML::Node& node) {
       throw std::runtime_error("assert.debris_inside_circle only takes 'true'");
     }
   }
+  if (node["ragdoll_clear_of_rails"]) {
+    assertion.ragdollClearOfRails = node["ragdoll_clear_of_rails"].as<bool>();
+    if (!assertion.ragdollClearOfRails) {
+      throw std::runtime_error("assert.ragdoll_clear_of_rails only takes 'true'");
+    }
+    if (!assertion.unit) throw std::runtime_error("assert.ragdoll_clear_of_rails needs 'unit'");
+  }
   if (node["no_floating"]) {
     assertion.noFloating = node["no_floating"].as<bool>();
     if (!assertion.noFloating) {
@@ -380,14 +400,14 @@ ScenarioAssertion ParseAssertion(const YAML::Node& node) {
   }
 
   if ((assertion.alive || assertion.grenades || assertion.position || assertion.facingDegrees ||
-       assertion.coverPose || assertion.planned || assertion.planLegs ||
+       assertion.coverPose || assertion.planned || assertion.planLegs || assertion.planThroughGap ||
        assertion.visible ||
        assertion.remembered || assertion.ghostAlpha || assertion.chainActions ||
        assertion.carrySeconds || assertion.budgetUsed || assertion.moveRange ||
        assertion.carryType || assertion.peeking || assertion.needsPlan) &&
       !assertion.unit) {
     throw std::runtime_error(
-        "assert checking alive/grenades/position/facing_degrees/cover_pose/planned/plan_legs/visible/remembered/ghost_alpha requires 'unit'");
+        "assert checking alive/grenades/position/facing_degrees/cover_pose/planned/plan_legs/plan_through_gap/visible/remembered/ghost_alpha requires 'unit'");
   }
   if ((assertion.remembered || assertion.ghostAlpha) && !assertion.rememberedByTeam) {
     throw std::runtime_error("assert 'remembered'/'ghost_alpha' require 'remembered_by'");
@@ -565,8 +585,11 @@ bool ExecuteActionImpl(GameLogic& game, const Scene& scene, const ScenarioAction
   // placement: the actor is then already selected and mid-aim, so no fresh
   // selection click happens (the real player is still in the same flow).
   const bool continuingAim =
-      (action.kind == ScenarioAction::Kind::Shoot || action.kind == ScenarioAction::Kind::Aim) &&
-      game.Mode() == InputMode::AwaitingShootTarget && game.SelectedUnitId() == action.actor;
+      (((action.kind == ScenarioAction::Kind::Shoot || action.kind == ScenarioAction::Kind::Aim) &&
+        game.Mode() == InputMode::AwaitingShootTarget) ||
+       (action.kind == ScenarioAction::Kind::Throw &&
+        game.Mode() == InputMode::AwaitingThrowTarget)) &&
+      game.SelectedUnitId() == action.actor;
   if (!continuingAim) {
     ClickUnitAt(action.actor, actorTeam);
     if (game.SelectedUnitId() != action.actor || game.Mode() != InputMode::ActionMenu) {
@@ -769,11 +792,19 @@ bool ExecuteActionImpl(GameLogic& game, const Scene& scene, const ScenarioAction
       return true;
     }
     case ScenarioAction::Kind::Throw: {
-      NotifyMenuClick(actorTeam, "Throw");
-      game.ChooseThrow();
+      if (!continuingAim) {
+        NotifyMenuClick(actorTeam, "Throw");
+        game.ChooseThrow();
+      }
       if (game.Mode() == InputMode::AwaitingThrowTarget) {
         NotifyClick(actorTeam, *action.shootAt);
         game.PlaceThrowPoint(*action.shootAt, actorTeam);
+        if (action.throwFuse) game.SetThrowFuse(*action.throwFuse, actorTeam);
+        if (action.throwAimOnly) {
+          // Mid-aim on purpose (issue #513): mark placed, not confirmed.
+          if (!game.GetAimPreview()) return Fail("throw aim could not be placed (no grenades?)");
+          return true;
+        }
         if (game.GetAimPreview()) {
           NotifyMenuClick(actorTeam, "Throw");
           game.ConfirmThrow(actorTeam);
@@ -786,7 +817,7 @@ bool ExecuteActionImpl(GameLogic& game, const Scene& scene, const ScenarioAction
         while (game.Mode() != InputMode::AwaitingSelection) game.CancelAction();
         return true;
       }
-      if (!planned) return Fail("throw could not be planned (out of range, or no grenades?)");
+      if (!planned) return Fail("throw could not be planned (no grenades?)");
       return true;
     }
     case ScenarioAction::Kind::Pass:
@@ -846,6 +877,29 @@ void CheckAssertionImpl(const GameLogic& game, const ScenarioAssertion& a, int s
       if (a.alive && unit->alive != *a.alive) {
         Fail("unit " + std::to_string(*a.unit) + " expected alive=" +
              (*a.alive ? "true" : "false") + " but was " + (unit->alive ? "true" : "false"));
+      }
+      if (a.ragdollClearOfRails) {
+        if (unit->alive || !gfx::RagdollActive(*unit)) {
+          Fail("unit " + std::to_string(*a.unit) + " 'ragdoll_clear_of_rails': not a fallen ragdoll");
+        } else {
+          // Same colliders as SceneRenderer::RenderPane sets each frame.
+          const Scene& scene = game.GetScene();
+          gfx::SetRagdollObstacles(scene.obstacles);
+          gfx::SetRagdollRails(scene.massing);
+          gfx::SetRagdollGround(scene.walkSurfaces, scene.ground);
+          std::vector<gfx::RagdollFigureCollider> figures;
+          for (const Unit& u : scene.units) {
+            if (u.alive) figures.push_back({u.position, 0.30f, 1.75f});
+          }
+          gfx::SetRagdollFigures(figures);
+          const ragdoll_check::Penetration p =
+              ragdoll_check::DeepestBodyPenetration(*unit, ragdoll_check::Rails(scene.massing));
+          if (p.depth > a.tolerance) {
+            Fail("unit " + std::to_string(*a.unit) + " 'ragdoll_clear_of_rails': body is " +
+                 std::to_string(p.depth) + " deep inside a rail at " + ToString(p.at) +
+                 " in fall frame " + std::to_string(p.step));
+          }
+        }
       }
       if (a.grenades && unit->grenades != *a.grenades) {
         Fail("unit " + std::to_string(*a.unit) + " expected grenades=" +
@@ -948,6 +1002,37 @@ void CheckAssertionImpl(const GameLogic& game, const ScenarioAssertion& a, int s
           }
         }
       }
+      if (a.planThroughGap) {
+        // Every planned leg, polyline by polyline: each strict crossing of
+        // the gap's line must land between its two ends.
+        const auto [g0, g1] = *a.planThroughGap;
+        const glm::vec2 gd = g1 - g0;
+        const auto side = [&](const glm::vec3& p) {
+          return gd.x * (p.z - g0.y) - gd.y * (p.x - g0.x);
+        };
+        std::vector<const std::vector<glm::vec3>*> legs;
+        if (unit->plan.type == PlannedActionType::Move && !unit->plan.movePath.empty()) {
+          legs.push_back(&unit->plan.movePath);
+          for (const auto& leg : unit->plan.queuedLegs) legs.push_back(&leg);
+        }
+        int crossings = 0;
+        for (const auto* leg : legs) {
+          for (size_t k = 0; k + 1 < leg->size(); ++k) {
+            const glm::vec3 p = (*leg)[k], q = (*leg)[k + 1];
+            const float sp = side(p), sq = side(q);
+            if ((sp > 0.0f) == (sq > 0.0f) || sp == sq) continue;
+            ++crossings;
+            const glm::vec3 x = p + (q - p) * (sp / (sp - sq));
+            const float t = glm::dot(glm::vec2(x.x, x.z) - g0, gd) / glm::dot(gd, gd);
+            if (t < 0.0f || t > 1.0f) {
+              Fail(who + " planned path crosses the gap's line at " + ToString(x) +
+                   ", outside the gap " + ToString(glm::vec3(g0.x, 0.0f, g0.y)) + " .. " +
+                   ToString(glm::vec3(g1.x, 0.0f, g1.y)));
+            }
+          }
+        }
+        if (crossings == 0) Fail(who + " planned path never crosses the gap's line");
+      }
       if (a.coverPose) {
         static const char* const kPoses[] = {"none", "stand", "crouch", "attack"};
         const char* actual = unit->coverKind < 4 ? kPoses[unit->coverKind] : "?";
@@ -985,6 +1070,10 @@ void CheckAssertionImpl(const GameLogic& game, const ScenarioAssertion& a, int s
     }
   }
 
+  if (a.grenadesInFlight && static_cast<int>(game.Grenades().size()) != *a.grenadesInFlight) {
+    Fail("expected grenades_in_flight=" + std::to_string(*a.grenadesInFlight) + " but " +
+         std::to_string(game.Grenades().size()) + " are");
+  }
   if (a.checkWinner && game.Winner() != a.expectedWinner) {
     Fail("expected winner=" + ToString(a.expectedWinner) + " but was " + ToString(game.Winner()));
   }

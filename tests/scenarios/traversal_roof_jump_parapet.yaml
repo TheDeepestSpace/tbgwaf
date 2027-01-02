@@ -1,0 +1,36 @@
+name: traversal_roof_jump_parapet
+tags: [movement]
+description: >
+  Roof jump between two real generated buildings (seeds 16 and 25, two
+  storeys, walkable roofs at the same height, each wrapped by a parapet).
+  The buildings share a party wall, so the walkable roofs are about 2.1
+  apart across the two parapets. Blue walks to its parapet, jumps over
+  both parapets onto the neighbouring roof and walks on, all in one turn.
+  The replay at the end stops mid-jump.
+camera:
+  target: [0, 0]
+  zoom: -5
+map:
+  half_extent: 20
+  buildings:
+    - {seed: 16, center: [-4, 0], half_extent: [4, 4]}
+    - {seed: 25, center: [4, 0], half_extent: [4, 4]}
+units:
+  - {id: 0, team: blue, position: [-3, 5.45, 0], facing_degrees: 0}
+  - {id: 1, team: red, position: [12, 0, 10], facing_degrees: 180}
+script:
+  - action: move
+    actor: 0
+    destination: [3, 5.45, 0]
+  - action: pass
+    actor: 1
+  - action: commit
+  - assert: {unit: 0, position: [3, 5.45, 0], tolerance: 0.05}
+  - assert: {round: 2}
+  - action: timeline_seek
+    tick: 0
+    comment: Replay the turn to show the jump itself.
+  - action: timeline_play
+    seconds: 0.98
+  - action: timeline_pause
+  - assert: {unit: 0, position: [0, 6.1, 0], tolerance: 0.15, comment: Mid-air above the party wall and both parapets}

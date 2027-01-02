@@ -38,6 +38,11 @@
 //                                                  run=false/true pauses/starts Jev vs Jev; retry
 //                                                  re-asks after an error; fallback=true switches to
 //                                                  the explicit deterministic (non-Jev) planner
+//   Traversal links are derived on the server. During a crossing, frame
+//   rows append kind and phase (then vx,vy,vz, the momentum, once the figure
+//   is killed in mid-crossing). State includes "traversal": [kind,phase]
+//   with [from,to,sill] appended only for the owner and spectators, and
+//   "fall": [vx,vy,vz] for such a casualty.
 //   Stored matches (server started with a DB, see docs/persistence.md). "token" is the device's anonymous
 //   16-64 char [A-Za-z0-9_-] id; a two-player match whose players both joined with distinct tokens is stored:
 //   {"t":"join","room":"<name>","token":"<token>"}   as above, plus the token; start then carries "game":"<id>"
@@ -64,8 +69,10 @@
 //                                                     follow in order inside the 5 s budget; a chain that
 //                                                     cannot fit (an action starting at/after 5 s, a move
 //                                                     past the remaining range) is rejected whole
-//   {"t":"throw","unit":3,"aim":[x,y,z]}              grenade at that point; nacked if out of
-//                                                     range (kThrowRange) or the unit has no grenades
+//   {"t":"throw","unit":3,"aim":[x,y,z][,"fuse":1.2]} grenade at that point (one past kThrowRange is
+//                                                     clamped to the farthest reachable point that way);
+//                                                     optional airburst fuse in seconds (issue #513);
+//                                                     nacked if the unit has no grenades
 //   {"t":"peek","unit":3,"side":"left"|"right"|"over"} tactical peek (issue #291); left/right only valid on a
 //                                                     tactical cover tile with that corner open, over
 //                                                     on a low-cover (crouch) tile
@@ -86,6 +93,10 @@
 //   {"t":"scene_put","id":"..","scene":"<json>"} -> {"t":"scene_saved","id":".."} (create or replace)
 //   {"t":"scene_delete","id":".."}              -> {"t":"scene_deleted","id":".."} (also if absent)
 //                              failures answer {"t":"error","error":".."}
+//   {"t":"debug_bundle","req":N[,"game":"<id>","token":"<token>"]}   debug bundle (issue #532, docs/debug-bundle.md):
+//                                 the server's record of a game, for a seat of it only (stored game id + that
+//                                 seat's token, from any socket; or no id: the match this socket is seated in)
+//                                 -> {"t":"debug_bundle","req":N,"ok":true,"server":{...}} | {..,"ok":false,"error":".."}
 //   {"t":"mem_watch","on":bool}   debug memory graph: handled by the transport (server/Server.cpp),
 //                                 never the lobby, so it is valid at any time (spectators too)
 //                                 and is not acked
@@ -162,6 +173,9 @@ struct Action {
   // target; shots is the burst size (issue #138).
   // Throw: aimPoint is the required landing point.
   std::optional<glm::vec3> aimPoint;
+  // Throw only (issue #513): airburst fuse, seconds from release to blast
+  // (absent = the full fuse). Normalized by the game (NormalizeThrowFuse).
+  std::optional<float> fuse;
   int shots = 1;
   // Peek only (issue #291): the open corner side to step around,
   // 0 = left / 1 = right of the figure facing its cover wall.

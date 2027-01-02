@@ -17,10 +17,11 @@ each executed action to its frame/timestamp in the (frame-identical) blue
 and red videos; the page's JS drives both panes from one shared transport,
 highlights the breakdown step currently playing, and seeks both videos to a
 step's start when it is clicked. The camera, asserts and YAML `description`/`comment` keys appear as inert
-italic prose so the page conveys everything the YAML does. The scenario YAML is parsed with a small
-built-in subset parser (block/flow mappings and sequences, plain scalars) so
-the script keeps its no-dependency footprint; a scenario whose YAML falls
-outside that subset just loses its breakdown column, never the page.
+italic prose so the page conveys everything the YAML does. The scenario YAML is parsed with
+PyYAML. A scenario whose breakdown can't be built gets a visible error on its
+page entry (and a GitHub error annotation); `--check-breakdowns` runs the same
+builder over every tests/scenarios/*.y{a,}ml and fails on any error, which CI
+gates every PR on.
 
 Must run with a working X display (CI wraps it in xvfb-run) and ffmpeg on
 PATH. Always writes an index.html, even when the PR touches no scenarios.
@@ -48,6 +49,7 @@ videos as an audit. The published master page carries a manifest.json
 import argparse
 import html
 import json
+import os
 import random
 import re
 import shutil
@@ -122,6 +124,19 @@ PAGE_TEMPLATE = """<!DOCTYPE html>
   .baseline-note {{ margin: 0.3rem 0 0; font-size: 0.85rem; }}
   video {{ width: 100%; background: #000; border: 1px solid #3a3f47; }}
   .note {{ color: #d0a24a; }}
+  .pills {{ display: flex; gap: 0.4rem; flex-wrap: wrap; align-items: flex-start;
+           margin: 0.4rem 0; }}
+  .pill {{ display: inline-block; font-size: 0.8rem; border-radius: 999px;
+          padding: 0.1rem 0.6rem; border: 1px solid #3a3f47; background: #1a1d22; }}
+  .pill.pass {{ color: #7fd18b; border-color: #2f6b3a; }}
+  .pill.fail {{ color: #f08a8a; border-color: #7a3030; }}
+  .pill.skip, .pill.notrun {{ color: #8a919c; }}
+  details.pill {{ border-radius: 8px; max-width: 100%; }}
+  details.pill > summary {{ cursor: pointer; list-style: none; }}
+  details.pill > summary::-webkit-details-marker {{ display: none; }}
+  details.pill[open] {{ flex-basis: 100%; }}
+  .fail-detail {{ white-space: pre-wrap; font-size: 0.78rem; color: #d8b4b4;
+                 margin: 0.3rem 0 0.1rem; max-height: 320px; overflow: auto; }}
   .note.reuse {{ color: #8a919c; }}
   .note.reuse a {{ color: #b8c0cc; }}
   .empty {{ color: #8a919c; font-style: italic; }}
@@ -531,183 +546,31 @@ if (search) search.addEventListener("input", applyFilter);
 </script>"""
 
 
-# --- Minimal YAML-subset parser (just enough for tests/scenarios/*.yaml:
-# block mappings/sequences, flow mappings/sequences, plain scalars, comments).
-# Raises ValueError on anything outside the subset; callers degrade to "no
-# breakdown" rather than failing the page build.
+# --- Scenario YAML loading. ---
+# PyYAML (python3-yaml, in the CI/dev images) is a full YAML parser like the
+# C++ loader's yaml-cpp, so anything the loader accepts parses here too.
+# Imported lazily: --plan runs on a bare runner and never parses scenarios.
 
-def _strip_comment(line: str) -> str:
-    in_single = in_double = False
-    for i, c in enumerate(line):
-        if c == "'" and not in_double:
-            in_single = not in_single
-        elif c == '"' and not in_single:
-            in_double = not in_double
-        elif c == "#" and not in_single and not in_double and (i == 0 or line[i - 1] in " \t"):
-            return line[:i]
-    return line
+class BreakdownError(ValueError):
+    """A scenario YAML the breakdown can't render; `line` is 1-based or None."""
+
+    def __init__(self, message: str, line: int | None = None):
+        super().__init__(message)
+        self.line = line
 
 
-def _scalar(token: str):
-    token = token.strip()
-    if len(token) >= 2 and token[0] == token[-1] and token[0] in "'\"":
-        return token[1:-1]
-    if token in ("true", "True"):
-        return True
-    if token in ("false", "False"):
-        return False
-    if token in ("null", "~", ""):
-        return None
+def load_scenario_yaml(text: str):
+    import yaml
+    loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
     try:
-        return int(token)
-    except ValueError:
-        pass
-    try:
-        return float(token)
-    except ValueError:
-        pass
-    return token
-
-
-def _skip_ws(s: str, i: int) -> int:
-    while i < len(s) and s[i] in " \t":
-        i += 1
-    return i
-
-
-def _parse_flow_value(s: str, i: int):
-    i = _skip_ws(s, i)
-    if i < len(s) and s[i] in "{[":
-        return _parse_flow(s, i)
-    if i < len(s) and s[i] in "'\"":
-        end = s.find(s[i], i + 1)
-        if end >= 0:
-            return s[i + 1:end], end + 1
-    j = i
-    while j < len(s) and s[j] not in ",}]":
-        j += 1
-    return _scalar(s[i:j]), j
-
-
-def _parse_flow(s: str, i: int):
-    i = _skip_ws(s, i)
-    if i >= len(s) or s[i] not in "{[":
-        raise ValueError(f"expected flow collection at: {s[i:]!r}")
-    closer = "}" if s[i] == "{" else "]"
-    out = {} if closer == "}" else []
-    i = _skip_ws(s, i + 1)
-    if i < len(s) and s[i] == closer:
-        return out, i + 1
-    while True:
-        if closer == "}":
-            i = _skip_ws(s, i)
-            j = s.find(":", i)
-            if j < 0:
-                raise ValueError(f"missing ':' in flow mapping: {s[i:]!r}")
-            key = s[i:j].strip().strip("'\"")
-            value, i = _parse_flow_value(s, j + 1)
-            out[key] = value
-        else:
-            value, i = _parse_flow_value(s, i)
-            out.append(value)
-        i = _skip_ws(s, i)
-        if i >= len(s):
-            raise ValueError(f"unterminated flow collection: {s!r}")
-        if s[i] == ",":
-            i += 1
-            continue
-        if s[i] == closer:
-            return out, i + 1
-        raise ValueError(f"unexpected {s[i]!r} in flow collection: {s!r}")
-
-
-def _parse_block(lines: list[tuple[int, str]], i: int, indent: int):
-    if lines[i][1] == "-" or lines[i][1].startswith("- "):
-        return _parse_block_seq(lines, i, indent)
-    return _parse_block_map(lines, i, indent)
-
-
-def _parse_block_map(lines: list[tuple[int, str]], i: int, indent: int):
-    out: dict = {}
-    while i < len(lines) and lines[i][0] == indent and not lines[i][1].startswith("- "):
-        text = lines[i][1]
-        key, sep, rest = text.partition(":")
-        if not sep or " " in key.strip():
-            raise ValueError(f"expected 'key: value', got: {text!r}")
-        key = key.strip().strip("'\"")
-        rest = rest.strip()
-        if rest in (">", "|", ">-", "|-"):
-            # Block scalar: the deeper-indented lines, folded onto one line.
-            i += 1
-            body = []
-            while i < len(lines) and lines[i][0] > indent:
-                body.append(lines[i][1])
-                i += 1
-            out[key] = " ".join(body)
-        elif rest:
-            out[key] = _parse_flow(rest, 0)[0] if rest[0] in "{[" else _scalar(rest)
-            i += 1
-        else:
-            i += 1
-            if i < len(lines) and lines[i][0] > indent:
-                out[key], i = _parse_block(lines, i, lines[i][0])
-            else:
-                out[key] = None
-    return out, i
-
-
-def _parse_block_seq(lines: list[tuple[int, str]], i: int, indent: int):
-    out: list = []
-    while i < len(lines) and lines[i][0] == indent and (
-            lines[i][1] == "-" or lines[i][1].startswith("- ")):
-        rest = lines[i][1][2:].strip()
-        if not rest:
-            i += 1
-            if i < len(lines) and lines[i][0] > indent:
-                value, i = _parse_block(lines, i, lines[i][0])
-                out.append(value)
-            else:
-                out.append(None)
-        elif rest[0] in "{[":
-            out.append(_parse_flow(rest, 0)[0])
-            i += 1
-        elif ":" in rest:
-            # "- key: value" starts a mapping whose further keys sit two
-            # columns in (right where the text after "- " starts): rewrite
-            # this line without the dash and parse the mapping from there.
-            lines[i] = (indent + 2, rest)
-            value, i = _parse_block_map(lines, i, indent + 2)
-            out.append(value)
-        else:
-            out.append(_scalar(rest))
-            i += 1
-    return out, i
-
-
-def _open_flow(text: str) -> bool:
-    """True when a line opens a [...] / {...} flow collection it doesn't close."""
-    return (text.count("[") + text.count("{")) > (text.count("]") + text.count("}"))
-
-
-def load_yaml_subset(text: str):
-    lines: list[tuple[int, str]] = []
-    for raw in text.splitlines():
-        if "\t" in raw:
-            raise ValueError("tabs are outside the supported YAML subset")
-        stripped = _strip_comment(raw).rstrip()
-        if not stripped.strip():
-            continue
-        if lines and _open_flow(lines[-1][1]):
-            # Continuation of a flow collection wrapped over several lines.
-            lines[-1] = (lines[-1][0], lines[-1][1] + " " + stripped.strip())
-            continue
-        lines.append((len(stripped) - len(stripped.lstrip(" ")), stripped.strip()))
-    if not lines:
-        return {}
-    value, i = _parse_block(lines, 0, lines[0][0])
-    if i != len(lines):
-        raise ValueError(f"trailing unparsed content at: {lines[i][1]!r}")
-    return value
+        return yaml.load(text, Loader=loader)
+    except yaml.YAMLError as e:
+        mark = getattr(e, "problem_mark", None) or getattr(e, "context_mark", None)
+        problem = getattr(e, "problem", None)
+        context = getattr(e, "context", None)
+        message = " ".join(str(x) for x in (context, problem) if x) or str(e)
+        raise BreakdownError(f"invalid YAML: {message}",
+                             mark.line + 1 if mark is not None else None) from None
 
 
 # --- Script breakdown: YAML -> per-round action blocks. ---
@@ -788,7 +651,7 @@ def _fmt_value(v) -> str:
 
 def _fmt_extras(d: dict, known: set) -> str:
     """Keys the formatters don't know about, so no YAML detail is dropped."""
-    return "".join(f", {html.escape(k.replace('_', ' '))} {_fmt_value(v)}"
+    return "".join(f", {html.escape(str(k).replace('_', ' '))} {_fmt_value(v)}"
                    for k, v in d.items() if k not in known)
 
 
@@ -805,7 +668,7 @@ def _assert_text(check: dict, units: dict) -> str:
         if "position" in check:
             parts.append(f"{subject} is at {_fmt_point(check.pop('position'))}")
         if "cover_pose" in check:
-            parts.append(f"{subject} cover pose is {check.pop('cover_pose')}")
+            parts.append(f"{subject} cover pose is {html.escape(str(check.pop('cover_pose')))}")
         if "facing_degrees" in check:
             parts.append(f"{subject} faces {_fmt_num(check.pop('facing_degrees'))}°")
         if "visible" in check:
@@ -820,6 +683,8 @@ def _assert_text(check: dict, units: dict) -> str:
             parts.append(text)
         if tol is not None:
             parts[-1:] = [parts[-1] + f" (tolerance {_fmt_num(tol)})"] if parts else []
+    if "flag_visible_to" in check:
+        parts.append(f"flag is visible to {html.escape(str(check.pop('flag_visible_to')))}")
     if "winner" in check:
         parts.append(f"winner: {html.escape(str(check.pop('winner')))}")
     if "round" in check:
@@ -856,6 +721,28 @@ def _setup_html(doc: dict) -> list[str]:
     return out
 
 
+def _line_of(text: str, needle: str) -> int | None:
+    for number, line in enumerate(text.splitlines(), start=1):
+        if needle in line:
+            return number
+    return None
+
+
+def _check_stray_keys(step: dict, yaml_text: str) -> None:
+    """An unquoted ', ' inside a flow-mapping value ({comment: a, b}) makes
+    'b' a key with no value, silently truncating the text (yaml-cpp reads it
+    the same way). Multi-word null keys are never real scenario fields."""
+    for d in (step, step.get("assert")):
+        if not isinstance(d, dict):
+            continue
+        for key, value in d.items():
+            if value is None and isinstance(key, str) and " " in key.strip():
+                raise BreakdownError(
+                    f"key {key!r} has no value: an unquoted ',' in a flow-mapping "
+                    "value splits it into a new key; quote the string",
+                    _line_of(yaml_text, f", {key}") or _line_of(yaml_text, key))
+
+
 def build_breakdown_html(yaml_text: str) -> tuple[str, str]:
     """Parses a scenario YAML into (description, breakdown HTML): the
     scenario's `description` text (shown under its name) and the rounds/steps
@@ -866,11 +753,12 @@ def build_breakdown_html(yaml_text: str) -> tuple[str, str]:
     italic .detail prose: the camera, a step's
     `description` (describes the round it opens), a step's or assert's
     `comment`, and the asserts themselves. Units and obstacles are omitted
-    (visible in the video). Raises ValueError on YAML outside the supported
-    subset."""
-    doc = load_yaml_subset(yaml_text)
+    (visible in the video). Raises BreakdownError on YAML it can't render."""
+    doc = load_scenario_yaml(yaml_text)
     if not isinstance(doc, dict):
-        raise ValueError("scenario YAML is not a mapping")
+        raise BreakdownError("scenario YAML is not a mapping")
+    if not isinstance(doc.get("script") or [], list):
+        raise BreakdownError("`script` is not a list of steps")
     units: dict = {}
     for unit in doc.get("units") or []:
         if isinstance(unit, dict) and "id" in unit:
@@ -883,6 +771,7 @@ def build_breakdown_html(yaml_text: str) -> tuple[str, str]:
     for step in doc.get("script") or []:
         if not isinstance(step, dict):
             continue
+        _check_stray_keys(step, yaml_text)
         if step.get("description"):
             current_desc.append(_note(str(step["description"])))
         if "action" in step:
@@ -909,8 +798,6 @@ def build_breakdown_html(yaml_text: str) -> tuple[str, str]:
             line = f'<div class="detail">Check: {text}{suffix}</div>'
             # Right after a commit, the check is about the round just resolved.
             (current if current or not rounds else rounds[-1][1]).append(line)
-    if not action_index:
-        raise ValueError("scenario script has no actions")
     out = ['<div class="rounds">']
     setup = _setup_html(doc)
     if setup:
@@ -921,7 +808,9 @@ def build_breakdown_html(yaml_text: str) -> tuple[str, str]:
         rounds.append((current_desc, current))
     for number, (desc, steps) in enumerate(rounds, start=1):
         title = f"Round {number}"
-        if number > committed_rounds:
+        if not action_index:  # Assert-only script: checks on the initial state.
+            title = "Checks"
+        elif number > committed_rounds:
             title += " (uncommitted)"
         out.append(f'<div class="round"><div class="round-title">{title}</div>')
         out.extend(desc)
@@ -931,15 +820,57 @@ def build_breakdown_html(yaml_text: str) -> tuple[str, str]:
     return str(doc.get("description") or ""), "\n".join(out)
 
 
-def build_breakdowns(paths: list[str], repo_root: Path) -> dict[str, tuple[str, str] | None]:
-    breakdowns: dict[str, tuple[str, str] | None] = {}
+def breakdown_or_error(path: str, repo_root: Path) -> tuple[str, str] | BreakdownError:
+    """build_breakdown_html for one scenario file, returning (not raising) the
+    error. Any exception counts: a renderer crash on an unexpected YAML shape
+    must surface just like a parse error."""
+    try:
+        return build_breakdown_html((repo_root / path).read_text())
+    except BreakdownError as e:
+        return e
+    except Exception as e:  # noqa: BLE001 - report, never drop the pane silently
+        return BreakdownError(f"{type(e).__name__}: {e}")
+
+
+def format_breakdown_error(path: str, err: BreakdownError) -> str:
+    where = f"{path}:{err.line}" if err.line else path
+    return f"{where}: script breakdown failed: {err}"
+
+
+def annotate_breakdown_error(path: str, err: BreakdownError) -> None:
+    """Prints the error, plus a GitHub ::error annotation when in Actions."""
+    print(f"[scenario-review] {format_breakdown_error(path, err)}", file=sys.stderr)
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        loc = f"file={path}" + (f",line={err.line}" if err.line else "")
+        msg = str(err).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+        print(f"::error {loc},title=Scenario script breakdown::{msg}")
+
+
+def build_breakdowns(paths: list[str], repo_root: Path
+                     ) -> dict[str, tuple[str, str] | BreakdownError]:
+    breakdowns: dict[str, tuple[str, str] | BreakdownError] = {}
     for path in paths:
-        try:
-            breakdowns[path] = build_breakdown_html((repo_root / path).read_text())
-        except (OSError, ValueError) as e:
-            print(f"[scenario-review] {path}: no script breakdown ({e})", file=sys.stderr)
-            breakdowns[path] = None
+        breakdowns[path] = breakdown_or_error(path, repo_root)
+        if isinstance(breakdowns[path], BreakdownError):
+            annotate_breakdown_error(path, breakdowns[path])
     return breakdowns
+
+
+def check_breakdowns(repo_root: Path) -> int:
+    """--check-breakdowns: builds every scenario's breakdown from the working
+    tree; returns the number of scenarios that failed."""
+    root = repo_root / SCENARIO_DIR
+    paths = sorted(str(p.relative_to(repo_root))
+                   for p in [*root.glob("*.yaml"), *root.glob("*.yml")])
+    failed = 0
+    for path in paths:
+        result = breakdown_or_error(path, repo_root)
+        if isinstance(result, BreakdownError):
+            annotate_breakdown_error(path, result)
+            failed += 1
+    print(f"[scenario-review] script breakdowns: {len(paths) - failed}/{len(paths)} ok",
+          file=sys.stderr)
+    return failed
 
 
 def classify_changes(base: str, head: str, repo_root: Path) -> dict[str, list[str]]:
@@ -1186,7 +1117,6 @@ def write_baseline_meta(out: Path, head: str, repo_root: Path) -> None:
     """Record which master commit/run these scenario timings came from; PR pages
     fetch it (baseline.json) to say what they are compared against."""
     import datetime
-    import os
     commit = subprocess.run(["git", "rev-parse", head], cwd=repo_root,
                             capture_output=True, text=True, check=True).stdout.strip()
     run_id = os.environ.get("GITHUB_RUN_ID", "")
@@ -1238,6 +1168,76 @@ def plan_shards(count: int, target_per_shard: int, max_shards: int) -> int:
     return max(1, min(max_shards, -(-count // max(1, target_per_shard))))
 
 
+PASSES = (("local", "Local", "in-process scenario_tests"),
+          ("network", "Network", "net_scenario_tests: real server over loopback"),
+          ("recording", "Recording", "video recording pass (--video --server)"))
+
+
+def failure_lines(text: str) -> str:
+    """The runner's `FAIL <scenario>...` blocks (the FAIL line plus its indented
+    continuation lines) out of its full output; the whole text if none."""
+    out, keep = [], False
+    for line in text.splitlines():
+        if line.startswith("FAIL"):
+            keep = True
+        elif not line.startswith((" ", "\t")):
+            keep = False
+        if keep:
+            out.append(line)
+    return "\n".join(out) if out else text.strip()
+
+
+def load_pass_results(path: Path | None) -> dict | None:
+    """{stem: {'status', 'messages'}} from a runner's --results-json file;
+    None when the file was not given or is missing (that pass didn't run)."""
+    if path is None or not path.is_file():
+        if path is not None:
+            print(f"[scenario-review] no pass results at {path}", file=sys.stderr)
+        return None
+    doc = json.loads(path.read_text())
+    return {r["stem"]: {"status": r["status"], "messages": r.get("messages", [])}
+            for r in doc.get("results", [])}
+
+
+def scenario_passes(stem: str, info: dict | None, passes: dict) -> dict:
+    """Per-pass {'status': pass|fail|skip|notrun, 'messages'} for one scenario.
+    `passes` maps local/network to load_pass_results() output (or None)."""
+    out = {}
+    for key in ("local", "network"):
+        table = passes.get(key)
+        out[key] = (table or {}).get(stem, {"status": "notrun", "messages": []})
+    if info is None:
+        out["recording"] = {"status": "notrun", "messages": []}
+    elif info["ok"]:
+        out["recording"] = {"status": "pass", "messages": []}
+    else:
+        out["recording"] = {"status": "fail",
+                            "messages": [failure_lines(info.get("detail", ""))
+                                         or "the runner failed without output"]}
+    return out
+
+
+def pills_html(results: dict) -> str:
+    """Local / Network / Recording pills; a failed one expands to its messages."""
+    marks = {"pass": "✓ pass", "fail": "✗ fail", "skip": "– skipped", "notrun": "not run"}
+    out = ['<div class="pills">']
+    for key, label, what in PASSES:
+        r = results[key]
+        status = r["status"] if r["status"] in marks else "notrun"
+        text = f"{label}: {marks[status]}"
+        msg = "\n".join(r.get("messages") or [])
+        title = html.escape(what + (f" — {msg}" if msg else ""), quote=True)
+        if status == "fail":
+            out.append(f'<details class="pill fail" data-pass="{key}" title="{title}">'
+                       f'<summary>{html.escape(text)} ▾</summary>'
+                       f'<pre class="fail-detail">{html.escape(msg)}</pre></details>')
+        else:
+            out.append(f'<span class="pill {status}" data-pass="{key}" title="{title}">'
+                       f'{html.escape(text)}</span>')
+    out.append("</div>")
+    return "".join(out)
+
+
 def missing_results(paths: list[str]) -> dict:
     """Placeholder results for scenarios whose shard never reported (failed,
     timed out, cancelled), so the page lists them as failed with no video."""
@@ -1246,10 +1246,12 @@ def missing_results(paths: list[str]) -> dict:
 
 
 def scenario_entry(path: str, info: dict | None,
-                   breakdown: tuple[str, str] | None = None,
+                   breakdown: tuple[str, str] | BreakdownError | None = None,
                    tags: list[str] | None = None,
-                   reuse: dict | None = None) -> str:
-    description, breakdown = breakdown or ("", "")
+                   reuse: dict | None = None,
+                   passes: dict | None = None) -> str:
+    error = breakdown if isinstance(breakdown, BreakdownError) else None
+    description, breakdown = ("", "") if error or breakdown is None else breakdown
     name = html.escape(Path(path).stem)
     if info is None:  # Deleted: nothing to render.
         return (f'<div class="scenario"><h3>{name}</h3>'
@@ -1271,6 +1273,8 @@ def scenario_entry(path: str, info: dict | None,
              f'<span class="tags">{tag_html}</span></div>']
     if description:
         lines.append(f'<p class="description">{html.escape(description)}</p>')
+    pass_results = scenario_passes(info["stem"], info, passes or {})
+    lines.append(pills_html(pass_results))
     if reused:
         link = html.escape(reuse["baseline_url"] + "/", quote=True)
         sha = html.escape(str(reuse.get("commit", ""))[:7])
@@ -1281,6 +1285,13 @@ def scenario_entry(path: str, info: dict | None,
         if info["have_video"]:
             note += "; video below stops at the failing step"
         lines.append(f'<p class="note">⚠ {html.escape(note)}.</p>')
+        detail = pass_results["recording"]["messages"][0]
+        lines.append(f'<pre class="note fail-detail">{html.escape(detail)}</pre>')
+    if error:
+        lines.append(f'<p class="note breakdown-error">⚠ '
+                     f'{html.escape(format_breakdown_error(path, error))} '
+                     f'(run <code>scripts/generate_scenario_review_page.py '
+                     f'--check-breakdowns</code>).</p>')
     if info["have_video"] or breakdown:
         lines.append('<div class="panes">')
         if info["have_video"]:
@@ -1316,7 +1327,8 @@ def scenario_entry(path: str, info: dict | None,
 
 
 def build_section(title: str, paths: list[str], results: dict | None,
-                  breakdowns: dict[str, tuple[str, str] | None] | None = None,
+                  breakdowns: dict[str, tuple[str, str] | BreakdownError] | None = None,
+                  passes: dict | None = None,
                   tags: dict[str, list[str]] | None = None,
                   hide_empty: bool = False,
                   reuse: dict | None = None) -> str:
@@ -1332,9 +1344,39 @@ def build_section(title: str, paths: list[str], results: dict | None,
         else:
             body.append(scenario_entry(path, results.get(path),
                                        (breakdowns or {}).get(path),
-                                       (tags or {}).get(path), reuse))
+                                       (tags or {}).get(path), reuse, passes))
     body.append("</div>")
     return "\n".join(body)
+
+
+def write_summary(paths: list[str], results: dict, passes: dict) -> None:
+    """Per-pass failure counts (stderr, plus the GitHub job summary when run
+    in Actions), so a run's failed playbacks show up without opening the page."""
+    import os
+    rows = []
+    for key, label, _ in PASSES:
+        failed = []
+        ran = 0
+        for path in paths:
+            r = scenario_passes(Path(path).stem, results.get(path), passes)[key]
+            ran += r["status"] in ("pass", "fail")
+            if r["status"] == "fail":
+                failed.append(Path(path).stem)
+        rows.append((label, ran, failed))
+    lines = ["### Gameplay scenario passes", "", "| pass | ran | failed |", "|---|---|---|"]
+    for label, ran, failed in rows:
+        names = ", ".join(f"`{n}`" for n in failed)
+        lines.append(f"| {label} | {ran}/{len(paths)} | {len(failed)}"
+                     f"{' — ' + names if names else ''} |")
+    text = "\n".join(lines) + "\n"
+    print(text, file=sys.stderr)
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        try:
+            with open(summary, "a") as f:
+                f.write(text)
+        except OSError as e:
+            print(f"[scenario-review] could not write the job summary: {e}", file=sys.stderr)
 
 
 def category_of(tags: list[str]) -> str:
@@ -1343,7 +1385,7 @@ def category_of(tags: list[str]) -> str:
 
 
 def build_tabs(changes: dict[str, list[str]], results: dict,
-               breakdowns: dict, tags: dict[str, list[str]],
+               breakdowns: dict, tags: dict[str, list[str]], passes: dict,
                unchanged_label: str = "Unchanged",
                reuse: dict | None = None) -> str:
     """One tab per category (a scenario with several category tags lives in
@@ -1372,7 +1414,7 @@ def build_tabs(changes: dict[str, list[str]], results: dict,
                       f'aria-labelledby="tab-{cat}"{"" if on else " hidden"}>')
         for label, group in (("New", a), ("Modified", m), (unchanged_label, u)):
             panels.append(build_section(f"{label} scenarios", group, results,
-                                        breakdowns, tags, hide_empty=True,
+                                        breakdowns, passes, tags, hide_empty=True,
                                         reuse=reuse))
         panels.append("</div>")
     return "\n".join([
@@ -1417,6 +1459,10 @@ def main() -> int:
     mode.add_argument("--collect", action="store_true",
                       help="Build the page from shard-*.json + media/ already "
                            "present in --out; fails if a shard is missing")
+    mode.add_argument("--check-breakdowns", action="store_true",
+                      help="Build the Script breakdown of every scenario under "
+                           f"--repo-root/{SCENARIO_DIR} (working tree) and exit "
+                           "non-zero, with a per-file message, if any fails")
     parser.add_argument("--allow-missing", action="store_true",
                         help="--collect: scenarios without shard results are listed "
                              "as failed instead of aborting (master publishes what "
@@ -1460,10 +1506,18 @@ def main() -> int:
                              "on the PR's charts")
     parser.add_argument("--performance-url", default="../../../performance/",
                         help="URL of the published Performance suite report")
+    parser.add_argument("--local-results", type=Path, default=None,
+                        help="tactics_scenario_tests --results-json output: the "
+                             "per-scenario 'Local' pill (absent => 'not run')")
+    parser.add_argument("--network-results", type=Path, default=None,
+                        help="tactics_net_scenario_tests --results-json output: the "
+                             "per-scenario 'Network' pill (absent => 'not run')")
     parser.add_argument("--hud-url", default="",
                         help="URL of the PR's HUD test review page (omitted from the "
                              "nav when empty, e.g. on master)")
     args = parser.parse_args()
+    if args.check_breakdowns:
+        return 1 if check_breakdowns(args.repo_root) else 0
     plan_doc = json.loads(args.plan_file.read_text()) if args.plan_file else None
     if args.master:
         args.head = args.head or "HEAD"
@@ -1591,18 +1645,20 @@ def main() -> int:
         results = record_videos(renderable, args.runner.resolve(), args.repo_root,
                                 media_dir, server)
     breakdowns = build_breakdowns(renderable, args.repo_root)
+    passes = {"local": load_pass_results(args.local_results),
+              "network": load_pass_results(args.network_results)}
 
     page_reuse = None
     if reused and reuse_meta:
         page_reuse = {"baseline_url": args.baseline_url, "commit": reuse_meta["commit"]}
 
     if args.master:
-        sections = build_tabs(changes, results, breakdowns, tags, unchanged_label="All")
+        sections = build_tabs(changes, results, breakdowns, tags, passes, unchanged_label="All")
     elif not any(changes.values()):
         sections = '<p class="empty">This PR does not touch any gameplay scenarios.</p>'
     else:
         sections = "\n".join([
-            build_tabs(changes, results, breakdowns, tags, reuse=page_reuse),
+            build_tabs(changes, results, breakdowns, tags, passes, reuse=page_reuse),
             build_section("Deleted scenarios", changes["D"], None),
         ])
 
@@ -1653,14 +1709,16 @@ def main() -> int:
           f"({len(changes['A'])} new, {len(changes['M'])} modified, "
           f"{len(changes['U'])} unchanged ({len(reused)} reused from master), "
           f"{len(changes['D'])} deleted)", file=sys.stderr)
+    write_summary(renderable, results, passes)
     if failed_audits:
         # Distinct exit code: the page (with its warning banner) was written
         # and can still be published, but the job must end up red.
         for path, detail in failed_audits.items():
             print(f"::error::reuse audit mismatch for {path}: {detail}")
         return 4
-    # Video failures are surfaced on the page itself; the page build only
-    # fails if git classification failed (raised above).
+    # Video and breakdown failures are surfaced on the page itself (breakdown
+    # failures also as ::error annotations; CI's --check-breakdowns is the
+    # gate); the page build only fails if git classification failed.
     return 0
 
 

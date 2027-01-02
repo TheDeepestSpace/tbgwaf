@@ -25,6 +25,21 @@
 
 namespace gfx {
 
+// Sun shadow-map projection (issue #519). The orthographic window is a
+// `windowHalfExtent` square around `focus` (snapped to whole texels so the
+// grid stays put while panning); its depth range spans exactly the slab of
+// the window's light column between `casterMinY` and `casterMaxY`, plus a
+// small margin, so nothing inside that height band is clipped and the
+// depth range follows what is in view rather than the map's size.
+struct SunShadowFit {
+  glm::mat4 lightSpace{1.0f};
+  float depthRange = 1.0f;   // Light depth (world units) spanned by [0, 1].
+  float texelMeters = 1.0f;  // World size of one shadow-map texel.
+};
+SunShadowFit FitSunShadow(const glm::vec3& lightDir, const glm::vec3& focus,
+                          float windowHalfExtent, float casterMinY, float casterMaxY,
+                          int mapSize);
+
 // Stage-B fog-of-war: a unit is drawable/pickable in a given team's view if
 // it's on the viewing team (you always see your own figures) or, when fog
 // is active, currently inside that team's combined FOV. Shared between the
@@ -41,7 +56,7 @@ bool IsUnitVisibleForRender(const tactics::Unit& unit, tactics::Team viewingTeam
 // Local-only rendering toggles for the interactive app's debug panel. Not
 // game state: never synced. Visual scenarios opt in to individual settings.
 struct RenderDebugOptions {
-  // Existing golden suites pin the undecorated map; live rendering defaults on.
+  // Hide the park and tree layer for undecorated map views.
   bool disableTrees = false;
   bool disableFov = false;
   // Cover view (issue #292): style the movement frontier by cover kind (marks
@@ -246,6 +261,7 @@ class SceneRenderer {
   //  - PlainFadedBuildings: faded as a plain translucent shell (enterable,
   //    but nothing the pane must show is inside, so no interior is drawn).
   //  - FadedSurfaces: per Scene::walkSurfaces entry, drawn see-through.
+  //  - FadedMassing: per Scene::massing entry, drawn see-through.
   const std::vector<char>& FadedBuildings(tactics::Team team) const {
     return fadeCache_[team == tactics::Team::Blue ? 0 : 1].fadeBuilding;
   }
@@ -254,6 +270,9 @@ class SceneRenderer {
   }
   const std::vector<char>& FadedSurfaces(tactics::Team team) const {
     return fadeCache_[team == tactics::Team::Blue ? 0 : 1].fadeSurface;
+  }
+  const std::vector<char>& FadedMassing(tactics::Team team) const {
+    return fadeCache_[team == tactics::Team::Blue ? 0 : 1].fadeMassing;
   }
 
  private:
@@ -284,8 +303,44 @@ class SceneRenderer {
   FigureMesh figureMesh_;
   LineMesh pathLine_;
   ColorTriangleMesh fovConeMesh_;
-  ColorTriangleMesh shotConeMesh_;
   ColorTriangleMesh aimOverlayMesh_;  // "+" aim selector / free-aim markers.
+  // One planned/aiming shot cone's cached geometry (issue #394): the
+  // translucent shell and a single batched world-space receiver mesh (ground
+  // slab, in-reach sidewalk slabs and obstacle boxes) for the footprint
+  // pass. Rebuilt only when the cone or the obstacles change; drawing each
+  // in-reach obstacle as its own uModel'd cube was hundreds of draw calls
+  // per cone per frame, which dropped planning-phase frame rates once a few
+  // shots were planned.
+  struct ShotConeCache {
+    int unitId = -1;
+    unsigned long long sightRevision = 0;  // 0 = never built.
+    glm::vec3 apex{0.0f};
+    glm::vec3 axis{0.0f};
+    float tanHalf = -1.0f;
+    float fadeRange = -1.0f;
+    float range = 0.0f;  // Clipped to the first obstacle on the axis.
+    unsigned lastUsed = 0;  // shotConeClock_ pane stamp, for eviction.
+    ColorTriangleMesh surface;
+    LitTriangleMesh receivers;
+  };
+  std::vector<ShotConeCache> shotConeCache_;
+  unsigned shotConeClock_ = 0;
+  ShotConeCache& AcquireShotConeCache(int unitId);
+  void DrawShotCone(const glm::mat4& viewProj, const tactics::Unit& unit,
+                    const std::vector<const tactics::Unit*>& litUnits,
+                    const std::vector<tactics::Obstacle>& obstacles,
+                    const std::vector<tactics::AABB>& sidewalks, float mapHalfExtent,
+                    unsigned long long sightRevision, const glm::vec3* aimPoint);
+  // The scene content hashes (FovSceneFingerprint / FadeGeometryKey) walk
+  // every obstacle footprint, deck and massing detail -- milliseconds per
+  // call on a dense city. Every mutation of that geometry goes through
+  // GameLogic::OnWorldChanged (world changes, rubble settling, Reset), which
+  // rebuilds the sight obstacles and stamps a process-unique SightRevision,
+  // so the hashes only need recomputing when the revision moves.
+  unsigned long long sceneFingerprintRevision_ = 0;  // 0 = never computed.
+  unsigned long long sceneFingerprintValue_ = 0;
+  unsigned long long fadeKeyRevision_ = 0;
+  unsigned long long fadeKeyValue_ = 0;
   // Reuse FOV cone geometry until the unit or map changes.
   struct FovConeCache {
     int unitId = -1;
@@ -410,6 +465,8 @@ class SceneRenderer {
   // (as caster and receiver), with no instancing or tree-specific shader.
   LitTriangleMesh treeMesh_;
   std::vector<tactics::TreeDecoration> treeKey_;
+  LitTriangleMesh lawnMesh_, pathMesh_, parkStoneMesh_;
+  std::vector<tactics::UrbanPark> parkKey_;
   // Distant-city prisms (issues #397/#398) baked into one static lit mesh
   // per prism kind (ground/road/building/deck/sidewalk), rebuilt when the
   // scene's continuation data changes (contents, not address).
@@ -429,6 +486,8 @@ class SceneRenderer {
   int crossfadeWidth_ = 0, crossfadeHeight_ = 0;
   glm::vec3 lightDir_{0.0f, -1.0f, 0.0f};
   glm::mat4 lightSpaceMatrix_{1.0f};
+  float shadowDepthRange_ = 1.0f;
+  float shadowTexelMeters_ = 1.0f;
 
   // Issue #110 shadow-map FOV prototype. Two eye-space depth maps per unit
   // (left/right halves of the cone), plus the projective mask shader and a

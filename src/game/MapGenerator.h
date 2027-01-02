@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -61,7 +62,7 @@ struct UrbanFeatures {
   // and raised rear-door platforms. On by default; Off keeps the walls bare
   // (and adds no stoop/platform walk surfaces).
   FeatureToggle facades{FeatureMode::On, 0.5f};
-  // Visual-only trees on sidewalk-only blocks. Auto behaves like On.
+  // Parks and solid trees on vacant blocks. Auto behaves like On.
   FeatureToggle trees{FeatureMode::On, 0.5f};
 };
 
@@ -342,6 +343,29 @@ void EmitBoundaryRing(Scene* scene);
 // disc's area matches the square the block grid alone would span.
 float UrbanMapHalfExtent(const MapGeneratorConfig& config);
 
+// Distance from `p` to a convex XZ polygon of either winding: 0 when `p` is
+// on the inner side of every edge, else the distance to the nearest edge.
+float DistanceToPolygon(glm::vec2 p, const std::vector<glm::vec2>& poly);
+
+// Axis-aligned bounds of a polygon, for PolygonCertainlyFartherThan.
+struct PolygonBounds {
+  glm::vec2 lo{std::numeric_limits<float>::infinity()};
+  glm::vec2 hi{-std::numeric_limits<float>::infinity()};
+  bool finite = true;  // Every vertex finite (otherwise nothing is certain).
+};
+PolygonBounds BoundsOf(const std::vector<glm::vec2>& poly);
+
+// Cheap pre-check for DistanceToPolygon (zipline placement tests every deck
+// against every candidate cable). True only when DistanceToPolygon(p, poly)
+// >= m is certain without computing it; false means "not known", never
+// "closer", so skipping the full call on true gives the same answers. That
+// holds when `p` is more than m clear of `bounds` (every edge is then farther
+// than m; 0.01 of slack absorbs rounding) and DistanceToPolygon's own
+// edge-side test, the same expression, puts `p` on both sides of the outline
+// (so it cannot return its "inside" 0, whatever the polygon's shape).
+bool PolygonCertainlyFartherThan(glm::vec2 p, const std::vector<glm::vec2>& poly,
+                                 const PolygonBounds& bounds, float m);
+
 // Simplified continuation of GenerateUrbanMap(seed, config)'s city past the
 // playable square, out to the square of half-extent `outerHalf` (issues
 // #397/#398): the same seed's artery/branch, avenue and cross-street lines,
@@ -389,6 +413,10 @@ Scene GenerateOilRigMap(uint32_t seed);
 // else (including "" and "urban-x4") the default 8x8 city. Server and clients
 // both build matches through this so they agree on the map.
 Scene GenerateMapByKind(uint32_t seed, const std::string& kind);
+// Recorded in debug bundles (net/DebugBundle.h) next to the build: bump it
+// whenever a change makes the same (seed, kind) generate a different map, so
+// a bundle shows at a glance whether client and server could even agree.
+constexpr int kMapGeneratorVersion = 1;
 // Render-only backdrop for a GenerateMapByKind scene (the server skips it;
 // online clients attach it after Reset so it survives the match start).
 std::vector<DistantPrism> BuildDistantCityByKind(uint32_t seed, const std::string& kind,

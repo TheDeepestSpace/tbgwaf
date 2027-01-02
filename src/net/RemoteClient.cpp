@@ -11,6 +11,7 @@
 #include <cstdio>
 
 #include "game/MapGenerator.h"
+#include "game/ReproLog.h"
 #include "net/ActionApply.h"
 #include "net/SceneSpec.h"
 
@@ -29,6 +30,16 @@ constexpr float kPi = 3.14159265358979f;
 glm::vec3 HiddenPosition() { return glm::vec3(kHiddenCoord, 0.0f, kHiddenCoord); }
 bool IsHidden(const glm::vec3& p) { return p.x >= kHiddenCoord * 0.5f; }
 
+TraversalState TraversalPose(const Json& kind, const Json& phase) {
+  TraversalState pose;
+  const int k = static_cast<int>(kind.AsNumber());
+  if (k > 0 && k <= static_cast<int>(TraversalKind::Drop)) {
+    pose.link.kind = static_cast<TraversalKind>(k);
+    pose.phase = std::clamp(static_cast<float>(phase.AsNumber()), 0.0f, 1.0f);
+  }
+  return pose;
+}
+
 float LerpAngle(float a, float b, float s) {
   const float d = std::remainder(b - a, 2.0f * kPi);
   return a + d * s;
@@ -44,7 +55,41 @@ std::string Signature(const Action& a) {
 
 RemoteClient::RemoteClient(tactics::GameLogic* game, std::string room, std::string intent,
                            bool spectate)
-    : game_(game), room_(std::move(room)), intent_(std::move(intent)), spectate_(spectate) {}
+    : game_(game), room_(std::move(room)), intent_(std::move(intent)), spectate_(spectate) {
+  previousRecorder_ = game_->GetInputRecorder();
+  game_->SetInputRecorder(&debug_);
+}
+
+RemoteClient::~RemoteClient() {
+  if (game_->GetInputRecorder() == &debug_) game_->SetInputRecorder(previousRecorder_);
+}
+
+Json RemoteClient::DebugJson() const {
+  static const char* kStatus[] = {"connecting", "waiting", "playing",
+                                  "opponent_left", "disconnected", "rejected"};
+  Json out = debug_.ToJson();
+  Json status;
+  status.Set("status", kStatus[static_cast<int>(status_)]);
+  status.Set("text", StatusText());
+  status.Set("room", room_);
+  status.Set("game", gameId_);
+  status.Set("spectator", Json(spectate_));
+  if (team_ && !spectate_) status.Set("team", TeamName(*team_));
+  status.Set("round", game_->RoundNumber());
+  status.Set("synced", Json(synced_));
+  status.Set("world_out_of_sync", Json(worldOutOfSync_));
+  status.Set("world_count", static_cast<double>(game_->WorldLog().size()));
+  status.Set("state_hash", tactics::HashToHex(game_->StateHash()));
+  status.Set("self_ready", Json(selfReady_));
+  status.Set("peer_ready", Json(peerReady_));
+  status.Set("peer_away", Json(peerAway_));
+  status.Set("playing_back", Json(playback_.has_value()));
+  status.Set("last_error", lastError_);
+  if (!botMode_.empty()) status.Set("bot_mode", botMode_);
+  if (!botError_.empty()) status.Set("bot_error", botError_);
+  out.Set("status", std::move(status));
+  return out;
+}
 
 std::vector<std::string> RemoteClient::TakeOutgoing() {
   std::vector<std::string> out;
@@ -86,6 +131,7 @@ void RemoteClient::SetMemoryWatch(bool on) {
 
 void RemoteClient::OnClose() {
   socketOpen_ = false;
+  debug_.NoteLine("INFO", "socket closed");
   if (status_ != Status::OpponentLeft && status_ != Status::Rejected) status_ = Status::Disconnected;
   playback_.reset();
 }
@@ -115,8 +161,13 @@ std::string RemoteClient::StatusText() const {
 }
 
 void RemoteClient::OnMessage(const std::string& text) {
+  debug_.NoteMessage(false, text);
   Json m;
-  if (!Json::Parse(text, &m) || !m["t"].IsString()) return;
+  if (!Json::Parse(text, &m) || !m["t"].IsString()) {
+    debug_.NoteLine("WARN", "unparsable frame from the server (" + std::to_string(text.size()) +
+                                " bytes)");
+    return;
+  }
   const std::string& type = m["t"].AsString();
   if (type == "waiting") {
     status_ = Status::Waiting;
@@ -146,6 +197,7 @@ void RemoteClient::OnMessage(const std::string& text) {
     if (seq > lastAckedSeq_ && seq <= lastSentSeq_) lastAckedSeq_ = seq;
     const bool ok = m["ok"].AsBool(true);
     lastError_ = ok ? "" : m["error"].AsString();
+    if (!ok) debug_.NoteLine("WARN", "action " + std::to_string(seq) + " refused: " + lastError_);
     if (!ok && seq == commitSeq_) commitPending_ = false;  // Commit refused: unlock planning.
   } else if (type == "opponent_away") {
     peerAway_ = true;
@@ -160,6 +212,7 @@ void RemoteClient::OnMessage(const std::string& text) {
     playback_.reset();
   } else if (type == "error") {
     lastError_ = m["error"].AsString();
+    debug_.NoteLine("ERROR", "server error: " + lastError_);
     // Errors carry no seq; don't let an unacked action wedge the plans window.
     lastAckedSeq_ = lastSentSeq_;
     if (status_ == Status::Connecting) status_ = Status::Rejected;  // The join was refused.
@@ -190,6 +243,22 @@ void RemoteClient::HandleStart(const Json& m) {
     tactics::ApplySpawnHints(&scene);  // Same corner spawns as the server (#226).
     scene.flag.enabled = m["ctf"].IsBool() && m["ctf"].AsBool();
     game_->Reset(scene);
+  }
+  {
+    Json match;
+    match.Set("game", gameId_);
+    match.Set("room", room_);
+    match.Set("team", spectate_ ? "spectator" : TeamName(*team));
+    match.Set("seed", m["seed"]);
+    if (m["map"].IsString()) match.Set("map", m["map"]);
+    match.Set("ctf", Json(m["ctf"].IsBool() && m["ctf"].AsBool()));
+    if (m.Has("scene")) match.Set("scene", m["scene"]);
+    match.Set("server_protocol", m["protocol"]);
+    match.Set("resumed", Json(m["resumed"].AsBool()));
+    match.Set("finished", Json(gameFinished_));
+    match.Set("map_fingerprint", MapFingerprint(game_->GetScene()));
+    match.Set("started_ms", static_cast<double>(debug_.NowMs()));
+    debug_.SetMatch(std::move(match));
   }
   synced_ = false;
   finishedStart_.reset();
@@ -266,28 +335,51 @@ void RemoteClient::ApplyPlans(const Json& m) {
 void RemoteClient::ApplyWorldList(const Json& list) {
   for (const Json& entry : list.AsArray()) {
     tactics::WorldChange change;
-    if (!DecodeWorldChange(entry, &change) || !game_->AcceptWorldChange(change)) {
-      NoteWorldRejected(entry["id"].IsNumber() ? static_cast<int>(entry["id"].AsNumber()) : -1);
+    const bool decoded = DecodeWorldChange(entry, &change);
+    if (!decoded) {
+      change.id = entry["id"].IsNumber() ? static_cast<int>(entry["id"].AsNumber()) : -1;
+      change.kind = static_cast<tactics::WorldChangeKind>(static_cast<int>(entry["kind"].AsNumber(-1)));
     }
+    AcceptChange(change, decoded, &entry);
   }
+}
+
+bool RemoteClient::AcceptChange(const tactics::WorldChange& change, bool decoded, const Json* raw) {
+  // A state message repeats the whole log: only changes new to this mirror count.
+  const bool fresh = change.id >= static_cast<int>(game_->WorldLog().size());
+  if (decoded && game_->AcceptWorldChange(change)) {
+    if (fresh) debug_.NoteWorld(change, true, "");
+    return true;
+  }
+  const std::string reason = WorldRejectionReason(*game_, change, decoded);
+  std::string data;
+  if (raw && (*raw)["data"].IsString()) {
+    data = (*raw)["data"].AsString();
+  } else if (decoded) {
+    data = EncodeWorldChange(change)["data"].AsString();
+  }
+  debug_.NoteWorld(change, false, reason, data);
+  NoteWorldRejected(change.id, reason);
+  return false;
 }
 
 // A change this mirror cannot apply means its map is not the server's (the
 // log is gapless, so every later change is refused too). Say so instead of
 // quietly showing a world that stopped changing.
-void RemoteClient::NoteWorldRejected(int id) {
+void RemoteClient::NoteWorldRejected(int id, const std::string& reason) {
   if (!worldOutOfSync_) {
-    std::fprintf(stderr, "world change %d does not apply to this client's map; "
-                         "later world changes are not shown\n", id);
+    const std::string line = "world change " + std::to_string(id) +
+                             " does not apply to this client's map (" + reason +
+                             "); later world changes are not shown";
+    ClientLogLine("WARN", line);
+    debug_.NoteLine("WARN", line);
   }
   worldOutOfSync_ = true;
 }
 
 void RemoteClient::ApplyWorldUpTo(Playback* pb, float clock) {
   while (pb->worldApplied < pb->world.size() && pb->world[pb->worldApplied].at <= clock) {
-    if (!game_->AcceptWorldChange(pb->world[pb->worldApplied])) {
-      NoteWorldRejected(pb->world[pb->worldApplied].id);
-    }
+    AcceptChange(pb->world[pb->worldApplied], true, nullptr);
     ++pb->worldApplied;
   }
 }
@@ -303,6 +395,7 @@ void RemoteClient::ApplyState(const Json& state, bool roundEnded) {
       if (static_cast<int>(e["id"].AsNumber(-1)) == u.id) entry = &e;
     }
     u.moving = false;
+    u.traversal = {};
     if (!entry) {
       u.walkBlend = 0.0f;
       u.climbBlend = 0.0f;
@@ -322,6 +415,21 @@ void RemoteClient::ApplyState(const Json& state, bool roundEnded) {
       std::vector<tactics::PlannedAction> list;
       if (tactics::ReadActionList(carry, &list)) u.carry = std::move(list);
     }
+    const auto& beat = (*entry)["traversal"].AsArray();
+    if (beat.size() >= 2) {
+      u.traversal = TraversalPose(beat[0], beat[1]);
+      if (own && beat.size() == 5) {
+        DecodeVec3(beat[2], &u.traversal.link.from);
+        DecodeVec3(beat[3], &u.traversal.link.to);
+        u.traversal.link.sill = static_cast<float>(beat[4].AsNumber());
+      } else {
+        // A visible opponent supplies only the pose, never its destination.
+        u.traversal.link.from = u.traversal.link.to = u.position;
+        u.traversal.link.sill = u.position.y;
+      }
+    }
+    u.knockdownVelocity = glm::vec3(0.0f);
+    if (entry->Has("fall")) DecodeVec3((*entry)["fall"], &u.knockdownVelocity);
     u.facingYaw = static_cast<float>((*entry)["yaw"].AsNumber(u.facingYaw));
     // Own units only (the server keeps enemy supply fogged): a committed
     // throw's spent grenade shows up here after the round.
@@ -336,9 +444,10 @@ void RemoteClient::ApplyState(const Json& state, bool roundEnded) {
       // First seen already down (it fell while hidden): render it settled on
       // the ground, not mid-fall.
       u.knockdownElapsed = constants::kKnockdownMaxSeconds;
-      u.knockdownDrop =
-          std::max(0.0f, u.position.y -
-                             game_->GetScene().ground.HeightAt(u.position.x, u.position.z));
+      u.knockdownDrop = std::max(
+          0.0f, u.position.y - (u.traversal.Active()
+                                    ? tactics::SupportBelow(game_->GetScene(), u.position)
+                                    : game_->GetScene().ground.HeightAt(u.position.x, u.position.z)));
       u.rideTravel = -1.0f;
     }
     // A corpse keeps its frozen animation fields: the ragdoll replays from
@@ -363,6 +472,7 @@ void RemoteClient::ApplyState(const Json& state, bool roundEnded) {
   if (roundEnded) game_->AdvancePlansPastRound(&snap);
   game_->ImportState(snap);
   NormalizeEnemyPlans();
+  if (roundEnded) debug_.NoteRound(game_->RoundNumber(), game_->StateHash(), game_->WorldLog().size());
   if (roundEnded && team_ && !spectate_) {
     // That is what the server holds now too (its "plans" echo follows and
     // corrects any difference); there is nothing to send for it.
@@ -408,6 +518,8 @@ RemoteClient::Playback RemoteClient::ParseRound(const Json& m) const {
         s.knockdownAxis = glm::vec3(a[16].AsNumber(), 0.0, a[17].AsNumber());
         if (glm::length(s.knockdownAxis) > 4.0f) s.knockdownAxis = glm::vec3(0.0f);
       }
+      if (a.size() >= 20) s.traversal = TraversalPose(a[18], a[19]);
+      if (a.size() >= 23) s.momentum = glm::vec3(a[20].AsNumber(), a[21].AsNumber(), a[22].AsNumber());
       frame.units.push_back(s);
     }
     for (const Json& row : f["g"].AsArray()) {
@@ -447,6 +559,20 @@ RemoteClient::Playback RemoteClient::ParseRound(const Json& m) const {
     if (const auto team = ParseTeamName(xj["team"].AsString())) x.team = *team;
     pb.explosions.push_back(x);
   }
+  // A grenade already away from its thrower's hand in the very first frame
+  // left in an earlier round (issue #513); a fresh t = 0 throw starts there.
+  if (!pb.frames.empty()) {
+    const Frame& first = pb.frames.front();
+    for (const GameSnapshot::Grenade& g : first.grenades) {
+      bool fresh = false;
+      for (const Sample& u : first.units) {
+        if (u.id != g.thrower) continue;
+        const glm::vec3 hand = u.pos + glm::vec3(0.0f, constants::kThrowReleaseHeight, 0.0f);
+        fresh = glm::distance(hand, g.position) < 0.5f;
+      }
+      if (!fresh) pb.carriedThrowers.push_back(g.thrower);
+    }
+  }
   return pb;
 }
 
@@ -473,6 +599,13 @@ void RemoteClient::AdvancePlayback(float dt) {
   ApplyWorldUpTo(&pb, pb.clock);
   if (pb.clock >= pb.frames.back().t) {
     ApplyWorldUpTo(&pb, std::numeric_limits<float>::infinity());
+    // Grenades still in flight at the 5 s mark hang there through planning
+    // and fly on next round (issue #513): hold them at the last frame.
+    {
+      GameSnapshot held = game_->ExportState();
+      held.grenades = pb.frames.back().grenades;
+      game_->ImportState(held);
+    }
     const Json finalState = pb.finalState;
     playback_.reset();
     ApplyState(finalState, /*roundEnded=*/true);
@@ -531,6 +664,10 @@ void RemoteClient::PosePlayback(GameSnapshot* snapOut, const Playback& pb, float
     u.position = pos;
     u.facingYaw = yaw;
     u.moving = sa->moving;
+    u.traversal = sa->traversal;
+    if (u.traversal.Active() && sb && sb->traversal.link.kind == u.traversal.link.kind) {
+      u.traversal.phase = glm::mix(sa->traversal.phase, sb->traversal.phase, s);
+    }
     // Cover pose straight from the server's frames (issue #292): the blend
     // interpolates between samples like the position, so the crouch eases
     // in exactly when the simulated figure's did, mid-round.
@@ -547,8 +684,11 @@ void RemoteClient::PosePlayback(GameSnapshot* snapOut, const Playback& pb, float
       u.knockdownAxis = glm::length(sa->knockdownAxis) > 1e-3f
                             ? sa->knockdownAxis
                             : glm::vec3(std::sin(yaw), 0.0f, -std::cos(yaw));
+      u.knockdownVelocity = sa->momentum;
       u.knockdownDrop = std::max(
-          0.0f, pos.y - game_->GetScene().ground.HeightAt(pos.x, pos.z));
+          0.0f, pos.y - (u.traversal.Active()
+                             ? tactics::SupportBelow(game_->GetScene(), pos)
+                             : game_->GetScene().ground.HeightAt(pos.x, pos.z)));
       u.rideTravel = -1.0f;
       continue;
     }
@@ -571,8 +711,11 @@ void RemoteClient::PosePlayback(GameSnapshot* snapOut, const Playback& pb, float
                             : glm::vec3(std::sin(yaw), 0.0f, -std::cos(yaw));
       // Killed above the ground (a zipline rider): the ragdoll falls the
       // whole way down, as GameLogic::KnockDown computes server-side.
+      u.knockdownVelocity = sa->momentum;
       u.knockdownDrop = std::max(
-          0.0f, pos.y - game_->GetScene().ground.HeightAt(pos.x, pos.z));
+          0.0f, pos.y - (u.traversal.Active()
+                             ? tactics::SupportBelow(game_->GetScene(), pos)
+                             : game_->GetScene().ground.HeightAt(pos.x, pos.z)));
       u.rideTravel = -1.0f;
     }
     if (!u.alive) {
@@ -591,7 +734,7 @@ void RemoteClient::PosePlayback(GameSnapshot* snapOut, const Playback& pb, float
       const float moved = glm::length(glm::vec2(pos.x - before.x, pos.z - before.z));
       u.walkPhase += moved / constants::kWalkStrideLength * 2.0f * kPi;
     }
-    const float target = (u.alive && sa->moving) ? 1.0f : 0.0f;
+    const float target = (u.alive && sa->moving && !u.traversal.Active()) ? 1.0f : 0.0f;
     u.walkBlend += (target - u.walkBlend) * (1.0f - std::exp(-constants::kWalkBlendRate * dt));
     // Climb gait (issue #160), derived locally like the stride: the figure is
     // climbing while it moves on a stair-flight surface.
@@ -603,8 +746,10 @@ void RemoteClient::PosePlayback(GameSnapshot* snapOut, const Playback& pb, float
     // Throw beat: a visible grenade of ours early in the round means a throw.
     u.throwElapsed = -1.0f;
     if (pb.clock < constants::kThrowAnimDuration) {
+      const bool carried = std::find(pb.carriedThrowers.begin(), pb.carriedThrowers.end(),
+                                     u.id) != pb.carriedThrowers.end();
       for (const GameSnapshot::Grenade& g : a.grenades) {
-        if (g.thrower == u.id) u.throwElapsed = pb.clock;
+        if (g.thrower == u.id && !carried) u.throwElapsed = pb.clock;
       }
     }
     for (const Shot& shot : pb.shots) {
@@ -786,7 +931,9 @@ void RemoteClient::SendDetonateBomb(float at) {
 int RemoteClient::QueueAction(Action action) {
   action.seq = nextSeq_++;
   lastSentSeq_ = action.seq;
-  Queue(EncodeAction(action));
+  // Exact numbers: the server re-plans these waypoints, and a click at the
+  // edge of the move range must price the same there as it did here.
+  outgoing_.push_back(EncodeAction(action).Dump(/*exact=*/true));
   return action.seq;
 }
 
@@ -847,6 +994,24 @@ void RemoteClient::RequestNewMatch() {
   Action a;
   a.kind = ActionKind::NewMatch;
   QueueAction(a);
+}
+
+Json DebugClientHalf(const RemoteClient* remote, Json context) {
+  Json half = remote ? remote->DebugJson() : Json();
+  if (!remote && context["row"].IsObject()) {
+    const Json& row = context["row"];
+    Json match;
+    match.Set("game", row["id"]);
+    match.Set("room", row["room"]);
+    match.Set("team", row["team"]);
+    match.Set("seed", row["seed"]);
+    match.Set("map", row["map"]);
+    match.Set("ctf", Json(row["ctf"].AsBool()));
+    match.Set("from", "my games row (no match open)");
+    half.Set("match", std::move(match));
+  }
+  half.Set("context", std::move(context));
+  return ClientContext(std::move(half));
 }
 
 }  // namespace tactics::net

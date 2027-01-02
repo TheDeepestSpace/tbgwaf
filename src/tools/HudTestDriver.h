@@ -12,6 +12,10 @@
 //   touch  -- mobile-style taps: finger down/up plus the emulated mouse
 //             events (which = SDL_TOUCH_MOUSEID) a touch browser's SDL port
 //             synthesizes from them.
+//   throw_aim -- mouse: select a figure, open Throw aiming, then assert that
+//             plain wheel zooms and right-drag rotates the camera without
+//             touching the airburst fuse, and that Shift+wheel changes the
+//             fuse without moving the camera (issue #513).
 // The app quits when the script finishes; the process exit code is the
 // test result (0 pass). A watchdog thread exits 2 if frames stop advancing
 // (the UI froze mid-frame).
@@ -69,7 +73,7 @@ class Driver {
   void CaptureFrame(SDL_Window* window);
 
  private:
-  explicit Driver(bool touch);
+  Driver(bool touch, bool throwAim);
   struct Impl;
   std::unique_ptr<Impl> impl_;
 };

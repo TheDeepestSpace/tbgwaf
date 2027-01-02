@@ -2164,6 +2164,86 @@ float MinSegmentSeparation(const Zipline& l, const Zipline& m) {
   return best;
 }
 
+// The zipline deck pre-check only ever skips a DistanceToPolygon call whose
+// answer it already knows (>= m), over well-formed and degenerate outlines
+// alike, so placement is unchanged; and it does fire for far points.
+void TestPolygonFarPrecheckNeverUnderstates() {
+  uint32_t state = 0x9e3779b9u;
+  auto unit = [&] {  // [0, 1), xorshift32.
+    state ^= state << 13;
+    state ^= state >> 17;
+    state ^= state << 5;
+    return static_cast<float>(state >> 8) / 16777216.0f;
+  };
+  auto range = [&](float lo, float hi) { return lo + (hi - lo) * unit(); };
+  std::vector<std::vector<glm::vec2>> polys = {
+      {},
+      {{3.0f, 4.0f}},
+      {{0.0f, 0.0f}, {5.0f, 0.0f}},                                   // Segment.
+      {{0.0f, 0.0f}, {2.0f, 0.0f}, {6.0f, 0.0f}},                     // Collinear.
+      {{0.0f, 0.0f}, {40.0f, 0.0f}, {40.0f, 1.0e-4f}},                // Sliver.
+      {{0.0f, 0.0f}, {4.0f, 4.0f}, {4.0f, 0.0f}, {0.0f, 4.0f}},       // Bow tie.
+      {{0.0f, 0.0f}, {4.0f, 0.0f}, {1.0f, 1.0f}, {0.0f, 4.0f}},       // Concave.
+      {{0.0f, 0.0f}, {4.0f, 0.0f}, {4.0f, 4.0f}, {4.0f, 4.0f}, {0.0f, 4.0f}},  // Repeated vertex.
+  };
+  std::vector<glm::vec2> pentagram;  // Winds twice.
+  for (int k = 0; k < 5; ++k) {
+    const float t = 6.2831853f * static_cast<float>(2 * k) / 5.0f;
+    pentagram.emplace_back(10.0f * std::cos(t), 10.0f * std::sin(t));
+  }
+  polys.push_back(pentagram);
+  for (int n = 0; n < 300; ++n) {  // Random convex outlines, both windings, map-sized offsets.
+    const int count = 3 + static_cast<int>(unit() * 6.0f);
+    const glm::vec2 centre(range(-300.0f, 300.0f), range(-300.0f, 300.0f));
+    const float radius = range(0.05f, 30.0f), squash = range(0.01f, 1.0f), spin = range(0.0f, 6.3f);
+    std::vector<glm::vec2> poly;
+    for (int i = 0; i < count; ++i) {
+      const float t = 6.2831853f * static_cast<float>(i) / count;
+      const glm::vec2 local(radius * std::cos(t), radius * squash * std::sin(t));
+      poly.push_back(centre + glm::vec2(local.x * std::cos(spin) - local.y * std::sin(spin),
+                                        local.x * std::sin(spin) + local.y * std::cos(spin)));
+    }
+    if (unit() < 0.5f) std::reverse(poly.begin(), poly.end());
+    polys.push_back(poly);
+  }
+  std::vector<std::vector<glm::vec2>> shifted;  // The fixed shapes far from the origin too.
+  for (size_t i = 0; i < 14 && i < polys.size(); ++i) {
+    std::vector<glm::vec2> poly = polys[i];
+    for (glm::vec2& v : poly) v += glm::vec2(-287.3f, 412.9f);
+    shifted.push_back(poly);
+  }
+  polys.insert(polys.end(), shifted.begin(), shifted.end());
+
+  int certain = 0;
+  for (const std::vector<glm::vec2>& poly : polys) {
+    const PolygonBounds bounds = BoundsOf(poly);
+    glm::vec2 centre(0.0f);
+    for (const glm::vec2& v : poly) centre += v;
+    if (!poly.empty()) centre /= static_cast<float>(poly.size());
+    for (int s = 0; s < 400; ++s) {
+      // Mostly near the outline (where the bounds test is tight), some far.
+      const float reach = s % 4 == 0 ? 200.0f : 3.0f + 0.5f * glm::length(bounds.hi - bounds.lo);
+      const glm::vec2 p = centre + glm::vec2(range(-reach, reach), range(-reach, reach));
+      for (const float m : {0.5f, 0.7f}) {
+        if (!PolygonCertainlyFartherThan(p, poly, bounds, m)) continue;
+        ++certain;
+        CHECK(DistanceToPolygon(p, poly) >= m);
+      }
+    }
+  }
+  CHECK(certain > 10000);  // Not vacuous.
+
+  const std::vector<glm::vec2> square = {{0.0f, 0.0f}, {4.0f, 0.0f}, {4.0f, 4.0f}, {0.0f, 4.0f}};
+  const PolygonBounds bounds = BoundsOf(square);
+  CHECK(PolygonCertainlyFartherThan({10.0f, 2.0f}, square, bounds, 0.5f));
+  CHECK(!PolygonCertainlyFartherThan({2.0f, 2.0f}, square, bounds, 0.5f));    // Inside.
+  CHECK(!PolygonCertainlyFartherThan({4.4f, 2.0f}, square, bounds, 0.5f));    // Within m.
+  CHECK(!PolygonCertainlyFartherThan({10.0f, 2.0f}, {}, BoundsOf({}), 0.5f));  // Empty: 0.
+  CHECK(DistanceToPolygon({10.0f, 2.0f}, {}) == 0.0f);
+  PolygonBounds nan = BoundsOf({{0.0f, 0.0f}, {std::nanf(""), 1.0f}, {1.0f, 1.0f}});
+  CHECK(!nan.finite);
+}
+
 void TestZiplinesAreDeterministicBoundedAndValid() {
   for (const bool legacy : {false, true}) {
     for (uint32_t seed : kSeeds) {
@@ -2175,12 +2255,14 @@ void TestZiplinesAreDeterministicBoundedAndValid() {
       CHECK(!scene.ziplines.empty());
 
       // Placing ziplines never perturbs the rest of the seed's map: it only
-      // appends the ziplines and one roof slab per line.
+      // appends the ziplines and one roof slab per line (on a roof that would
+      // otherwise get its jump-only slab instead).
       MapGeneratorConfig off = config;
       off.maxZiplinesPerBlock = 0;
       Scene bare = GenerateUrbanMap(seed, off);
       CHECK(bare.ziplines.empty());
-      CHECK(scene.walkSurfaces.size() == bare.walkSurfaces.size() + scene.ziplines.size());
+      CHECK(scene.walkSurfaces.size() >= bare.walkSurfaces.size());
+      CHECK(scene.walkSurfaces.size() <= bare.walkSurfaces.size() + scene.ziplines.size());
       bare.ziplines = scene.ziplines;
       bare.walkSurfaces = scene.walkSurfaces;
       CHECK(SameScene(scene, bare));
@@ -2200,10 +2282,13 @@ void TestZiplinesAreDeterministicBoundedAndValid() {
         CHECK(std::fabs(line.a.y) < kEps);
         CHECK(nav.IsWalkable(line.a.x, line.a.z));
         CHECK(std::fabs(line.a.x) < scene.mapHalfExtent && std::fabs(line.a.z) < scene.mapHalfExtent);
-        const WalkSurface& roof = scene.walkSurfaces[scene.walkSurfaces.size() - scene.ziplines.size() + i];
-        CHECK(!roof.connectsToGround && roof.neighbors.empty());
-        CHECK(SurfaceContainsXZ(roof, line.b.x, line.b.z));
-        CHECK(std::fabs(SurfaceHeightAt(roof, line.b.x, line.b.z) - line.b.y) < kEps);
+        int slabs = 0;
+        for (const WalkSurface& roof : scene.walkSurfaces) {
+          slabs += !roof.connectsToGround && roof.neighbors.empty() &&
+                   SurfaceContainsXZ(roof, line.b.x, line.b.z) &&
+                   std::fabs(SurfaceHeightAt(roof, line.b.x, line.b.z) - line.b.y) < kEps;
+        }
+        CHECK(slabs == 1);
         CHECK(line.b.y > line.a.y + 2.0f);
         bool onBuilding = false;
         for (const Obstacle& o : scene.obstacles) {
@@ -4031,6 +4116,130 @@ void TestRoofReachableByStairs() {
   }
 }
 
+void TestParkPathsJoinSidewalks() {
+  std::set<int> widths;
+  bool raised = false;
+  for (uint32_t seed : {4u, 42u}) {
+    MapGeneratorConfig c = seed == 4 ? OldSizeConfig() : MapGeneratorConfig{};
+    if (seed == 4) {
+      c.elevatedHighway = OverpassMode::Off;
+      c.features.terrain.mode = FeatureMode::Off;
+    }
+    const Scene scene = GenerateUrbanMap(seed, c);
+    const auto blocks = UrbanBlocks(seed, c);
+    CHECK(!scene.parks.empty());
+    for (const UrbanPark& park : scene.parks) {
+      const glm::vec2 center = XZ(park.center);
+      raised |= park.center.y > 0.1f;
+      const auto block = std::find_if(blocks.begin(), blocks.end(), [&](const UrbanBlock& b) {
+        return PointInConvexPolygon(center, b.vertices);
+      });
+      CHECK(block != blocks.end());
+      if (block == blocks.end()) continue;
+      const auto interior = InsetConvexPolygon(block->vertices, c.sidewalkWidth);
+      CHECK(park.plaza.size() == 8 && PointInConvexPolygon(center, park.plaza));
+      NavMesh nav;
+      nav.Build(scene.obstacles, NavRegion{block->x0, block->x1, block->z0, block->z1},
+                constants::kAgentRadius, &scene.ground, &scene.walkSurfaces, &scene.terrainTunnels);
+      std::vector<std::vector<glm::vec2>> pieces{park.plaza};
+      for (size_t i = 0; i < park.paths.size(); ++i) {
+        const auto& path = park.paths[i];
+        pieces.push_back(path);
+        pieces.push_back(park.lawns[i]);
+        if (park.plaza.size() != 8) continue;
+        // Full width at the plaza, two corners on the inner sidewalk edge.
+        const glm::vec2 a = park.plaza[2 * i], b = park.plaza[2 * i + 1];
+        CHECK(PointInConvexPolygon(a, path, kEps) && PointInConvexPolygon(b, path, kEps));
+        widths.insert(static_cast<int>(100 * glm::distance(a, b)));
+        int exits = 0;
+        for (const glm::vec2 p : path) {
+          if (PointStrictlyInConvexPolygon(p, interior, 0.01f)) continue;
+          ++exits;
+          CHECK(nav.GroundSegmentTraversable(center, p));
+        }
+        CHECK(exits >= 2);
+      }
+      // The nine pieces tile the entire sidewalk inset on one terrain tier.
+      float area = 0.0f;
+      for (size_t i = 0; i < pieces.size(); ++i) {
+        CHECK(PolygonSignedArea(pieces[i]) > 0.1f);
+        area += PolygonArea(pieces[i]);
+        for (const auto p : pieces[i]) {
+          CHECK(InsidePlayableArea(scene, p.x, p.y));
+          CHECK(PointInConvexPolygon(p, interior, 0.01f));
+          CHECK(std::fabs(scene.ground.HeightAt(p.x, p.y) - park.center.y) < 0.01f);
+        }
+        for (size_t j = 0; j < i; ++j) CHECK(!FootprintsOverlap(pieces[i], pieces[j]));
+      }
+      CHECK(std::fabs(area - PolygonArea(interior)) < 0.02f);
+      for (const auto& tree : scene.trees) {
+        const glm::vec2 p = XZ(tree.position);
+        if (!PointInConvexPolygon(p, interior)) continue;
+        const float radius = tree.scale * kTreeCanopyRadius;
+        CHECK(DistanceToConvexPolygon(p, park.plaza) >= radius - kEps);
+        for (const auto& path : park.paths) CHECK(DistanceToConvexPolygon(p, path) >= radius - kEps);
+      }
+    }
+  }
+  CHECK(raised && widths.size() > 1);
+}
+
+// A roof with no stairs up to it (single-storey or solid building) is still
+// walkable: it carries one lone slab of its own, and figures reach it by
+// jumping, climbing or dropping from a neighbouring roof.
+void TestStairlessRoofsReachableFromOtherRoofs() {
+  MapGeneratorConfig c = OldSizeConfig();
+  c.enterableChance = 1.0f;
+  int slabbed = 0, landings = 0;
+  for (uint32_t seed : kSeeds) {
+    const Scene scene = GenerateUrbanMap(seed, c);
+    std::vector<int> owner(scene.walkSurfaces.size(), -1);
+    for (size_t bi = 0; bi < scene.buildings.size(); ++bi) {
+      const Building& b = scene.buildings[bi];
+      if (b.simplified || !b.roofSurfaces.empty()) continue;
+      const Obstacle& roof = scene.obstacles[b.upperObstacle >= 0 ? b.upperObstacle : b.obstacle];
+      glm::vec2 centre(0.0f);
+      for (const glm::vec2& v : roof.footprint) centre += v / static_cast<float>(roof.footprint.size());
+      int on = 0;
+      for (size_t s = 0; s < scene.walkSurfaces.size(); ++s) {
+        const WalkSurface& w = scene.walkSurfaces[s];
+        if (w.connectsToGround || !w.neighbors.empty() || !SurfaceContainsXZ(w, centre.x, centre.y) ||
+            std::fabs(SurfaceHeightAt(w, centre.x, centre.y) - roof.bounds.max.y - 0.05f) > 1e-3f) {
+          continue;
+        }
+        ++on;
+        owner[s] = static_cast<int>(bi);
+      }
+      CHECK(on == 1);
+      slabbed += on;
+    }
+    NavMesh mesh;
+    mesh.Build(scene.obstacles, scene.mapHalfExtent, constants::kAgentRadius, &scene.ground,
+               &scene.walkSurfaces);
+    mesh.PrepareTraversals(scene.obstacles, glm::vec3(0.0f), 4.0f, 0.0f);
+    const auto surfaceAt = [&](glm::vec3 p) {
+      for (size_t s = 0; s < scene.walkSurfaces.size(); ++s) {
+        const WalkSurface& w = scene.walkSurfaces[s];
+        if (!w.stair && SurfaceContainsXZ(w, p.x, p.z) &&
+            std::fabs(SurfaceHeightAt(w, p.x, p.z) - p.y) < 0.05f) {
+          return static_cast<int>(s);
+        }
+      }
+      return -1;
+    };
+    for (const TraversalLink& link : mesh.TraversalLinks()) {
+      const int to = surfaceAt(link.to);
+      const int from = surfaceAt(link.from);
+      if (to < 0 || from < 0 || owner[to] < 0 || link.kind == TraversalKind::Window) continue;
+      // From another building's roof (or a roof-access walk).
+      const int fromBuilding = owner[from] >= 0 ? owner[from] : scene.walkSurfaces[from].building;
+      landings += fromBuilding != owner[to];
+    }
+  }
+  CHECK(slabbed > 0);
+  CHECK(landings > 0);
+}
+
 void TestTreesStayOnEmptyBlocksAndAreSolid() {
   std::set<int> variants;
   MapGeneratorConfig legacyTrees = LegacyConfig();
@@ -4039,11 +4248,14 @@ void TestTreesStayOnEmptyBlocksAndAreSolid() {
     size_t total = 0;
     for (uint32_t seed : {1u, 7u, 42u, 2024u}) {
       const Scene scene = GenerateUrbanMap(seed, config);
-      CHECK(scene.trees == GenerateUrbanMap(seed, config).trees);
+      const Scene repeat = GenerateUrbanMap(seed, config);
+      CHECK(scene.trees == repeat.trees);
+      CHECK(scene.parks == repeat.parks);
+      if (config.arteryCount == 0) CHECK(scene.parks.empty());
       MapGeneratorConfig off = config;
       off.features.trees.mode = FeatureMode::Off;
       const Scene bare = GenerateUrbanMap(seed, off);
-      CHECK(bare.trees.empty());
+      CHECK(bare.trees.empty() && bare.parks.empty());
       CHECK(scene.ground.heights == bare.ground.heights);
       // Trees only append solid obstacles; everything else is unchanged.
       CHECK(scene.obstacles.size() == bare.obstacles.size() + scene.trees.size());
@@ -4297,6 +4509,8 @@ int main(int argc, char** argv) {
       TBG_TEST(TestWindowsAreWallCutouts),
       TBG_TEST(TestEnterableFloorsReachableByStairs),
       TBG_TEST(TestRoofReachableByStairs),
+      TBG_TEST(TestParkPathsJoinSidewalks),
+      TBG_TEST(TestStairlessRoofsReachableFromOtherRoofs),
       TBG_TEST(TestTreesStayOnEmptyBlocksAndAreSolid),
       TBG_TEST(TestRoadPatchesDoNotZFight),
       TBG_TEST(TestFeatureFlagsAndStreetGraph),
@@ -4312,6 +4526,7 @@ int main(int argc, char** argv) {
       TBG_TEST(TestDistantCityContinuation),
       TBG_TEST(TestCircleSplitsDetail),
       TBG_TEST(TestCutBuildingInsideStaysEnterable),
+      TBG_TEST(TestPolygonFarPrecheckNeverUnderstates),
       TBG_TEST(TestZiplinesAreDeterministicBoundedAndValid),
       TBG_TEST(TestZiplineStreetEndsReachableRoofsOnlyByLine),
       TBG_TEST(TestPinnedSeedFingerprints),

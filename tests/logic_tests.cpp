@@ -4118,6 +4118,102 @@ void TestBurstPlanSurvivesSnapshotAndClampsOnImport() {
   CHECK(clamped.FindUnit(1)->plan.shots == 30);
 }
 
+// Issue #562: a ramp/stair foot is a whole edge, not its midpoint. Paths onto
+// and off a wide ramp cross the foot where the taut route does (a figure
+// radius in from the sides), not through the centre of the foot, and the
+// move boundary prices the same route as the planner.
+void TestNavMeshRampFootIsWholeEdge() {
+  for (const bool stair : {false, true}) {
+    // Ramp from the ground at x = -6 up to a deck at x = 0 (y = 3), 6 wide.
+    tactics::WalkSurface deck;
+    deck.vertices = {{0.0f, 3.0f, -3.0f}, {6.0f, 3.0f, -3.0f}, {6.0f, 3.0f, 3.0f},
+                     {0.0f, 3.0f, 3.0f}};
+    deck.neighbors = {1};
+    tactics::WalkSurface ramp;
+    ramp.vertices = {{-6.0f, 0.0f, -3.0f}, {-6.0f, 0.0f, 3.0f}, {0.0f, 3.0f, 3.0f},
+                     {0.0f, 3.0f, -3.0f}};
+    ramp.neighbors = {0};
+    ramp.connectsToGround = true;
+    ramp.stair = stair;
+    std::vector<tactics::WalkSurface> surfaces{deck, ramp};
+    tactics::NavMesh nav;
+    nav.Build(std::vector<tactics::Obstacle>{}, 30.0f, 0.4f, nullptr, &surfaces);
+
+    const auto length = [](const std::vector<glm::vec3>& path) {
+      float total = 0.0f;
+      for (size_t i = 0; i + 1 < path.size(); ++i) total += glm::distance(path[i], path[i + 1]);
+      return total;
+    };
+    // Where the path crosses the foot line x = -6 (it carries a waypoint there).
+    const auto footZ = [](const std::vector<glm::vec3>& path) {
+      for (const glm::vec3& p : path) {
+        if (std::fabs(p.x + 6.0f) < 1e-3f) return p.z;
+      }
+      return 1e9f;
+    };
+    // Length of the taut route crossing the foot at z (straight up the ramp
+    // plane, then across the deck), and its optimum over the foot a figure
+    // radius in from the sides.
+    const auto via = [](glm::vec3 ground, glm::vec3 deckPoint, float z) {
+      const glm::vec3 foot(-6.0f, 0.0f, z);
+      const glm::vec3 top(0.0f, 3.0f, z + (deckPoint.z - z) * 6.0f / (deckPoint.x + 6.0f));
+      return glm::distance(ground, foot) + glm::distance(foot, top) +
+             glm::distance(top, deckPoint);
+    };
+    const auto optimum = [&](glm::vec3 ground, glm::vec3 deckPoint) {
+      float best = 1e9f;
+      for (float z = -2.6f; z <= 2.6f + 1e-4f; z += 0.001f) {
+        best = std::min(best, via(ground, deckPoint, z));
+      }
+      return best;
+    };
+    const glm::vec3 ground(-10.0f, 0.0f, 2.0f), top(3.0f, 3.0f, -2.0f);
+    std::vector<glm::vec3> up, down;
+    CHECK(nav.FindPath(ground, top, &up));
+    CHECK(nav.FindPath(top, ground, &down));
+    // Approaching off-centre and at an angle: no detour through z = 0.
+    CHECK(std::fabs(footZ(up)) > 0.5f && std::fabs(footZ(up)) < 2.61f);
+    CHECK(std::fabs(footZ(down)) > 0.5f && std::fabs(footZ(down)) < 2.61f);
+    const float best = optimum(ground, top);
+    CHECK(length(up) <= best + 0.02f);
+    CHECK(length(down) <= best + 0.02f);
+    // The old centre-of-foot route was measurably longer.
+    const float viaCentre = via(ground, top, 0.0f);
+    if (!stair) {
+      std::printf("  ramp foot: path %.3f (foot z %.2f), via foot centre %.3f\n", length(up),
+                  footZ(up), viaCentre);
+    }
+    CHECK(length(up) < viaCentre - 0.1f);
+
+    // From far off to the side the route steps on at the corner of the foot,
+    // but a figure radius clear of the ramp's side.
+    const glm::vec3 side(-9.0f, 0.0f, 9.0f);
+    CHECK(nav.FindPath(side, top, &up));
+    CHECK(footZ(up) > 2.0f && footZ(up) < 2.6f + 1e-3f);
+
+    // The move boundary prices the deck goal off the same foot crossing: no
+    // cheaper than the planner's path (a click it admits always plans), and
+    // within the grid's rounding of it.
+    const tactics::ReachField f = nav.ComputeReachField(ground, 30.0f);
+    const int ix = static_cast<int>(std::lround((top.x - f.minX) / f.step));
+    const int iz = static_cast<int>(std::lround((top.z - f.minZ) / f.step));
+    CHECK(nav.FindPath(ground, top, &up));
+    float fieldCost = f.Dist(ix, iz);
+    for (const auto& s : f.stacked) {
+      if (s.node == iz * f.nx + ix && std::fabs(s.surfaceY - 3.0f) < 0.5f) fieldCost = s.dist;
+    }
+    CHECK(fieldCost >= length(up) - 1e-3f);
+    CHECK(fieldCost <= length(up) + 0.1f);
+    // And from the deck, the ground goal is priced off the foot edge too.
+    const tactics::ReachField g = nav.ComputeReachField(top, 30.0f);
+    const int gx = static_cast<int>(std::lround((ground.x - g.minX) / g.step));
+    const int gz = static_cast<int>(std::lround((ground.z - g.minZ) / g.step));
+    CHECK(nav.FindPath(top, ground, &down));
+    CHECK(g.Dist(gx, gz) >= length(down) - 0.05f);
+    CHECK(g.Dist(gx, gz) <= length(down) * 1.03f + 0.1f);
+  }
+}
+
 // Issue #288: a start on a ramp must also reach ground beyond the ramp foot.
 void TestReachFieldFromRampIncludesGroundBeyondFoot() {
   tactics::WalkSurface ramp;
@@ -7669,6 +7765,7 @@ int main() {
   TestBuildingsContainingPoints();
   TestNavMeshRoutesAroundObstacle();
   TestReachFieldFromRampIncludesGroundBeyondFoot();
+  TestNavMeshRampFootIsWholeEdge();
   TestReachFieldStackedLayersAndSheets();
   TestNavMeshDirectPathWhenUnobstructed();
   TestNavMeshCellsCoverThinLedgeBetweenRotatedFootprints();

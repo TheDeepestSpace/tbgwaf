@@ -1201,8 +1201,14 @@ ReachField NavMesh::ComputeReachField(const glm::vec3& start, float budget, floa
     field.groundParent = field.parent;
   }
 
-  std::vector<float> entryCost(walkSurfaces_.size(), inf);
-  std::vector<glm::vec3> entryPoint(walkSurfaces_.size());
+  // Priced ground entries onto the walk surfaces: every crossing a foot
+  // offers (a ramp foot is a whole edge, issue #562), cheapest first.
+  struct GroundEntry {
+    int surface;
+    glm::vec3 point;
+    float cost;
+  };
+  std::vector<GroundEntry> entries;
   if (startSurface < 0) {
     // With moving blockers, the walk to a surface's ground entry must obey
     // their timing too, or a floor would show reachable while every route to
@@ -1256,12 +1262,11 @@ ReachField NavMesh::ComputeReachField(const glm::vec3& start, float budget, floa
           }
         }
         length += glm::distance(groundConnection, connection);
-        if (length < entryCost[entry]) {
-          entryCost[entry] = length;
-          entryPoint[entry] = connection;
-        }
+        if (length <= budget) entries.push_back({static_cast<int>(entry), connection, length});
       }
     }
+    std::stable_sort(entries.begin(), entries.end(),
+                     [](const GroundEntry& a, const GroundEntry& b) { return a.cost < b.cost; });
   }
 
   // Add the explicit stacked layer without ever connecting it merely because
@@ -1387,24 +1392,20 @@ ReachField NavMesh::ComputeReachField(const glm::vec3& start, float budget, floa
           // deck and its ramps form one connected graph, so the first foot
           // always "succeeds" even when it routes the long way around and
           // prices the cell out of the budget.
-          for (size_t entry = 0; entry < walkSurfaces_.size(); ++entry) {
-            if (!std::isfinite(entryCost[entry])) continue;
+          for (const GroundEntry& e : entries) {
+            // Cheapest first: no later entry can beat the route in hand.
+            if (found && e.cost >= distance) break;
             // Unreachable from this foot (cached routes), or provably no
             // better than the best/budget (a path is never shorter than the
             // straight line from the foot).
-            if (static_cast<int>(entry) != surface &&
-                surfaceParent_[entry][surface] < 0) {
-              continue;
-            }
-            const glm::vec3& connection = entryPoint[entry];
-            const float bound = entryCost[entry] + glm::distance(
+            if (e.surface != surface && surfaceParent_[e.surface][surface] < 0) continue;
+            const glm::vec3& connection = e.point;
+            const float bound = e.cost + glm::distance(
                 glm::vec2(connection.x, connection.z), glm::vec2(x, z));
             if (bound > budget || (found && bound >= distance)) continue;
-            if (!FindSurfacePath(static_cast<int>(entry), connection, surface, goal, &path)) {
-              continue;
-            }
-            if (surfaceRouteBlocked(path, entryCost[entry])) continue;
-            const float total = entryCost[entry] + pathLength(path);
+            if (!FindSurfacePath(e.surface, connection, surface, goal, &path)) continue;
+            if (surfaceRouteBlocked(path, e.cost)) continue;
+            const float total = e.cost + pathLength(path);
             if (!found || total < distance) distance = total;
             found = true;
           }
@@ -1609,6 +1610,34 @@ float NavMesh::ResolveSurfaceY(float x, float z, float yHint) const {
 namespace {
 // Ground connections farther than this from their foot are not on the ground.
 constexpr float kFootOffGround = 1.0f;
+// Spacing of the points a ramp/stair foot edge is sampled at (issue #562).
+// Crossing the foot up to half of it away from the best point costs a
+// second-order detour (~2 cm over a 5 m approach), so a route through the
+// nearest sample prices within a hair of the taut one.
+constexpr float kFootSampleStep = 1.0f;
+// At most this many samples per foot edge (wide highway ramps).
+constexpr int kMaxFootSamples = 24;
+
+// The lowest edge of a flight/ramp that connectsToGround: the polygon edge
+// whose two ends are both at its lowest height. False when there is none
+// (a foot that is a single vertex).
+bool FootEdge(const WalkSurface& patch, glm::vec3* a, glm::vec3* b) {
+  const size_t n = patch.vertices.size();
+  if (n < 3) return false;
+  float lowest = patch.vertices.front().y;
+  for (const glm::vec3& v : patch.vertices) lowest = std::min(lowest, v.y);
+  for (size_t i = 0; i < n; ++i) {
+    const glm::vec3& p = patch.vertices[i];
+    const glm::vec3& q = patch.vertices[(i + 1) % n];
+    if (std::fabs(p.y - lowest) < 1e-3f && std::fabs(q.y - lowest) < 1e-3f &&
+        glm::distance(glm::vec2(p.x, p.z), glm::vec2(q.x, q.z)) > 1e-3f) {
+      *a = p;
+      *b = q;
+      return true;
+    }
+  }
+  return false;
+}
 }  // namespace
 
 std::vector<glm::vec3> NavMesh::GroundConnectionPoints(int surface,
@@ -1630,6 +1659,61 @@ std::vector<glm::vec3> NavMesh::GroundConnectionPoints(int surface,
       }
     }
     feet.push_back(count ? sum / static_cast<float>(count) : SurfaceCenter(patch));
+    // Issue #562: the whole foot edge is the portal between the ground and
+    // the flight, not just its middle. Offer points all along it -- a figure
+    // radius in from either end, so no route grazes the side rails/walls --
+    // and, for the given hints (the route's ends), the point of the edge
+    // nearest each and the one where the straight line between two of them
+    // crosses it. Callers keep the cheapest complete route, so the path
+    // steps on (or off) where it naturally would instead of dog-legging
+    // through the centre of the foot.
+    glm::vec3 a, b;
+    if (FootEdge(patch, &a, &b)) {
+      const glm::vec2 a2(a.x, a.z), ab(b.x - a.x, b.z - a.z);
+      const float len = glm::length(ab);
+      const float inset = std::min(constants::kAgentRadius, 0.5f * len);
+      const float uLo = inset / len, uHi = 1.0f - inset / len;
+      std::vector<glm::vec3> edge;
+      const auto offer = [&](float u) {
+        u = std::clamp(u, uLo, uHi);
+        const glm::vec3 p = a + (b - a) * u;
+        // Off the ground-side free space (a padded wall beside the ramp) or
+        // inside a blocker on the flight (its parapet): no entry there.
+        if (!IsWalkable(p.x, p.z) || SurfaceBlocked(surface, p.x, p.z)) return;
+        for (const glm::vec3& q : feet) {
+          if (glm::distance(q, p) < 1e-3f) return;
+        }
+        for (const glm::vec3& q : edge) {
+          if (glm::distance(q, p) < 1e-3f) return;
+        }
+        edge.push_back(p);
+      };
+      if (uHi > uLo) {
+        const int pieces = std::clamp(
+            static_cast<int>(std::ceil((uHi - uLo) * len / kFootSampleStep)), 1,
+            kMaxFootSamples - 1);
+        for (int k = 0; k <= pieces; ++k) {
+          offer(uLo + (uHi - uLo) * static_cast<float>(k) / static_cast<float>(pieces));
+        }
+      }
+      if (hints) {
+        const float len2 = len * len;
+        for (const glm::vec3& hint : *hints) {
+          offer(glm::dot(glm::vec2(hint.x, hint.z) - a2, ab) / len2);
+        }
+        for (size_t i = 0; i < hints->size(); ++i) {
+          for (size_t j = i + 1; j < hints->size(); ++j) {
+            const glm::vec2 s((*hints)[i].x, (*hints)[i].z), g((*hints)[j].x, (*hints)[j].z);
+            const glm::vec2 sg = g - s;
+            const float denom = ab.x * sg.y - ab.y * sg.x;
+            if (std::fabs(denom) < 1e-6f) continue;
+            const glm::vec2 as = s - a2;
+            offer((as.x * sg.y - as.y * sg.x) / denom);
+          }
+        }
+      }
+      feet.insert(feet.end(), edge.begin(), edge.end());
+    }
   }
   // A terrain roof rests on the tier along its two long edges, so a figure
   // steps on anywhere along them: offer the edge point nearest each hint.
@@ -2262,10 +2346,35 @@ bool NavMesh::FindPath(glm::vec3 start, glm::vec3 goal, std::vector<glm::vec3>* 
   float bestLength = std::numeric_limits<float>::infinity();
   const int surfaceEnd = startSurface >= 0 ? startSurface : goalSurface;
   const std::vector<glm::vec3> endpoints = {start, goal};
+  // Every candidate crossing, with a lower bound on the route through it
+  // (straight lines to and from it). A foot edge offers many crossings
+  // (issue #562); trying them cheapest-bound first lets most be skipped once
+  // a complete route no longer than their bound is in hand.
+  struct Crossing {
+    float bound;
+    int entry;
+    glm::vec3 connection;
+  };
+  std::vector<Crossing> crossings;
   for (size_t entry = 0; entry < walkSurfaces_.size(); ++entry) {
     if (static_cast<int>(entry) != surfaceEnd && surfaceParent_[entry][surfaceEnd] < 0) continue;
     for (const glm::vec3& connection :
          GroundConnectionPoints(static_cast<int>(entry), &endpoints)) {
+      glm::vec3 groundConnection = connection;
+      groundConnection.y = ground_.HeightAt(connection.x, connection.z);
+      const float bound = glm::distance(startSurface < 0 ? start : goal, groundConnection) +
+                          glm::distance(groundConnection, connection) +
+                          glm::distance(connection, startSurface < 0 ? goal : start);
+      crossings.push_back({bound, static_cast<int>(entry), connection});
+    }
+  }
+  std::stable_sort(crossings.begin(), crossings.end(),
+                   [](const Crossing& a, const Crossing& b) { return a.bound < b.bound; });
+  for (const Crossing& crossing : crossings) {
+    if (crossing.bound >= bestLength) break;
+    {
+      const size_t entry = static_cast<size_t>(crossing.entry);
+      const glm::vec3& connection = crossing.connection;
       glm::vec3 groundConnection = connection;
       groundConnection.y = ground_.HeightAt(connection.x, connection.z);
       std::vector<glm::vec3> groundPath, surfacePath, candidate;

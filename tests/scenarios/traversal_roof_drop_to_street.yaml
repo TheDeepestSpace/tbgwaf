@@ -32,6 +32,9 @@ script:
     tick: 0
     comment: Replay the turn to show the drop.
   - action: timeline_play
-    seconds: 1.175
+    seconds: 1.15
   - action: timeline_pause
   - assert: {unit: 0, position: [3.4, 2.77, 0], tolerance: 0.15, comment: Falling past the facade}
+  - action: timeline_play
+    until_tick: 1
+    comment: Play on to the end of the turn.

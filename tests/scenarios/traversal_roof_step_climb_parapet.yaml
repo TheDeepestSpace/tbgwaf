@@ -37,9 +37,12 @@ script:
     tick: 0
     comment: Replay turn 1 to show the drop.
   - action: timeline_play
-    seconds: 0.775
+    seconds: 0.75
   - action: timeline_pause
   - assert: {unit: 0, position: [0.75, 8.1, 0], tolerance: 0.15, comment: Mid-drop over the parapets}
+  - action: timeline_play
+    until_tick: 1
+    comment: Play on to the end of the turn.
   - action: timeline_seek
     tick: 1
     comment: Replay turn 2 to show the climb.
@@ -47,3 +50,6 @@ script:
     seconds: 0.85
   - action: timeline_pause
   - assert: {unit: 0, position: [1.02, 8.03, 0], tolerance: 0.15, comment: Mid-climb back over the parapets}
+  - action: timeline_play
+    until_tick: 2
+    comment: Play on to the end of the turn.

@@ -56,15 +56,24 @@ script:
     seconds: 0.9
   - action: timeline_pause
   - assert: {unit: 0, position: [0.38, 3.88, 0], tolerance: 0.15, comment: Mid-climb up the 0.7 step}
+  - action: timeline_play
+    until_tick: 1
+    comment: Play on to the end of the turn.
   - action: timeline_seek
     tick: 1
   - action: timeline_play
     seconds: 0.97
   - action: timeline_pause
   - assert: {unit: 0, position: [0.52, 3.61, 0], tolerance: 0.15, comment: Mid-drop down the 0.7 step}
+  - action: timeline_play
+    until_tick: 2
+    comment: Play on to the end of the turn.
   - action: timeline_seek
     tick: 2
   - action: timeline_play
-    seconds: 0.875
+    seconds: 0.85
   - action: timeline_pause
   - assert: {unit: 0, position: [6.52, 2.2, 0], tolerance: 0.15, comment: Falling down the 2.0 step}
+  - action: timeline_play
+    until_tick: 3
+    comment: Play on to the end of the turn.

@@ -42,6 +42,9 @@ script:
     seconds: 1.0
   - action: timeline_pause
   - assert: {unit: 0, position: [3.85, 0.75, 0], tolerance: 0.15, comment: On the sill}
+  - action: timeline_play
+    until_tick: 1
+    comment: Play on to the end of the turn.
   - action: timeline_seek
     tick: 1
     comment: Replay turn 2 to show the vault out.
@@ -49,3 +52,6 @@ script:
     seconds: 0.92
   - action: timeline_pause
   - assert: {unit: 0, position: [3.85, 0.75, 0], tolerance: 0.15, comment: On the sill}
+  - action: timeline_play
+    until_tick: 2
+    comment: Play on to the end of the turn.

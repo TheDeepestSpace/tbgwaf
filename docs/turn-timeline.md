@@ -69,7 +69,9 @@ moves, shot lines and plan rings are stripped from the replay instance.
 
 - `tests/logic_tests.cpp`: `TestTurnTimelineRecordsTicksAndReplays`,
   `TestTurnTimelineResetsOnNewMatch`.
-- Scenario steps `timeline_seek` / `timeline_play` / `timeline_pause` (`timeline_play` takes optional `speed: 1|0.5`) and
+- Scenario steps `timeline_seek` / `timeline_play` / `timeline_pause` (`timeline_play` takes
+  `seconds` of wall-clock time or `until_tick: N` -- play on to the end of a turn and pause
+  there -- plus optional `speed: 1|0.5`) and
   the `timeline_ticks` assertion drive the same controller from YAML; while
   a replay is active, assertions check the replayed state.
   `tests/scenarios/timeline_scrub_replay.yaml` covers replay from start /
@@ -147,3 +149,27 @@ figures' already-prepared movements in space **and time**:
   `multi_target_halted_walk_drops_chain` (assertion `plan_legs`).
 - Tests/scenarios that deliberately collide use
   `SetFigureOverlapCheckEnabled(false)` / `figure_overlap: false`.
+
+## Replays in scenario videos (issue #565)
+
+The recorder must show a replay exactly as the app would:
+
+- `timeline_play` emits one frame per app frame (30 fps, counted, not float
+  accumulated), each advancing the replay by one frame x speed. Logic mode
+  steps at the same cadence, so a mid-replay assert checks the frame the
+  video pauses on.
+- A replay that is still playing is never "held" after a step (that froze a
+  frame the strip showed as playing). Holds only follow a pause, where the
+  strip shows Play.
+- `camera` glides during a replay render the replay, not the live game.
+- `TurnTimeline` captures at a steady 30 Hz (a float-compare slip used to
+  drop every other frame, recording uneven ~15 Hz history).
+- Scripts that pause mid-turn for an assert then `timeline_play until_tick`
+  to the end of that turn before seeking on, instead of cutting to it.
+
+`scenario_tests` re-runs every timeline scenario with the video hooks and
+checks each replay segment's frame count / replay-clock advance against
+`seconds` x speed, that no frame lies outside the played range (or past
+`until_tick`), that a playing replay never repeats a frozen frame, and that
+no frame shows the live game while a replay is on screen.
+

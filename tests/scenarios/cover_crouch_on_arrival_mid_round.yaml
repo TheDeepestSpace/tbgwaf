@@ -47,7 +47,10 @@ script:
     seconds: 2.0
   - assert: {unit: 0, cover_pose: crouch, position: [0, 0, 4.2], tolerance: 0.05}
   - assert: {round: 1}
-  # Back to the live post-round state: pose still held.
+  # Play on to the end of the turn, then back to the live post-round state:
+  # pose still held.
+  - action: timeline_play
+    until_tick: 1
   - action: timeline_pause
   - action: timeline_seek
     tick: 1

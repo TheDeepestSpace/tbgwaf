@@ -54,7 +54,9 @@ struct ScenarioAction {
   // way the HUD strip does: `timeline_seek` (field `tick`) snaps the replay
   // to a tick (0 = Start, 1 = T1, ...; the newest tick returns to the live
   // view), `timeline_play` starts/resumes playback and advances it by
-  // `seconds` of replay time, `timeline_pause` pauses it. While the replay
+  // `seconds` of wall-clock time (replay time = seconds x speed) or, with
+  // `until_tick: N`, plays on to tick N (the end of a turn) and pauses
+  // there; `timeline_pause` pauses it. While the replay
   // is active, subsequent `assert` steps check the *replayed* state.
   // Aim (issue #129) is the tap-to-place half of a free-aim shot: it enters
   // shoot-target mode and places the "+" aim marker without confirming, so
@@ -112,6 +114,7 @@ struct ScenarioAction {
   int timelineTick = 0;         // TimelineSeek only.
   float playSeconds = 0.0f;     // TimelinePlay/Wait: time to advance.
   std::optional<float> playSpeed;  // TimelinePlay: 1 or 0.5 (sets half-speed toggle).
+  std::optional<int> playUntilTick;  // TimelinePlay: stop (paused) on this tick.
   // Shoot/Aim free-aim forms (issue #129), mutually exclusive with `target`:
   // either the already-resolved world aim point (`at`, the protocol form --
   // deliberate blind fire at any point), or a camera-style ray

@@ -55,7 +55,10 @@ bool TurnTimeline::Observe(const GameLogic& game, float dtSeconds) {
   // itself, or a knockdown still falling after the round resolved.
   if (game.Mode() == InputMode::Executing || game.HasActiveKnockdown()) {
     time_ += dtSeconds;
-    if (time_ - frames_.back().time >= kCaptureInterval) Capture(game);
+    // Small slack: the accumulated float clock lands a hair short of the
+    // interval about every other frame at 30 fps, which silently halved the
+    // capture rate to an uneven ~15 Hz and made replays judder (issue #565).
+    if (time_ - frames_.back().time >= kCaptureInterval - kCaptureSlack) Capture(game);
   }
 
   const bool roundCompleted = game.RoundNumber() > lastRound_;
@@ -92,7 +95,9 @@ void TimelinePlayback::ShowFrame(const TurnTimeline& timeline, const GameLogic& 
   const GameSnapshot& snapshot = timeline.FrameSnapshot(index);
   // Seeking forward within a live replay: let ghosts/bullets already on screen
   // finish their hold + fade rather than cutting them at the step boundary.
-  const bool keepGhosts = active_ && replay_ && index > frame_;
+  // Re-selecting the frame already shown (e.g. seeking to the tick a replay
+  // just paused on) keeps them too: nothing on screen changes.
+  const bool keepGhosts = active_ && replay_ && index >= frame_;
   if (!replay_ || !replay_->ImportState(snapshot)) {
     replay_ = std::make_unique<GameLogic>(live.BaseScene());
     replay_->SetReplayGhostMode(true);
@@ -152,7 +157,8 @@ void TimelinePlayback::TogglePlay(const TurnTimeline& timeline, const GameLogic&
   }
 }
 
-void TimelinePlayback::Update(const TurnTimeline& timeline, float dtSeconds) {
+void TimelinePlayback::Update(const TurnTimeline& timeline, float dtSeconds,
+                              size_t stopFrame) {
   if (!Playing()) {
     // Reached the live end: let the remaining ghosts/bullets fade out.
     if (active_ && settling_) {
@@ -163,7 +169,8 @@ void TimelinePlayback::Update(const TurnTimeline& timeline, float dtSeconds) {
   }
   time_ += dtSeconds * Speed();
   size_t target = frame_;
-  while (target + 1 < timeline.FrameCount() && timeline.FrameTime(target + 1) <= time_) {
+  while (target + 1 < timeline.FrameCount() && target < stopFrame &&
+         timeline.FrameTime(target + 1) <= time_) {
     ++target;
   }
   if (target != frame_) {
@@ -179,6 +186,10 @@ void TimelinePlayback::Update(const TurnTimeline& timeline, float dtSeconds) {
     // returns to live explicitly).
     playing_ = false;
     settling_ = true;
+    time_ = timeline.FrameTime(frame_);
+  } else if (frame_ >= stopFrame) {
+    // Scripted stop short of the live end: an ordinary pause on that frame.
+    playing_ = false;
     time_ = timeline.FrameTime(frame_);
   }
 }

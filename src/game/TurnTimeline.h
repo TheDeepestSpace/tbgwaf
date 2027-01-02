@@ -42,6 +42,8 @@ class TurnTimeline {
   // playback smooth (the renderer shows imported frames as-is, like the Red
   // mirror pane) at a few hundred small snapshots per round.
   static constexpr float kCaptureInterval = 1.0f / 30.0f;
+  // Float tolerance on that spacing (a tiny fraction of a frame).
+  static constexpr float kCaptureSlack = 1.0e-4f;
 
   // A slider stop: the state at game start or at a round's end.
   struct Tick {
@@ -125,6 +127,8 @@ class TimelinePlayback {
   // The replayed state; only valid while Active().
   const GameLogic& Game() const { return *replay_; }
   size_t FrameIndex() const { return frame_; }
+  // Replay clock (game time of the position shown, between frames).
+  float Time() const { return time_; }
   int CurrentTick(const TurnTimeline& timeline) const {
     return timeline.TickForFrame(frame_);
   }
@@ -153,7 +157,11 @@ class TimelinePlayback {
 
   // Advances playback by dtSeconds * Speed(), importing successive
   // recorded frames; pauses (stays on the replay view) at the live end.
-  void Update(const TurnTimeline& timeline, float dtSeconds);
+  // `stopFrame` (scripted replays, issue #565) also pauses exactly on that
+  // recorded frame (e.g. a tick: the end of a turn) instead of running past
+  // it, leaving the position as if that frame had been seeked to.
+  void Update(const TurnTimeline& timeline, float dtSeconds,
+              size_t stopFrame = static_cast<size_t>(-1));
 
   // Back to the live view.
   void Deactivate() {

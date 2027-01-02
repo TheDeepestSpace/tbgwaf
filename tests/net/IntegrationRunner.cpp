@@ -73,6 +73,8 @@ void Runner::SendOutgoing(App& a) {
   if (!a.wsOpen) return;
   if (a.wsIsGames) {
     for (const std::string& f : a.games.TakeOutgoing()) Send(a, f);
+  } else if (a.wsIsSquad) {
+    for (const std::string& f : a.squad.TakeOutgoing()) Send(a, f);
   } else if (a.remote) {
     for (const std::string& f : a.remote->TakeOutgoing()) Send(a, f);
   }
@@ -89,6 +91,10 @@ void Runner::Dispatch(App& a, const std::string& text) {
       a.thumbnails.Update(a.games.entries(), 0, static_cast<int>(a.games.entries().size()),
                           [](const net::GamesClient::Entry&, unsigned* texture) { *texture = 1; });
     }
+    return;
+  }
+  if (a.wsIsSquad) {
+    a.squad.OnMessage(text);
     return;
   }
   Json m;
@@ -122,6 +128,7 @@ bool Runner::Pump(int ms) {
       a->wsOpen = false;
       if (a->bundleRequest) a->bundleRequest->OnClose();
       if (a->wsIsGames) a->games.OnClose();
+      else if (a->wsIsSquad) a->squad.OnClose();
       else if (a->remote) a->remote->OnClose();
     }
     // The app remembers the match it is in (localStorage) as soon as it knows it.
@@ -163,12 +170,14 @@ bool Runner::PlayOut() {
   return Fail("round playback never finished");
 }
 
-bool Runner::Connect(App& a, bool games) {
+bool Runner::Connect(App& a, bool games, bool squad) {
   std::string error;
   if (!a.ws.Connect(server_.gamePort, &error)) return Fail(a.name + ": connect: " + error);
   a.wsOpen = true;
   a.wsIsGames = games;
+  a.wsIsSquad = squad;
   if (games) a.games.OnOpen();
+  else if (squad) a.squad.OnOpen();
   else a.remote->OnOpen();
   SendOutgoing(a);
   return true;
@@ -178,6 +187,8 @@ void Runner::Disconnect(App& a) {
   a.ws.Close();
   a.wsOpen = false;
   if (a.wsIsGames) a.games.OnClose();
+  if (a.wsIsSquad) a.squad.OnClose();
+  a.wsIsGames = a.wsIsSquad = false;
 }
 
 bool Runner::Barrier(App& a) {
@@ -209,45 +220,44 @@ bool Runner::CommitApp(App& a) {
 
 void Runner::PlanAllLocally(App& a) {
   const Team team = *a.remote->team();
-  const bool filming = hooks_ != &noHooks_;
   for (const Unit& u : a.game.GetScene().units) {
     if (u.team != team || !u.alive || u.plan.type != PlannedActionType::None) continue;
-    // Try destinations 5 m out around the figure until one is accepted. A
-    // filmed run finds it on a scratch copy first, so the video shows only
-    // the clicks that take (figure, Move, ground point).
-    std::optional<GameLogic> probe;
-    if (filming) probe.emplace(a.game);
-    GameLogic& g = probe ? *probe : a.game;
+    // Try destinations 5 m out around the figure until one is accepted. Each
+    // is tried on a scratch copy, so a.game (and a filmed run's video) only
+    // sees the clicks that take (figure, Move, ground point).
     bool done = false;
     glm::vec3 dest{0.0f};
     for (int i = 0; i < 16 && !done; ++i) {
       const float ang = static_cast<float>(i) * 0.3927f;
       dest = u.position + glm::vec3(std::cos(ang) * 5.0f, 0.0f, std::sin(ang) * 5.0f);
+      GameLogic g = a.game;
       g.ClickUnit(u.id, team);
       g.ChooseMove();
       g.ClickGround(dest, team);
       g.FinishMovePlan();
-      done = g.Mode() == InputMode::AwaitingSelection;
-      if (!done) {
-        g.CancelAction();
-        g.CancelAction();
+      if (g.Mode() != InputMode::AwaitingSelection) continue;
+      // The overlap check skips teammates with no plan yet, but one that ends
+      // up passing stands there and blocks the commit: check with them passed.
+      for (const Unit& mate : a.game.GetScene().units) {
+        if (mate.id == u.id || mate.team != team || !mate.alive ||
+            mate.plan.type != PlannedActionType::None) {
+          continue;
+        }
+        g.ClickUnit(mate.id, team);
+        g.ChoosePass();
       }
+      done = !g.HasPlanOverlap();
     }
-    if (filming) {
-      hooks_->OnUnitClick(a, u.id);
-      a.game.ClickUnit(u.id, team);
-      if (done) {
-        hooks_->OnHudClick(a, "Move");
-        a.game.ChooseMove();
-        hooks_->OnGroundClick(a, dest);
-        a.game.ClickGround(dest, team);
-        a.game.FinishMovePlan();
-      } else {
-        hooks_->OnHudClick(a, "Pass");
-        a.game.ChoosePass();
-      }
-    } else if (!done) {
-      a.game.ClickUnit(u.id, team);
+    hooks_->OnUnitClick(a, u.id);
+    a.game.ClickUnit(u.id, team);
+    if (done) {
+      hooks_->OnHudClick(a, "Move");
+      a.game.ChooseMove();
+      hooks_->OnGroundClick(a, dest);
+      a.game.ClickGround(dest, team);
+      a.game.FinishMovePlan();
+    } else {
+      hooks_->OnHudClick(a, "Pass");
       a.game.ChoosePass();
     }
   }
@@ -258,9 +268,9 @@ void Runner::PlanAllLocally(App& a) {
     if (!a.game.HasPlanOverlap()) break;
     if (u.team != team || !u.alive || u.plan.type != PlannedActionType::Move) continue;
     std::fprintf(stderr, "%s: planned paths overlap, figure %d passes instead\n", a.name.c_str(), u.id);
-    if (filming) hooks_->OnUnitClick(a, u.id);
+    hooks_->OnUnitClick(a, u.id);
     a.game.ClickUnit(u.id, team);
-    if (filming) hooks_->OnHudClick(a, "Pass");
+    hooks_->OnHudClick(a, "Pass");
     a.game.ChoosePass();
   }
 }
@@ -349,8 +359,18 @@ bool Runner::Click(App& a, const std::string& button, int row) {
         return Fail(a.name + ": My games never loaded");
       }
       break;
+    case flow::Event::SelectSquad:
+      if (!Connect(a, false, true)) return false;
+      if (!PumpUntil([&] { return a.squad.loaded(); })) {
+        return Fail(a.name + ": the squad never loaded");
+      }
+      break;
     case flow::Event::Back:
-      if (a.screen == flow::State::MyGames) Disconnect(a);
+      if (a.screen == flow::State::Squad) {
+        // As the app does: the socket stays up until the last change is acknowledged.
+        if (!PumpUntil([&] { return a.squad.saved(); })) return Fail(a.name + ": squad not saved");
+      }
+      if (a.screen == flow::State::MyGames || a.screen == flow::State::Squad) Disconnect(a);
       break;
     case flow::Event::CreateRoom:
     case flow::Event::CreateAiRoom:
@@ -413,6 +433,7 @@ bool Runner::Reload(App& a) {
   a.error.clear();
   a.reveal.clear();
   a.games = net::GamesClient(a.token);
+  a.squad = net::SquadClient(a.token);
   a.game.Reset(Scene{});
   return true;
 }
@@ -481,10 +502,19 @@ Snapshot Runner::Take(App& a) {
   return s;
 }
 
+// The Squad screen must show the squad (its guns), not "Loading...".
+bool Runner::SquadShown(App& a) {
+  if (!a.squad.loaded()) return Fail(a.name + ": the Squad screen still shows \"Loading...\"");
+  std::string why;
+  if (!hooks_->CheckSquadShown(a, &why)) return Fail(a.name + ": " + why);
+  return true;
+}
+
 bool Runner::Assert(const YAML::Node& node) {
   App* a = Get(node);
   if (!a) return false;
   Settle();
+  if (a->screen == flow::State::Squad && !SquadShown(*a)) return false;
   bool ok = true;
   auto check = [&](bool cond, const std::string& what) {
     if (!cond) ok = Fail(a->name + ": expected " + what);
@@ -547,6 +577,28 @@ bool Runner::Assert(const YAML::Node& node) {
     check(now.gameId == then.gameId, "same game id as snapshot " + name);
     if (compareReveal) check(now.reveal == then.reveal, "same reveal as snapshot " + name);
   }
+  auto gunsOf = [&](Team team) {
+    std::vector<std::string> out;
+    for (const Unit& u : a->game.GetScene().units) {
+      if (u.team == team) out.push_back(WeaponId(u.weapon));
+    }
+    return out;
+  };
+  auto expectGuns = [&](const char* key, Team team) {
+    if (!node[key]) return;
+    const std::vector<std::string> want = node[key].as<std::vector<std::string>>();
+    const std::vector<std::string> got = gunsOf(team);
+    check(got == want, std::string(key) + " mismatch (" + std::to_string(got.size()) + " figures)");
+  };
+  // squad: the Squad screen's current guns; blue_guns / red_guns: what the
+  // match's figures carry.
+  if (node["squad"]) {
+    std::vector<std::string> got;
+    for (const FigureLoadout& f : a->squad.squad().figures) got.push_back(WeaponId(f.weapon));
+    check(got == node["squad"].as<std::vector<std::string>>(), "squad guns mismatch");
+  }
+  expectGuns("blue_guns", Team::Blue);
+  expectGuns("red_guns", Team::Red);
   if (node["bundle_server"]) {
     const bool want = node["bundle_server"].as<bool>();
     check(a->bundle["server"].IsObject() == want,
@@ -650,6 +702,23 @@ bool Runner::Step(const YAML::Node& step) {
     a->typedCode = from->remote->room_code();
     return true;
   }
+  if (verb == "squad") {
+    // squad: {app, figure: 1..3, weapon: <id>} -- pick a gun on the Squad screen.
+    App* a = Get(arg);
+    if (!a) return false;
+    if (a->screen != flow::State::Squad) return Fail(a->name + ": not on the Squad screen");
+    if (!SquadShown(*a)) return false;
+    const auto weapon = ParseWeaponId(arg["weapon"].as<std::string>());
+    if (!weapon) return Fail("unknown weapon '" + arg["weapon"].as<std::string>() + "'");
+    const int figure = arg["figure"].as<int>() - 1;
+    if (figure < 0 || figure >= kSquadSize) return Fail("no such figure");
+    hooks_->OnSquadPick(*a, figure, *weapon);
+    if (!a->squad.SetWeapon(figure, *weapon)) return Fail("no such figure");
+    SendOutgoing(*a);  // Autosave on every change.
+    hooks_->OnSquadChanged(*a);
+    if (!PumpUntil([&] { return a->squad.saved(); })) return Fail(a->name + ": squad never saved");
+    return true;
+  }
   if (verb == "round") {
     std::vector<App*> who;
     if (!appsOf(arg["apps"], &who)) return false;
@@ -694,6 +763,7 @@ bool Runner::Step(const YAML::Node& step) {
     if (!a) return false;
     if (!arg["name"]) return Fail("screenshot needs a name");
     Settle();
+    if (a->screen == flow::State::Squad && !SquadShown(*a)) return false;
     std::string why;
     if (!hooks_->OnScreenshot(*a, arg["name"].as<std::string>(), &why)) return Fail(why);
     return true;
@@ -819,6 +889,13 @@ StepText DescribeStep(const YAML::Node& step) {
   } else if (verb == "settle") {
     t.kind = "when";
     t.text = "Wait for the network to settle";
+  } else if (verb == "squad") {
+    t.kind = "when";
+    appOf();
+    const std::string id = arg["weapon"] ? arg["weapon"].as<std::string>() : "";
+    const auto weapon = ParseWeaponId(id);
+    t.text = "Pick " + std::string(weapon ? WeaponLabel(*weapon) : id.c_str()) + " for figure " +
+             (arg["figure"] ? arg["figure"].as<std::string>() : "?") + " (autosaved)";
   } else if (verb == "snapshot") {
     t.kind = "then";
     appOf();

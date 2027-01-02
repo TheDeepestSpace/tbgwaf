@@ -15,7 +15,7 @@
 //
 // Meant to run headless under xvfb + LIBGL_ALWAYS_SOFTWARE=1, like the
 // existing smoke_test. See CMakeLists.txt (visual_tests) and
-// .github/workflows/pr-preview.yml for the CI wiring.
+// .github/workflows/ci.yml (scenario_shard) for the CI wiring.
 
 #include <SDL.h>
 #include <GLES3/gl3.h>
@@ -29,6 +29,7 @@
 #include <optional>
 #include <array>
 #include <cctype>
+#include <cmath>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -397,6 +398,7 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
   // Each pane draws its own GameLogic: the same one in the in-process runner,
   // each team's own RemoteClient mirror in --server mode.
   using PaneGames = std::array<const GameLogic*, ui::kPaneCount>;
+  int imageFailures = 0;
   auto renderPanes = [&](const PaneGames& games, const ClickMarker* marker = nullptr) {
     // Kept across the pane render loop so the HUD's figure trackers draw
     // from the same fog-of-war set the 3D pane was rendered with.
@@ -440,38 +442,102 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
     // positions are collected per pane so a menu-click marker can land on
     // the actual button a player would press.
     std::array<ui::HudLayout, ui::kPaneCount> layouts;
-    auto drawHud = [&]() {
-      // Thermal scenarios get the same sensor-green HUD as the live app.
-      if (renderDebug.thermal) ui::PushThermalHudStyle(renderDebug.thermalBlackHot);
+    auto drawHud = [&](bool verifyWarnings) {
+      // The same shared in-match HUD the interactive app draws (trackers,
+      // opponent warnings, HUD, timeline, squad cards, divider, thermal).
+      // Clock pinned at 0, so the pulse and marching dashes sit at a fixed
+      // phase in every golden; squad collapse and hover come from the YAML
+      // (the headless runner has no real mouse).
+      std::array<ui::MatchPaneParams, ui::kPaneCount> panes;
       for (int pane = 0; pane < ui::kPaneCount; ++pane) {
         const GameLogic& g = *games[pane];
-        const bool planning =
-            g.Mode() != InputMode::Executing && g.Mode() != InputMode::GameOver;
         layouts[pane] = ui::HudLayout{};
-        // Figure state trackers on a pinned clock (time 0), so the pulse and
-        // marching dashes sit at a fixed phase in every golden.
-        ui::DrawFigureTrackers(g, PaneTeam(pane), planning,
-                               ui::ComputePaneRect(pane, kWindowWidth), kWindowHeight,
-                               cameras[pane], 0.0,
-                               paneFogActive[pane] ? &paneVisibility[pane] : nullptr);
-        ui::DrawHud(g, PaneTeam(pane), planning, ui::ComputePaneRect(pane, kWindowWidth),
-                    kWindowHeight, cameras[pane], &layouts[pane]);
+        ui::MatchPaneParams& mp = panes[pane];
+        mp.game = &g;
+        mp.team = PaneTeam(pane);
+        mp.rect = ui::ComputePaneRect(pane, kWindowWidth);
+        mp.camera = &cameras[pane];
+        mp.planning = g.Mode() != InputMode::Executing && g.Mode() != InputMode::GameOver;
+        mp.time = 0.0;
+        mp.visibility = paneFogActive[pane] ? &paneVisibility[pane] : nullptr;
+        mp.hudLayout = &layouts[pane];
+        mp.squadPanel = scenario.squadPanel;  // Opt-in: pre-panel goldens unchanged.
+        mp.squadForceCollapsed = scenario.squadPanelCollapsed;
+        mp.squadForceHoverUnit = scenario.squadHoverUnit;
         if (timelineView && timelinePlayback) {
-          ui::DrawTimeline(*timelineView, *timelinePlayback, PaneTeam(pane),
-                           ui::ComputePaneRect(pane, kWindowWidth), kWindowHeight,
-                           &layouts[pane]);
-        }
-        // Squad profile cards panel (issue #425), opt-in per scenario so
-        // pre-panel goldens stay unchanged. Collapse and hover are pinned
-        // from the YAML: the headless runner has no real mouse.
-        if (scenario.squadPanel) {
-          ui::DrawSquadPanel(g, PaneTeam(pane), planning,
-                             ui::ComputePaneRect(pane, kWindowWidth), kWindowHeight,
-                             cameras[pane], scenario.squadPanelCollapsed,
-                             scenario.squadHoverUnit);
+          mp.timeline = timelineView;
+          mp.playback = timelinePlayback;
         }
       }
-      if (renderDebug.thermal) ui::PopThermalHudStyle();
+      ui::MatchHudParams params;
+      params.panes = panes.data();
+      params.paneCount = ui::kPaneCount;
+      params.windowHeight = kWindowHeight;
+      params.thermal = renderDebug.thermal;
+      params.thermalBlackHot = renderDebug.thermalBlackHot;
+      ui::DrawMatchHud(params);
+      // Every HUD push must be popped again (the app asserts on the same).
+      if (const int leaked = ui::StyleStackDepth(); leaked != 0) {
+        std::fprintf(stderr, "FAIL %s: ImGui style stack holds %d entries after the HUD\n",
+                     stem.c_str(), leaked);
+        ++imageFailures;
+      }
+      if (!verifyWarnings) return;
+      // Likewise every grenade marker: a bracket corner at each corner of its
+      // box, and the triangle's apex above an enemy's.
+      const auto vertexNear = [](float x, float y) {
+        for (const ImDrawVert& v : ImGui::GetBackgroundDrawList()->VtxBuffer) {
+          if (std::fabs(v.pos.x - x) <= 4.0f && std::fabs(v.pos.y - y) <= 4.0f) return true;
+        }
+        return false;
+      };
+      for (int pane = 0; pane < ui::kPaneCount; ++pane) {
+        const ui::MatchPaneParams& mp = panes[pane];
+        for (const auto& g : mp.game->GrenadeMarkers(mp.team, mp.visibility != nullptr)) {
+          glm::vec2 mn, mx;
+          if (!ui::GrenadeMarkerRect(g.position, mp.rect, kWindowHeight, cameras[pane], &mn,
+                                     &mx)) {
+            continue;
+          }
+          bool drawn = vertexNear(mn.x, mn.y) && vertexNear(mx.x, mx.y);
+          if (g.warning) {
+            const glm::vec2 c = ui::GrenadeWarningCenter(mn, mx, mp.rect, kWindowHeight);
+            drawn = drawn && vertexNear(c.x, c.y - ui::kWarningHeight * 0.5f);
+          }
+          if (!drawn) {
+            std::fprintf(stderr, "FAIL %s: %s pane: grenade marker not drawn at (%.0f, %.0f)\n",
+                         stem.c_str(), TeamName(mp.team), mn.x, mn.y);
+            ++imageFailures;
+          }
+        }
+      }
+      // Every opponent warning the pane should show (issue #491) must have
+      // been drawn at its projected spot: some vertex of the background draw
+      // list sits at the icon's apex above the expected centre (AA fringe: 4 px).
+      for (int pane = 0; pane < ui::kPaneCount; ++pane) {
+        const ui::MatchPaneParams& mp = panes[pane];
+        for (const auto& w : mp.game->OpponentWarnings(mp.team, mp.visibility)) {
+          glm::vec2 c;
+          if (!ui::OpponentWarningCenter(w.position, mp.rect, kWindowHeight, cameras[pane], &c)) {
+            continue;
+          }
+          bool drawn = false;
+          for (const ImDrawVert& v : ImGui::GetBackgroundDrawList()->VtxBuffer) {
+            if (std::fabs(v.pos.x - c.x) <= 4.0f &&
+                std::fabs(v.pos.y - (c.y - ui::kWarningHeight * 0.5f)) <= 4.0f) {
+              drawn = true;
+              break;
+            }
+          }
+          if (!drawn) {
+            std::fprintf(stderr,
+                         "FAIL %s: %s pane: no warning triangle drawn at (%.0f, %.0f) for "
+                         "unit %d\n",
+                         stem.c_str(), TeamName(mp.team), c.x, c.y, w.unitId);
+            ++imageFailures;
+          }
+        }
+      }
     };
     // Auto-resize windows need a couple of frames to settle on their content
     // size (and stay hidden meanwhile), as they would in the live app; run
@@ -479,12 +545,12 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
     for (int warmup = 0; warmup < 3; ++warmup) {
       ImGui_ImplOpenGL3_NewFrame();
       ImGui::NewFrame();
-      drawHud();
+      drawHud(false);
       ImGui::EndFrame();
     }
     ImGui_ImplOpenGL3_NewFrame();
     ImGui::NewFrame();
-    drawHud();
+    drawHud(true);
     if (marker) {
       const int pane = marker->team == Team::Blue ? 0 : 1;
       glm::vec2 p;
@@ -539,7 +605,6 @@ void RunOneScenario(const fs::path& file, const Options& options, gfx::SceneRend
     }
   }
 
-  int imageFailures = 0;
   // Frames fed to the (per-team, frame-identical) encoders so far, and the
   // frame count at each completed action: both panes advance in lockstep, so
   // one counter indexes either video. Written out as timing.json next to the

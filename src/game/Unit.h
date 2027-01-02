@@ -134,6 +134,14 @@ struct SquadPlaybook {
   bool operator!=(const SquadPlaybook& o) const { return !(*this == o); }
 };
 
+// One drawn piece of a posed figure in world space: the unit sphere (rounded)
+// or the unit cube [0,1]^3 under `model`. The HUD frames figures and bodies by
+// the projected bounds of these.
+struct BodyShape {
+  glm::mat4 model{1.0f};
+  bool rounded = true;
+};
+
 struct Unit {
   int id = -1;
   Team team = Team::Blue;
@@ -248,6 +256,9 @@ struct Unit {
   // Grenade supply (Throw action): a Throw can only be planned while > 0;
   // committing a round with a Throw plan spends one (issue #349).
   int grenades = constants::kStartingGrenades;
+  // Presentation only: when alpha > 0 the figure's body is drawn in this
+  // color instead of its team's (the squad menu's green figures).
+  glm::vec4 bodyColorOverride{0.0f};
   PlannedAction plan;  // This figure's plan for the current/upcoming round commit.
   // Multi-action turns (issue #399). A turn is an ordered chain of actions
   // that play back to back inside the 5 s budget: `carry` (whatever the

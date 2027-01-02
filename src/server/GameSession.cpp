@@ -192,6 +192,7 @@ std::array<Json, 3> GameSession::RunRound() {
       const Team viewer = spectator ? Team::Blue : static_cast<Team>(ti);
       const TeamVisibility vis = game_.ComputeVisibility(viewer);
       Json list{Json::Array{}};
+      Json spooked{Json::Array{}};
       for (const Unit& u : units) {
         if (!spectator && !Visible(game_, viewer, u, vis)) continue;
         // [id,x,y,z,yaw,alive,moving,coverKind,coverBlend,coverYaw,
@@ -229,10 +230,16 @@ std::array<Json, 3> GameSession::RunRound() {
           }
         }
         list.Push(std::move(row));
+        // Spooked indicator (reactions), [id,kinds,alpha], only while shown.
+        if (u.spookedKinds != 0) {
+          spooked.Push(Json(Json::Array{Num(u.id), Num(u.spookedKinds),
+                                        Num(std::round(u.spookedAlpha * 100.0) / 100.0)}));
+        }
       }
       Json frame;
       frame.Set("t", Num(std::round(t * 100.0) / 100.0));
       frame.Set("u", std::move(list));
+      if (!spooked.AsArray().empty()) frame.Set("sp", std::move(spooked));
       // In-flight grenades, each [thrower,x,y,z] (issue #349). Fog: an enemy
       // grenade is sent to a team only while inside that team's FOV.
       size_t grenadeCount = 0;
@@ -295,6 +302,18 @@ std::array<Json, 3> GameSession::RunRound() {
           j.Set("team", net::TeamName(tr.team));
           j.Set("from", net::EncodeVec3(tr.from));
           j.Set("to", net::EncodeVec3(tr.to));
+          // Figures it near-missed (the reactions trigger; debug sphere),
+          // minus enemies this viewer can't see.
+          Json nearMiss{Json::Array{}};
+          const TeamVisibility vis = game_.ComputeVisibility(viewer);
+          for (int id : tr.nearMissIds) {
+            const Unit* u = game_.FindUnit(id);
+            if (!u) continue;
+            if (ti == kSpectatorSlot || u->team == viewer || vis.UnitVisible(id)) {
+              nearMiss.Push(Num(id));
+            }
+          }
+          if (!nearMiss.AsArray().empty()) j.Set("nm", std::move(nearMiss));
           tracers[ti].Push(std::move(j));
         }
       }

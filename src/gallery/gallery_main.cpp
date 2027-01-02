@@ -31,6 +31,8 @@
 
 namespace {
 
+constexpr int kStillWidth = 640;
+constexpr int kStillHeight = 360;
 constexpr int kInitialWindowWidth = 960;
 constexpr int kInitialWindowHeight = 720;
 
@@ -142,6 +144,18 @@ GALLERY_EXPORT unsigned gallery_building_variant_seed(int index, int variant) {
 GALLERY_EXPORT int gallery_building_variant_min() { return gallery::kMinBuildingVariants; }
 GALLERY_EXPORT void gallery_select_variant(int variant) { SelectVariant(variant); }
 GALLERY_EXPORT int gallery_selected_variant() { return g_state.variant; }
+// Draws one 16:9 still of the selected building in the Light (`light` != 0) or
+// Dark visual preset into the canvas. The host page must read the canvas back
+// in the same task; the next frame restores its size and draws over it.
+GALLERY_EXPORT void gallery_render_building_still(int light) {
+  if (!BuildingSelected()) return;
+  SDL_Window* window = SDL_GL_GetCurrentWindow();
+  SDL_SetWindowSize(window, kStillWidth, kStillHeight);
+  int width = 0, height = 0;
+  SDL_GL_GetDrawableSize(window, &width, &height);
+  g_mapView.RenderBuildingStill(
+      light != 0 ? gfx::VisualPreset::Light : gfx::VisualPreset::Dark, width, height);
+}
 GALLERY_EXPORT int gallery_selected() { return g_state.item; }
 GALLERY_EXPORT void gallery_set_playing(int playing) { g_state.playing = playing != 0; }
 GALLERY_EXPORT int gallery_playing() { return g_state.playing ? 1 : 0; }

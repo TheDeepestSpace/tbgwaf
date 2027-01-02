@@ -166,6 +166,10 @@
         padding: 4px 10px;
         cursor: pointer;
       }
+      /* Building stills in the game's Light and Dark presets. */
+      #buildingStills { display: none; gap: 8px; padding: 8px 12px; }
+      #buildingStills figure { flex: 1 1 0; min-width: 0; margin: 0; font-size: 12px; color: #9aa0a6; }
+      #buildingStills img { display: block; width: 100%; aspect-ratio: 16 / 9; border-radius: 6px; }
       #scrub { flex: 1 1 auto; }
       #timeLabel { font-size: 12px; color: #9aa0a6; width: 90px; text-align: right; }
       #hint {
@@ -202,6 +206,10 @@
           <button id="playBtn">Pause</button>
           <input id="scrub" type="range" min="0" max="1000" value="0" />
           <span id="timeLabel"></span>
+        </div>
+        <div id="buildingStills">
+          <figure><img alt="Light mode" /><figcaption>Light mode</figcaption></figure>
+          <figure><img alt="Dark mode" /><figcaption>Dark mode</figcaption></figure>
         </div>
         <div id="mapSeeds"><div class="grid"></div></div>
         <div id="blastShots"><div class="grid"></div></div>
@@ -397,6 +405,7 @@
           blastShotsEl.style.display = "block";
           buttons.forEach(function (b) { b.classList.remove("active"); });
           showVariants(-1);
+          showStills(-1);
           if (mapSeedsBtn) mapSeedsBtn.classList.remove("active");
           blastShotsBtn.classList.add("active");
         }
@@ -408,8 +417,23 @@
         var variantsEl = document.createElement("div");
         variantsEl.className = "variants";
         var variantButtons = [];
+        // Light and Dark mode stills of the selected building and seed. Each
+        // is drawn into the canvas and read back before the next frame.
+        var stillsEl = document.getElementById("buildingStills");
+        function showStills(i) {
+          var building = i >= 0 &&
+              mod.ccall("gallery_item_kind", "number", ["number"], [i]) === 3;
+          stillsEl.style.display = building ? "flex" : "none";
+          if (!building) return;
+          var images = stillsEl.querySelectorAll("img");
+          [1, 0].forEach(function (light, k) {
+            mod.ccall("gallery_render_building_still", null, ["number"], [light]);
+            images[k].src = canvasEl.toDataURL();
+          });
+        }
         function selectVariant(v) {
           mod.ccall("gallery_select_variant", null, ["number"], [v]);
+          showStills(mod.ccall("gallery_selected", "number", [], []));
           variantButtons.forEach(function (b, k) { b.classList.toggle("active", k === v); });
         }
         function showVariants(i) {
@@ -455,6 +479,7 @@
           mod.ccall("gallery_select", null, ["number"], [i]);
           buttons.forEach(function (b, k) { b.classList.toggle("active", k === i); });
           showVariants(i);
+          showStills(i);
         }
         select(0);
 

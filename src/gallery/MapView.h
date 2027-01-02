@@ -9,6 +9,7 @@
 #include "gallery/BuildingShowcase.h"
 #include "gfx/Camera.h"
 #include "gfx/SceneRenderer.h"
+#include "gfx/VisualPreset.h"
 
 namespace gallery {
 
@@ -21,7 +22,8 @@ namespace gallery {
 //   rotates, wheel zooms.
 // - Building items: one BuildingShowcase per kind and seed variant, in
 //   colour, the camera circling it once per loop; drag turns the orbit,
-//   wheel zooms.
+//   wheel zooms. Each also renders as single stills in the game's Light and
+//   Dark visual presets.
 //
 // The two keep separate scenes and cameras and share the renderer, so the
 // map modal opening over a selected building leaves it intact.
@@ -51,6 +53,9 @@ class MapView {
   // `t` / `duration`: loop time and length; the camera makes one full turn
   // per loop around the building.
   void RenderBuilding(double t, double duration, float dt, int width, int height);
+  // One frame of the selected building under the game's `preset`, from the
+  // initial framing: drag, zoom and the turntable don't apply.
+  void RenderBuildingStill(gfx::VisualPreset preset, int width, int height);
 
  private:
   gfx::SceneRenderer renderer_;

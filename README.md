@@ -585,7 +585,9 @@ parking garage): a real generated building cut out of its city
 circling it once per loop. Selecting a kind lists up to 20 seed variants (one
 building per city seed, near-duplicates skipped, the default pick first) to
 show how the kind randomizes; `tests/map_goldens/building_variants_*.png` pin
-them as contact sheets. The catalog, framing, and
+them as contact sheets. The page also shows one still of the selected building
+and seed in each of the game's Light and Dark visual presets, pinned per seed by
+the `_light` / `_dark` sheets. The catalog, framing, and
 renderer live in `src/gallery/GalleryScene.*`, shared verbatim between the
 web viewer (`src/gallery/gallery_main.cpp` + `web/gallery.html`) and a
 native interactive build, `build/tactics_gallery_app` (left/right switch item, up/down switch building

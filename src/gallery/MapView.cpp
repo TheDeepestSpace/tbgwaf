@@ -14,6 +14,16 @@ constexpr double kTwoPi = 6.28318530717958647692;
 // Three-quarter view: 35 degrees off the frontage, looking down a little.
 constexpr float kBuildingYawOffset = 0.6f;
 constexpr float kBuildingPitch = 0.41f;
+
+// The initial framing of a building: three-quarter front view.
+gfx::OrbitCamera BuildingCamera(const glm::vec3& focus, float frontYaw, float distance) {
+  gfx::OrbitCamera camera;
+  camera.target = focus;
+  camera.Rotate(frontYaw + kBuildingYawOffset - camera.Yaw(), kBuildingPitch - camera.Pitch());
+  camera.Zoom(distance - camera.TargetDistance());
+  camera.Update(1.0e3f);
+  return camera;
+}
 }  // namespace
 
 bool MapView::Init() { return renderer_.Init(); }
@@ -84,13 +94,8 @@ void MapView::ShowBuilding(tactics::BuildingKind kind, int variant) {
   it = buildings_.begin();
   building_ = it->game ? &*it : nullptr;
   buildingYaw_ = 0.0f;
-  buildingCamera_ = gfx::OrbitCamera();
   if (!building_) return;
-  buildingCamera_.target = building_->focus;
-  buildingCamera_.Rotate(building_->frontYaw + kBuildingYawOffset - buildingCamera_.Yaw(),
-                         kBuildingPitch - buildingCamera_.Pitch());
-  buildingCamera_.Zoom(building_->distance - buildingCamera_.TargetDistance());
-  buildingCamera_.Update(1.0e3f);
+  buildingCamera_ = BuildingCamera(building_->focus, building_->frontYaw, building_->distance);
 }
 
 void MapView::RotateBuilding(float dx, float dy) {
@@ -116,6 +121,16 @@ void MapView::RenderBuilding(double t, double duration, float dt, int width, int
   renderer_.RenderPane(*building_->game, tactics::Team::Blue, /*fogActive=*/false,
                        tactics::TeamVisibility{}, buildingCamera_, 0, 0, width, height, {}, 0,
                        gfx::RenderDebugOptions{});
+}
+
+void MapView::RenderBuildingStill(gfx::VisualPreset preset, int width, int height) {
+  if (!building_) return;
+  gfx::RenderDebugOptions debug;
+  gfx::ApplyVisualPreset(preset, gfx::kVisualPresetAoTier, &debug);
+  renderer_.RenderPane(
+      *building_->game, tactics::Team::Blue, /*fogActive=*/false, tactics::TeamVisibility{},
+      BuildingCamera(building_->focus, building_->frontYaw, building_->distance), 0, 0, width,
+      height, {}, 0, debug);
 }
 
 }  // namespace gallery

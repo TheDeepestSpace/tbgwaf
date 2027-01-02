@@ -227,6 +227,7 @@ if(EMSCRIPTEN)
     src/gfx/Camera.cpp
     src/gfx/AmbientOcclusion.cpp
     src/gfx/VoxelAo.cpp
+    src/gfx/VisualPreset.cpp
     src/gfx/SceneRenderer.cpp
     src/gfx/BuildingExterior.cpp
     src/gfx/StreetFixtureMesh.cpp

@@ -62,7 +62,7 @@ struct UrbanFeatures {
   // and raised rear-door platforms. On by default; Off keeps the walls bare
   // (and adds no stoop/platform walk surfaces).
   FeatureToggle facades{FeatureMode::On, 0.5f};
-  // Visual-only trees on sidewalk-only blocks. Auto behaves like On.
+  // Parks and solid trees on vacant blocks. Auto behaves like On.
   FeatureToggle trees{FeatureMode::On, 0.5f};
   // Exterior wall ladders (issue #559) on low buildings; see
   // MapGeneratorConfig::wallLadderChance. Auto behaves like On.

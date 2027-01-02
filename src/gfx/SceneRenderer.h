@@ -55,7 +55,7 @@ bool IsUnitVisibleForRender(const tactics::Unit& unit, tactics::Team viewingTeam
 // Local-only rendering toggles for the interactive app's debug panel. Not
 // game state: never synced. Visual scenarios opt in to individual settings.
 struct RenderDebugOptions {
-  // Existing golden suites pin the undecorated map; live rendering defaults on.
+  // Hide the park and tree layer for undecorated map views.
   bool disableTrees = false;
   bool disableFov = false;
   // Cover view (issue #292): style the movement frontier by cover kind (marks
@@ -446,6 +446,8 @@ class SceneRenderer {
   // (as caster and receiver), with no instancing or tree-specific shader.
   LitTriangleMesh treeMesh_;
   std::vector<tactics::TreeDecoration> treeKey_;
+  LitTriangleMesh lawnMesh_, pathMesh_, parkStoneMesh_;
+  std::vector<tactics::UrbanPark> parkKey_;
   // Distant-city prisms (issues #397/#398) baked into one static lit mesh
   // per prism kind (ground/road/building/deck/sidewalk), rebuilt when the
   // scene's continuation data changes (contents, not address).

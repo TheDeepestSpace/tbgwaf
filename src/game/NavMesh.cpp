@@ -487,6 +487,9 @@ void NavMesh::Build(const std::vector<Obstacle>& allObstacles, const NavRegion& 
   // surface routing (see BuildSurfaceCaches) proportional to the window, not
   // to every building interior on the map.
   walkSurfaces_.clear();
+  gates_.clear();
+  surfaceGates_.clear();
+  gateEdges_.clear();
   if (walkSurfaces) {
     std::vector<int> remap(walkSurfaces->size(), -1);
     for (size_t i = 0; i < walkSurfaces->size(); ++i) {
@@ -531,7 +534,82 @@ void NavMesh::Build(const std::vector<Obstacle>& allObstacles, const NavRegion& 
     paddedPolygonPad_.push_back(ObstaclePad(obstacle, agentRadius));
   }
   AddLowDeckBlockers(agentRadius);
+  BuildPolygonGrid();
   BuildGroundMesh(obstacles, region, agentRadius);
+}
+
+void NavMesh::BuildPolygonGrid() {
+  polyGrid_.clear();
+  polyGridAlways_.clear();
+  polyGridNx_ = polyGridNz_ = 0;
+  // PointInConvexPolygon's default tolerance, on the edge cross product.
+  constexpr float kTolerance = 1e-4f;
+  constexpr float kMaxInflate = 4.0f;
+  std::vector<glm::vec4> boxes(paddedPolygons_.size());  // Inflated (xMin, zMin, xMax, zMax).
+  std::vector<bool> boxed(paddedPolygons_.size(), false);
+  glm::vec2 lo(std::numeric_limits<float>::infinity()), hi(-std::numeric_limits<float>::infinity());
+  for (size_t p = 0; p < paddedPolygons_.size(); ++p) {
+    const std::vector<glm::vec2>& polygon = paddedPolygons_[p];
+    const size_t n = polygon.size();
+    if (n < 3) continue;  // Never contains anything.
+    // Each edge admits points up to tolerance / length outside it; at a
+    // corner of interior angle theta that grows to offset / sin(theta / 2).
+    float minEdge = std::numeric_limits<float>::infinity(), minHalfSin = 1.0f;
+    const float area = PolygonSignedArea(polygon);
+    glm::vec2 plo = polygon[0], phi = polygon[0];
+    for (size_t i = 0; i < n; ++i) {
+      const glm::vec2 v = polygon[i];
+      const glm::vec2 toPrev = polygon[(i + n - 1) % n] - v, toNext = polygon[(i + 1) % n] - v;
+      minEdge = std::min(minEdge, glm::length(toNext));
+      const float lp = glm::length(toPrev), ln = glm::length(toNext);
+      if (lp > 0.0f && ln > 0.0f) {
+        const float c = std::clamp(glm::dot(toPrev, toNext) / (lp * ln), -1.0f, 1.0f);
+        minHalfSin = std::min(minHalfSin, std::sqrt(std::max(0.0f, 0.5f * (1.0f - c))));
+      } else {
+        minHalfSin = 0.0f;
+      }
+      plo = glm::min(plo, v);
+      phi = glm::max(phi, v);
+      // The bound holds for convex outlines only; a reflex corner (the
+      // turn against the winding) goes on the always-checked list.
+      const float turn = toPrev.x * toNext.y - toPrev.y * toNext.x;
+      if (turn != 0.0f && (turn > 0.0f) == (area > 0.0f)) minHalfSin = 0.0f;
+    }
+    const float inflate = minEdge > 0.0f && minHalfSin > 0.0f
+                              ? kTolerance / minEdge / minHalfSin + 1e-3f
+                              : std::numeric_limits<float>::infinity();
+    if (!(inflate <= kMaxInflate)) {
+      polyGridAlways_.push_back(static_cast<int>(p));
+      continue;
+    }
+    boxes[p] = glm::vec4(plo - glm::vec2(inflate), phi + glm::vec2(inflate));
+    boxed[p] = true;
+    lo = glm::min(lo, glm::vec2(boxes[p].x, boxes[p].y));
+    hi = glm::max(hi, glm::vec2(boxes[p].z, boxes[p].w));
+  }
+  if (!(lo.x <= hi.x && lo.y <= hi.y)) return;  // Nothing boxed.
+  polyGridCell_ = std::max(2.0f, std::max(hi.x - lo.x, hi.y - lo.y) / 256.0f);
+  polyGridMinX_ = lo.x;
+  polyGridMinZ_ = lo.y;
+  polyGridNx_ = static_cast<int>(std::floor((hi.x - lo.x) / polyGridCell_)) + 1;
+  polyGridNz_ = static_cast<int>(std::floor((hi.y - lo.y) / polyGridCell_)) + 1;
+  polyGrid_.assign(static_cast<size_t>(polyGridNx_) * polyGridNz_, {});
+  const auto cellX = [&](float x) {
+    return std::clamp(static_cast<int>(std::floor((x - polyGridMinX_) / polyGridCell_)), 0,
+                      polyGridNx_ - 1);
+  };
+  const auto cellZ = [&](float z) {
+    return std::clamp(static_cast<int>(std::floor((z - polyGridMinZ_) / polyGridCell_)), 0,
+                      polyGridNz_ - 1);
+  };
+  for (size_t p = 0; p < paddedPolygons_.size(); ++p) {
+    if (!boxed[p]) continue;
+    for (int gz = cellZ(boxes[p].y); gz <= cellZ(boxes[p].w); ++gz) {
+      for (int gx = cellX(boxes[p].x); gx <= cellX(boxes[p].z); ++gx) {
+        polyGrid_[static_cast<size_t>(gz) * polyGridNx_ + gx].push_back(static_cast<int>(p));
+      }
+    }
+  }
 }
 
 void NavMesh::BuildGroundMesh(const std::vector<Obstacle>& obstacles, const NavRegion& region,
@@ -1336,6 +1414,14 @@ ReachField NavMesh::ComputeReachField(const glm::vec3& start, float budget, floa
     CornerTree corners;
   };
   std::vector<Approach> approaches;
+  // Gate-graph reach of every surface landing (see GateReach); the slack
+  // keeps float rounding in the path sums from ever tipping a real winner.
+  constexpr float kGateSlack = 1e-3f;
+  std::vector<std::vector<float>> landingGates(surfaceLandings.size());
+  for (size_t l = 0; l < surfaceLandings.size(); ++l) {
+    const Landing& landing = surfaceLandings[l];
+    landingGates[l] = GateReach(landing.surface, landing.exit, budget - landing.cost + kGateSlack);
+  }
   for (int iz = 0; iz < field.nz; ++iz) {
     for (int ix = 0; ix < field.nx; ++ix) {
       const int idx = iz * field.nx + ix;
@@ -1409,13 +1495,25 @@ ReachField NavMesh::ComputeReachField(const glm::vec3& start, float budget, floa
             found = true;
           }
         }
-        for (const Landing& landing : surfaceLandings) {
+        for (size_t l = 0; l < surfaceLandings.size(); ++l) {
+          const Landing& landing = surfaceLandings[l];
           if (found && landing.cost >= distance) break;  // Cheapest first.
           const float bound = landing.cost + glm::distance(landing.exit, goal);
           if (bound > budget || (found && bound >= distance)) continue;
+          if (landing.surface != surface && !landingGates[l].empty()) {
+            // Through the gates to this patch: still a lower bound, but one
+            // that counts the way round to the stairs (issue #585).
+            const float through = landing.cost +
+                                  GateBound(landingGates[l], surface, glm::vec2(x, z)) -
+                                  kGateSlack;
+            if (through > budget || (found && through >= distance)) continue;
+          }
           if (!FindSurfacePath(landing.surface, landing.exit, surface, goal, &path)) continue;
-          if (surfaceRouteBlocked(path, landing.cost)) continue;
           const float cost = landing.cost + pathLength(path);
+          // The dodge sweep is the expensive part: only for a route that wins.
+          // (A loser over budget leaves the node out either way.)
+          if (cost > budget || (found && cost >= distance)) continue;
+          if (surfaceRouteBlocked(path, landing.cost)) continue;
           if (!found || cost < distance) distance = cost;
           found = true;
         }
@@ -1574,8 +1672,28 @@ ReachField NavMesh::ComputeReachField(const glm::vec3& start, float budget, floa
 bool NavMesh::IsWalkable(float x, float z) const {
   if (!polygonMode_) return FindCellContaining(x, z) >= 0;
   if (x < region_.xMin || x > region_.xMax || z < region_.zMin || z > region_.zMax) return false;
-  for (const auto& polygon : paddedPolygons_) {
-    if (PointInConvexPolygon({x, z}, polygon)) return false;
+  if (std::isnan(x) || std::isnan(z)) {  // The tolerance test admits NaN anywhere.
+    for (const auto& polygon : paddedPolygons_) {
+      ++walkablePolygonTests_;
+      if (PointInConvexPolygon({x, z}, polygon)) return false;
+    }
+    return true;
+  }
+  for (int p : polyGridAlways_) {
+    ++walkablePolygonTests_;
+    if (PointInConvexPolygon({x, z}, paddedPolygons_[p])) return false;
+  }
+  // Outside every inflated box nothing can contain the point.
+  const float gx = std::floor((x - polyGridMinX_) / polyGridCell_);
+  const float gz = std::floor((z - polyGridMinZ_) / polyGridCell_);
+  if (polyGrid_.empty() || !(gx >= 0.0f && gz >= 0.0f && gx < polyGridNx_ && gz < polyGridNz_)) {
+    return true;
+  }
+  const std::vector<int>& cell =
+      polyGrid_[static_cast<size_t>(gz) * polyGridNx_ + static_cast<size_t>(gx)];
+  for (int p : cell) {
+    ++walkablePolygonTests_;
+    if (PointInConvexPolygon({x, z}, paddedPolygons_[p])) return false;
   }
   return true;
 }
@@ -1790,8 +1908,138 @@ glm::vec3 SurfaceTransition(const WalkSurface& a, const WalkSurface& b) {
 }
 }  // namespace
 
+namespace {
+
+float PointSegmentXZ(glm::vec2 p, glm::vec2 a, glm::vec2 b) {
+  const glm::vec2 d = b - a;
+  const float length2 = glm::dot(d, d);
+  const float t = length2 > 1e-12f ? std::clamp(glm::dot(p - a, d) / length2, 0.0f, 1.0f) : 0.0f;
+  return glm::length(p - (a + d * t));
+}
+
+float SegmentSegmentXZ(glm::vec2 a, glm::vec2 b, glm::vec2 c, glm::vec2 d) {
+  const auto cross = [](glm::vec2 u, glm::vec2 v) { return u.x * v.y - u.y * v.x; };
+  const float d1 = cross(b - a, c - a), d2 = cross(b - a, d - a);
+  const float d3 = cross(d - c, a - c), d4 = cross(d - c, b - c);
+  if (((d1 > 0.0f && d2 < 0.0f) || (d1 < 0.0f && d2 > 0.0f)) &&
+      ((d3 > 0.0f && d4 < 0.0f) || (d3 < 0.0f && d4 > 0.0f))) {
+    return 0.0f;  // Proper crossing.
+  }
+  return std::min(std::min(PointSegmentXZ(a, c, d), PointSegmentXZ(b, c, d)),
+                  std::min(PointSegmentXZ(c, a, b), PointSegmentXZ(d, a, b)));
+}
+
+using GatePieces = std::vector<std::pair<glm::vec2, glm::vec2>>;
+
+float GateDistance(const GatePieces& g, glm::vec2 p) {
+  float best = std::numeric_limits<float>::infinity();
+  for (const auto& [a, b] : g) best = std::min(best, PointSegmentXZ(p, a, b));
+  return best;
+}
+
+float GateDistance(const GatePieces& g, const GatePieces& h) {
+  float best = std::numeric_limits<float>::infinity();
+  for (const auto& [a, b] : g) {
+    for (const auto& [c, d] : h) best = std::min(best, SegmentSegmentXZ(a, b, c, d));
+  }
+  return best;
+}
+
+}  // namespace
+
+void NavMesh::BuildSurfaceGates() {
+  gates_.clear();
+  surfaceGates_.assign(walkSurfaces_.size(), {});
+  gateEdges_.clear();
+  const int n = static_cast<int>(walkSurfaces_.size());
+  std::vector<std::pair<int, int>> pairs;
+  for (int a = 0; a < n; ++a) {
+    for (int b : walkSurfaces_[a].neighbors) {
+      if (b < 0 || b >= n || b == a) continue;
+      pairs.emplace_back(std::min(a, b), std::max(a, b));
+    }
+  }
+  std::sort(pairs.begin(), pairs.end());
+  pairs.erase(std::unique(pairs.begin(), pairs.end()), pairs.end());
+  const auto xz = [](glm::vec3 p) { return glm::vec2(p.x, p.z); };
+  for (const auto& [a, b] : pairs) {
+    // Everywhere FindRoutePath / FindSurfacePath may cross from one to the
+    // other, in either direction: the shared seam (whole, before the
+    // doorway inset), a partial seam, and the pinned transition points.
+    SurfaceGate gate;
+    const WalkSurface& sa = walkSurfaces_[a];
+    const WalkSurface& sb = walkSurfaces_[b];
+    for (const auto& [u, v] : {std::pair{&sa, &sb}, std::pair{&sb, &sa}}) {
+      const glm::vec2 t = xz(SurfaceTransition(*u, *v));
+      gate.pieces.emplace_back(t, t);
+      std::vector<glm::vec2> shared;
+      for (const glm::vec3& uv : u->vertices) {
+        for (const glm::vec3& vv : v->vertices) {
+          if (glm::distance(uv, vv) < 1e-3f) shared.push_back(xz((uv + vv) * 0.5f));
+        }
+      }
+      if (shared.size() == 2) gate.pieces.emplace_back(shared[0], shared[1]);
+      glm::vec2 s0, s1;
+      if (PartialSharedSeam(*u, *v, &s0, &s1)) gate.pieces.emplace_back(s0, s1);
+    }
+    surfaceGates_[a].push_back(static_cast<int>(gates_.size()));
+    surfaceGates_[b].push_back(static_cast<int>(gates_.size()));
+    gates_.push_back(std::move(gate));
+  }
+  gateEdges_.resize(gates_.size());
+  for (const std::vector<int>& around : surfaceGates_) {
+    for (size_t i = 0; i < around.size(); ++i) {
+      for (size_t j = i + 1; j < around.size(); ++j) {
+        const float d = GateDistance(gates_[around[i]].pieces, gates_[around[j]].pieces);
+        gateEdges_[around[i]].emplace_back(around[j], d);
+        gateEdges_[around[j]].emplace_back(around[i], d);
+      }
+    }
+  }
+}
+
+std::vector<float> NavMesh::GateReach(int surface, glm::vec3 from, float cutoff) const {
+  if (surfaceGates_.size() != walkSurfaces_.size() || surface < 0 ||
+      static_cast<size_t>(surface) >= surfaceGates_.size()) {
+    return {};
+  }
+  const float inf = std::numeric_limits<float>::infinity();
+  std::vector<float> reach(gates_.size(), inf);
+  using Entry = std::pair<float, int>;
+  std::priority_queue<Entry, std::vector<Entry>, std::greater<Entry>> open;
+  for (int g : surfaceGates_[surface]) {
+    const float d = GateDistance(gates_[g].pieces, glm::vec2(from.x, from.z));
+    if (d <= cutoff && d < reach[g]) {
+      reach[g] = d;
+      open.push({d, g});
+    }
+  }
+  while (!open.empty()) {
+    const auto [d, g] = open.top();
+    open.pop();
+    if (d > reach[g]) continue;
+    for (const auto& [next, edge] : gateEdges_[g]) {
+      const float nd = d + edge;
+      if (nd <= cutoff && nd < reach[next]) {
+        reach[next] = nd;
+        open.push({nd, next});
+      }
+    }
+  }
+  return reach;
+}
+
+float NavMesh::GateBound(const std::vector<float>& reach, int surface, glm::vec2 goal) const {
+  float best = std::numeric_limits<float>::infinity();
+  for (int g : surfaceGates_[surface]) {
+    if (std::isfinite(reach[g])) best = std::min(best, reach[g] + GateDistance(gates_[g].pieces, goal));
+  }
+  return best;
+}
+
 bool NavMesh::FindSurfacePath(int startSurface, glm::vec3 start, int goalSurface,
                               glm::vec3 goal, std::vector<glm::vec3>* outPath) const {
+  ++surfacePathSearches_;
   outPath->clear();
   if (startSurface < 0 || goalSurface < 0 ||
       static_cast<size_t>(startSurface) >= walkSurfaces_.size() ||

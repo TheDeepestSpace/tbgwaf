@@ -605,6 +605,7 @@ void NavMesh::PrepareTraversals(const std::vector<Obstacle>& obstacles, glm::vec
   routeOrigin_ = start;
   routeSpeed_ = speed;
   if (spans_.empty() || speed <= 0.0f) return;
+  BuildSurfaceGates();
   // Dijkstra over directed spans, crossing each at its nearest point. This
   // picks which crossings chain together; FindMovePath then slides them.
   using Entry = std::pair<float, int>;

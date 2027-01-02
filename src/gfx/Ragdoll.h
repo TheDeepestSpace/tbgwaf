@@ -134,4 +134,48 @@ RagdollGun SampleRagdollGun(const tactics::Unit& unit);
 // round freezes mid-air and resumes (same state) in the next one.
 RagdollPose SampleRagdoll(const tactics::Unit& unit);
 
+// Soft joint limits (issue #558). Each limit is one angle of the pose,
+// measured in the torso frame (front, up, right from the neck, pelvis and
+// shoulders), with an anatomical range. Approaching an end of its range the
+// joint's angular speed is damped harder and harder, so motion slows into the
+// limit and stops there. A joint forced past its end (by a wall, the floor,
+// another body part) is turned back a bounded amount per solver pass, so a
+// hard impact can overshoot briefly but the pose comes back into range.
+// `enforced` is false for the spine: the torso is a cross-braced rigid
+// frame, so its twist/tilt can only be monitored.
+struct RagdollJointLimit {
+  const char* name;
+  float lo, hi;  // Radians.
+  bool enforced;
+};
+int RagdollJointLimitCount();
+RagdollJointLimit RagdollJointLimitInfo(int index);
+float RagdollJointAngle(const RagdollPose& pose, int index);  // Radians.
+
+// Self-collision volumes (issue #558): capsules a-b swept by `radius` (a == b
+// is a sphere) sized to the drawn skin -- head sphere, the torso ellipsoid as
+// two side-by-side capsules, upper arms, forearms (to the hand), thighs and
+// shins (to the foot), plus elbow and knee balls that stand in for those
+// bones against the torso (an upper arm or thigh shares its shoulder/hip
+// with the torso, so the bone itself is skipped there). Pairs that share a
+// joint are not collided. `slack` is how far a pair may overlap: its
+// bind-pose overlap (the doll's arms hang partly inside its torso shell), or
+// for the head against the arms the gap between the drawn head sphere and
+// the head's core.
+// A fall starting with a pair overlapping deeper than that (the animated pose
+// at the hit) separates gradually: that pair's allowance shrinks from the
+// starting overlap at kRagdollSelfSlackDecay m/s.
+struct RagdollVolume {
+  glm::vec3 a, b;
+  float radius;
+};
+struct RagdollVolumePair {
+  int p, q;
+  float slack;
+};
+constexpr float kRagdollSelfSlackDecay = 0.6f;
+int RagdollVolumeCount();
+RagdollVolume RagdollVolumeAt(const RagdollPose& pose, int index);
+const std::vector<RagdollVolumePair>& RagdollSelfCollisionPairs();
+
 }  // namespace gfx

@@ -1,5 +1,5 @@
 name: ladder_section_falls
-tags: [destruction, ladder, bomb]
+tags: [physics, destruction, ladder, bomb]
 description: >
   Issue #559: ladder sections are rigid metal, bolted to their own storey of wall. A bomb
   takes out the wall behind the second storey: that section lets go and falls whole (it never

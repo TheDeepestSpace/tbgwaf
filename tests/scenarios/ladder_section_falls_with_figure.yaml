@@ -1,5 +1,5 @@
 name: ladder_section_falls_with_figure
-tags: [destruction, ladder, bomb]
+tags: [physics, destruction, ladder, bomb]
 description: >
   Issue #559: a figure parked on a ladder section rides it down when the wall behind it goes.
   Blue0 stops on the rungs at 3.9 m (the second storey's section); next turn a bomb takes that

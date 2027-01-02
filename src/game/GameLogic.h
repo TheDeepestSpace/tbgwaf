@@ -525,10 +525,63 @@ class GameLogic {
     int round = -1;
     bool firedAtUs = false;  // The enemy has shot at this team from around here.
     int firedRound = -1;     // Round of the latest such shot.
+    // Latest actual *sighting* (shots excluded), for the HUD warning marker.
+    glm::vec3 seenPosition{0.0f};
+    int seenRound = -1;
+    bool seenDead = false;  // The sighting showed the figure dead.
   };
   static constexpr int kContactMemoryRounds = 8;
   // Newest contact with `enemyId` no older than kContactMemoryRounds, if any.
   std::optional<LastContact> LastKnownContact(Team viewingTeam, int enemyId) const;
+
+  // HUD warning triangle at an opponent's last-seen spot (issue #491). One per
+  // opponent figure seen at least once. Turn counting: the turn it was seen in
+  // does not count; the marker stays through the end of the next
+  // kWarningTurns turns, then fades over kGhostFadeDuration and is dropped.
+  // A new sighting moves it and resets that timer. Dropped at once for a
+  // figure confirmed dead (seen dead, or dead while `visibility` shows it;
+  // null `visibility` = fog off, every figure counts as seen).
+  static constexpr int kWarningTurns = 2;
+  struct OpponentWarning {
+    int unitId = -1;
+    glm::vec3 position{0.0f};
+    float alpha = 1.0f;  // 0..1, < 1 while fading out.
+  };
+  // While the opponent is in view (`visibility` shows it, or null = fog off)
+  // the marker follows the live figure every frame; once out of view it stays
+  // at the last sighting.
+  std::vector<OpponentWarning> OpponentWarnings(
+      Team viewingTeam, const tactics::TeamVisibility* visibility = nullptr) const;
+
+  // Where a downed figure's body is and whether `viewer` sees it. The body is
+  // a render-side ragdoll (gfx::SampleRagdoll) that can fall far from the kill
+  // spot (off a wall, a deck, a cable), so the renderer-aware code installs a
+  // locator once per process (gfx::InstallRagdollBodyLocator). Without one, the
+  // body is at the kill spot minus any drop, seen when the unit is.
+  struct BodySighting {
+    bool visible = false;
+    glm::vec3 position{0.0f};  // Lowest point of the body (where it rests).
+    std::vector<BodyShape> shapes;  // The posed body; empty without a locator.
+  };
+  using BodyLocator = std::function<BodySighting(const GameLogic& game, const Unit& body,
+                                                 Team viewer, const TeamVisibility& visibility)>;
+  static void SetBodyLocator(BodyLocator locator);
+  BodySighting LocateBody(const Unit& body, Team viewer, const TeamVisibility& visibility) const;
+
+  // Dead-figure marks (X'd tracker rectangles), for `viewingTeam`'s HUD. Own
+  // dead figures are marked on their body. A dead opponent is marked only
+  // once the team has seen the body, frozen at the pose it was last seen in
+  // (mid-fall included) until the game ends; it changes only when a teammate
+  // sees the body again. The mark outlives the unit data: a networked client
+  // is told nothing about a figure out of view, body or not. Null
+  // `visibility` = fog off: every dead opponent is marked on its body.
+  struct DeadMark {
+    int unitId = -1;
+    glm::vec3 position{0.0f};
+    std::vector<BodyShape> shapes;
+  };
+  std::vector<DeadMark> DeadMarks(Team viewingTeam,
+                                  const tactics::TeamVisibility* visibility = nullptr) const;
 
   // Opacity (0..1) of a ghost or tracer stamped `at` seconds into the turn.
   // Fully opaque while the turn executes; once it ends, each item fades over
@@ -566,6 +619,8 @@ class GameLogic {
   // Executing, yet still needs its own memory built from imported state).
   void UpdateSightingMemory(float dtSeconds);
   void ResetSightingMemory();
+  // Forgets the seen bodies only (a replay rewinding to before a death).
+  void ResetDeadMarks();
   // Drops the remembered ghosts and re-arms the fade clocks from the current
   // mode (used when a replay seeks to another frame). With `keepFading`
   // (replay mode, seeking forward) the current ghosts/bullets are kept so
@@ -701,6 +756,15 @@ class GameLogic {
   // Fog rule for grenades: an enemy grenade is shown/sent to a team only
   // while the grenade itself is inside that team's FOV.
   bool GrenadePointVisibleTo(Team team, const glm::vec3& position) const;
+  // The in-flight grenades `viewingTeam`'s HUD marks: all of its own, plus an
+  // enemy's only while one of its figures sees it (every one when `fogActive`
+  // is false). `warning` marks an enemy's. Gone as soon as it detonates.
+  struct GrenadeMarker {
+    int thrower = -1;
+    glm::vec3 position{0.0f};
+    bool warning = false;
+  };
+  std::vector<GrenadeMarker> GrenadeMarkers(Team viewingTeam, bool fogActive = true) const;
 
   // Friendly fire config flag: when off, same-team figures are transparent
   // to the free-aim ballistic trace. On by default.
@@ -1474,6 +1538,9 @@ class GameLogic {
   float fadeClock_ = 0.0f;  // Seconds since the last turn finished executing.
   std::vector<bool> sightedLastFrame_[2];
   std::vector<float> sightingTimer_[2];
+  // Last spot each team saw each dead opponent's body; indexed [team][id].
+  std::vector<std::optional<DeadMark>> deadMarks_[2];
+  void UpdateDeadMarks(Team viewer, const TeamVisibility& visibility);
   std::vector<glm::vec3> lastUnitPosition_;  // Previous frame's position per unit id.
   bool hasLastUnitPosition_ = false;
 };

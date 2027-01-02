@@ -1,5 +1,7 @@
 #include "gfx/FigureRig.h"
 
+#include "gfx/FigureSkin.h"
+
 #include "game/Cover.h"
 #include "gfx/FigureDimensions.h"
 #include "gfx/Ragdoll.h"
@@ -1320,11 +1322,16 @@ FigurePose BuildFigurePose(const Unit& unit) {
   return RagdollActive(unit) ? FromRagdoll(unit, pose) : pose;
 }
 
+static glm::vec4 BodyColorOf(const Unit& unit) {
+  if (unit.bodyColorOverride.a > 0.0f) return unit.bodyColorOverride;
+  return unit.team == Team::Blue ? glm::vec4(0.2f, 0.45f, 0.95f, 1.0f)
+                                 : glm::vec4(0.9f, 0.25f, 0.22f, 1.0f);
+}
+
 Figure BuildFigure(const Unit& unit) {
   Figure result;
   result.world = BuildFigurePose(unit).World();
-  result.color = unit.team == Team::Blue ? glm::vec4(0.2f, 0.45f, 0.95f, 1.0f)
-                                         : glm::vec4(0.9f, 0.25f, 0.22f, 1.0f);
+  result.color = BodyColorOf(unit);
   auto& parts = result.attachments;
   parts.reserve(18);
   AppendWeapon(&parts, result.world[Weapon], unit.weapon);
@@ -1338,6 +1345,38 @@ Figure BuildFigure(const Unit& unit) {
   }
   if (unit.carryingFlag) AppendFlag(&parts, result.world[Back], 0.6f, false);
   return result;
+}
+
+std::vector<tactics::BodyShape> FigureShapes(const Unit& unit) {
+  const Figure figure = BuildFigure(unit);
+  // The skinned body: one world box around the vertices of each dominant bone.
+  const BoneMatrices skin = SkinMatrices(figure.world);
+  std::array<tactics::AABB, BoneCount> bounds;
+  bounds.fill({glm::vec3(1e9f), glm::vec3(-1e9f)});
+  for (const SkinVertex& vertex : GetFigureSkin().vertices) {
+    tactics::AABB& box = bounds[vertex.bones[vertex.weights.y > vertex.weights.x ? 1 : 0]];
+    const glm::vec3 p = SkinPosition(vertex, skin);
+    box.min = glm::min(box.min, p);
+    box.max = glm::max(box.max, p);
+  }
+  std::vector<tactics::BodyShape> shapes;
+  for (const tactics::AABB& box : bounds) {
+    if (box.min.x > box.max.x) continue;
+    shapes.push_back({glm::scale(glm::translate(glm::mat4(1.0f), box.min), box.max - box.min),
+                      /*rounded=*/false});
+  }
+  // The attachments, weapon first (BuildFigure's order).
+  size_t first = 0;
+  if (RagdollActive(unit) && SampleRagdollGun(unit).dropped) {
+    FigureParts weapon;
+    AppendWeapon(&weapon, figure.world[Weapon], unit.weapon);
+    first = weapon.size();
+  }
+  for (size_t i = first; i < figure.attachments.size(); ++i) {
+    const FigurePart& part = figure.attachments[i];
+    shapes.push_back({part.model, part.primitive == FigurePrimitive::Rounded});
+  }
+  return shapes;
 }
 
 FigurePose BuildFigureRestPose(const Unit& unit) {

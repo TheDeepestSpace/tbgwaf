@@ -29,7 +29,7 @@ script:
   - action: pass
     actor: 1
   - action: commit
-  - assert: {unit: 0, position: [0, 2.43, -0.55], tolerance: 0.1, comment: On the rungs, facing the wall}
+  - assert: {unit: 0, position: [0, 2.43, -0.55], tolerance: 0.1, comment: "On the rungs, facing the wall"}
   - action: pass
     actor: 0
   - action: pass

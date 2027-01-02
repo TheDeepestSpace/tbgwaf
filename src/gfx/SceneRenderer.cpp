@@ -519,7 +519,13 @@ vec3 BevelNormal(vec3 n) {
   return normalize(mix(n, world, uBevelStrength));
 }
 
-float ComputeShadow(vec3 normal) {
+// `normal` is the shading normal (the terminator must match the diffuse
+// term); `surface` is the rasterized triangle's own normal, which is what
+// the depth map holds and so what the slope-scaled bias must follow.
+// They differ on smooth-shaded meshes: tree canopies carry radial normals
+// from the crown's center, so a lobe facet steep to the sun was biased as
+// if it faced it and self-shadowed in speckles (issue #576).
+float ComputeShadow(vec3 normal, vec3 surface) {
   if (uDisableShadows != 0) return 0.0;
   // A face turned away from the sun is in its own shadow whatever the map
   // says. The slope-scaled bias below is at its largest there, so the map
@@ -542,7 +548,7 @@ float ComputeShadow(vec3 normal) {
   // surfaces and their simplified shadow casters (solid walls behind
   // recessed facades, prop depth proxies). Neither depends on the map's
   // size or the light depth range.
-  float cosTheta = clamp(facing, 0.0, 1.0);
+  float cosTheta = clamp(dot(surface, -uLightDir), 0.0, 1.0);
   float tanTheta = min(sqrt(1.0 - cosTheta * cosTheta) / max(cosTheta, 1e-3), 6.0);
   float biasMeters = max(uShadowTexelMeters * (1.0 + 1.5 * tanTheta),
                          0.05 + 0.15 * (1.0 - cosTheta));
@@ -630,6 +636,10 @@ void main() {
   vec3 viewDir = normalize(uViewPos - vWorldPos);
   if (dot(normal, viewDir) < 0.0) normal = -normal;
   if (dot(face, viewDir) < 0.0) face = -face;
+  // Flat triangle normal from screen-space derivatives (taken here, in
+  // uniform control flow), turned to the side `face` is on.
+  vec3 surface = normalize(cross(dFdx(vWorldPos), dFdy(vWorldPos)));
+  if (dot(surface, face) < 0.0) surface = -surface;
   // Alpha tags see-through geometry for its outline-only pass: 0.75 the
   // faded shell, 0.5 the pronounced interior, 0.625 an interior surface at
   // the shell's opacity, 0.375 a stair seen through a floor slab
@@ -648,7 +658,7 @@ void main() {
   vec3 bumped = BrickRelief(face, normal, cavity);
 
   float diffuse = max(dot(uNpr != 0 ? normal : bumped, -uLightDir), 0.0);
-  float shadow = ComputeShadow(face);
+  float shadow = ComputeShadow(face, surface);
   const float kAmbient = 0.35;
   float lit = kAmbient + (1.0 - shadow) * diffuse * 0.65;
   // Masonry finishes (FacadeColor) or the flat colour, plus water streaks.
@@ -698,7 +708,7 @@ void main() {
       return;
     }
     // Optional sun shadows (debug sliders; 0 skips the shadow-map lookup).
-    float shadowAtten = uThermalShadow > 0.0 ? ComputeShadow(face) * uThermalShadow : 0.0;
+    float shadowAtten = uThermalShadow > 0.0 ? ComputeShadow(face, surface) * uThermalShadow : 0.0;
     float sunShade = (1.0 - shadowAtten) * FadedAoShade();
     float heat;
     float skyFacing = clamp(bumped.y, 0.0, 1.0);

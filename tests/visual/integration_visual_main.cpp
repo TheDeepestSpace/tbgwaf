@@ -35,6 +35,7 @@
 #include <GLES3/gl3.h>
 #include <backends/imgui_impl_opengl3.h>
 #include <imgui.h>
+#include <imgui_internal.h>
 #include <signal.h>
 #include <unistd.h>
 #include <yaml-cpp/yaml.h>
@@ -257,6 +258,11 @@ struct Actor {
   // My games card thumbnails (GL textures), one per list row, re-rendered
   // when the row's id / round / finished flag changes.
   tactics::ui::ThumbnailCache thumbs;
+  // Squad screen: the figure preview (as the app renders it), the squad it
+  // shows, and the figure whose dropdown is drawn open during a `squad` pick.
+  GLuint squadPreview = 0;
+  std::string squadPreviewKey;
+  int openFigure = -1;
   ui::HudLayout hud;
   tactics::ui::MenuLayout menu;
   // Per-frame samples (index = global frame).
@@ -430,6 +436,45 @@ class Recorder : public RunnerHooks {
     return true;
   }
 
+  // A gun pick: the cursor opens the figure's dropdown, then moves to the gun.
+  void OnSquadPick(App& a, int figure, tactics::WeaponType weapon) override {
+    Actor* actor = Find(a);
+    if (!actor) return;
+    actor->dirty = true;
+    Emit(1);  // Lays the screen out before the cursor moves in.
+    const std::string combo = "Figure " + std::to_string(figure + 1);
+    if (const auto* b = actor->menu.Find(combo)) Click(*actor, b->x, b->y);
+    actor->openFigure = figure;
+    actor->dirty = true;
+    Emit(1);  // The dropdown opens.
+    if (const auto* e = actor->menu.Find(tactics::WeaponLabel(weapon))) Click(*actor, e->x, e->y);
+    actor->openFigure = -1;
+    actor->dirty = true;
+  }
+
+  // The pick is queued, not yet acknowledged: the new gun and "Saving...".
+  void OnSquadChanged(App& a) override {
+    Actor* actor = Find(a);
+    if (!actor) return;
+    actor->dirty = true;
+    Emit(kHoldFrames / 2);
+  }
+
+  bool CheckSquadShown(App& a, std::string* why) override {
+    Actor* actor = Find(a);
+    if (!actor) {
+      *why = "the Squad screen is not on screen";
+      return false;
+    }
+    Render(*actor);  // The screen as drawn now (also refreshes actor->menu).
+    actor->dirty = true;
+    if (!actor->menu.Find("Figure 1")) {
+      *why = "the Squad screen still shows \"Loading...\" (no gun dropdowns drawn)";
+      return false;
+    }
+    return true;
+  }
+
   void OnPlaybackTick() override {
     for (auto& actor : actors_) {
       if (actor->app->remote && actor->app->screen == flow::State::Gameplay) actor->dirty = true;
@@ -445,6 +490,8 @@ class Recorder : public RunnerHooks {
               std::vector<std::string>* failures_out) {
     for (auto& actor : actors_) {
       if (!actor->encoder.Close()) ok_ = false;
+      if (actor->squadPreview) glDeleteTextures(1, &actor->squadPreview);
+      actor->squadPreview = 0;
     }
     if (!ok_) failures_out->push_back("recording error: a video could not be encoded");
     const std::vector<std::string>& failures = *failures_out;
@@ -577,6 +624,29 @@ class Recorder : public RunnerHooks {
   void Render(Actor& actor) {
     App& a = *actor.app;
     const int w = options_.width, h = options_.height;
+    // The Squad screen, as the app builds it: the squad client's state plus
+    // the figure preview (re-rendered when the guns change).
+    tactics::ui::SquadMenu squad;
+    if (!actor.notOpen && a.screen == flow::State::Squad) {
+      squad.squad = a.squad.squad();
+      squad.loaded = a.squad.loaded();
+      squad.saved = a.squad.saved();
+      if (!a.squad.lastError().empty()) squad.status = "Server: " + a.squad.lastError();
+      if (squad.loaded) {
+        std::string key;
+        for (const tactics::FigureLoadout& f : squad.squad.figures) key += std::string(tactics::WeaponId(f.weapon)) + ",";
+        if (key != actor.squadPreviewKey || actor.squadPreview == 0) {
+          gfx::RenderDebugOptions options = debug_;
+          options.stats = nullptr;
+          tactics::ui::RenderSquadPreview(renderer_, squad.squad, &actor.squadPreview, options);
+          actor.squadPreviewKey = key;
+        }
+      }
+      squad.previewTexture = actor.squadPreview;
+      squad.openFigure = actor.openFigure;
+    }
+    // One ImGui context films every actor: drop another actor's open dropdown.
+    if (GImGui->OpenPopupStack.Size > 0) ImGui::ClosePopupToLevel(0, false);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glViewport(0, 0, w, h);
     glClearColor(0.07f, 0.08f, 0.10f, 1.0f);
@@ -692,7 +762,7 @@ class Recorder : public RunnerHooks {
         room.error = a.error;
         uint32_t seed = 1;
         tactics::ui::DrawMenu(a.screen, w, h, &seed, /*onlineAvailable=*/true, &room, nullptr,
-                              &games, &actor.menu);
+                              &games, &squad, &actor.menu);
       }
       Badge(actor);
     };

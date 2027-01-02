@@ -633,6 +633,58 @@ void TestSlopedRails() {
   CHECK(!Bevels(vertices, indices, bevel, {4, 3.9f, 0}, kFront));
 }
 
+
+// An enterable building's windowed wall (PR #510 review): full-height piers
+// with flush spandrel slabs between them under, between and over the
+// windows. The pier's jamb edge bevels beside each window only; where a
+// spandrel continues the wall it is a seam and stays hard.
+void TestWindowPierSeams() {
+  tactics::Scene scene;
+  scene.obstacles.push_back(Box({0, 0, 0}, {0.4f, 6.4f, 0.3f}));          // Pier.
+  scene.obstacles.push_back(Box({0.4f, 0, 0}, {2.0f, 0.4f, 0.3f}));       // Under window 1.
+  scene.obstacles.push_back(Box({0.4f, 2.8f, 0}, {2.0f, 3.6f, 0.3f}));    // Between.
+  scene.obstacles.push_back(Box({0.4f, 6.0f, 0}, {2.0f, 6.4f, 0.3f}));    // Over window 2.
+  scene.obstacles.push_back(Box({2.0f, 0, 0}, {2.4f, 6.4f, 0.3f}));       // Next pier.
+  const auto blocks = Classified(scene);
+  const gfx::BevelBlock& pier = blocks[0];
+  // The open stretches of the pier's front jamb edge, as segments.
+  const auto exposedAt = [&](float y) {
+    for (const gfx::BevelFace& f : pier.faces) {
+      if (glm::dot(f.normal, kFront) < 0.999f) continue;
+      for (const gfx::BevelEdge& e : f.edges) {
+        if (!e.exposed || std::fabs(e.a.x - 0.4f) > 1e-3f || std::fabs(e.b.x - 0.4f) > 1e-3f ||
+            std::fabs(e.a.z) > 1e-3f) {
+          continue;
+        }
+        if (y > std::min(e.a.y, e.b.y) && y < std::max(e.a.y, e.b.y)) return true;
+      }
+    }
+    return false;
+  };
+  CHECK(exposedAt(1.6f));   // Beside window 1.
+  CHECK(exposedAt(4.8f));   // Beside window 2.
+  CHECK(!exposedAt(0.2f));  // Against the spandrels: seams.
+  CHECK(!exposedAt(3.2f));
+  CHECK(!exposedAt(6.2f));
+  // Drawn: the bevel stops at the seams instead of running the full height.
+  gfx::LitVertices vertices;
+  std::vector<GLuint> indices;
+  std::vector<gfx::BevelVertex> bevel;
+  gfx::AppendPolygonPrism(scene.obstacles[0], &vertices, &indices);
+  gfx::StampSolidBevel(pier, 0, &vertices, &indices, &bevel);
+  CHECK(bevel.size() == vertices.size());
+  CHECK(Bevels(vertices, indices, bevel, {0.395f, 1.6f, 0}, kFront, kEast));
+  CHECK(Bevels(vertices, indices, bevel, {0.395f, 4.8f, 0}, kFront, kEast));
+  CHECK(!Bevels(vertices, indices, bevel, {0.395f, 0.2f, 0}, kFront, kEast));
+  CHECK(!Bevels(vertices, indices, bevel, {0.395f, 3.2f, 0}, kFront, kEast));
+  CHECK(!Bevels(vertices, indices, bevel, {0.395f, 6.2f, 0}, kFront, kEast));
+  // The spandrels' own ends are buried against the piers.
+  CHECK(!Exposed(blocks[1], {0.4f, 0.2f, 0}));
+  CHECK(!Exposed(blocks[2], {2.0f, 3.2f, 0}));
+  // Their sill and lintel edges face the window: true edges.
+  CHECK(Exposed(blocks[1], {1.2f, 0.4f, 0}));
+  CHECK(Exposed(blocks[2], {1.2f, 2.8f, 0}));
+}
 }  // namespace
 
 int main() {
@@ -649,6 +701,7 @@ int main() {
   TestBalcony();
   TestWindowSillAndFrame();
   TestDoorReveal();
+  TestWindowPierSeams();
   TestOverpassDeck();
   TestStairSteps();
   TestSlopedRails();

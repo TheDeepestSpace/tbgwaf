@@ -77,6 +77,12 @@ void BuildFacadeGeometry(const tactics::Scene& scene, const BevelOccluders& worl
                          const BevelChanges& changes, FacadeBevelCache* cache,
                          FacadeGeometry* out);
 
+// StampBevel for one solid's triangles (indices[firstIndex..]), cut first
+// where a partly exposed edge ends so its bevel stops there instead of
+// running on along a seam a neighbour covers.
+void StampSolidBevel(const BevelBlock& block, size_t firstIndex, LitVertices* vertices,
+                     std::vector<GLuint>* indices, std::vector<BevelVertex>* out);
+
 struct DeckGeometry {
   LitVertices vertices;
   std::vector<GLuint> indices;

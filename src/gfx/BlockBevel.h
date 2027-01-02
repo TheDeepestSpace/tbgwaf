@@ -15,7 +15,11 @@
 //  * BevelOccluders::Classify marks an edge covered when, just outside
 //    either of its two faces next to the edge, there is another solid (or
 //    the ground): a coplanar neighbour continuing the surface, a block
-//    resting on the face, or a taller block forming an inside corner. Only
+//    resting on the face, or a taller block forming an inside corner.
+//    Coverage is found per stretch along the edge: an edge covered only in
+//    part (a window pier's jamb, with flush spandrels under and over the
+//    window) keeps its bevel as segments over the open stretches alone,
+//    and the drawn triangles are cut where they end. Only
 //    exposed (convex, visible) edges keep their bevel; concave edges are
 //    left hard. Where the side face is buried against a neighbour that
 //    shares the edge (mitered roof wraps and facade corners), the merged
@@ -214,6 +218,10 @@ class BevelOccluders {
   void Gather(const glm::vec3& lo, const glm::vec3& hi, int self, int excludeBuilding,
               std::vector<int>* out) const;
   bool CoveredBy(const glm::vec3& p, const std::vector<int>& candidates) const;
+  // Appends the t in (0, 1) along p0 -> p1 where coverage by `candidates`
+  // (prism indices) or the ground may change.
+  void Breaks(const glm::vec3& p0, const glm::vec3& p1, const std::vector<int>& candidates,
+              std::vector<float>* out) const;
   // The face of a neighbour sharing `edge` (of face `face`) that continues
   // the surface past it, when `side` (the face across) is buried against
   // that neighbour: its outward normal and half width from the edge.

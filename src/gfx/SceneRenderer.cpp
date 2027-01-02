@@ -2021,7 +2021,7 @@ void BuildMassingMesh(const tactics::Scene& scene, const BevelOccluders& occlude
                     glm::vec3(lo.x, d.y0, lo.y), glm::vec3(hi.x, d.y1, hi.y),
                     [&] { return BevelBlockFor(d); }, i < previous.size() ? &previous[i] : nullptr,
                     &block);
-    StampBevel(block, firstIndex, &vertices, &indices, &bevel);
+    StampSolidBevel(block, firstIndex, &vertices, &indices, &bevel);
     AppendBeveledTankFittings(d, occluders, &vertices, &indices, &bevel, &materials,
                               firstVertex);
     groups.resize(indices.size() / 3, static_cast<int>(i));
@@ -2139,9 +2139,9 @@ void BuildObstacleMeshes(const tactics::Scene& scene,
       // redraws keep it whole.
       BevelBlock holed = block;
       AddNicheEdges(&holed, niches, static_cast<int>(i));
-      StampBevel(holed, firstDrawnIndex, &drawnVertices, &drawnIndices, &bevel);
+      StampSolidBevel(holed, firstDrawnIndex, &drawnVertices, &drawnIndices, &bevel);
     } else {
-      StampBevel(block, firstDrawnIndex, &drawnVertices, &drawnIndices, &bevel);
+      StampSolidBevel(block, firstDrawnIndex, &drawnVertices, &drawnIndices, &bevel);
     }
     AppendWallMaterials(scene, i, drawnVertices, &materials);
     groups.resize(drawnIndices.size() / 3, static_cast<int>(i));
@@ -6422,7 +6422,7 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
             if (SlopedDetail(massing[p.index])) {
               StampBevel(railBevel_, firstIndex, &vertices, &indices, &bevel);
             } else if (p.index >= 0 && p.index < static_cast<int>(massingBevel_.size())) {
-              StampBevel(massingBevel_[p.index], firstIndex, &vertices, &indices, &bevel);
+              StampSolidBevel(massingBevel_[p.index], firstIndex, &vertices, &indices, &bevel);
             }
             AppendBeveledTankFittings(massing[p.index], bevelOccluders_, &vertices, &indices,
                                       &bevel, nullptr);
@@ -6431,16 +6431,16 @@ void SceneRenderer::RenderPane(const GameLogic& game, Team team, bool fogActive,
             AppendPolygonPrism(plainPrisms[p.index], &vertices, &indices);
             BevelBlock block = BevelBlockFor(plainPrisms[p.index]);
             bevelOccluders_.Classify(&block, -1, p.index);
-            StampBevel(block, firstIndex, &vertices, &indices, &bevel);
+            StampSolidBevel(block, firstIndex, &vertices, &indices, &bevel);
             break;
           }
           case PieceType::Obstacle:
             AppendPolygonPrism(obstacles[p.index], &vertices, &indices);
-            StampBevel(obstacleBevel(p.index), firstIndex, &vertices, &indices, &bevel);
+            StampSolidBevel(obstacleBevel(p.index), firstIndex, &vertices, &indices, &bevel);
             break;
           case PieceType::WallFaces:
             AppendWallLongFaces(obstacles[p.index], &vertices, &indices);
-            StampBevel(obstacleBevel(p.index), firstIndex, &vertices, &indices, &bevel);
+            StampSolidBevel(obstacleBevel(p.index), firstIndex, &vertices, &indices, &bevel);
             break;
           case PieceType::Surface:
             AppendWalkSurface(walkSurfaces, p.index, &vertices, &indices);

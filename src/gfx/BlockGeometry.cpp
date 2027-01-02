@@ -996,6 +996,20 @@ void BuildFacadeGeometry(const tactics::Scene& scene, const BevelOccluders& worl
   }
 }
 
+void StampSolidBevel(const BevelBlock& block, size_t firstIndex, LitVertices* vertices,
+                     std::vector<GLuint>* indices, std::vector<BevelVertex>* out) {
+  // Only partly exposed edges (and niche rims) end short of their face.
+  bool partial = false;
+  for (const BevelFace& f : block.faces) {
+    for (const BevelEdge& e : f.edges) partial = partial || (e.exposed && e.segment);
+  }
+  if (partial) {
+    SplitAtEdgeEnds([&](size_t) { return &block; }, vertices, indices, firstIndex, nullptr,
+                    nullptr, nullptr);
+  }
+  StampBevel(block, firstIndex, vertices, indices, out);
+}
+
 void StampMeshBevel(const BevelOccluders* world, LitVertices* vertices,
                     std::vector<GLuint>* indices, size_t firstIndex,
                     std::vector<BevelVertex>* bevel, std::vector<GLuint>* copied,

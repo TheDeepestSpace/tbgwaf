@@ -15,7 +15,7 @@ namespace {
 // flush, so tiny generator gaps between blocks still read as one surface.
 constexpr float kProbeOut = 0.03f;
 constexpr float kProbeIn = 0.05f;
-// Probes along each edge; the edge stays bevelled when most are uncovered.
+// Probes along a mesh-derived edge; it stays bevelled when most are open.
 constexpr float kProbeAlong[] = {0.1f, 0.3f, 0.5f, 0.7f, 0.9f};
 
 int8_t Snorm8(float v) {
@@ -597,36 +597,116 @@ bool BevelOccluders::Continuation(const BevelFace& face, const BevelEdge& edge,
   return false;
 }
 
-void BevelOccluders::Classify(BevelBlock* block, int self, int excludeBuilding) const {
-  constexpr int kProbes = static_cast<int>(sizeof(kProbeAlong) / sizeof(kProbeAlong[0]));
-  std::vector<BevelFace>& faces = block->faces;
-  // Covered probe counts per face edge: outside the face itself, outside
-  // the face across, and either. The probes are symmetric, so each shared
-  // edge is probed once and both of its sides read the result.
-  struct Counts {
-    int own = -1, across = -1, any = -1;
+// Where along the probe line p0 -> p1 (t in [0, 1]) coverage by the
+// `candidates` (or the ground) may change: every crossing of a candidate's
+// boundary. Between two breaks a single point test stands for the stretch.
+void BevelOccluders::Breaks(const glm::vec3& p0, const glm::vec3& p1,
+                            const std::vector<int>& candidates, std::vector<float>* out) const {
+  const glm::vec3 d = p1 - p0;
+  // The t where the linear function f0 + t * (f1 - f0) crosses zero.
+  const auto root = [out](float f0, float f1) {
+    if ((f0 < 0.0f) != (f1 < 0.0f) && f0 != f1) out->push_back(f0 / (f0 - f1));
   };
-  // Flat, indexed by first[face] + edge.
+  // Crossings of the 2D path q0 -> q1 with the closed polygon `poly`.
+  const auto crossings = [&](const std::vector<glm::vec2>& poly, glm::vec2 q0, glm::vec2 q1) {
+    const glm::vec2 r = q1 - q0;
+    for (size_t i = 0, j = poly.size() - 1; i < poly.size(); j = i++) {
+      const glm::vec2 a = poly[j], s = poly[i] - poly[j];
+      const float den = r.x * s.y - r.y * s.x;
+      if (std::fabs(den) < 1e-9f) continue;
+      const glm::vec2 w = a - q0;
+      const float t = (w.x * s.y - w.y * s.x) / den;
+      const float u = (w.x * r.y - w.y * r.x) / den;
+      if (t > 0.0f && t < 1.0f && u >= -1e-4f && u <= 1.0f + 1e-4f) out->push_back(t);
+    }
+  };
+  const glm::vec2 a(p0.x, p0.z), b(p1.x, p1.z);
+  for (const int i : candidates) {
+    const Prism& prism = prisms_[i];
+    root(p0.y - prism.y0, p1.y - prism.y0);
+    root(p0.y - prism.y1, p1.y - prism.y1);
+    crossings(prism.polygon, a, b);
+    if (!prism.profile.empty()) {
+      crossings(prism.profile, glm::vec2(glm::dot(a - prism.origin, prism.dir), p0.y),
+                glm::vec2(glm::dot(b - prism.origin, prism.dir), p1.y));
+    }
+    if (prism.depth > 0.0f) {
+      const auto top = [&](const glm::vec3& p) {
+        return prism.plane.x * p.x + prism.plane.y * p.z + prism.plane.z - p.y;
+      };
+      root(top(p0), top(p1));
+      root(top(p0) - prism.depth, top(p1) - prism.depth);
+    }
+    for (const BevelNiche& n : prism.niches) {
+      const glm::vec2 out2(n.dir.y, -n.dir.x);
+      const float u0 = glm::dot(a - n.a, n.dir), u1 = glm::dot(b - n.a, n.dir);
+      const float e0 = -glm::dot(a - n.a, out2), e1 = -glm::dot(b - n.a, out2);
+      root(u0 - n.u0, u1 - n.u0);
+      root(u0 - n.u1, u1 - n.u1);
+      root(p0.y - n.y0, p1.y - n.y0);
+      root(p0.y - n.y1, p1.y - n.y1);
+      root(e0 - n.depth, e1 - n.depth);
+    }
+  }
+  if (!underground_) return;
+  if (flatGround_) {
+    root(p0.y, p1.y);
+    return;
+  }
+  // The heightfield bends between its samples: where the line crosses it
+  // between two of them, the crossing is found on that chord.
+  const float g0 = ground_.HeightAt(p0.x, p0.z), g1 = ground_.HeightAt(p1.x, p1.z);
+  if (std::min(p0.y - g0, p1.y - g1) > 0.5f) return;
+  const int n = std::clamp(static_cast<int>(glm::length(d) / std::max(ground_.step, 0.05f)) + 1,
+                           1, 256);
+  float before = p0.y - g0;
+  for (int k = 1; k <= n; ++k) {
+    const glm::vec3 p = p0 + d * (static_cast<float>(k) / n);
+    const float here = p.y - ground_.HeightAt(p.x, p.z);
+    if ((before < 0.0f) != (here < 0.0f)) {
+      out->push_back((k - 1 + before / (before - here)) / n);
+    }
+    before = here;
+  }
+}
+
+void BevelOccluders::Classify(BevelBlock* block, int self, int excludeBuilding) const {
+  // A stretch of edge shorter than this is noise (a neighbour's corner
+  // grazing the probes): it takes the state of the stretch beside it.
+  constexpr float kMinRun = 0.05f;
+  std::vector<BevelFace>& faces = block->faces;
+  // Per face edge, its stretches along a -> b (t in [0, 1]) and whether the
+  // space just outside the face itself (`own`) and outside the face across
+  // (`across`) is covered there. The probes are symmetric, so each shared
+  // edge is probed once and both of its sides read the result.
+  struct Run {
+    float t0, t1;
+    bool own, across;
+  };
   std::vector<size_t> first(faces.size());
   size_t total = 0;
-  std::vector<int> candidates;
   for (size_t f = 0; f < faces.size(); ++f) {
     first[f] = total;
     total += faces[f].edges.size();
   }
-  std::vector<Counts> counts(total);
+  std::vector<std::vector<Run>> runs(total);
+  std::vector<char> probed(total, 0);
+  std::vector<int> candidates;
+  std::vector<float> breaks;
+  // Segment edges for the open stretches of partly covered edges, added
+  // once every edge is classified (the loops hold references).
+  std::vector<std::pair<size_t, BevelEdge>> added;
   for (size_t f = 0; f < faces.size(); ++f) {
     for (size_t k = 0; k < faces[f].edges.size(); ++k) {
       BevelEdge& e = faces[f].edges[k];
-      if (!e.exposed) continue;
+      if (!e.exposed || e.adjacentFace < 0) continue;
       const BevelFace& face = faces[f];
       const BevelFace& other = faces[e.adjacentFace];
       const BevelEdge& back = other.edges[e.adjacentEdge];
-      Counts c = counts[first[f] + k];
-      if (c.any < 0) {
+      const size_t slot = first[f] + k;
+      if (!probed[slot]) {
         const float inF = std::min(kProbeIn, e.halfWidth);
         const float inG = std::min(kProbeIn, back.halfWidth);
-        c = Counts{0, 0, 0};
         const glm::vec3 offF = kProbeOut * face.normal + inF * e.inward;
         const glm::vec3 offG = kProbeOut * other.normal + inG * back.inward;
         // One broad-phase pass over the box of all the edge's probes.
@@ -635,35 +715,90 @@ void BevelOccluders::Classify(BevelBlock* block, int self, int excludeBuilding) 
         const glm::vec3 hi = glm::max(glm::max(e.a, e.b) + glm::max(offF, offG),
                                       glm::max(e.a, e.b) + glm::max(glm::max(offF, offG), 0.0f));
         Gather(lo, hi, self, excludeBuilding, &candidates);
-        int probed = 0;
-        for (const float t : kProbeAlong) {
-          const glm::vec3 p = e.a + (e.b - e.a) * t;
-          const bool f0 = CoveredBy(p + offF, candidates);
-          const bool g0 = CoveredBy(p + offG, candidates);
-          c.own += f0 ? 1 : 0;
-          c.across += g0 ? 1 : 0;
-          c.any += f0 || g0 ? 1 : 0;
-          // Most edges are plainly open: a majority of open probes decides.
-          if (++probed * 2 > kProbes && c.any == 0) break;
+        breaks.assign({0.0f, 1.0f});
+        Breaks(e.a + offF, e.b + offF, candidates, &breaks);
+        Breaks(e.a + offG, e.b + offG, candidates, &breaks);
+        std::sort(breaks.begin(), breaks.end());
+        // Flush neighbours share their boundaries: probe each stretch once.
+        breaks.erase(std::unique(breaks.begin(), breaks.end(),
+                                 [](float x, float y) { return y - x < 1e-5f; }),
+                     breaks.end());
+        if (breaks.back() < 1.0f) breaks.back() = 1.0f;
+        std::vector<Run> r;
+        const float len = glm::distance(e.a, e.b);
+        for (size_t i = 0; i + 1 < breaks.size(); ++i) {
+          const float t0 = breaks[i], t1 = breaks[i + 1];
+          if ((t1 - t0) * len < 1e-4f) continue;
+          const glm::vec3 p = e.a + (e.b - e.a) * (0.5f * (t0 + t1));
+          const Run run{t0, t1, CoveredBy(p + offF, candidates), CoveredBy(p + offG, candidates)};
+          if (!r.empty() && r.back().own == run.own && r.back().across == run.across) {
+            r.back().t1 = t1;
+          } else {
+            r.push_back(run);
+          }
         }
-        counts[first[f] + k] = c;
-        counts[first[e.adjacentFace] + e.adjacentEdge] = Counts{c.across, c.own, c.any};
+        // Fold slivers into the stretch beside them, then merge again.
+        for (size_t i = 0; r.size() > 1 && i < r.size();) {
+          if ((r[i].t1 - r[i].t0) * len >= kMinRun) {
+            ++i;
+            continue;
+          }
+          const size_t into = i == 0 ? 1 : i - 1;
+          r[into].t0 = std::min(r[into].t0, r[i].t0);
+          r[into].t1 = std::max(r[into].t1, r[i].t1);
+          r.erase(r.begin() + static_cast<long>(i));
+          for (size_t j = 1; j < r.size();) {
+            if (r[j].own == r[j - 1].own && r[j].across == r[j - 1].across) {
+              r[j - 1].t1 = r[j].t1;
+              r.erase(r.begin() + static_cast<long>(j));
+            } else {
+              ++j;
+            }
+          }
+          i = 0;
+        }
+        const size_t backSlot = first[e.adjacentFace] + e.adjacentEdge;
+        std::vector<Run> swapped = r;
+        for (Run& run : swapped) std::swap(run.own, run.across);
+        runs[slot] = std::move(r);
+        runs[backSlot] = std::move(swapped);
+        probed[slot] = probed[backSlot] = 1;
       }
-      if (2 * c.any < kProbes) continue;  // Mostly open: a true edge.
+      const std::vector<Run>& r = runs[slot];
+      if (r.size() == 1 && !r[0].own && !r[0].across) continue;  // Open: a true edge.
       e.exposed = false;
-      if (2 * c.own >= kProbes || 2 * c.across < kProbes) continue;
-      // This face is open but the one across is buried: does the surface
-      // turn a convex corner onto a neighbour sharing the edge?
-      glm::vec3 next;
-      float nextHalf = 0.0f;
-      if (Continuation(face, e, other, self, excludeBuilding, &next, &nextHalf) &&
-          glm::dot(next, face.normal) < 0.999f && glm::dot(next, e.inward) < -0.01f) {
-        e.exposed = true;
-        e.adjacent = next;
-        e.cap = 0.95f * std::min(e.halfWidth, nextHalf);
+      for (const Run& run : r) {
+        BevelEdge piece = e;
+        piece.a = e.a + (e.b - e.a) * run.t0;
+        piece.b = e.a + (e.b - e.a) * run.t1;
+        piece.adjacentFace = piece.adjacentEdge = -1;
+        piece.segment = true;
+        piece.exposed = true;
+        if (run.own || run.across) {
+          // This face is open but the one across is buried: does the
+          // surface turn a convex corner onto a neighbour sharing the edge?
+          glm::vec3 next;
+          float nextHalf = 0.0f;
+          if (run.own ||
+              !Continuation(face, piece, other, self, excludeBuilding, &next, &nextHalf) ||
+              glm::dot(next, face.normal) >= 0.999f || glm::dot(next, e.inward) >= -0.01f) {
+            continue;
+          }
+          piece.adjacent = next;
+          piece.cap = 0.95f * std::min(e.halfWidth, nextHalf);
+        }
+        if (r.size() == 1) {
+          // All of it turns onto the neighbour: the edge itself, whole.
+          e.exposed = true;
+          e.adjacent = piece.adjacent;
+          e.cap = piece.cap;
+        } else {
+          added.emplace_back(f, piece);
+        }
       }
     }
   }
+  for (const auto& [f, piece] : added) faces[f].edges.push_back(piece);
 }
 
 const BevelBlock* BevelOccluders::SolidBlock(int id) const {

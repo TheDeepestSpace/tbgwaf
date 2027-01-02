@@ -6,7 +6,7 @@ description: >
   Shoot on sight off, Return fire on, Take cover on; the red figure has all three off.
   Shot rolls are pinned to hits; a passive red reserve hides behind its own blocker
   so downing the stimulus doesn't end the game.
-  Red, in view 10 m out, puts a round ~1.8 m past the subject: inside the 2 m near-miss radius. Shoot on sight / Return fire answer it; Take cover dives (after the return-fire burst).
+  Red, in view 10 m out, puts a round ~1.8 m past the subject: inside the 2 m near-miss radius. Shoot on sight / Return fire answer it; Take cover dives (with Return fire too, it fires back while running for cover).
 
 reactions:
   blue: {shoot_on_sight: false, return_fire: true, take_cover: true}
@@ -53,6 +53,7 @@ script:
   - assert: {unit: 6, on_cover: true}
   - assert: {unit: 6, near_missed: true}
   - assert: {unit: 6, spooked: [return_fire, take_cover]}
+  - assert: {unit: 6, fired_while_diving: true}
   - assert: {unit: 8, alive: true}
   - assert: {unit: 8, remembered_by: blue, remembered: false}
   - assert: {unit: 8, fired: false}

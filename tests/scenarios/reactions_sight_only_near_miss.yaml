@@ -6,7 +6,7 @@ description: >
   Shoot on sight on, Return fire off, Take cover off; the red figure has all three off.
   Shot rolls are pinned to hits; a passive red reserve hides behind its own blocker
   so downing the stimulus doesn't end the game.
-  A sniper 40 m out puts a round 1.2 m past the subject: a near miss from any distance, so Return fire / Take cover react.
+  A sniper 40 m out puts a round 1.2 m past the subject: a near miss from any distance, so Return fire / Take cover react (with both on, it fires back while running for cover).
 
 reactions:
   blue: {shoot_on_sight: true, return_fire: false, take_cover: false}

@@ -5183,9 +5183,9 @@ void TestReturnFireTriggers() {
 }
 
 // Take cover alone: dives to the nearest cover without firing back. With
-// return fire too, a visible shooter is fired on first (the dive follows
-// once that burst ends); a hidden one is not fired on and the dive starts
-// at once. Off: stays put.
+// return fire too, a visible shooter is fired on while the figure runs for
+// cover; a hidden one is not fired on and the dive starts at once. Off:
+// stays put.
 void TestTakeCoverAloneAndWithReturnFire() {
   const glm::vec3 redPos(10.0f, 0.0f, 0.0f);
   const glm::vec3 nearMiss(0.0f, 0.9f, 1.2f);  // 1.2 m beside blue's chest.
@@ -5208,9 +5208,9 @@ void TestTakeCoverAloneAndWithReturnFire() {
   CHECK(out.blueSpooked == Unit::kSpookedTakeCover);
 }
 
-// Both on, shooter visible: blue fires back first (here downing red with
-// its first round), then -- the burst over -- dives to cover.
-void TestReturnFireBeforeTakingCover() {
+// Both on, shooter visible: blue starts its dive at once and fires back
+// while running for cover (here downing red), facing the shooter as it runs.
+void TestReturnFireWhileTakingCover() {
   Scene scene;
   scene.mapHalfExtent = 45.0f;
   scene.obstacles.push_back(
@@ -5271,7 +5271,8 @@ void TestReturnFireBeforeTakingCover() {
   CHECK(!game.FindUnit(1)->alive);
   CHECK(firstBlueShot >= 0.0f);
   CHECK(firstMove >= 0.0f);
-  CHECK(firstBlueShot < firstMove);
+  CHECK(firstMove <= firstBlueShot);  // Already running when it fires back.
+  CHECK(game.FiredWhileDivingThisRound(0));
   CHECK(game.FindUnit(0)->position.z < -1.0f);
   CHECK(ClassifyCover(game.SightObstacles(), game.FindUnit(0)->position).kind != CoverKind::None);
   CHECK(snapshotChecked);
@@ -5281,6 +5282,67 @@ void TestReturnFireBeforeTakingCover() {
   for (int i = 0; i < 60; ++i) game.Update(constants::kSimStepSeconds);
   CHECK(game.FindUnit(0)->spookedKinds == 0);
   CHECK(game.FindUnit(0)->spookedAlpha == 0.0f);
+}
+
+// Both on, the dive runs behind a tall wall: blue fires back while the
+// shooter is in LOS, the burst stops once the wall cuts LOS, and the dive
+// carries on to the cover tile.
+void TestReturnFireStopsWhenDiveBreaksLos() {
+  Scene scene;
+  scene.mapHalfExtent = 45.0f;
+  // Tall wall between blue's nearest cover tile and red.
+  scene.obstacles.push_back(
+      Obstacle{AABB{glm::vec3(2.0f, 0.0f, -6.0f), glm::vec3(3.0f, 3.0f, -1.5f)}});
+  Unit blue;
+  blue.id = 0;
+  blue.team = Team::Blue;
+  blue.facingYaw = std::atan2(-4.0f, 10.0f);  // Looking at red.
+  scene.units.push_back(blue);
+  Unit red;
+  red.id = 1;
+  red.team = Team::Red;
+  red.position = glm::vec3(10.0f, 0.0f, -4.0f);
+  red.weapon = WeaponType::SniperRifle;
+  scene.units.push_back(red);
+  GameLogic game(scene);
+  game.SetReactions(0, Reactions{false, true, true});
+  game.SetReactions(1, Reactions::Passive());
+  game.SetShotRollSource([] { return 0.999f; });  // Every taken shot misses.
+  CHECK(CanUnitSee(*game.FindUnit(0), *game.FindUnit(1), game.SightObstacles(),
+                   game.GetScene().walkSurfaces, game.GetScene().ground));
+  game.ClickUnit(1, Team::Red);
+  game.ChooseShoot();
+  game.PlaceAimPoint(glm::vec3(0.0f, 0.9f, 1.2f), Team::Red);
+  game.ConfirmAim(Team::Red);
+  game.ClickUnit(0, Team::Blue);
+  game.ChoosePass();
+  game.CommitRound();
+  int blueShotsWhileSeen = 0, blueShotsAfterLos = 0;
+  bool losLost = false;
+  size_t seen = 0;
+  for (int i = 0; game.Mode() == InputMode::Executing && i < 2000; ++i) {
+    game.Update(constants::kSimStepSeconds);
+    const std::vector<Tracer>& tracers = game.Tracers();
+    for (; seen < tracers.size(); ++seen) {
+      if (tracers[seen].shooterId != 0) continue;
+      (losLost ? blueShotsAfterLos : blueShotsWhileSeen) += 1;
+    }
+    if (!losLost && glm::length(game.FindUnit(0)->position) > 1e-3f &&
+        !CanUnitSee(*game.FindUnit(0), *game.FindUnit(1), game.SightObstacles(),
+                    game.GetScene().walkSurfaces, game.GetScene().ground)) {
+      losLost = true;
+    }
+  }
+  CHECK(game.FindUnit(1)->alive);
+  CHECK(blueShotsWhileSeen >= 1);
+  CHECK(game.FiredWhileDivingThisRound(0));
+  CHECK(losLost);
+  CHECK(blueShotsAfterLos == 0);
+  // The dive went on to cover behind the wall.
+  CHECK(ClassifyCover(game.SightObstacles(), game.FindUnit(0)->position).kind != CoverKind::None);
+  CHECK(!CanUnitSee(*game.FindUnit(0), *game.FindUnit(1), game.SightObstacles(),
+                    game.GetScene().walkSurfaces, game.GetScene().ground));
+  CHECK(game.SpookedThisRound(0) == (Unit::kSpookedReturnFire | Unit::kSpookedTakeCover));
 }
 
 // Toggles survive the snapshot text round trip (follower mirroring, plan
@@ -7889,7 +7951,8 @@ int main() {
   TestReturnFireAnswersTheShooter();
   TestReturnFireTriggers();
   TestTakeCoverAloneAndWithReturnFire();
-  TestReturnFireBeforeTakingCover();
+  TestReturnFireWhileTakingCover();
+  TestReturnFireStopsWhenDiveBreaksLos();
   TestSnapshotCarriesReactions();
   TestFiredAtReactionsDeterministic();
   TestGameLogicWinCondition();

@@ -988,7 +988,8 @@ std::string BuildVisibleState(const GameLogic& game, Team team,
                     "fires back at an enemy whose bullet passes or lands within " +
                     std::to_string(static_cast<int>(constants::kReactionNearMissRadius)) +
                     " m of it (a near miss, from any distance) when that shooter is in view; "
-                    "take_cover dives to the nearest cover on the same near miss. Moving "
+                    "take_cover dives to the nearest cover on the same near miss (with "
+                    "return_fire too, it fires back while running). Moving "
                     "figures keep walking.")
       << ",\"map\":{\"half_extent\":" << game.GetScene().mapHalfExtent
       << ",\"grid_cells\":" << cells << ",\"cell_size\":"

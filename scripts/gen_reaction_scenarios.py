@@ -182,7 +182,7 @@ def build(s, r, c, lane):
             red_fired_back = not s
             note = (f"red, in view 10 m out, puts a round ~{fmt(miss)} m past the subject: inside "
                     "the 2 m near-miss radius. Shoot on sight / Return fire answer it; Take cover "
-                    "dives (after the return-fire burst)")
+                    "dives (with Return fire too, it fires back while running for cover)")
         else:
             fired, red_alive = s, not s
             near_missed = False
@@ -197,7 +197,8 @@ def build(s, r, c, lane):
         near_missed = True
         red_fired_back = not s
         note = ("a sniper 40 m out puts a round 1.2 m past the subject: a near miss from any "
-                "distance, so Return fire / Take cover react")
+                "distance, so Return fire / Take cover react (with both on, it fires back while "
+                "running for cover)")
     elif lane == "shooter_hidden":
         red_pos = (10.0, 0.0, 0.0)
         red_action = {"action": "shoot", "at": (0.0, 0.9, 1.2)}
@@ -283,6 +284,12 @@ def build(s, r, c, lane):
     if near_missed and c:
         spooked.append("take_cover")
     asserts.append(f"  - assert: {{unit: {SUBJ}, spooked: [{', '.join(spooked)}]}}")
+    # Return fire + Take cover with the shooter in view: the dive starts at
+    # once and the return burst fires while the subject runs for cover.
+    if near_missed and c:
+        fires_diving = bool(r and red_fired_back)
+        asserts.append(f"  - assert: {{unit: {SUBJ}, fired_while_diving: "
+                       f"{str(fires_diving).lower()}}}")
     asserts.append(f"  - assert: {{unit: {RESERVE}, alive: true}}")
     # The reserve is out of the test: blue never saw it and it never fired.
     asserts.append(f"  - assert: {{unit: {RESERVE}, remembered_by: blue, remembered: false}}")

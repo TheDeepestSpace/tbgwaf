@@ -469,6 +469,7 @@ Json GameSession::DumpState() const {
                    t.nearMissIds.end();
           })));
     j.Set("spooked", Num(game_.SpookedThisRound(u.id)));
+    j.Set("fired_while_diving", Json(game_.FiredWhileDivingThisRound(u.id)));
     units.Push(std::move(j));
   }
   dump.Set("units", std::move(units));

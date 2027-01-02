@@ -335,6 +335,9 @@ ScenarioAssertion ParseAssertion(const YAML::Node& node) {
   if (node["fired"]) assertion.fired = node["fired"].as<bool>();
   if (node["on_cover"]) assertion.onCover = node["on_cover"].as<bool>();
   if (node["near_missed"]) assertion.nearMissed = node["near_missed"].as<bool>();
+  if (node["fired_while_diving"]) {
+    assertion.firedWhileDiving = node["fired_while_diving"].as<bool>();
+  }
   if (node["spooked"]) {
     if (!node["spooked"].IsSequence()) {
       throw std::runtime_error("assert.spooked must be a list of return_fire / take_cover");
@@ -458,7 +461,8 @@ ScenarioAssertion ParseAssertion(const YAML::Node& node) {
   }
 
   if ((assertion.alive || assertion.grenades || assertion.fired || assertion.onCover ||
-       assertion.nearMissed || assertion.spooked || assertion.position || assertion.facingDegrees ||
+       assertion.nearMissed || assertion.firedWhileDiving || assertion.spooked ||
+       assertion.position || assertion.facingDegrees ||
        assertion.coverPose || assertion.planned || assertion.planLegs || assertion.planThroughGap ||
        assertion.visible ||
        assertion.remembered || assertion.ghostAlpha || assertion.chainActions ||
@@ -466,7 +470,7 @@ ScenarioAssertion ParseAssertion(const YAML::Node& node) {
        assertion.carryType || assertion.peeking || assertion.needsPlan) &&
       !assertion.unit) {
     throw std::runtime_error(
-        "assert checking alive/grenades/fired/on_cover/near_missed/spooked/position/facing_degrees/cover_pose/planned/plan_legs/plan_through_gap/visible/remembered/ghost_alpha requires 'unit'");
+        "assert checking alive/grenades/fired/on_cover/near_missed/fired_while_diving/spooked/position/facing_degrees/cover_pose/planned/plan_legs/plan_through_gap/visible/remembered/ghost_alpha requires 'unit'");
   }
   if ((assertion.remembered || assertion.ghostAlpha) && !assertion.rememberedByTeam) {
     throw std::runtime_error("assert 'remembered'/'ghost_alpha' require 'remembered_by'");
@@ -982,6 +986,14 @@ void CheckAssertionImpl(const GameLogic& game, const ScenarioAssertion& a, int s
           Fail("unit " + std::to_string(*a.unit) + " expected near_missed=" +
                (*a.nearMissed ? "true" : "false") + " but " +
                (missed ? "was near-missed" : "was not near-missed"));
+        }
+      }
+      if (a.firedWhileDiving) {
+        const bool got = game.FiredWhileDivingThisRound(unit->id);
+        if (got != *a.firedWhileDiving) {
+          Fail("unit " + std::to_string(*a.unit) + " expected fired_while_diving=" +
+               (*a.firedWhileDiving ? "true" : "false") + " but " +
+               (got ? "fired during its dive" : "did not fire during a dive"));
         }
       }
       if (a.spooked) {

@@ -183,16 +183,23 @@ void CheckNetAssertion(const Scenario& scenario, Rig& rig, const Json& dump,
   truth.planThroughGap.reset();
   truth.nearMissed.reset();  // Server-side round state; checked below.
   truth.spooked.reset();
+  truth.firedWhileDiving.reset();
   scenario::CheckAssertion(oracle, truth, step, &result);
 
   // 1a. Reactions trigger / spooked indicator, from the server's dump.
-  if (a.unit && (a.nearMissed || a.spooked)) {
+  if (a.unit && (a.nearMissed || a.spooked || a.firedWhileDiving)) {
     for (const Json& e : dump["units"].AsArray()) {
       if (static_cast<int>(e["id"].AsNumber(-1)) != *a.unit) continue;
       if (a.nearMissed && e["near_missed"].AsBool(false) != *a.nearMissed) {
         result.failures.push_back("step " + std::to_string(step) + " (assert): unit " +
                                   std::to_string(*a.unit) + " expected near_missed=" +
                                   (*a.nearMissed ? "true" : "false") + " on the server");
+      }
+      if (a.firedWhileDiving &&
+          e["fired_while_diving"].AsBool(false) != *a.firedWhileDiving) {
+        result.failures.push_back("step " + std::to_string(step) + " (assert): unit " +
+                                  std::to_string(*a.unit) + " expected fired_while_diving=" +
+                                  (*a.firedWhileDiving ? "true" : "false") + " on the server");
       }
       const int spooked = static_cast<int>(e["spooked"].AsNumber(0));
       if (a.spooked && spooked != *a.spooked) {

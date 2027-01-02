@@ -6,7 +6,7 @@ description: >
   Shoot on sight on, Return fire off, Take cover off; the red figure has all three off.
   Shot rolls are pinned to hits; a passive red reserve hides behind its own blocker
   so downing the stimulus doesn't end the game.
-  Red, in view 10 m out, puts a round ~1.8 m past the subject: inside the 2 m near-miss radius. Shoot on sight / Return fire answer it; Take cover dives (after the return-fire burst).
+  Red, in view 10 m out, puts a round ~1.8 m past the subject: inside the 2 m near-miss radius. Shoot on sight / Return fire answer it; Take cover dives (with Return fire too, it fires back while running for cover).
 
 reactions:
   blue: {shoot_on_sight: true, return_fire: false, take_cover: false}

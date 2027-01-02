@@ -180,6 +180,11 @@ struct ScenarioAssertion {
   // constants::kReactionNearMissRadius of its body (Tracer::nearMissIds),
   // the reactions "fired at" trigger.
   std::optional<bool> nearMissed;
+  // Paired with `unit`: the figure did (true) / did not (false) fire a
+  // bullet while running its take-cover dive this round
+  // (GameLogic::FiredWhileDivingThisRound) -- Return fire + Take cover fire
+  // back while running.
+  std::optional<bool> firedWhileDiving;
   // Paired with `unit`: the spooked indicators the figure showed this round
   // (GameLogic::SpookedThisRound), exactly: `spooked: [return_fire,
   // take_cover]`, `[take_cover]`, ... `[]` = never spooked. Stored as

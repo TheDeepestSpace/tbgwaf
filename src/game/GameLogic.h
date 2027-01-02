@@ -575,6 +575,13 @@ class GameLogic {
   const std::vector<Tracer>& Tracers() const { return replayGhosts_ ? replayTracers_ : tracers_; }
   // Reactions `unitId` was spooked into this round (Unit::kSpooked* bits,
   // 0 = none); simulator only, cleared when the next round starts.
+  // Whether `unitId` fired a bullet while running its take-cover dive this
+  // round (Return fire + Take cover: it fires back as it runs); simulator
+  // only, cleared when the next round starts.
+  bool FiredWhileDivingThisRound(int unitId) const {
+    return std::find(firedWhileDivingThisRound_.begin(), firedWhileDivingThisRound_.end(),
+                     unitId) != firedWhileDivingThisRound_.end();
+  }
   uint8_t SpookedThisRound(int unitId) const {
     auto it = spookedThisRound_.find(unitId);
     return it == spookedThisRound_.end() ? 0 : it->second;
@@ -1028,9 +1035,13 @@ class GameLogic {
   // Tracer::nearMissIds) returns fire on the shooter (returnFire, shooter in
   // its FOV+LOS) and/or dives to the nearest reachable cover tile -- or
   // holds if already on one (takeCover). With both on and the shooter
-  // visible the dive waits until the return-fire burst ends. Reacting
+  // visible both start at once: it fires back while it runs for cover,
+  // until LOS breaks or the burst is spent. Reacting
   // figures get the spooked indicator (Unit::spookedKinds).
   void ApplyFiredAtReactions();
+  // The live reaction-burst target of a figure running its take-cover dive
+  // (it faces that target while it runs, so it can keep firing), or null.
+  const Unit* DiveFireTarget(const Unit& unit) const;
   // Holds/fades each figure's spooked indicator after this tick's reactions.
   void AdvanceSpooked(float dtSeconds);
   // Marks `unit` spooked by reaction `kind` (Unit::kSpooked* bit).
@@ -1442,9 +1453,8 @@ class GameLogic {
   std::vector<GameSnapshot::Grenade> grenadeViews_;  // What Grenades() returns.
   std::vector<Explosion> explosions_;
   // Every bullet fired this tick (the "being fired at" trigger input,
-  // consumed by ApplyFiredAtReactions), the figures waiting to dive until
-  // their return-fire burst ends, and the ids already diverted this round
-  // (one dive per figure per round).
+  // consumed by ApplyFiredAtReactions) and the ids already diverted this
+  // round (one dive per figure per round).
   struct FiredBullet {
     int shooterId = -1;
     Team team = Team::Blue;
@@ -1456,7 +1466,9 @@ class GameLogic {
   // Reactions each figure showed the spooked indicator for this round
   // (Unit::kSpooked* bits); cleared when the next round starts executing.
   std::map<int, uint8_t> spookedThisRound_;
-  std::vector<int> pendingCoverDives_;
+  // Figures that fired a bullet while running their take-cover dive this
+  // round (simulator only; cleared when the next round starts executing).
+  std::vector<int> firedWhileDivingThisRound_;
   std::vector<int> tookCoverThisRound_;
   // Rounds left in each figure's magazine for reaction fire this round.
   std::map<int, int> reactionAmmo_;

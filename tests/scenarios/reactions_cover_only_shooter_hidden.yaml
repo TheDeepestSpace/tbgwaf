@@ -53,6 +53,7 @@ script:
   - assert: {unit: 15, on_cover: true}
   - assert: {unit: 15, near_missed: true}
   - assert: {unit: 15, spooked: [take_cover]}
+  - assert: {unit: 15, fired_while_diving: false}
   - assert: {unit: 17, alive: true}
   - assert: {unit: 17, remembered_by: blue, remembered: false}
   - assert: {unit: 17, fired: false}

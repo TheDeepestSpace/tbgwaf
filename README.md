@@ -392,7 +392,7 @@ until changed (a config edit outside the turn economy: no re-commit needed):
 |---|---|---|
 | **Shoot on sight** | off | Fires at the nearest enemy in its FOV + line of sight, whether or not that enemy can see it. |
 | **Return fire** | on | When fired at (near miss), fires back at the shooter if the shooter is in its FOV + line of sight. |
-| **Take cover** | off | When fired at (near miss), dives to the nearest reachable cover (or holds a cover tile it stands on). With Return fire on and the shooter in view it fires back first and dives once that burst ends. |
+| **Take cover** | off | When fired at (near miss), dives to the nearest reachable cover (or holds a cover tile it stands on). With Return fire on and the shooter in view it does both at once: it runs for cover while firing back, until the shooter drops out of its view or the magazine is spent. |
 
 "Fired at" means a **near miss**, judged deterministically from each enemy
 bullet's own muzzle/end points on the tick it leaves the barrel: a round

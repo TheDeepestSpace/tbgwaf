@@ -86,8 +86,9 @@ struct PlannedAction {
 //                 is in my FOV+LOS.
 //   takeCover     on the same trigger, dive to the nearest reachable cover
 //                 tile (or hold if already on one). With returnFire on and
-//                 the shooter visible the figure fires back first and dives
-//                 once that burst ends.
+//                 the shooter visible it does both at once: it runs for
+//                 cover while firing back, until the shooter leaves its
+//                 FOV+LOS or the magazine is spent.
 struct Reactions {
   bool shootOnSight = false;
   bool returnFire = true;

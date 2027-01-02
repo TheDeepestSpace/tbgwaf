@@ -1306,7 +1306,7 @@ SquadPanelActions DrawSquadPanel(const GameLogic& game, Team team, bool planning
            &tactics::Reactions::returnFire},
           {"Take cover", "When shot at (a round passing within 2 m), dive to the nearest reachable "
                          "cover (or hold it). With "
-                         "Return fire on and the shooter in view, fire back first.",
+                         "Return fire on and the shooter in view, fire back while running.",
            &tactics::Reactions::takeCover},
       };
       const float toggleWidth = kCardWidth - 2.0f * kPad;

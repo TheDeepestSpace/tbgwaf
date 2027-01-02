@@ -273,7 +273,6 @@ void GameLogic::Reset(Scene scene) {
   grenadeViews_.clear();
   explosions_.clear();
   bulletsThisTick_.clear();
-  pendingCoverDives_.clear();
   tookCoverThisRound_.clear();
   mirroredMoving_.clear();
   aimPreview_.reset();
@@ -386,6 +385,12 @@ void GameLogic::RecordTracer(const Unit& shooter, const glm::vec3& from, const g
                              float age) {
   const float at = mode_ == InputMode::Executing ? std::max(0.0f, executionElapsed_ - age) : 0.0f;
   tracers_.push_back(Tracer{shooter.team, from, to, at, age, shooter.id, {}});
+  if (mode_ == InputMode::Executing && IsUnitMoving(shooter.id) &&
+      std::find(tookCoverThisRound_.begin(), tookCoverThisRound_.end(), shooter.id) !=
+          tookCoverThisRound_.end() &&
+      !FiredWhileDivingThisRound(shooter.id)) {
+    firedWhileDivingThisRound_.push_back(shooter.id);
+  }
   // The near-miss trigger (issue #492): every living opposing figure whose
   // body centre this bullet's flight passed or ended within
   // kReactionNearMissRadius of, from any distance.
@@ -1312,7 +1317,6 @@ bool GameLogic::ImportState(const GameSnapshot& snap) {
   DisarmAppend();
   pendingShots_.clear();
   bulletsThisTick_.clear();
-  pendingCoverDives_.clear();
   tookCoverThisRound_.clear();
   aimPreview_.reset();
   lockPreviewId_.reset();
@@ -2530,7 +2534,15 @@ void GameLogic::AdvanceExecutingTick(float dtSeconds) {
       const float costScale = ride ? constants::kZiplineCostFactor : 1.0f;
 
       const glm::vec3 segDelta = segEnd - segStart;
-      if (glm::length(glm::vec2(segDelta.x, segDelta.z)) > 1e-4f) {
+      if (const Unit* target = DiveFireTarget(*mover)) {
+        // Running for cover while firing back: the figure keeps its gun
+        // (and FOV) on the shooter instead of turning along the run, so the
+        // burst lasts until LOS breaks or the magazine is spent.
+        const glm::vec3 toTarget = target->position - mover->position;
+        if (glm::length(glm::vec2(toTarget.x, toTarget.z)) > 1e-4f) {
+          mover->SetFacingYaw(std::atan2(toTarget.z, toTarget.x));
+        }
+      } else if (glm::length(glm::vec2(segDelta.x, segDelta.z)) > 1e-4f) {
         mover->SetFacingYaw(std::atan2(segDelta.z, segDelta.x));
       }
 
@@ -2731,47 +2743,22 @@ void GameLogic::ApplyFiredAtReactions() {
       }
     }
     if (!shooter) continue;
-    bool returning = false;
+    // Both reactions start on this tick: with Return fire and Take cover on
+    // and the shooter in view, the figure dives for cover and fires the
+    // return burst while it runs (the same fire-while-walking path any mover
+    // uses). The burst keeps tracking the shooter while it stays in FOV+LOS
+    // (ApplySightReactions drops it once LOS breaks); the dive goes on.
     if (r.returnFire && shooter->alive && !unit.HandsOnLedge() &&
         CanUnitSee(unit, *shooter, sightObstacles_, scene_.walkSurfaces, scene_.ground)) {
       StartReactionBurst(unit, *shooter);
-      returning = HasReactionBurst(unit.id);
-      if (returning) Spook(unit, Unit::kSpookedReturnFire);
+      if (HasReactionBurst(unit.id)) Spook(unit, Unit::kSpookedReturnFire);
       if (recorder_.ptr) {
         LogSim("return_fire unit=" + std::to_string(unit.id) + " at=" +
                std::to_string(shooter->id) + " exec=" + std::to_string(executionElapsed_));
       }
     }
-    if (!r.takeCover) continue;
-    if (std::find(tookCoverThisRound_.begin(), tookCoverThisRound_.end(), unit.id) !=
-        tookCoverThisRound_.end()) {
-      continue;  // One dive per figure per round.
-    }
-    if (returning) {
-      // Fire back first; the dive follows once the burst ends.
-      if (std::find(pendingCoverDives_.begin(), pendingCoverDives_.end(), unit.id) ==
-          pendingCoverDives_.end()) {
-        pendingCoverDives_.push_back(unit.id);
-        Spook(unit, Unit::kSpookedTakeCover);
-      }
-      continue;
-    }
-    if (TakeCover(unit)) Spook(unit, Unit::kSpookedTakeCover);
-  }
-  // Deferred dives whose return-fire burst has ended (target down, out of
-  // view, or the magazine spent).
-  for (auto it = pendingCoverDives_.begin(); it != pendingCoverDives_.end();) {
-    Unit* unit = FindUnit(*it);
-    if (!unit || !unit->alive) {
-      it = pendingCoverDives_.erase(it);
-      continue;
-    }
-    if (HasReactionBurst(unit->id)) {
-      ++it;
-      continue;
-    }
-    it = pendingCoverDives_.erase(it);
-    if (TakeCover(*unit)) Spook(*unit, Unit::kSpookedTakeCover);
+    // One dive per figure per round (TakeCover refuses a second).
+    if (r.takeCover && TakeCover(unit)) Spook(unit, Unit::kSpookedTakeCover);
   }
 }
 
@@ -2793,12 +2780,10 @@ void GameLogic::AdvanceSpooked(float dtSeconds) {
     bool reacting = false;
     if (mode_ == InputMode::Executing) {
       unit.spookedHold = std::max(0.0f, unit.spookedHold - dtSeconds);
-      const bool pendingDive = std::find(pendingCoverDives_.begin(), pendingCoverDives_.end(),
-                                         unit.id) != pendingCoverDives_.end();
       const bool diving = std::find(tookCoverThisRound_.begin(), tookCoverThisRound_.end(),
                                     unit.id) != tookCoverThisRound_.end() &&
                           IsUnitMoving(unit.id);
-      reacting = unit.spookedHold > 0.0f || HasReactionBurst(unit.id) || pendingDive || diving;
+      reacting = unit.spookedHold > 0.0f || HasReactionBurst(unit.id) || diving;
     } else {
       unit.spookedHold = 0.0f;  // The round is over, and so is the reaction.
     }
@@ -4985,6 +4970,19 @@ bool GameLogic::IsUnitMoving(int unitId) const {
   return false;
 }
 
+const Unit* GameLogic::DiveFireTarget(const Unit& unit) const {
+  if (std::find(tookCoverThisRound_.begin(), tookCoverThisRound_.end(), unit.id) ==
+      tookCoverThisRound_.end()) {
+    return nullptr;
+  }
+  for (const PendingShot& shot : pendingShots_) {
+    if (!shot.reaction || shot.shooterId != unit.id) continue;
+    const Unit* target = FindUnit(shot.targetId);
+    return target && target->alive ? target : nullptr;
+  }
+  return nullptr;
+}
+
 bool GameLogic::HasReactionBurst(int unitId) const {
   return std::any_of(pendingShots_.begin(), pendingShots_.end(), [unitId](const PendingShot& s) {
     return s.reaction && s.shooterId == unitId;
@@ -5075,7 +5073,6 @@ void GameLogic::CommitRound() {
   reactionNextShotAt_.clear();
   activePeeks_.clear();
   bulletsThisTick_.clear();
-  pendingCoverDives_.clear();
   tookCoverThisRound_.clear();
 
   selectedUnitId_.reset();
@@ -5165,6 +5162,7 @@ void GameLogic::CommitRound() {
   RefreshGrenadeViews();  // In-flight grenades show from the release point on.
   tracers_.clear();  // Last turn's shot lines and ghosts are gone.
   spookedThisRound_.clear();
+  firedWhileDivingThisRound_.clear();
   FoldSightingsIntoContacts();  // ...but what they taught each team is kept.
   ClearSightings();
   // Ghosts made by this commit's tick-0 shots must survive the first sighting
@@ -5659,7 +5657,6 @@ void GameLogic::FinishRound() {
   chains_.clear();
   pendingShots_.clear();
   bulletsThisTick_.clear();
-  pendingCoverDives_.clear();
   tookCoverThisRound_.clear();
   mode_ = InputMode::AwaitingSelection;
 

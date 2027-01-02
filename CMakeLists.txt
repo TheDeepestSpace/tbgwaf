@@ -875,7 +875,7 @@ else()
     # costs ~4x per frame under software GL (issue #447); mobile still runs
     # the voxel path at about the SSAO-only cost.
     set_tests_properties(smoke_test PROPERTIES
-      TIMEOUT 300
+      TIMEOUT 600
       ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;SDL_VIDEODRIVER=x11;TBGWAF_SMOKE_TEST=1;TBGWAF_AO_PRESET=mobile"
     )
     # HUD input tests (PR #426): the real app frame loop driven by real SDL

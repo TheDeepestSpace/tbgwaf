@@ -13,4 +13,4 @@ jobs:
     backend: claude
     model: claude-sonnet-5-6
     timeout: 120m
-    access: read/write     # findings log + beta page artifacts only; never game code
+    access: read/write     # beta-tester-l1 issues + beta page artifacts only; never game code

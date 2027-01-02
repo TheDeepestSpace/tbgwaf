@@ -15,7 +15,7 @@
 //
 // Meant to run headless under xvfb + LIBGL_ALWAYS_SOFTWARE=1, like the
 // existing smoke_test. See CMakeLists.txt (visual_tests) and
-// .github/workflows/pr-preview.yml for the CI wiring.
+// .github/workflows/ci.yml (scenario_shard) for the CI wiring.
 
 #include <SDL.h>
 #include <GLES3/gl3.h>

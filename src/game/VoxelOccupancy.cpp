@@ -345,12 +345,71 @@ void VoxelOccupancy::RasterizeChunk(const Scene& scene, int cx, int cy, int cz) 
     }
   };
 
+  // A profiled prism (Obstacle::profile): the box prism intersected with a
+  // convex (u, y) silhouette extruded through the thickness. Houses carve
+  // pitched roofs out of it (attic, cross gable, garage lid), so filling the
+  // whole bounding prism would bury every roof slope under phantom solid and
+  // the AO rays leaving the drawn surface would self-occlude (dark blotches
+  // on the slopes, PR #546 review). Fill each column only across the
+  // silhouette's y-range over the column's u-span instead.
+  const auto rasterProfiledPrism = [&](const Obstacle& o) {
+    const glm::vec3 bMin = o.bounds.min, bMax = o.bounds.max;
+    if (bMax.x < chunkMin.x || bMin.x > chunkMax.x || bMax.z < chunkMin.z ||
+        bMin.z > chunkMax.z || bMax.y < chunkMin.y || bMin.y > chunkMax.y) {
+      return;
+    }
+    const glm::vec2 a = o.footprint[0];
+    const glm::vec2 ab = o.footprint[1] - a;
+    const float len = glm::length(ab);
+    if (len < 1e-5f) return;
+    const glm::vec2 d = ab / len;  // u axis: along footprint edge 0 -> 1.
+    int x0, x1, z0, z1;
+    range(bMin.x, bMax.x, origin_.x, lo.x, hi.x, &x0, &x1);
+    range(bMin.z, bMax.z, origin_.z, lo.z, hi.z, &z0, &z1);
+    for (int z = z0; z < z1; ++z) {
+      for (int x = x0; x < x1; ++x) {
+        const glm::vec2 sqLo(origin_.x + x * s + kEps, origin_.z + z * s + kEps);
+        const glm::vec2 sqHi(origin_.x + (x + 1) * s - kEps, origin_.z + (z + 1) * s - kEps);
+        if (!ConvexPolyIntersectsRect(o.footprint, sqLo, sqHi)) continue;
+        float u0 = std::numeric_limits<float>::max(), u1 = -u0;
+        const glm::vec2 corners[4] = {sqLo, {sqHi.x, sqLo.y}, sqHi, {sqLo.x, sqHi.y}};
+        for (const glm::vec2& c : corners) {
+          const float u = glm::dot(c - a, d);
+          u0 = std::min(u0, u);
+          u1 = std::max(u1, u);
+        }
+        // The silhouette clipped to the column's u-slab: its y-range is the
+        // column's solid span (convex, so the range is one interval).
+        float yLo = std::numeric_limits<float>::max(), yHi = -yLo;
+        const size_t n = o.profile.size();
+        for (size_t i = 0; i < n; ++i) {
+          const glm::vec2 p = o.profile[i], q = o.profile[(i + 1) % n];
+          if (p.x >= u0 && p.x <= u1) {
+            yLo = std::min(yLo, p.y);
+            yHi = std::max(yHi, p.y);
+          }
+          for (const float u : {u0, u1}) {
+            if ((p.x < u) != (q.x < u)) {
+              const float y = p.y + (u - p.x) / (q.x - p.x) * (q.y - p.y);
+              yLo = std::min(yLo, y);
+              yHi = std::max(yHi, y);
+            }
+          }
+        }
+        if (yLo > yHi) continue;  // The column lies past the silhouette's ends.
+        fillColumn(x, z, yLo, yHi);
+      }
+    }
+  };
+
   static const std::vector<glm::vec2> kNoPoly;
   for (size_t i = 0; i < scene.obstacles.size(); ++i) {
     const Obstacle& o = scene.obstacles[i];
     if (!ObstacleAlive(o) || FadedAt(fadeObstacles_, i)) continue;
-    // Fracture profiles are ignored: the plain prism is the conservative
-    // envelope, and a torn edge is far below one voxel of detail.
+    if (o.profile.size() >= 3 && o.footprint.size() == 4) {
+      rasterProfiledPrism(o);
+      continue;
+    }
     rasterPrism(o.footprint.size() >= 3 ? o.footprint : kNoPoly, o.bounds.min, o.bounds.max);
   }
   for (size_t i = 0; i < scene.massing.size(); ++i) {

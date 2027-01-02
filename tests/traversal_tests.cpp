@@ -1,6 +1,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <utility>
+#include <vector>
 
 #include "ai/JevPlanner.h"
 #include "game/ActionChain.h"
@@ -709,6 +711,95 @@ void TestUrbanStairClicks() {
     CHECK(!path.empty() && MovePathCost(path, rides, speed) <= budget + 1e-3f);
   }
 }
+
+// Issue #585: planning inside a multi-storey building lagged after timed
+// traversals landed. Every landing's route to every stacked floor was
+// pathfound per frontier node (and swept against the other figures' plans
+// even when it could not win), and GenerateLinks' standability probes
+// scanned every padded wall. Opening the frontier on an upper floor,
+// refreshing it (as a peer's plan change does) and planning a leg with its
+// chained frontier are held to a work budget (deterministic, unlike wall
+// time) that the old code overran many times over.
+struct InteriorPlanningWork {
+  size_t surfacePaths = 0, polygonTests = 0, spans = 0;
+  bool planned = false, refreshed = false;
+};
+
+InteriorPlanningWork MeasureInteriorPlanning() {
+  MapGeneratorConfig config;  // The app's default urban-elevated map.
+  config.arteryCount = 2;
+  config.elevatedHighway = OverpassMode::On;
+  Scene scene = GenerateUrbanMap(2024u, config);
+  // A storey well above the street: the sixth-highest building floor.
+  std::vector<std::pair<float, size_t>> floors;
+  for (size_t i = 0; i < scene.walkSurfaces.size(); ++i) {
+    const WalkSurface& w = scene.walkSurfaces[i];
+    if (w.building < 0 || w.stair || w.dead || w.vertices.size() < 3) continue;
+    const float y = w.vertices.front().y;
+    if (y < 3.0f || std::any_of(w.vertices.begin(), w.vertices.end(),
+                                [&](const glm::vec3& v) { return std::abs(v.y - y) > 0.01f; }))
+      continue;
+    floors.emplace_back(-y, i);
+  }
+  std::sort(floors.begin(), floors.end());
+  InteriorPlanningWork work;
+  if (floors.size() < 6) return work;
+  glm::vec3 start(0.0f);
+  const WalkSurface& floor = scene.walkSurfaces[floors[5].second];
+  for (const glm::vec3& v : floor.vertices) start += v / static_cast<float>(floor.vertices.size());
+  int mover = -1;
+  for (Unit& unit : scene.units) {
+    if (unit.team == Team::Blue && unit.alive) {
+      unit.position = start;
+      mover = unit.id;
+      break;
+    }
+  }
+  GameLogic game(scene);
+  const NavMesh& mesh = game.GetNavMesh();
+  game.ClickUnit(mover, Team::Blue);
+  game.ChooseMove();
+  work.spans = mesh.TraversalSpans().size();
+  const ReachField* field = game.MoveFrontier();
+  if (!field) return work;
+  // A peer's plan change re-prices the same frontier (issue #267).
+  game.CancelAction();  // Back to the action menu, then Move again.
+  if (game.Mode() != InputMode::ActionMenu) return work;
+  game.ChooseMove();
+  field = game.MoveFrontier();
+  if (!field || field->nx == 0) return work;
+  work.refreshed = true;
+  glm::vec3 goal = start;
+  float farthest = -1.0f;
+  for (int iz = 0; iz < field->nz; iz += 4) {
+    for (int ix = 0; ix < field->nx; ix += 4) {
+      if (!field->Reached(ix, iz)) continue;
+      const glm::vec3 node = field->Node(ix, iz);
+      if (const float d = glm::distance(node, start); d > farthest) {
+        farthest = d;
+        goal = node;
+      }
+    }
+  }
+  game.ClickGround(goal, Team::Blue);  // Plans the leg, opens the chained frontier.
+  const Unit* unit = game.FindUnit(mover);
+  work.planned = unit && unit->plan.movePath.size() > 1;
+  // EnsureNavMeshFor rebuilds the mesh in place: its counters run on.
+  work.surfacePaths = mesh.SurfacePathSearches();
+  work.polygonTests = mesh.WalkablePolygonTests();
+  return work;
+}
+
+void TestInteriorPlanningWork() {
+  const InteriorPlanningWork work = MeasureInteriorPlanning();
+  std::printf("interior planning: %zu spans, %zu surface pathfinds, %zu wall tests\n", work.spans,
+              work.surfacePaths, work.polygonTests);
+  CHECK(work.spans > 0);  // Still a scene with traversals to price.
+  CHECK(work.refreshed && work.planned);
+  // Before #585: ~432k pathfinds and ~3.6M wall tests; after: ~23k / ~4k.
+  CHECK(work.surfacePaths < 80000);
+  CHECK(work.polygonTests < 100000);
+}
 }  // namespace
 
 int main() {
@@ -733,5 +824,6 @@ int main() {
   TestNoFireWhileClimbing();
   TestWalkOutBends();
   TestUrbanStairClicks();
+  TestInteriorPlanningWork();
   return g_failures ? 1 : 0;
 }

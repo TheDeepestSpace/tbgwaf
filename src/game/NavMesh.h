@@ -348,6 +348,12 @@ class NavMesh {
   const std::vector<NavCell>& Cells() const { return cells_; }
   const std::vector<WalkSurface>& WalkSurfaces() const { return walkSurfaces_; }
 
+  // Work done so far by this mesh (perf regression tests, issue #585):
+  // surface-graph pathfinds and point-in-polygon tests behind IsWalkable.
+  // Plain counters, not synchronised across threads.
+  size_t SurfacePathSearches() const { return surfacePathSearches_; }
+  size_t WalkablePolygonTests() const { return walkablePolygonTests_; }
+
  private:
   void BuildGroundMesh(const std::vector<Obstacle>& obstacles, const NavRegion& region,
                         float agentRadius);
@@ -424,6 +430,25 @@ class NavMesh {
   };
   // Landings all along every reached span, cheapest first.
   std::vector<Landing> LandingsWithin(float budget) const;
+  // Lower bounds on FindSurfacePath lengths (issue #585). Any surface route
+  // crosses each consecutive pair of its surfaces through that pair's gate:
+  // the seam the funnel uses or the transition point it pins. So the XZ
+  // distance through a chain of gates never exceeds the path, and frontier
+  // pricing can skip a landing's pathfind that cannot win or fit the budget.
+  struct SurfaceGate {
+    std::vector<std::pair<glm::vec2, glm::vec2>> pieces;  // XZ segments (or points).
+  };
+  // Built by PrepareTraversals over the walk surfaces of the current Build.
+  void BuildSurfaceGates();
+  // Gate-graph distance from `from` on `surface` to every gate, or infinity
+  // past `cutoff`. Empty when no gate graph matches this Build.
+  std::vector<float> GateReach(int surface, glm::vec3 from, float cutoff) const;
+  // Lower bound on a route entering `surface` and walking to `goal`, given
+  // GateReach from a point on another surface.
+  float GateBound(const std::vector<float>& reach, int surface, glm::vec2 goal) const;
+  std::vector<SurfaceGate> gates_;
+  std::vector<std::vector<int>> surfaceGates_;   // Gates of each walk surface.
+  std::vector<std::vector<std::pair<int, float>>> gateEdges_;  // Gate graph.
   // The route through `route`'s spans to `goal`, take-offs slid to shorten
   // it. `bound` is its straight-line cost, a lower bound on the result.
   struct SlidRoute {
@@ -453,7 +478,18 @@ class NavMesh {
     }
   };
   std::vector<std::vector<SurfaceBlocker>> surfaceBlockers_;
+  mutable size_t surfacePathSearches_ = 0;
+  mutable size_t walkablePolygonTests_ = 0;
   std::vector<std::vector<glm::vec2>> paddedPolygons_;
+  // Uniform XZ grid over paddedPolygons_ for IsWalkable (issue #585): each
+  // polygon sits in every cell its bounds touch, inflated by the most
+  // PointInConvexPolygon's tolerance can admit outside it; polygons whose
+  // tolerance is unbounded (slivers, repeated vertices) are always checked.
+  void BuildPolygonGrid();
+  float polyGridMinX_ = 0.0f, polyGridMinZ_ = 0.0f, polyGridCell_ = 1.0f;
+  int polyGridNx_ = 0, polyGridNz_ = 0;
+  std::vector<std::vector<int>> polyGrid_;
+  std::vector<int> polyGridAlways_;
   // Per padded polygon: how far inside the outline the visible face sits
   // (the pad it was expanded by; 0 for low-deck headroom blockers).
   std::vector<float> paddedPolygonPad_;

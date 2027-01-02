@@ -154,6 +154,9 @@ the token and the secret once, and runs the lobby with
 `min_machines_running = 1` (players talk to their room, so the proxy would
 otherwise stop the lobby mid-match).
 
+**Dashboard:** every machine of prod and the previews, with player counts and
+logs: [dashboard.md](dashboard.md).
+
 **Debugging a room machine:**
 * `fly machines list -a tbgwaf-rooms` -- one machine per live room;
   `config.metadata.tbgwaf_room` is its room code.

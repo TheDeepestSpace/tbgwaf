@@ -4,6 +4,8 @@
   "type": "module",
   "scripts": {
     "lint:jev": "node --check web/jev-preview.js && node --check web/maps.js && node --check server/jev-adapter/server.mjs && node --check server/jev-adapter/jev-client.mjs && node --check scripts/jev_live_smoke.mjs",
+    "lint:dashboard": "node --check server/dashboard/server.mjs && node --check server/dashboard/auth.mjs && node --check server/dashboard/collector.mjs && node --check server/dashboard/topology.mjs && node --check server/dashboard/fly-api.mjs && node --check server/dashboard/ws.mjs && node --check server/dashboard/demo.mjs && node --check server/dashboard/public/app.js",
+    "test:dashboard": "node --test server/dashboard/tests/*.test.mjs",
     "test:jev": "node --test web/tests/*.test.mjs server/jev-adapter/tests/*.test.mjs",
     "test:hud-browser": "playwright test --config web/tests/hud/playwright.config.mjs"
   }

@@ -10,6 +10,10 @@ name: Deploy game server (Fly.io)
 # cap 10). PR previews play every match inside their one app (inprocess)
 # unless the PR has the `preview-room-machines` label: then they get their own
 # rooms app, tbgwaf-rooms-pr-<N>, capped at 2.
+#
+# Dashboard (docs/dashboard.md): its own app, tbgwaf-dashboard, deployed by the
+# "dashboard" job from master only. Needs the repository secret
+# TBGWAF_DASHBOARD_OWNER_PUBKEY (one OpenSSH public key line).
 
 on:
   push:
@@ -113,6 +117,17 @@ jobs:
         if: steps.has_server.outputs.present == 'true' && env.TBGWAF_JEV_API_KEY != ''
         run: flyctl secrets set --stage --app "$FLY_APP" TBGWAF_JEV_API_KEY="$TBGWAF_JEV_API_KEY"
 
+      # GET /internal/stats for the dashboard: a per-app credential derived
+      # from a key only the dashboard and CI have (the same derivation is in
+      # server/dashboard/topology.mjs).
+      - name: Stage the dashboard stats token
+        if: steps.has_server.outputs.present == 'true'
+        run: |
+          key=$(printf tbgwaf-dashboard-stats | openssl dgst -sha256 -hmac "$FLY_API_TOKEN" -r | cut -d' ' -f1)
+          token=$(printf '%s' "$FLY_APP" | openssl dgst -sha256 -hmac "$key" -r | cut -d' ' -f1)
+          echo "::add-mask::$token"
+          flyctl secrets set --stage --app "$FLY_APP" TBGWAF_STATS_TOKEN="$token"
+
       # Room machines: a rooms app (machines are created by the lobby through
       # the Machines API, never deployed), a deploy token scoped to that app
       # only, and the lobby<->room secret. Token and secret are created once
@@ -155,6 +170,59 @@ jobs:
             --env TBGWAF_ROOM_CAP="$ROOM_CAP" .
           echo "Server URL: wss://$FLY_APP.fly.dev (open the page with ?server=wss://$FLY_APP.fly.dev)" >> "$GITHUB_STEP_SUMMARY"
           echo "Rooms: $ROOM_LAUNCHER$([ "$ROOM_LAUNCHER" = machines ] && echo " in $ROOMS_APP, cap $ROOM_CAP")" >> "$GITHUB_STEP_SUMMARY"
+
+  # Master only: PR code never gets deployed as the thing that holds the
+  # org-wide read token.
+  dashboard:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      APP: tbgwaf-dashboard
+      OWNER_PUBKEY: ${{ secrets.TBGWAF_DASHBOARD_OWNER_PUBKEY }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Require secrets
+        run: |
+          [ -n "$FLY_API_TOKEN" ] || { echo "::error::TBGWAF_FLYIO_TBGWAF_ORG_TOKEN is not available"; exit 1; }
+          [ -n "$OWNER_PUBKEY" ] || { echo "::error::Dashboard not deployed: add the repository secret TBGWAF_DASHBOARD_OWNER_PUBKEY (the one line in ~/.ssh/id_ed25519.pub). See docs/dashboard.md."; exit 1; }
+          printf '%s\n' "$OWNER_PUBKEY" | ssh-keygen -l -f - > /dev/null \
+            || { echo "::error::TBGWAF_DASHBOARD_OWNER_PUBKEY is not an OpenSSH public key line"; exit 1; }
+
+      - uses: superfly/flyctl-actions/setup-flyctl@master
+
+      - name: Create app and volume if missing
+        run: |
+          flyctl apps list --org "$FLY_ORG" --json | jq -e --arg a "$APP" 'any(.[]; .Name == $a)' > /dev/null \
+            || flyctl apps create "$APP" --org "$FLY_ORG"
+          usable=$(flyctl volumes list --app "$APP" --json \
+            | jq '[.[] | select(.name == "tbgwaf_dashboard_data" and .region == "iad" and .state == "created")] | length')
+          if [ "$usable" -eq 0 ]; then
+            flyctl volumes create tbgwaf_dashboard_data --app "$APP" --region iad --size 1 --yes
+          fi
+
+      # The dashboard gets a read-only org token, created once. To rotate it:
+      # `fly secrets unset -a tbgwaf-dashboard TBGWAF_DASHBOARD_FLY_TOKEN` and re-run.
+      - name: Stage dashboard secrets
+        run: |
+          key=$(printf tbgwaf-dashboard-stats | openssl dgst -sha256 -hmac "$FLY_API_TOKEN" -r | cut -d' ' -f1)
+          echo "::add-mask::$key"
+          flyctl secrets set --stage --app "$APP" \
+            TBGWAF_DASHBOARD_OWNER_PUBKEY="$OWNER_PUBKEY" TBGWAF_DASHBOARD_STATS_KEY="$key"
+          if ! flyctl secrets list --app "$APP" --json \
+            | jq -e 'any(.[]; (.Name // .name) == "TBGWAF_DASHBOARD_FLY_TOKEN")' > /dev/null; then
+            token=$(flyctl tokens create readonly --org "$FLY_ORG" --name "tbgwaf dashboard" --expiry 8760h | tail -n 1)
+            echo "::add-mask::$token"
+            flyctl secrets set --stage --app "$APP" TBGWAF_DASHBOARD_FLY_TOKEN="$token"
+          fi
+
+      - name: Deploy
+        working-directory: server/dashboard
+        run: |
+          flyctl deploy --remote-only --ha=false --app "$APP" --config fly.toml
+          echo "Dashboard: https://$APP.fly.dev (owner: /owner)" >> "$GITHUB_STEP_SUMMARY"
 
   cleanup:
     if: github.event_name == 'pull_request' && github.event.action == 'closed' && github.event.pull_request.head.repo.full_name == github.repository

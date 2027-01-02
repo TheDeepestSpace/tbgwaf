@@ -245,6 +245,22 @@ bool WaitForTurns(const std::string& db, const std::string& gameId, size_t turns
   return false;
 }
 
+const char* kStats = "test-stats-token";
+
+// GET /internal/stats as the dashboard does; `token` "" sends no credential.
+std::string Stats(const std::string& ip, uint16_t port, const std::string& token) {
+  return HttpRaw(ip, port,
+                 "GET /internal/stats HTTP/1.1\r\nHost: x\r\n" +
+                     (token.empty() ? "" : "X-Tbgwaf-Secret: " + token + "\r\n") + "\r\n");
+}
+
+Json StatsBody(const std::string& response) {
+  Json body;
+  const size_t at = response.find("\r\n\r\n");
+  if (at != std::string::npos) Json::Parse(response.substr(at + 4), &body);
+  return body;
+}
+
 // A server running its own loop on a thread.
 struct Running {
   std::unique_ptr<server::Server> srv;
@@ -409,6 +425,7 @@ class FakeMachinesApi {
       rc.lobbyUrl = env["TBGWAF_LOBBY_URL"].AsString();
       rc.machineId = m.id;
       rc.roomName = m.room;
+      rc.statsToken = env["TBGWAF_STATS_TOKEN"].IsString() ? env["TBGWAF_STATS_TOKEN"].AsString() : "";
       rc.roomIdleMs = roomIdleMs;
       if (!m.server.Start(rc)) {
         *status = 500;
@@ -467,7 +484,9 @@ server::ServerConfig MachinesLobbyConfig(const FakeMachinesApi& api, uint16_t lo
   cfg.machines.clientUrlTemplate = "ws://{private_ip}:" + std::to_string(api.roomPort);
   cfg.machines.startTimeoutS = 10;
   cfg.machines.env = {{"TBGWAF_LOBBY_URL", "http://127.0.0.1:" + std::to_string(lobbyPort)},
-                      {"TBGWAF_ROOM_SECRET", kSecret}};
+                      {"TBGWAF_ROOM_SECRET", kSecret},
+                      {"TBGWAF_STATS_TOKEN", kStats}};
+  cfg.statsToken = kStats;
   return cfg;
 }
 
@@ -594,6 +613,25 @@ void TestInProcessLauncherMatch() {
     CHECK(!m.redirected);  // Today's behaviour: no room machines.
     // No room machines here: /room is not a thing.
     CHECK(HttpRaw("127.0.0.1", port, UpgradeRequest("/room?ticket=x")).find("404") != std::string::npos);
+    // No stats token configured: the endpoint does not exist.
+    CHECK(Stats("127.0.0.1", port, kStats).find("404") != std::string::npos);
+  }
+  cfg.statsToken = kStats;
+  {
+    Running lobby;
+    CHECK(lobby.Start(cfg));
+    CHECK(Stats("127.0.0.1", port, "").find("403") != std::string::npos);
+    CHECK(Stats("127.0.0.1", port, "guess").find("403") != std::string::npos);
+    CHECK(StatsBody(Stats("127.0.0.1", port, kStats))["players"].AsNumber() == 0);
+    WsClient player;
+    auto waiting = JoinViaLobby(player, port, Join(R"("intent":"create","room":"stats")", kBlueToken));
+    CHECK(waiting && (*waiting)["t"].AsString() == "waiting");
+    const Json body = StatsBody(Stats("127.0.0.1", port, kStats));
+    CHECK(body["players"].AsNumber() == 1 && body["rooms"].IsArray() && body["rooms"].AsArray().size() == 1);
+    if (body["rooms"].IsArray() && !body["rooms"].AsArray().empty()) {
+      const Json& room = body["rooms"].AsArray()[0];
+      CHECK(room["room"].AsString() == "stats" && room["players"].AsNumber() == 1);
+    }
   }
   RemoveDb(db);
 }
@@ -625,6 +663,19 @@ void TestMachinesLauncher() {
   CHECK(replay.find("fly-replay: app=rooms;instance=m0") != std::string::npos);
   CHECK(HttpRaw("127.0.0.1", lobbyPort, UpgradeRequest("/room?ticket=bad")).find("403") != std::string::npos);
   const std::string roomIp = api.Ip("m0");
+  // Dashboard counts: the room machine has the two players; the lobby knows
+  // which machine hosts which room.
+  {
+    const Json room = StatsBody(Stats(roomIp, api.roomPort, kStats));
+    CHECK(room["role"].AsString() == "room" && room["players"].AsNumber() == 2);
+    const Json atLobby = StatsBody(Stats("127.0.0.1", lobbyPort, kStats));
+    CHECK(atLobby["players"].AsNumber() == 0 && atLobby["rooms"].AsArray().size() == 1);
+    if (atLobby["rooms"].IsArray() && !atLobby["rooms"].AsArray().empty()) {
+      CHECK(atLobby["rooms"].AsArray()[0]["room"].AsString() == m.code);
+      CHECK(atLobby["rooms"].AsArray()[0]["machine"].AsString() == "m0");
+    }
+    CHECK(Stats(roomIp, api.roomPort, kSecret).find("403") != std::string::npos);
+  }
   {
     WsClient probe;
     std::string head;

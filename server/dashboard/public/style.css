@@ -1,0 +1,41 @@
+:root {
+  color-scheme: light dark;
+  --surface: #fcfcfb; --page: #f1f0ee; --ink: #0b0b0b; --muted: #52514e; --line: #c9c7c2;
+  --good: #0ca30c; --warning: #fab219; --serious: #ec835a; --critical: #d03b3b;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --surface: #1a1a19; --page: #0d0d0d; --ink: #fff; --muted: #c3c2b7; --line: #45443f; }
+}
+body { margin: 0; padding: 16px; background: var(--page); color: var(--ink); font: 14px/1.4 system-ui, sans-serif; }
+[hidden] { display: none !important; }
+header { display: flex; gap: 16px; align-items: baseline; flex-wrap: wrap; }
+h1 { font-size: 20px; margin: 0; } h2 { font-size: 16px; } h3 { font-size: 14px; margin: 0 0 8px; }
+nav { margin-left: auto; display: flex; gap: 12px; } a { color: inherit; }
+#live, .empty, dt { color: var(--muted); }
+#error, #auth-error { color: var(--critical); }
+.area.preview { border-top: 3px dashed var(--line); margin-top: 24px; }
+.area.preview .group { border-style: dashed; }
+.area.preview, .area.dashboard { padding-top: 4px; }
+.group { display: inline-block; vertical-align: top; margin: 0 12px 12px 0; padding: 12px; border: 2px solid var(--line); border-radius: 10px; }
+.area.prod .group { border-color: var(--ink); }
+.row { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-start; }
+.machine { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 10px; min-width: 170px; }
+.title { display: flex; gap: 12px; justify-content: space-between; }
+.players { font-size: 18px; margin-top: 4px; }
+.state i { font-style: normal; color: var(--muted); }
+.state.good i { color: var(--good); } .state.warning i { color: var(--warning); }
+.state.serious i { color: var(--serious); } .state.critical i { color: var(--critical); }
+/* Links: a trunk from the lobby, a bus over the rooms, a drop to each. */
+.rooms.linked { position: relative; margin-top: 16px; padding-top: 16px; gap: 12px; border-top: 2px solid var(--line); }
+.rooms.linked::before { content: ""; position: absolute; left: 32px; top: -18px; height: 16px; border-left: 2px solid var(--line); }
+.rooms.linked .machine { position: relative; }
+.rooms.linked .machine::before { content: ""; position: absolute; left: 30px; top: -17px; height: 16px; border-left: 2px solid var(--line); }
+.chips { list-style: none; padding: 0; display: flex; gap: 6px; flex-wrap: wrap; }
+.chips li { border: 1px solid var(--line); border-radius: 99px; padding: 2px 10px; background: var(--surface); }
+dl { display: grid; grid-template-columns: auto 1fr; gap: 0 8px; font-size: 12px; max-width: 340px; overflow-wrap: anywhere; }
+dd { margin: 0; font-family: ui-monospace, monospace; }
+button, textarea { font: inherit; } textarea { width: min(640px, 100%); }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--surface); border: 1px solid var(--line); padding: 8px; }
+#logs { position: sticky; bottom: 0; background: var(--page); }
+#logs div { display: flex; justify-content: space-between; }
+#logs-lines { height: 35vh; overflow: auto; font-size: 12px; margin: 4px 0 0; }

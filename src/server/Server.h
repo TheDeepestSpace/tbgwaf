@@ -66,6 +66,9 @@ struct ServerConfig {
   std::string roomSecret;  // Shared lobby<->room secret (tickets, internal calls).
   RouterConfig router;     // machines launcher only (secret filled from roomSecret).
   MachinesConfig machines;
+  // Read-only credential for GET /internal/stats (the dashboard,
+  // docs/dashboard.md); empty = the endpoint does not exist.
+  std::string statsToken;
   // Room mode.
   std::string machineId;   // This machine (FLY_MACHINE_ID); tickets must name it.
   std::string lobbyUrl;    // http base of the lobby for store writes.
@@ -117,6 +120,8 @@ class Server {
 
   // POST /internal/...: room events (lobby) and stored-game loads (room).
   std::string HandleInternalPost(const ws::HttpRequest& req, const std::string& body);
+  // GET /internal/stats: who is connected here, and to which room.
+  std::string HandleStats(const ws::HttpRequest& req) const;
   // Room mode: pins a ticket holder's join to the ticket's room.
   std::string PinJoinToTicket(const Conn& c, const std::string& text) const;
   void RoomIdleCheck(int64_t now);

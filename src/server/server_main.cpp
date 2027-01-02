@@ -17,6 +17,8 @@
 // TBGWAF_ROOM_CAP, secret TBGWAF_ROOM_SECRET); the default "inprocess" plays
 // every room in this process. Room machines get their settings from the lobby.
 //
+// TBGWAF_STATS_TOKEN enables GET /internal/stats for the dashboard.
+//
 // Builder scene storage: set TBGWAF_SCENES_DIR to keep scenes on disk (one JSON
 // file each, survives restarts); unset, they live in memory until restart.
 //
@@ -95,6 +97,7 @@ int main(int argc, char** argv) {
   config.mode = env("TBGWAF_MODE", "lobby");
   config.roomLauncher = env("TBGWAF_ROOM_LAUNCHER", "inprocess");
   config.roomSecret = env("TBGWAF_ROOM_SECRET");
+  config.statsToken = env("TBGWAF_STATS_TOKEN");
   if (config.mode == "room") {
     config.machineId = env("FLY_MACHINE_ID");
     config.lobbyUrl = env("TBGWAF_LOBBY_URL");
@@ -120,6 +123,9 @@ int main(int argc, char** argv) {
         {"TBGWAF_ROOM_SECRET", config.roomSecret},
         {"TBGWAF_BIND", "::"},
     };
+    if (!config.statsToken.empty()) {
+      config.machines.env.push_back({"TBGWAF_STATS_TOKEN", config.statsToken});
+    }
     if (!env("TBGWAF_JEV_API_KEY").empty()) {
       config.machines.env.push_back({"TBGWAF_JEV_API_KEY", env("TBGWAF_JEV_API_KEY")});
     }

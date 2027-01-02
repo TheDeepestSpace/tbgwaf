@@ -62,6 +62,12 @@ class RoomRouter {
 
   size_t RoomCount() const { return rooms_.size(); }
   size_t RunningRooms() const;
+  // (room code, machine id or "" while it starts) of every room.
+  std::vector<std::pair<std::string, std::string>> Rooms() const {
+    std::vector<std::pair<std::string, std::string>> out;
+    for (const auto& [name, e] : rooms_) out.emplace_back(name, e.machine.id);
+    return out;
+  }
 
  private:
   struct Entry {

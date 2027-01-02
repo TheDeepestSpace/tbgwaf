@@ -399,6 +399,10 @@ void Server::ProcessHandshake(int id, Conn& c) {
     c.inbuf.erase(0, consumed);
     return;
   }
+  if (req.method == "GET" && req.path == "/internal/stats") {
+    Queue(c, HandleStats(req));
+    return;
+  }
   if (req.method == "GET" && req.path == "/health") {
     Queue(c, ws::HttpTextResponse(200, "OK", "ok"));
   } else {
@@ -528,6 +532,37 @@ std::string Server::PinJoinToTicket(const Conn& c, const std::string& text) cons
   // whatever the player asked for, the ticket's room is the one it gets.
   message.Set("room", c.ticketRoom);
   return message.Dump(/*exact=*/true);
+}
+
+std::string Server::HandleStats(const ws::HttpRequest& req) const {
+  if (config_.statsToken.empty()) return ws::HttpTextResponse(404, "Not Found", "no such endpoint");
+  if (!ConstantTimeEqual(req.secret, config_.statsToken)) {
+    return ws::HttpTextResponse(403, "Forbidden", "forbidden");
+  }
+  int players = 0;
+  for (const auto& [id, c] : conns_) players += c.open && !c.closing && !c.control;
+  net::Json rooms{net::Json::Array{}};
+  for (const Lobby::RoomOccupancy& r : lobby_.Occupancy()) {
+    net::Json j;
+    j.Set("room", r.name);
+    j.Set("players", r.players);
+    j.Set("spectators", r.spectators);
+    rooms.Push(j);
+  }
+  // Rooms on their own machines report their players themselves.
+  if (router_) {
+    for (const auto& [room, machine] : router_->Rooms()) {
+      net::Json j;
+      j.Set("room", room);
+      j.Set("machine", machine);
+      rooms.Push(j);
+    }
+  }
+  net::Json body;
+  body.Set("role", config_.mode);
+  body.Set("players", players);
+  body.Set("rooms", rooms);
+  return ws::HttpTextResponse(200, "OK", body.Dump());
 }
 
 std::string Server::HandleInternalPost(const ws::HttpRequest& req, const std::string& body) {
